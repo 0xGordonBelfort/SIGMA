@@ -346,17 +346,27 @@ async function main() {
   // green. "Greater than zero" is not an accounting assertion.
   let raisedAtGraduation = 0n;
   let lpAtGraduation = 0n;
+  let protocolAtGraduation = 0n;
+  let treasuryBeforeGraduation = 0n;
   for (let i = 0; i < 40; i++) {
     const r = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), GRAD_BUY, 100);
     if (r.execResult.exceptionError) break;
     buys += 1;
     const beforeRaised = await readMarketField(4); // realQuoteReserves
     const beforeLp = await readMarketField(7); // lpFeeReserve
+    // ⚠️ THE PROTOCOL LEG WAS THE ONE HELD LEG NOBODY SNAPSHOTTED. The LP leg
+    // is captured here and asserted EXACTLY below; the protocol leg had only an
+    // unbounded `finalTreasury > treasuryOwed` after the fact, so releasing any
+    // nonzero fraction of it passed.
+    const beforeProtocol = await readMarketField(8); // protocolFeeReserve
+    const treasuryBeforeGrad = await readClaimable(TREASURY.toString());
     const grad = await call(DEPLOYER, curve, SEL.graduate + encAddr(token), 0n, 100);
     if (!grad.execResult.exceptionError) {
       graduated = true;
       raisedAtGraduation = beforeRaised;
       lpAtGraduation = beforeLp;
+      protocolAtGraduation = beforeProtocol;
+      treasuryBeforeGraduation = treasuryBeforeGrad;
       break;
     }
   }
@@ -373,6 +383,26 @@ async function main() {
     check(
       (await readMarketField(7)) === 0n,
       "and zeroes lpFeeReserve, so the leg is moved rather than duplicated"
+    );
+    // ⚠️ AND THE PROTOCOL LEG, TO THE WEI. The release used to be checked only
+    // as `finalTreasury > treasuryOwed` — an inequality with no upper bound, so
+    // `claimable[treasury] += gradFee + heldProtocol / 2` released HALF the
+    // held leg and passed. graduationFeeBps is 0 in this harness, so the whole
+    // jump must be the held protocol leg and nothing else.
+    check(
+      protocolAtGraduation > 0n,
+      `the protocol leg had actually accrued (${protocolAtGraduation} wei)`
+    );
+    const treasuryAfterGrad = await readClaimable(TREASURY.toString());
+    const released = treasuryAfterGrad - treasuryBeforeGraduation;
+    check(
+      released === protocolAtGraduation,
+      `graduate() releases the held protocol leg EXACTLY (${released} == ${protocolAtGraduation})`,
+      `treasury ${treasuryBeforeGraduation} -> ${treasuryAfterGrad}`
+    );
+    check(
+      (await readMarketField(8)) === 0n,
+      "and zeroes protocolFeeReserve, so it is moved rather than duplicated"
     );
   }
   check(
@@ -612,13 +642,48 @@ async function main() {
         `the quoted net cost EQUALS what the buy takes (${formatWei(quotedNet)} vs ${formatWei(actualNet)})`,
         `quoted tax ${formatWei(qTax)}, refund ${formatWei(qRefund)}`
       );
-      // And the four terms must still sum to the send, in the quote as well as
-      // in the transaction.
-      const quoteForCurve = SEND - qFee - qTax - qRefund;
-      check(
-        quoteForCurve + qFee + qTax + qRefund === SEND,
-        "and the quote's four terms sum to the send"
+      // ⚠️ THE OLD CHECK HERE WAS `SEND === SEND`.
+      // It read: `const quoteForCurve = SEND - qFee - qTax - qRefund;` then
+      // asserted `quoteForCurve + qFee + qTax + qRefund === SEND` — an
+      // identity, true for every possible return value. And it was the ONLY
+      // place `qFee` and `qTax` appeared, so quoteBuy's fee and snipe tax were
+      // bound by nothing anywhere in the repo; only `qRefund` was pinned, via
+      // the net-cost check above. Doubling the clamped fee re-cut in
+      // SigmaBondingCurve left the whole harness green.
+      //
+      // Bind them to what the BUY actually charged. The Trade event carries
+      // feePaid and snipeTaxPaid, so the quote is compared against the
+      // transaction's own record of the same trade rather than against itself.
+      const TRADE_TOPIC = bytesToHex(
+        keccak256(
+          utf8ToBytes(
+            "Trade(address,address,bool,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"
+          )
+        )
       );
+      const tradeLog = (r.execResult.logs ?? []).find(
+        (l) => bytesToHex(l[1][0]) === TRADE_TOPIC
+      );
+      check(!!tradeLog, "the buy emitted a Trade event to compare the quote against");
+      if (tradeLog) {
+        // token and trader are indexed, so the data words are:
+        // 0 isBuy · 1 quoteAmount · 2 tokenAmount · 3 feePaid · 4 snipeTaxPaid · …
+        const data = bytesToHex(tradeLog[2]).replace(/^0x/, "");
+        const dw = (i) => BigInt(`0x${data.slice(i * 64, (i + 1) * 64)}`);
+        const actualFee = dw(3);
+        const actualTax = dw(4);
+        check(
+          qFee === actualFee,
+          `the QUOTED fee equals the fee the buy charged (${formatWei(qFee)} vs ${formatWei(actualFee)})`
+        );
+        check(
+          qTax === actualTax,
+          `and the QUOTED snipe tax equals the tax it took (${formatWei(qTax)} vs ${formatWei(actualTax)})`
+        );
+        // Non-vacuity: on a clamped fill at t=0 the snipe tax is the dominant
+        // term. A zero tax would make the comparison above trivially true.
+        check(actualTax > 0n, `and that tax is non-zero (${formatWei(actualTax)})`);
+      }
       check(qTokens > 0n, "and the quote reports a real fill");
     }
 

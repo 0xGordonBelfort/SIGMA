@@ -78,7 +78,19 @@ contract SigmaBigRed {
     error TransferFailed();
     error NothingToClaim();
     error AlreadySet();
+    /// ⚠️ THREE GUARDS, THREE ERRORS — THEY ALL USED TO BE `WrongPool()`.
+    /// setPool rejects a pool for the wrong token, one seeded by a different
+    /// launchpad, and one the launchpad never seeded at all. Sharing one error
+    /// made them indistinguishable from outside, and that is not cosmetic: a
+    /// harness decoy that is wrong in TWO of the three ways still reverts
+    /// `WrongPool` after the guard it was built to drive is DELETED, so neither
+    /// identity guard was actually pinned by execution. Distinct errors make
+    /// each guard independently observable — and tell an operator which of the
+    /// three they tripped, on a one-shot setter with no override.
     error WrongPool();
+    error WrongPoolToken();
+    error WrongPoolLaunchpad();
+    error PoolNotSeeded();
     error AutoAlreadyFired();
     error SlippageExceeded();
     /// @notice The firing would move no money — below the AUTO floor, or the
@@ -208,8 +220,8 @@ contract SigmaBigRed {
         // into an asset no exit can return. Checking that the pool is for THIS
         // token AND was seeded by the same launchpad this vault reports to
         // rules out both a typo and another token's pool.
-        if (ISigmaPoolFull(pool_).token() != token) revert WrongPool();
-        if (ISigmaPoolFull(pool_).launchpad() != curve) revert WrongPool();
+        if (ISigmaPoolFull(pool_).token() != token) revert WrongPoolToken();
+        if (ISigmaPoolFull(pool_).launchpad() != curve) revert WrongPoolLaunchpad();
         // AND IT MUST BE THE LIVE ONE. token()/launchpad() only prove the pool
         // was CONSTRUCTED for this pair — anyone can deploy such a pool, and a
         // candidate left over from a failed migrate matches too. Pointing this
@@ -222,7 +234,7 @@ contract SigmaBigRed {
         //
         // seed() is launchpad-only and one-shot, so a SEEDED pool for this token
         // can only be the one migrate() chose. That single read pins it.
-        if (!ISigmaPoolFull(pool_).seeded()) revert WrongPool();
+        if (!ISigmaPoolFull(pool_).seeded()) revert PoolNotSeeded();
         pool = pool_;
         emit PoolSet(pool_);
     }

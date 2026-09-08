@@ -330,7 +330,7 @@ check(
   );
 }
 check(
-  /if \(!ISigmaPoolFull\(pool_\)\.seeded\(\)\) revert WrongPool\(\);/.test(bigRed),
+  /if \(!ISigmaPoolFull\(pool_\)\.seeded\(\)\) revert PoolNotSeeded\(\);/.test(bigRed),
   "setPool requires a pool the launchpad actually SEEDED, not merely a matching one"
 );
 check(
@@ -532,10 +532,32 @@ check(
 // DIFFERENT token. setPool is one-shot: every later fire() spends the vault's
 // ETH in the wrong pool for an ERC20 withdrawTokens() cannot return.
 check(
-  /if \(ISigmaPoolFull\(pool_\)\.token\(\) != token\) revert WrongPool\(\);/.test(bigRed) &&
-    /if \(ISigmaPoolFull\(pool_\)\.launchpad\(\) != curve\) revert WrongPool\(\);/.test(bigRed),
+  /if \(ISigmaPoolFull\(pool_\)\.token\(\) != token\) revert WrongPoolToken\(\);/.test(bigRed) &&
+    /if \(ISigmaPoolFull\(pool_\)\.launchpad\(\) != curve\) revert WrongPoolLaunchpad\(\);/.test(bigRed),
   "and EACH mismatch reverts on its own — not merged behind one &&"
 );
+// ⚠️ AND WITH ITS OWN ERROR, WHICH IS WHAT MAKES THE HARNESS DECOYS MEAN
+// ANYTHING. All three setPool guards used to revert `WrongPool()`. Both
+// identity decoys in harness-bigred-latch are ALSO unseeded, so with a shared
+// error each one still reverted `WrongPool` after the guard it exists to drive
+// was deleted — the guards were pinned by SOURCE here and by nothing at all in
+// execution. Three distinct errors make each independently observable.
+{
+  const errs = ["WrongPoolToken", "WrongPoolLaunchpad", "PoolNotSeeded"];
+  for (const e of errs) {
+    check(new RegExp(`error ${e}\\(\\);`).test(bigRed), `SigmaBigRed declares ${e}`);
+  }
+  const setPoolBody = bigRed.slice(
+    bigRed.indexOf("function setPool"),
+    bigRed.indexOf("emit PoolSet")
+  );
+  const used = errs.filter((e) => setPoolBody.includes(`revert ${e}()`));
+  check(
+    used.length === 3,
+    `and setPool's three guards use three DIFFERENT errors (${used.length}/3)`,
+    used.join(", ")
+  );
+}
 
 console.log("\n── C3b. Every asset the POOL holds has an exit too ──");
 {
@@ -772,6 +794,27 @@ console.log("\n── C4c. A render job can be claimed by ONE worker ──");
   check(
     /const RENDER_LEASE_MS = /.test(worker),
     "with the lease window named, so a crashed worker's job is still recoverable"
+  );
+  // ⚠️ AND THE RESULT MUST BE READ. Every check above binds the SHAPE of the
+  // claim predicate; none of them binds what happens when it matches nothing.
+  // Delete the `claimed.count === 0` refusal and the worker proceeds to render
+  // a job another worker holds — the exact mutual exclusion this section's
+  // title asserts — with all three checks above still green. A predicate whose
+  // answer is discarded is not a lock.
+  check(
+    /if \(claimed\.count === 0\) \{/.test(worker),
+    "and the claim's RESULT is read — a predicate nobody checks is not a lock"
+  );
+  check(
+    /if \(claimed\.count === 0\) \{[\s\S]{0,200}?return \{[^}]*status: "CLAIMED_ELSEWHERE"/.test(worker),
+    "and it RETURNS on a failed claim rather than rendering anyway"
+  );
+  // The lease window must be a real window. `new Date()` as the cutoff makes
+  // every RUNNING job instantly claimable, which restores the original race
+  // while leaving the regex above satisfied.
+  check(
+    /const leaseCutoff = new Date\(Date\.now\(\) - RENDER_LEASE_MS\);/.test(worker),
+    "and the cutoff is NOW MINUS the lease, not now"
   );
   // ⚠️ AND IT MUST BE GIVEN BACK. THIS SECTION PROVED THE LEASE WAS TAKEN AND
   // NEVER THAT IT WAS RELEASED — so the fix above, which these three checks

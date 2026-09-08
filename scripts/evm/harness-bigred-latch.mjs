@@ -93,6 +93,9 @@ const ERR = {
   [sel("NoPool()")]: "NoPool",
   [sel("NotCreator()")]: "NotCreator",
   [sel("WrongPool()")]: "WrongPool",
+  [sel("WrongPoolToken()")]: "WrongPoolToken",
+  [sel("WrongPoolLaunchpad()")]: "WrongPoolLaunchpad",
+  [sel("PoolNotSeeded()")]: "PoolNotSeeded",
   [sel("SlippageExceeded()")]: "SlippageExceeded",
   [sel("NothingToClaim()")]: "NothingToClaim",
 };
@@ -335,8 +338,8 @@ async function main() {
   );
   const setDecoy = await call(CREATOR, vault, SEL.setPool + encAddr(decoy.toString()));
   check(
-    revertName(setDecoy) === "WrongPool",
-    "setPool REFUSES it — on the SEEDED check",
+    revertName(setDecoy) === "PoolNotSeeded",
+    "setPool REFUSES it — on the SEEDED check, BY NAME",
     `got ${revertName(setDecoy) ?? "ACCEPTED IT"}`
   );
 
@@ -358,8 +361,8 @@ async function main() {
     );
     const setWrongToken = await call(CREATOR, vault, SEL.setPool + encAddr(wrongToken.toString()));
     check(
-      revertName(setWrongToken) === "WrongPool",
-      "a pool for ANOTHER TOKEN is refused — the token() guard fires on its own",
+      revertName(setWrongToken) === "WrongPoolToken",
+      "a pool for ANOTHER TOKEN is refused BY THE token() GUARD, named",
       `got ${revertName(setWrongToken) ?? "ACCEPTED IT"}`
     );
 
@@ -372,7 +375,7 @@ async function main() {
     );
     const setWrongPad = await call(CREATOR, vault, SEL.setPool + encAddr(wrongPad.toString()));
     check(
-      revertName(setWrongPad) === "WrongPool",
+      revertName(setWrongPad) === "WrongPoolLaunchpad",
       "and a pool from ANOTHER LAUNCHPAD is refused — the launchpad() guard fires on its own",
       `got ${revertName(setWrongPad) ?? "ACCEPTED IT"}`
     );
