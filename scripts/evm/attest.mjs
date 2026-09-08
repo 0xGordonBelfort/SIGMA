@@ -77,9 +77,20 @@ export const artifact = (n) => {
     process.exit(1);
   }
   const art = JSON.parse(fs.readFileSync(p, "utf8"));
-  const want = MANIFEST.artifacts[n]?.bytecodeSha256;
-  if (!want || want !== sha(art.deployedBytecode)) {
+  const entry = MANIFEST.artifacts[n];
+  if (!entry || entry.bytecodeSha256 !== sha(art.deployedBytecode)) {
     console.error(`\n✗ ATTESTATION REFUSED — ${n}.json is not the artifact this run built.\n`);
+    process.exit(1);
+  }
+  // The SOURCE must match too. The hash alone proves the bytecode is this run's;
+  // it does not prove it came from the file the harness thinks it did, and
+  // artifacts are keyed by contract NAME. compile.mjs now refuses a name
+  // collision outright, and this is the second lock on the same door.
+  if (entry.sourceName && art.sourceName !== entry.sourceName) {
+    console.error(
+      `\n✗ ATTESTATION REFUSED — ${n}.json came from ${art.sourceName}, ` +
+        `but this run built it from ${entry.sourceName}.\n`
+    );
     process.exit(1);
   }
   return art;

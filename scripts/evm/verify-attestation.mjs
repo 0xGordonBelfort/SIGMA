@@ -124,6 +124,47 @@ try {
   if (fs.existsSync(GHOST)) fs.unlinkSync(GHOST);
 }
 
+console.log("\n── 5. Two contracts with one name are REFUSED, not silently merged ──");
+// Artifacts are written to `${name}.json` and keyed by contract NAME, so a
+// second contract with the same name anywhere under contracts/evm overwrote the
+// first — and the manifest hash was overwritten in the same loop iteration, so
+// the load-time guard compared the survivor against ITSELF and passed. A shadow
+// pool with different fee legs made every harness check go green while both
+// still printed "Attested against bytecode compiled by THIS run".
+const SHADOW_DIR = path.join(ROOT, "contracts/evm/mocks");
+const SHADOW = path.join(SHADOW_DIR, "SigmaPool.sol");
+try {
+  fs.mkdirSync(SHADOW_DIR, { recursive: true });
+  fs.writeFileSync(
+    SHADOW,
+    fs
+      .readFileSync(path.join(ROOT, "contracts/evm/SigmaPool.sol"), "utf8")
+      .replace("uint16 public constant CREATOR_FEE_BPS = 35;", "uint16 public constant CREATOR_FEE_BPS = 5;")
+      .replace("uint16 public constant HOUSE_FEE_BPS = 65;", "uint16 public constant HOUSE_FEE_BPS = 95;")
+  );
+  const compiled = spawnSync(process.execPath, [path.join(ROOT, "scripts/evm/compile.mjs")], {
+    cwd: ROOT,
+    encoding: "utf8",
+  });
+  check(compiled.status !== 0, `the compile REFUSES a duplicate name (exit ${compiled.status})`);
+  check(
+    /COMPILE REFUSED — two contracts are both named "SigmaPool"/.test(compiled.stdout + compiled.stderr),
+    "and names both sources rather than picking a winner"
+  );
+  const h = runHarness(HARNESSES[1]);
+  check(h.status !== 0, "and no harness can then run at all");
+  check(
+    !/BY EXECUTION/.test(h.stdout),
+    "so nothing claims an execution attestation against a shadowed artifact"
+  );
+} finally {
+  // Only the directory this check created.
+  if (fs.existsSync(SHADOW)) fs.unlinkSync(SHADOW);
+  if (fs.existsSync(SHADOW_DIR)) fs.rmdirSync(SHADOW_DIR);
+}
+// Leave the tree compiled, so a later run does not inherit a refused build.
+spawnSync(process.execPath, [path.join(ROOT, "scripts/evm/compile.mjs"), "--quiet"], { cwd: ROOT });
+
 console.log(
   failures === 0
     ? "\nThe attestation root refuses when it should, and only then.\n"

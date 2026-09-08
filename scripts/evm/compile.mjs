@@ -123,6 +123,8 @@ for (const key of Object.keys(sources)) {
 }
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
+/** contract name -> the source that emitted it, to catch collisions. */
+const emittedFrom = new Map();
 let written = 0;
 for (const [file, contracts] of Object.entries(output.contracts ?? {})) {
   // Only emit artifacts for our own sources, not the OZ files pulled in.
@@ -135,8 +137,37 @@ for (const [file, contracts] of Object.entries(output.contracts ?? {})) {
       bytecode: `0x${c.evm.bytecode.object}`,
       deployedBytecode: `0x${c.evm.deployedBytecode.object}`,
     };
+    // ⚠️ A NAME COLLISION IS A BUILD ERROR, NOT SOMETHING TO ACCOMMODATE.
+    // Artifacts are written to `${name}.json` and recorded as
+    // manifest.artifacts[name] — by CONTRACT NAME, ignoring sourceName. Two
+    // contracts sharing a name anywhere under contracts/evm collapsed into ONE
+    // file, and because the manifest hash was overwritten in the same loop
+    // iteration, the load-time guard compared the survivor against the
+    // survivor's own hash and passed. A shadow contracts/evm/mocks/SigmaPool.sol
+    // with different fee legs was enough: every harness check went green and
+    // both still printed "Attested against bytecode compiled by THIS run".
+    //
+    // Refusing is the only safe answer. Picking a winner silently is how the
+    // attestation lied, and mangling the filename would just move the problem
+    // into whichever name the harnesses ask for.
+    if (emittedFrom.has(name)) {
+      console.error(
+        `\n✗ COMPILE REFUSED — two contracts are both named "${name}":\n` +
+          `   ${emittedFrom.get(name)}\n   ${file}\n` +
+          "   Artifacts are keyed by contract name, so one would silently\n" +
+          "   overwrite the other and the attestation would verify the survivor\n" +
+          "   against itself. Rename one.\n"
+      );
+      process.exit(1);
+    }
+    emittedFrom.set(name, file);
     fs.writeFileSync(path.join(OUT_DIR, `${name}.json`), `${JSON.stringify(artifact, null, 2)}\n`);
-    manifest.artifacts[name] = { bytecodeSha256: sha(artifact.deployedBytecode) };
+    manifest.artifacts[name] = {
+      bytecodeSha256: sha(artifact.deployedBytecode),
+      // Recorded so a later reader can see WHICH source produced this artifact,
+      // and so attest.mjs can refuse one whose source has moved.
+      sourceName: file,
+    };
     const sizeKb = (c.evm.deployedBytecode.object.length / 2 / 1024).toFixed(2);
     if (!QUIET) console.log(`  ${name.padEnd(26)} ${sizeKb} KB deployed`);
     written += 1;
