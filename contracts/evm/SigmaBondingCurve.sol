@@ -851,7 +851,27 @@ contract SigmaBondingCurve {
             uint256 charged = grossUp(needed, TRADE_FEE_BPS);
             if (charged > afterTax) charged = afterTax;
             fee = feeCut(charged, TRADE_FEE_BPS);
-            refund = afterTax - charged;
+            // ⚠️ AND THE SNIPE TAX, RE-DERIVED ON THE EXECUTED AMOUNT — the half
+            // of buy()'s clamp fix that this mirror did not carry.
+            //
+            // The fee re-cut above was ported and the tax re-derivation was not,
+            // so this quoted `snipeTax` as a slice of the FULL send while buy()
+            // charges it only on what was actually spent, and `refund` counted
+            // back only the fee half. Measured in @ethereumjs/vm at the
+            // Robinhood scale, 2s after creation (2475 bps), a 50 ETH send on a
+            // clamped fill: this returned snipeTax 12.375 ETH / refund 33.369
+            // ETH — a net cost of 16.630 — while buy() takes 1.400 ETH and
+            // refunds 44.345, a net cost of 5.655. The pre-trade surface
+            // overstated what the buyer pays by 10.975 ETH, on the graduating
+            // buy of every market.
+            //
+            // Identical arithmetic to buy():455-535, deliberately — the whole
+            // point of a quote is that it agrees with the transaction.
+            uint256 executedGross = taxBps == 0 ? charged : grossUp(charged, taxBps);
+            if (executedGross > quoteIn) executedGross = quoteIn;
+            snipeTax = executedGross - charged;
+            // quoteForCurve + fee + snipeTax + refund == quoteIn
+            refund = quoteIn - executedGross;
         }
     }
 

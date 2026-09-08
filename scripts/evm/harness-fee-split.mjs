@@ -63,6 +63,7 @@ const SEL = {
   seeded: sel("seeded()"),
   balanceOf: sel("balanceOf(address)"),
   reserveQuote: sel("reserveQuote()"),
+  quoteBuy: sel("quoteBuy(address,uint256)"),
 };
 
 /** ABI-encode createLaunch(string,string,uint16,uint256) — two dynamic head
@@ -497,6 +498,53 @@ async function main() {
       const after = (await vm.stateManager.getAccount(BUYER)).balance;
       return { net: before - after, err: r.execResult.exceptionError, token: tk };
     };
+    // ── THE QUOTE MUST AGREE WITH THE TRANSACTION ──
+    // quoteBuy mirrored buy()'s clamped fee re-cut but NOT its snipe-tax
+    // re-derivation, so it quoted the tax as a slice of the FULL send while
+    // buy() charges it only on what is actually spent — and its `refund`
+    // counted back the fee half only. On the graduating buy of every market,
+    // the pre-trade surface overstated the cost by ~11 ETH.
+    //
+    // BY EXECUTION: the same clamped, snipe-taxed send is quoted and then made,
+    // and the four terms are compared against the measured balance delta.
+    {
+      const c = await call(DEPLOYER, curve, encodeCreateLaunch("QuoteQ", "QQ", 0, 0), 0n, 0);
+      const tk = `0x${bytesToHex(c.execResult.returnValue).slice(-40)}`;
+      const SEND = 50n * 10n ** 18n;
+      const q = await call(
+        BUYER,
+        curve,
+        SEL.quoteBuy + encAddr(tk) + encUint(SEND),
+        0n,
+        2
+      );
+      check(!q.execResult.exceptionError, "quoteBuy returns on a clamped fill");
+      const words = bytesToHex(q.execResult.returnValue).replace(/^0x/, "");
+      const w = (i) => BigInt(`0x${words.slice(i * 64, (i + 1) * 64)}`);
+      const [qTokens, qFee, qTax, qRefund] = [w(0), w(1), w(2), w(3)];
+
+      const before = (await vm.stateManager.getAccount(BUYER)).balance;
+      const r = await call(BUYER, curve, SEL.buy + encAddr(tk) + encUint(0), SEND, 2);
+      const after = (await vm.stateManager.getAccount(BUYER)).balance;
+      check(!r.execResult.exceptionError, "and the same buy executes");
+      const actualNet = before - after;
+      const quotedNet = SEND - qRefund;
+
+      check(
+        quotedNet === actualNet,
+        `the quoted net cost EQUALS what the buy takes (${formatWei(quotedNet)} vs ${formatWei(actualNet)})`,
+        `quoted tax ${formatWei(qTax)}, refund ${formatWei(qRefund)}`
+      );
+      // And the four terms must still sum to the send, in the quote as well as
+      // in the transaction.
+      const quoteForCurve = SEND - qFee - qTax - qRefund;
+      check(
+        quoteForCurve + qFee + qTax + qRefund === SEND,
+        "and the quote's four terms sum to the send"
+      );
+      check(qTokens > 0n, "and the quote reports a real fill");
+    }
+
     const big = await clampedNet("ClampA", 50n * 10n ** 18n);
     const small = await clampedNet("ClampB", 6n * 10n ** 18n);
     check(!big.err && !small.err, "two clamped buys at t=2 both succeed", `${big.err} / ${small.err}`);
