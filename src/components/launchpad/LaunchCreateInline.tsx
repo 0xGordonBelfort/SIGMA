@@ -1107,6 +1107,18 @@ export function LaunchCreateInline({
       pairUsdc,
       bigRedButton,
       bigRedMode,
+      // ⚠️ THIS WAS MISSING, AND IT SETS AN IMMUTABLE ON-CHAIN VALUE.
+      // The Buyback share slider and its `{bigRedBuybackPct}%` readout are both
+      // inside this memo. Without the dep the memo returned the SAME element
+      // object when the split changed, the effect below (deps
+      // [setRightRail, previewNode]) did not re-run, and the rail kept the
+      // stale node — so the label froze at whatever the value was the last time
+      // some OTHER dep changed. The native range thumb still moved, so the
+      // creator saw the thumb at 40 and the label at 100%, state was "40", and
+      // bigRedBuybackBps = 4000 went to createLaunch and became SigmaBigRed's
+      // `immutable buybackBps`. No setter, no migration. Touching any other
+      // listed dep healed the label, which made it intermittent.
+      bigRedBuybackPct,
       bigRedTargetMcap,
       goldenHour,
       isPresale,

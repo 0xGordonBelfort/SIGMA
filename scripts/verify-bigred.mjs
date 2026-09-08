@@ -41,25 +41,100 @@ const pool = strip(read("contracts/evm/SigmaPool.sol"));
 const form = strip(read("src/components/launchpad/LaunchCreateInline.tsx"));
 
 console.log("\n── C1. The split comes from Big Red's OWN field ──");
+// ⚠️ EVERY CHECK HERE USED TO READ THE CALL SITE AND NEVER THE DEFINITION, so
+// all four survived mutations that change what the creator's permanent on-chain
+// split actually is. The value becomes SigmaBigRed's `immutable buybackBps` —
+// no setter, no migration — so a wrong one is wrong for the life of the market.
+// Each check below now binds the thing its message claims.
 check(
   /buybackBps:\s*bigRedButton\s*\?\s*bigRedBuybackBps\s*:\s*0/.test(form),
   "createLaunch is passed bigRedBuybackBps, not another feature's field"
 );
+// The DEFINITION, not just the call site. `bigRedBuybackBps` could be redefined
+// one screen earlier as `Math.round(revenuePctNum * 100)` — the Tokenized
+// Agent's revenue share — and the old call-site-only check stayed green while
+// the creator's 100% silently became the agent's 30%.
+check(
+  /const bigRedBuybackBps = Math\.round\(Number\(bigRedBuybackPct\) \* 100\);/.test(form),
+  "and bigRedBuybackBps is DEFINED from bigRedBuybackPct, not from another field"
+);
 check(
   !/buybackBps:[^\n]*revenuePctNum/.test(form),
-  "it does NOT read revenuePctNum (the Tokenized Agent's revenue share)"
+  "it does NOT read revenuePctNum at the call site either"
+);
+// A CONTROL, not an identifier. `/setBigRedBuybackPct/` was satisfied by the
+// useState destructure alone, so deleting the entire slider JSX left the check
+// green — and every market would ship the "100" default that no creator was
+// ever shown. tsconfig sets no noUnusedLocals, so tsc would not notice either.
+check(
+  /type="range"[\s\S]{0,200}value=\{bigRedBuybackPct\}/.test(form) &&
+    /onChange=\{\(e\) => setBigRedBuybackPct\(e\.target\.value\)\}/.test(form),
+  "the creator has a real CONTROL bound to it, not just a setter that exists"
 );
 check(
-  /setBigRedBuybackPct/.test(form),
-  "the creator has a control for it — the value is immutable on chain"
+  /\{bigRedBuybackPct\}%/.test(form),
+  "and a readout, so the value they are agreeing to is on screen"
 );
+// ⚠️ THE READOUT MUST ACTUALLY UPDATE. The slider and its readout live inside
+// the `previewNode` useMemo, whose dep array omitted bigRedBuybackPct — so the
+// memo returned the same element object, the rail kept the stale node, and the
+// label froze while the thumb moved. The creator saw 100% and got the immutable
+// split they had dragged to. Computed, not listed: a hand-typed list is what
+// was wrong in the first place.
+{
+  const raw = read("src/components/launchpad/LaunchCreateInline.tsx").split("\n");
+  const memoStart = raw.findIndex((l) => l.includes("const previewNode = useMemo("));
+  const depsStart = raw.findIndex((l, i) => i > memoStart && /^\s{4}\[\s*$/.test(l));
+  const depsEnd = raw.findIndex((l, i) => i > depsStart && /^\s{4}\]$/.test(l));
+  check(
+    memoStart > 0 && depsStart > memoStart && depsEnd > depsStart,
+    "the previewNode memo and its dep array are locatable",
+    "if not, every check below passes vacuously"
+  );
+  const body = raw.slice(memoStart, depsStart).join("\n");
+  const deps = new Set(
+    raw
+      .slice(depsStart + 1, depsEnd)
+      .map((l) => l.trim().replace(/,$/, ""))
+      .filter((l) => /^[A-Za-z_$][\w$]*$/.test(l))
+  );
+  const stateNames = new Set(
+    [...read("src/components/launchpad/LaunchCreateInline.tsx").matchAll(
+      /const \[(\w+), set\w+\] = useState/g
+    )].map((m) => m[1])
+  );
+  const usedInBody = new Set([...body.matchAll(/\b([A-Za-z_$][\w$]*)\b/g)].map((m) => m[1]));
+  const missing = [...stateNames].filter((n) => usedInBody.has(n) && !deps.has(n)).sort();
+  check(
+    deps.size > 5 && stateNames.size > 5,
+    `the dep/state scan found something to compare (${deps.size} deps, ${stateNames.size} state values)`
+  );
+  check(
+    missing.length === 0,
+    "every state value the preview RENDERS is in its dep array — no frozen readouts",
+    missing.length ? `missing: ${missing.join(", ")}` : undefined
+  );
+}
+// The GUARD, including its negation and its early return. The old regex matched
+// only the boolean expression, so deleting `return;` (error shown, launch
+// proceeds anyway) or deleting the `!` (valid splits refused, invalid ones sent)
+// both left the matched substring byte-identical and the check green.
 check(
-  /bigRedBuybackBps > 0 && bigRedBuybackBps <= 10_000/.test(form),
-  "an out-of-range split is REFUSED, not rounded into something permanent"
+  /if \(bigRedButton && !\(bigRedBuybackBps > 0 && bigRedBuybackBps <= 10_000\)\) \{\s*setError\([^)]*\);\s*return;\s*\}/.test(
+    form
+  ),
+  "an out-of-range split is REFUSED — negation, error and early return all present"
 );
 
 console.log("\n── C2. The safety rails that were dropped once ──");
-check(/MAX_FIRE_BPS_OF_DEPTH/.test(bigRed), "the depth clamp constant exists");
+// Bare `/MAX_FIRE_BPS_OF_DEPTH/` could not fail while C2b's check pins the
+// literal declaration `... = MAX_FIRE_BPS_OF_DEPTH / 10;`, which CONTAINS it —
+// so it added no discrimination while its message read like coverage of the
+// clamp. Pin the DECLARATION and its value instead.
+check(
+  /uint16 public constant MAX_FIRE_BPS_OF_DEPTH = 50;/.test(bigRed),
+  "the depth clamp constant is declared, at 0.50% of depth"
+);
 // ⚠️ AND ITS DENOMINATOR MUST BE HONEST. A cap of 0.5% of depth is only a bound
 // while depth cannot be inflated by the caller — and spot reserveQuote can be,
 // with same-transaction JIT liquidity, until 0.5% of it exceeds the vault's
@@ -81,8 +156,18 @@ check(
     "and every mutating entrypoint snapshots before it writes (seed, both swaps, add, remove)"
   );
 }
+// ⚠️ THE CAP MUST BE DERIVED FROM THE CONSTANT, NOT MERELY NAMED depthCap.
+// This matched any variable spelled depthCap within 200 chars of the clamp, so
+// `uint256 depthCap = depth;` — the entire MEV bound deleted — passed all 13
+// checks in C1/C2/C2b. With that mutation a vault holding 2 ETH fires 2 ETH
+// into a 4.2 ETH pool instead of 0.021 ETH, at a price the attacker set in the
+// same transaction, once and permanently (one-shot latch).
 check(
-  /depthCap[\s\S]{0,200}?if \(budget > depthCap\) budget = depthCap;/.test(bigRed),
+  /uint256 depthCap = \(depth \* MAX_FIRE_BPS_OF_DEPTH\) \/ BPS_DENOMINATOR;/.test(bigRed),
+  "the cap is DERIVED from MAX_FIRE_BPS_OF_DEPTH, not just named depthCap"
+);
+check(
+  /if \(budget > depthCap\) budget = depthCap;/.test(bigRed),
   "and fire() actually clamps the budget to it"
 );
 check(/bool public autoFired/.test(bigRed), "the one-shot auto latch exists");
@@ -131,15 +216,48 @@ check(
   /uint256 lpBuy = toLiquidity \/ 2;/.test(fireBody),
   "the liquidity leg buys its OWN token side (mirrors lp_buy_sol = liquidity_sol / 2)"
 );
+// ⚠️ THIS WAS A NOT-PRESENT CHECK FOR SOMETHING UNSPELLABLE. It forbade
+// `min(bought, balance)` / `bought < balance ? ... ` — but this file imports
+// only IERC20, so there is no `min` helper, and fire() has no local named
+// `balance`. Neither string could appear in any compilable version, so the
+// check could never fail; the only occurrences were in a comment, which strip()
+// removes before the test. Meanwhile `lpTokens += bought;` — one line, the
+// exact bug the section is named for — passed everything.
+//
+// So assert the SEPARATION positively: the LP leg's tokens come from its own
+// swap of its own half, and nothing adds to them afterwards.
 check(
-  !/min\(bought, balance\)|bought < balance \? bought : balance/.test(fireBody),
-  "and does NOT pair against the tokens the buyback leg just bought"
+  /uint256 lpTokens = lpBuy > 0 \? _swap\(p, lpBuy, _derivedFloor\(p, lpBuy\)\) : 0;/.test(fireBody),
+  "LEG B's tokens come from LEG B's OWN swap of its own half"
+);
+check(
+  !/lpTokens\s*(\+=|=[^;]*\bbought\b)/.test(fireBody.replace(/uint256 lpTokens = lpBuy > 0[^;]*;/, "")),
+  "and nothing folds LEG A's buyback tokens into them afterwards"
 );
 check(
   /uint256 expectedShares = ISigmaPoolFull\(p\)\.quoteAddLiquidity\(lpQuote, lpTokens\);/.test(fireBody) &&
     /addLiquidity\{value: lpQuote\}\(lpTokens, minShares\)/.test(fireBody),
   "the LP add carries a DERIVED minShares, not the literal 1"
 );
+// ⚠️ AND THE DERIVATION ITSELF, PLUS THE POOL'S ENFORCEMENT. The pair above
+// only proves a variable spelled minShares is passed and that expectedShares is
+// assigned somewhere — `uint256 minShares = 1;` between them passed both, and 1
+// is identical to 0 to the pool, which reverts on `minted == 0` before it ever
+// compares `minted < minShares`. A floor nobody computes and a floor nobody
+// enforces are the same floor.
+check(
+  /uint256 minShares =\s*\(expectedShares \* \(BPS_DENOMINATOR - AUTO_MAX_SLIPPAGE_BPS\)\) \/ BPS_DENOMINATOR;/.test(
+    fireBody
+  ),
+  "and minShares is COMPUTED from expectedShares and the band"
+);
+{
+  const poolSrc3 = strip(read("contracts/evm/SigmaPool.sol"));
+  check(
+    /if \(minted < minShares\) revert SlippageExceeded\(\);/.test(poolSrc3),
+    "and the pool actually ENFORCES it — a floor nobody checks is no floor"
+  );
+}
 check(
   /uint256 spent = balanceBefore - address\(this\)\.balance;/.test(fireBody),
   "and `spent` is the measured balance delta, not a sum of amounts offered"
@@ -251,6 +369,23 @@ check(
     /AUTO_MAX_SLIPPAGE_BPS/.test(derivedFloorBody),
   "the floor is DERIVED from the pool's own quote and a fixed band"
 );
+// ⚠️ AND THE ARITHMETIC, AND THE BAND'S VALUE. The pair above is bare
+// identifier presence, so an inversion typo —
+//   (expected * (BPS_DENOMINATOR - AUTO_MAX_SLIPPAGE_BPS)) / BPS_DENOMINATOR
+//   -> (expected * AUTO_MAX_SLIPPAGE_BPS) / BPS_DENOMINATOR
+// — turned a 99% floor into a 1% one and passed everything. And the constant
+// itself was pinned by no gate in the repo: setting it to 10_000 makes the
+// floor literally zero AND collapses minShares (which reuses the same band) to
+// the `if (minShares == 0) minShares = 1;` fallback. Both floors on the whole
+// firing, gone, silently.
+check(
+  /uint16 public constant AUTO_MAX_SLIPPAGE_BPS = 100;/.test(bigRed),
+  "and the band is pinned at 1.00% — no gate checked its VALUE before"
+);
+check(
+  /return \(expected \* \(BPS_DENOMINATOR - AUTO_MAX_SLIPPAGE_BPS\)\) \/ BPS_DENOMINATOR;/.test(bigRed),
+  "and the floor is quote MINUS the band, not the band itself"
+);
 check(
   /swapQuoteForToken\{value: quoteIn\}\(floor_\)/.test(swapBody) &&
     /if \(out < floor_\) revert SlippageExceeded\(\);/.test(swapBody),
@@ -284,6 +419,18 @@ check(
   ),
   "setPool validates the pool is for THIS token and THIS launchpad"
 );
+// ⚠️ TWO SEPARATE REVERTS, NOT TWO EXPRESSIONS IN A SPAN. The check above
+// matches the comparisons in order and says nothing about `revert` — so merging
+// them with `&&` (a plausible one-line tidy-up where `||` is meant) left both
+// substrings adjacent, inside the span, and green. setPool would then revert
+// only when BOTH are wrong, accepting a pool built by the same launchpad for a
+// DIFFERENT token. setPool is one-shot: every later fire() spends the vault's
+// ETH in the wrong pool for an ERC20 withdrawTokens() cannot return.
+check(
+  /if \(ISigmaPoolFull\(pool_\)\.token\(\) != token\) revert WrongPool\(\);/.test(bigRed) &&
+    /if \(ISigmaPoolFull\(pool_\)\.launchpad\(\) != curve\) revert WrongPool\(\);/.test(bigRed),
+  "and EACH mismatch reverts on its own — not merged behind one &&"
+);
 
 console.log("\n── C3b. Every asset the POOL holds has an exit too ──");
 {
@@ -302,6 +449,21 @@ console.log("\n── C3b. Every asset the POOL holds has an exit too ──");
   check(
     /uint256 tokenOwed = reserveToken \+ totalClaimableToken;/.test(skimBody),
     "the token side subtracts its own open claims for the same reason"
+  );
+  // ⚠️ AND THE SUBTRACTION MUST USE THEM. Both checks above anchor on the
+  // DECLARATIONS, so computing the surplus against `reserveQuote` directly —
+  // leaving quoteOwed assigned and unused, which Solidity treats as a warning —
+  // passed both. With 5 ETH of unclaimed creator/house legs outstanding, skim()
+  // then credits that same 5 ETH to the treasury a SECOND time: 10 ETH of
+  // claims against 5 ETH of real fee money, and the difference comes out of the
+  // reserves' backing until a later swap or withdrawal reverts in _send.
+  check(
+    /uint256 surplusQuote = quoteHeld > quoteOwed \? quoteHeld - quoteOwed : 0;/.test(skimBody),
+    "and the ETH surplus is computed from quoteOwed, not from the reserve alone"
+  );
+  check(
+    /uint256 surplusToken = tokenHeld > tokenOwed \? tokenHeld - tokenOwed : 0;/.test(skimBody),
+    "and the token surplus from tokenOwed, for the same reason"
   );
   check(
     !/reserveQuote \+=|reserveToken \+=/.test(skimBody),
@@ -360,6 +522,15 @@ console.log("\n── C3b. Every asset the POOL holds has an exit too ──");
     (poolSrc.match(/totalClaimable \+=/g) ?? []).length >= 3 &&
       /totalClaimable -= amount;/.test(poolSrc),
     "totalClaimable is maintained on every credit AND on claim()"
+  );
+  // The token total needs the same, and its debit was checked nowhere. Without
+  // `totalClaimableToken -= amount`, tokenOwed never grows, so the SAME donated
+  // tokens are re-credited on every skim — and once the total is behind the
+  // per-address claims, claimTokens() underflows and reverts under checked
+  // arithmetic, permanently stranding the very donations skim() exists to free.
+  check(
+    /totalClaimableToken -= amount;/.test(poolSrc),
+    "and totalClaimableToken is decremented on claimTokens() — its debit side"
   );
   check(
     /function removeLiquidity\(uint256 shareAmount, uint256 minQuoteOut, uint256 minTokensOut\)/.test(poolSrc) &&
