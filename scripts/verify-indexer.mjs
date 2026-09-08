@@ -707,6 +707,22 @@ console.log("\n── 6c. No trade path uses a base58 parse as its chain gate �
         ? `${submits.filter((i) => i < g).length} submit(s) precede the guard`
         : undefined
     );
+    // ⚠️ POSITION IS NOT EFFECT. The two checks above prove the CALL appears
+    // before every submit — not that its RESULT gates anything. Deleting the
+    // `if (...) { toast; return; }` around it while keeping the call left all of
+    // §6c green, and the blocked mint went straight through to the trade. So:
+    // the result must be bound to a name, and that name must be tested and
+    // return.
+    const guardUses = [
+      // `const x = solanaTradeBlock(...); if (x) { ... return; }`
+      /const (\w+) = solanaTradeBlock\([^)]*\);[\s\S]{0,200}?if \(\1[^)]*\) \{[\s\S]{0,200}?return;/,
+      // the ternary form used where a fixture check comes first
+      /const (\w+) = [^;]*solanaTradeBlock\([^)]*\);[\s\S]{0,200}?if \(\1\) \{[\s\S]{0,200}?return;/,
+    ];
+    check(
+      guardUses.some((re) => re.test(src)),
+      `${f}: and its RESULT is tested and returns — the call is a guard, not a statement`
+    );
   }
   // The reward animation must be unreachable for anything but a fixture.
   const dex = strip(read("src/components/launchpad/DexScreener.tsx"));

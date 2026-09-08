@@ -284,13 +284,38 @@ export async function checkCommunityAccessForUser(opts: {
     });
     wallets = rows.map((r) => r.address).filter((w): w is string => !!w);
   } else {
-    const account = await prisma.user.findUnique({
-      where: { id: opts.userId },
-      select: { embeddedWalletAddress: true, walletAddress: true },
-    });
-    wallets = [account?.embeddedWalletAddress, account?.walletAddress].filter(
-      (w): w is string => !!w
-    );
+    // ⚠️ THE SOLANA HALF WAS LEFT ON THE DEPRECATED MIRRORS. When the chain
+    // branch was added, the EVM side was taught to read the `Wallet` table and
+    // this side was not — but schema.prisma says plainly that `Wallet` is "THE
+    // source of truth for addresses" and that embeddedWalletAddress /
+    // walletAddress are "retained as deprecated read-only mirrors of the
+    // primary Solana row". A holder whose mirror column was never written was
+    // denied entry to a Solana community for a wallet Sigma itself provisioned
+    // and had already attested.
+    //
+    // UNION, not replacement: the mirrors are still populated for most accounts
+    // and a row could in principle exist in one place and not the other, so
+    // reading both can only widen the set. Deduped, because a mirror and its
+    // Wallet row are usually the same address and each is balance-checked.
+    const [rows, account] = await Promise.all([
+      prisma.wallet.findMany({
+        where: { userId: opts.userId, chainType: "SOLANA" },
+        select: { address: true },
+      }),
+      prisma.user.findUnique({
+        where: { id: opts.userId },
+        select: { embeddedWalletAddress: true, walletAddress: true },
+      }),
+    ]);
+    wallets = [
+      ...new Set(
+        [
+          ...rows.map((r) => r.address),
+          account?.embeddedWalletAddress,
+          account?.walletAddress,
+        ].filter((w): w is string => !!w)
+      ),
+    ];
   }
 
   let allowed = false;

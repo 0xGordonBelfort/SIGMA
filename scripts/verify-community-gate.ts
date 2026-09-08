@@ -23,7 +23,13 @@
  *
  * Usage: npx tsx scripts/verify-community-gate.ts
  */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { PublicKey } from "@solana/web3.js";
+import { stripComments } from "./lib/strip-comments.mjs";
+
+const GATE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 import { checkCommunityGate } from "../src/lib/communities/gate";
 import { isEvmMintParam, isValidMintParam } from "../src/lib/launchpad/mintParam";
@@ -111,6 +117,46 @@ async function main() {
     check(r.requiredRaw === "1", "minHoldRaw 0 is normalised to 1 on the EVM path too");
   }
 
+
+
+  console.log("\n── The wallet SOURCE, on both chains ──");
+  {
+    // ⚠️ EVERY SECTION ABOVE EXERCISES checkCommunityGate ONLY. The function all
+    // three enforcement points actually call is checkCommunityAccessForUser,
+    // which is where the WALLET SOURCE is chosen — and it had zero coverage, so
+    // its EVM branch could be deleted with the gate fully green.
+    //
+    // schema.prisma says the `Wallet` table is "THE source of truth for
+    // addresses" and that embeddedWalletAddress / walletAddress are "deprecated
+    // read-only mirrors". The chain branch taught the EVM half to read the
+    // source of truth and left the SOLANA half on the mirrors — so a holder
+    // whose mirror was never written (every pre-Privy account with only an
+    // external wallet) was denied entry to a Solana community for a wallet
+    // Sigma itself provisioned and had already attested.
+    const src = stripComments(
+      fs.readFileSync(path.join(GATE_ROOT, "src/lib/communities/gate.ts"), "utf8"),
+      "gate.ts"
+    );
+    check(
+      /export async function checkCommunityAccessForUser/.test(src),
+      "checkCommunityAccessForUser exists — the function the routes actually call"
+    );
+    check(/chainType: "EVM"/.test(src), "its EVM branch reads the Wallet table");
+    check(
+      /chainType: "SOLANA"/.test(src),
+      "and its SOLANA branch reads it too, not only the deprecated mirrors"
+    );
+    // The mirrors may still be read — as a UNION, never as the only source, so
+    // no existing holder loses access.
+    check(
+      /embeddedWalletAddress: true/.test(src),
+      "the mirrors are still consulted, so no existing holder loses access"
+    );
+    check(
+      /new Set\(/.test(src.slice(src.indexOf('chainType: "SOLANA"'))),
+      "and the two sources are deduped rather than double-counted"
+    );
+  }
 
 }
 
