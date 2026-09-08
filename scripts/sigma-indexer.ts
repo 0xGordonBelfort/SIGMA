@@ -497,11 +497,23 @@ async function handleTrade(
         virtualSolLamports: ev.virtualSol,
         virtualTokenRaw: ev.virtualToken,
         // ── ABSOLUTE FROM CHAIN, NOT A SUM OF EVENT LEGS ──
-        // TradeEvent.sol_amount is fee-GROSS on a buy (lib.rs buy() emits
-        // sol_for_curve + fee) and fee-NET on a sell (it emits sol_out), while
-        // real_sol_reserves moves by the fee-NET amount in BOTH directions —
-        // the fee is a separate transfer to the treasury and never enters the
-        // reserves. So a +=/-= of sol_amount leaves the fee behind on every
+        // ⚠️ THE MECHANISM THIS USED TO STATE WAS WRONG IN BOTH HALVES.
+        // It said real_sol_reserves "moves by the fee-NET amount in BOTH
+        // directions" and that the fee "never enters the reserves". Read against
+        // programs/sigma-launchpad/src/lib.rs:
+        //   buy  (:392) real_sol_reserves += sol_for_curve   — fee-NET
+        //        (:414) event sol_amount   = sol_for_curve + fee — fee-GROSS
+        //   sell (:507) real_sol_reserves -= sol_out_gross   — fee-GROSS
+        //        (:522) event sol_amount   = sol_out         — fee-NET
+        // So the reserve moves NET on a buy and GROSS on a sell, the opposite
+        // of the event in each case — and the LP leg does not leave the market
+        // at all, it moves into m.lp_fee_reserve.
+        //
+        // The CONCLUSION was right and is unchanged: on a buy the event
+        // overstates the reserve movement by the fee, on a sell it understates
+        // the withdrawal by the fee, so a running +=/-= of sol_amount drifts
+        // ABOVE chain in both directions. The reasoning under it is now the
+        // reasoning the code actually supports. So a +=/-= of sol_amount drifts on every
         // fill and runs ABOVE chain by trade_fee_bps of cumulative volume,
         // growing with churn rather than with the raise. That number is a
         // graduation bar (board + launchpad/newest divide it by 85 SOL, the

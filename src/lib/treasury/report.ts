@@ -23,7 +23,13 @@ import { prisma } from "@/lib/prisma";
  *   TOTAL     — the sum, which is the honest "what has Sigma earned" figure.
  *
  * ── IT FAILS CLOSED ──
- * Every native figure is converted through nativeToMicroUsd, which returns
+ * ⚠️ THE CONVERTER NAMED HERE IS NOT THE ONE USED. This said
+ * `nativeToMicroUsd`; every call site in this file uses `nativeSpotToMicroUsd`,
+ * and usdQuote.ts's own header records that the similarly-named function is the
+ * one whose behaviour produced an understated treasury headline. Naming the
+ * wrong one in the fail-closed paragraph points the next reader at the wrong
+ * function to audit.
+ * Every native figure is converted through nativeSpotToMicroUsd, which returns
  * `ok:false` when the rate is unavailable. When any leg cannot be priced the
  * whole report is marked `degraded` and that leg is `null` — NOT zero. A zero
  * would read as "no revenue" on a dashboard, which is the one wrong answer that

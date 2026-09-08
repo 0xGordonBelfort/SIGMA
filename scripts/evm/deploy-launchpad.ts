@@ -168,7 +168,30 @@ async function main() {
   if (poolFactoryEnv) {
     const { createPublicClient: mkClient, http: httpT } = await import("viem");
     const probe = mkClient({ chain: robinhoodChain, transport: httpT() });
-    const code = await probe.getCode({ address: poolFactoryEnv as `0x${string}` }).catch(() => undefined);
+    // ⚠️ A FAILED READ IS NOT AN OBSERVATION. This was
+    // `.catch(() => undefined)` feeding straight into `if (!code || code ===
+    // "0x")`, so ANY RPC failure — wrong URL, node down, a timeout — was
+    // reported as the definite on-chain fact "has NO CODE on chain 4663". The
+    // operator is then told their configuration is wrong, in the one message
+    // that says this is their last chance to fix an immutable field, about
+    // something the script never looked at. Both outcomes still stop the
+    // deploy — fail closed — but they are different facts and say so.
+    let code: string | undefined;
+    let readFailed: unknown = null;
+    try {
+      code = await probe.getCode({ address: poolFactoryEnv as `0x${string}` });
+    } catch (e) {
+      readFailed = e;
+    }
+    if (readFailed) {
+      die(
+        `Could not READ the pool factory's code on chain ${robinhoodChain.id}.\n` +
+          `  ${readFailed instanceof Error ? readFailed.message : String(readFailed)}\n` +
+          "  This says nothing about NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM — the address may be\n" +
+          "  perfectly good and the RPC simply unreachable. poolFactory is immutable, so the\n" +
+          "  deploy stops rather than proceed on an unverified address. Fix the RPC and re-run."
+      );
+    }
     if (!code || code === "0x") {
       die(
         `NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM (${poolFactoryEnv}) has NO CODE on chain ${robinhoodChain.id}.\n` +

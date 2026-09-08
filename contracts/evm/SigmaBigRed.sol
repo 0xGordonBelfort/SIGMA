@@ -128,7 +128,9 @@ contract SigmaBigRed {
     /// paid for. Anyone could burn the feature for the price of the gas.
     ///
     /// The Anchor program has stopped this since it was written
-    /// (MIN_BIGRED_POT_LAMPORTS, constants.rs:103, checked BEFORE the latch);
+    /// (MIN_BIGRED_POT_LAMPORTS, sigma-launchpad-bigred/src/constants.rs:127,
+    /// checked BEFORE the latch — the old citation said :103, which is the doc
+    /// comment for an unrelated slippage constant, and named no file);
     /// the Solidity port carried the mechanism across and left the rail behind.
     ///
     /// AUTHORSHIP OF THE NUMBER, since the two chains do not share one: Solana

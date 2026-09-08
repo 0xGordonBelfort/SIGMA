@@ -283,8 +283,12 @@ contract SigmaBondingCurve {
         /// ⚠️ RECORDED ON CHAIN BECAUSE THE PERMISSIONLESS EXIT HAS NO WRITER.
         /// migrateStalled() deploys its own pool through the factory and only
         /// EMITTED the address. Nothing in this repo indexes that event, and
-        /// TokenLaunch.poolAddress has exactly one writer — scripts/evm/deploy-pool.ts,
-        /// the AUTHORITY flow migrateStalled exists to replace. So a market that
+        /// TokenLaunch.poolAddress had exactly one writer at the time —
+        /// scripts/evm/deploy-pool.ts, the AUTHORITY flow migrateStalled exists
+        /// to replace. ⚠️ IT NOW HAS TWO: src/lib/evm/indexMarkets.ts heals the
+        /// row from this very field (patchPoolAddress), which is what this
+        /// field was added to make possible. The present-tense "exactly one
+        /// writer" was made false by the same change that wrote this comment. So a market that
         /// took the fallback had a real, seeded pool that no off-chain reader
         /// could ever learn: the indexer hit GRADUATED_POOL_UNKNOWN and skipped
         /// it forever, leaving the row unpriced and stuck at LIVE.
@@ -885,7 +889,7 @@ contract SigmaBondingCurve {
             // overstated what the buyer pays by 10.975 ETH, on the graduating
             // buy of every market.
             //
-            // Identical arithmetic to buy():455-535, deliberately — the whole
+            // Identical arithmetic to buy() (function at :497; the old citation :455-535 began 42 lines before it and ended before the block it claims to mirror), deliberately — the whole
             // point of a quote is that it agrees with the transaction.
             uint256 executedGross = taxBps == 0 ? charged : grossUp(charged, taxBps);
             if (executedGross > quoteIn) executedGross = quoteIn;

@@ -597,13 +597,38 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
     "scripts/evm/deploy-nft-collection.ts",
   ]) {
     const src = stripComments(read(f));
+    // ⚠️ THE VALUE DEPLOYED, NOT THE TOKEN'S PRESENCE. This checked that the
+    // string "attestedArtifact(" appeared SOMEWHERE in the file. It never
+    // looked at what deployContract is handed, so the original defect — read
+    // the artifact off disk and deploy THAT — was fully restorable with the
+    // call left in place and this check green. Bind the identifier.
+    const bound = /const (\w+) = await attestedArtifact\(/.exec(src);
+    check(!!bound, `${f}: binds its artifact from attestedArtifact()`);
+    const name = bound?.[1];
     check(
-      /attestedArtifact\(/.test(src),
-      `${f}: loads its artifact THROUGH the attestation root`
+      !!name &&
+        new RegExp(`deployContract\\(\\{[\\s\\S]{0,400}?bytecode: ${name}\\.bytecode`).test(src),
+      `  and deployContract is handed THAT binding's bytecode`
     );
     check(
-      !/JSON\.parse\(fs\.readFileSync\(artifactPath/.test(src),
-      `  and no longer reads it straight off disk`
+      !!name &&
+        new RegExp(`deployContract\\(\\{[\\s\\S]{0,400}?abi: ${name}\\.abi`).test(src),
+      `  and THAT binding's abi`
+    );
+    // Assigned once: no substitution between attestation and deploy.
+    const assigns = name ? (src.match(new RegExp(`\\b${name}\\s*=[^=]`, "g")) ?? []).length : 0;
+    check(
+      assigns === 1,
+      `  and it is assigned exactly once — nothing replaces it after attestation (${assigns})`
+    );
+    // ⚠️ AND NO ARTIFACT IS READ OFF DISK AT ALL. The old negative banned one
+    // literal spelling that included a local variable name (`artifactPath`), so
+    // a rename — or a named `readFileSync` import — re-opened the unattested
+    // path with the check green. Ban the SHAPE: nothing in a deploy script may
+    // read build/evm itself.
+    check(
+      !/readFileSync\([^)]*build\/evm/.test(src) && !/"build\/evm"/.test(src),
+      `  and reads no artifact off disk itself`
     );
   }
   {
@@ -631,8 +656,22 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
     "and accepting that trade-off needs an explicit flag — a typed decision, like --execute"
   );
   check(
-    /getCode\(\{ address: poolFactoryEnv[\s\S]{0,300}?has NO CODE on chain/.test(dl),
+    /getCode\(\{ address: poolFactoryEnv/.test(dl) && /has NO CODE on chain/.test(dl),
     "and it verifies the address is a CONTRACT, not merely well-formed"
+  );
+  // ⚠️ AND A FAILED READ IS REPORTED AS A FAILED READ. The probe used to be
+  // `.catch(() => undefined)` feeding straight into `if (!code || code ===
+  // "0x")`, so an unreachable RPC produced the definite on-chain claim "has NO
+  // CODE on chain 4663" — telling the operator their immutable configuration is
+  // wrong about something the script never observed. Both outcomes still stop
+  // the deploy; they are different facts.
+  check(
+    !/getCode\([^)]*\)\.catch\(\(\) => undefined\)/.test(dl),
+    "and does not swallow an RPC failure into the same branch as an empty result"
+  );
+  check(
+    /Could not READ the pool factory's code/.test(dl),
+    "and says so when the read itself failed, rather than blaming the address"
   );
   check(
     dl.indexOf("has NO CODE on chain") < dl.indexOf("DRY RUN — nothing was sent"),

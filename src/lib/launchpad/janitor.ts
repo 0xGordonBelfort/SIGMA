@@ -12,8 +12,14 @@
 //      Cheap enough at our scale (one batched RPC call per mint).
 //      Stored in TokenLaunch.holderCount; surfaces on cue cards.
 //
-// Both jobs are idempotent + bounded by `whereLive` filters so a
-// re-run won't double-update or scan terminated rows.
+// ⚠️ THIS HEADER DESCRIBED A FILE THAT NO LONGER EXISTS.
+// It cited `whereLive` filters — a name that appears NOWHERE in the repo except
+// in this sentence — and described job 1 as reaping on elapsed time alone,
+// which is the exact rule the body below calls a defect and replaced: the
+// janitor now asks the CHAIN and reaps only what the chain says never existed.
+// Both jobs are idempotent and bounded by their own WHERE clauses (status,
+// updatedAt, chain), and every status write is compare-and-set, so a re-run
+// cannot double-update or touch a row another writer has moved on.
 
 import type { PrismaClient } from "@prisma/client";
 import { Connection, PublicKey } from "@solana/web3.js";

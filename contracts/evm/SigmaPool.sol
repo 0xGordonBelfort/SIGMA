@@ -245,7 +245,13 @@ contract SigmaPool {
 
     constructor(address launchpad_, address token_, address creator_, address treasury_) {
         if (CREATOR_FEE_BPS + LP_FEE_BPS + HOUSE_FEE_BPS != SWAP_FEE_BPS) revert FeeSplitMismatch();
-        // All four are immutable, and seed() now routes the pre-seed donation
+        // ⚠️ "All four are immutable" WAS FALSE OF ONE OF THEM. `treasury` has a
+        // setter twelve lines below (setTreasury) and is reassigned there; the
+        // other three are. The sentence told the deploying operator this was
+        // their only chance to get all four right, which overstates the stakes
+        // for the one that can be corrected and understates nothing — but it is
+        // not true, and the operator acts on it.
+        // Three are immutable; seed() also routes the pre-seed donation
         // excess to `treasury` as well — a zero there would burn it on top of
         // every house fee. Deploy-time validation is the only chance to catch
         // a mistyped or omitted address.
@@ -394,8 +400,17 @@ contract SigmaPool {
         // absorbed into reserveToken and they received nothing, with
         // minQuoteOut = 0 the default. Guarding `gross` rather than the
         // post-fee `out` mirrors programs/sigma-dex/src/lib.rs:398
-        // (`require!(out_gross > 0, DexError::ZeroOutput)`) and also rejects a
-        // trade whose entire output is eaten by the fee.
+        // (`require!(out_gross > 0, DexError::ZeroOutput)`).
+        //
+        // ⚠️ THE SECOND BENEFIT THIS USED TO CLAIM DESCRIBES AN EMPTY SET.
+        // It said guarding `gross` "also rejects a trade whose entire output is
+        // eaten by the fee". At SWAP_FEE_BPS = 125 with floor division,
+        // `gross - (gross * 125) / 10000` is zero for exactly one input: zero.
+        // Checked over every gross from 1 to 200,000 — no value where the fee
+        // consumes the whole output. So the two guards are equivalent here and
+        // the sentence advertised a property that cannot occur, which reads as
+        // extra coverage the guard does not have. The mirror to the DEX is the
+        // real reason, and it is enough.
         if (gross == 0) revert ZeroAmount();
         uint256 fee = (gross * SWAP_FEE_BPS) / BPS_DENOMINATOR;
         out = gross - fee;

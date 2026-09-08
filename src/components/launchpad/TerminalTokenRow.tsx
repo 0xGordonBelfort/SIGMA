@@ -411,9 +411,19 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // The fee a trade pays depends on where the token is in its lifecycle, and
   // switches AUTOMATICALLY as the token graduates / grows (see the master
   // revenue model in src/lib/launchpad/fees.ts):
-  //   • Bonding curve ("new"/"mid") → 1.30%  (0.50 creator · 0.10 referral ·
-  //     0.20 LP · 0.50 house; with the coin's Cashback toggle on, the
-  //     creator's 0.50% is redirected to traders instead).
+  // ⚠️ AND ON WHICH CHAIN — THIS BLOCK LISTED ONLY SOLANA'S SCHEDULE.
+  // The call two lines below passes `chain: toFeeChain(launch.chain)` and
+  // routinely returns the Robinhood tiers, which this enumeration did not
+  // mention at all. A reader checking the popover against these numbers would
+  // find them disagreeing on every Robinhood row and conclude the UI was wrong.
+  // (It also still described the Cashback redirect as live; nothing implements
+  // cashback on either chain — see the CASHBACK note in fees.ts.)
+  //   • Bonding curve ("new"/"mid"), SOLANA → 1.30%  (0.50 creator ·
+  //     0.10 referral · 0.20 LP · 0.50 house).
+  //   • Bonding curve, ROBINHOOD → 1.30%  (0.70 creator · 0.20 LP ·
+  //     0.40 house; no referral leg on the EVM curve).
+  //   • Graduated, ROBINHOOD → DEX 1.25%  (0.35 creator · 0.65 house ·
+  //     0.25 LP; Solana's referral leg folded into house).
   //   • Graduated, $69K–$15M MC → DEX 1.25%  (0.35 creator · 0.15 referral ·
   //     0.50 house · 0.25 LP).
   //   • Graduated, $15M+ MC → DEX 0.30%  (0.05 creator · 0.05 house ·

@@ -357,11 +357,20 @@ console.log("\n── 5d. Every bound the treasury report has is REPORTED ──
     `and the report's ABI declares the same count (${abiOrder.length} vs ${onChainOrder.length})`,
     `abi: ${abiOrder.join(",")}`
   );
-  const mismatch = onChainOrder.filter((n, i) => abiOrder[i] !== n);
+  // ⚠️ THE DETAIL NAMED THE WRONG ABI FIELD, AND SO MISDIRECTED THE FIX.
+  // `onChainOrder.filter(...)` produces a COMPACTED array, and the detail then
+  // indexed `abiOrder` with the position inside THAT array — not the position
+  // in the struct. With a mismatch at struct index 12, the message reported
+  // whatever the ABI has at index 0. On a positional-tuple decode, the whole
+  // point of the message is to say WHICH slot moved; naming the wrong one sends
+  // the reader to a field that is fine. Keep the real index.
+  const mismatch = onChainOrder
+    .map((n, i) => ({ i, n }))
+    .filter(({ i, n }) => abiOrder[i] !== n);
   check(
     mismatch.length === 0,
     "and every field is at the same INDEX with the same NAME",
-    mismatch.map((n, i) => `${n} vs ${abiOrder[i] ?? "(missing)"}`).join(", ")
+    mismatch.map(({ i, n }) => `[${i}] struct ${n} vs abi ${abiOrder[i] ?? "(missing)"}`).join(", ")
   );
 }
 
