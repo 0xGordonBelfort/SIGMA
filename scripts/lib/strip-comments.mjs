@@ -82,6 +82,70 @@ function regexEnd(src, start) {
  */
 export function stripComments(src, path = "") {
   const rust = /\.rs$/.test(path) || path === "rust";
+  // ⚠️ SQL COMMENTS ARE `--`, AND ONLY IN SQL.
+  // A gate read a .sql migration through this function and got the file back
+  // BYTE FOR BYTE — so "commented out the DDL" was invisible, which is the
+  // ordinary way a blocking constraint gets disabled during a migration. The
+  // language guard is not optional here: `--` is the decrement operator in
+  // JS, Rust and Solidity, so treating it as a comment anywhere else would
+  // silently eat live code.
+  const sql = /\.sql$/.test(path) || path === "sql";
+  if (sql) {
+    let out = "";
+    let i = 0;
+    const n = src.length;
+    while (i < n) {
+      const c = src[i];
+      // Single-quoted string literals — a `--` inside one is data, not a comment.
+      if (c === "'") {
+        out += c;
+        i += 1;
+        while (i < n) {
+          out += src[i];
+          // '' is an escaped quote inside a SQL string.
+          if (src[i] === "'" && src[i + 1] === "'") {
+            out += src[i + 1];
+            i += 2;
+            continue;
+          }
+          if (src[i] === "'") {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (c === '"') {
+        // Double quotes are IDENTIFIERS in Postgres ("Collection"), still a
+        // run this must copy verbatim.
+        out += c;
+        i += 1;
+        while (i < n && src[i] !== '"') {
+          out += src[i];
+          i += 1;
+        }
+        if (i < n) {
+          out += src[i];
+          i += 1;
+        }
+        continue;
+      }
+      if (c === "-" && src[i + 1] === "-") {
+        while (i < n && src[i] !== "\n") i += 1;
+        continue;
+      }
+      if (c === "/" && src[i + 1] === "*") {
+        i += 2;
+        while (i < n && !(src[i] === "*" && src[i + 1] === "/")) i += 1;
+        i += 2;
+        continue;
+      }
+      out += c;
+      i += 1;
+    }
+    return out;
+  }
   let out = "";
   let i = 0;
   const n = src.length;

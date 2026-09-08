@@ -12,7 +12,15 @@
  * asserts is checkable from source, and is asserted here precisely so "the
  * Robinhood NFT path works" stops being a claim and starts being a check.
  *
- *   npx tsx scripts/verify-robinhood-nft.ts
+ * ⚠️ RUN IT THROUGH THE SUITE, NOT DIRECTLY. This file imports
+ * ../src/lib/mint/adapter, whose first line is `import "server-only"` — a
+ * package that resolves to a throwing module under the default (browser)
+ * condition. `npx tsx scripts/verify-robinhood-nft.ts` from a shell therefore
+ * dies before the first check runs. The header used to document exactly that
+ * invocation.
+ *
+ *   npm run verify:all          # the supported path (sets the react-server condition)
+ *   npm run verify:robinhood-nft
  */
 
 import { readFileSync } from "node:fs";
@@ -36,9 +44,9 @@ const ROOT = join(__dirname, "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
 
 let failures = 0;
-function check(ok: boolean, msg: string) {
+function check(ok: boolean, msg: string, detail?: string) {
   if (!ok) failures++;
-  console.log(`  ${ok ? "OK  " : "FAIL"}  ${msg}`);
+  console.log(`  ${ok ? "OK  " : "FAIL"}  ${msg}${!ok && detail ? `\n        ${detail}` : ""}`);
 }
 
 console.log("\n── 1. The chain registry knows Robinhood as an EVM mint chain ──");
@@ -68,17 +76,49 @@ check(!sol.deploy.ready, "SOLANA deploy is refused (no creator-drop tree provisi
 console.log("\n── 3. adapterReadiness() has a consumer ──");
 const rows = adapterReadiness();
 check(rows.length === 3, `adapterReadiness returns ${rows.length} chains`);
+// ⚠️ `typeof === "boolean"` IS TRUE OF `true`. The old pair asserted the row
+// count and the FIELD TYPE, so hardcoding `deploy: true` in adapter.ts passed
+// both — and §2 could not catch it either, because §2 asks the adapter directly
+// and never compares the two. The readiness table is what the PICKER gates on,
+// so it has to agree with the capability it claims to mirror.
+for (const r of rows) {
+  const live = adapterFor(r.chain).capabilities();
+  check(
+    r.capabilities.deploy === live.deploy.ready,
+    `${r.chain}: the readiness row's deploy verdict MATCHES the adapter's own`,
+    `row ${String(r.capabilities.deploy)} vs adapter ${String(live.deploy.ready)}`
+  );
+}
+// And the table must not be uniformly true — a picker that enables everything
+// is the failure this whole section exists to prevent.
 check(
-  rows.every((r) => typeof r.capabilities.deploy === "boolean"),
-  "every row carries a deploy verdict the picker can gate on"
+  rows.some((r) => r.capabilities.deploy === false),
+  "and at least one chain is NOT deployable, so the verdict discriminates"
 );
-const routeSrc = read("src/app/api/mint/chains/route.ts");
-check(routeSrc.includes("adapterReadiness"), "GET /api/mint/chains serves adapterReadiness()");
+// STRIPPED, like every sibling in this file, and bound to the CALL rather than
+// the name: the route's own comment contains the literal "adapterReadiness", so
+// deleting the import and hardcoding the rows left the raw substring matching.
+const routeSrc = stripComments(read("src/app/api/mint/chains/route.ts"));
+check(
+  /adapterReadiness\(\)/.test(routeSrc),
+  "GET /api/mint/chains CALLS adapterReadiness(), not merely mentions it"
+);
+check(
+  /import \{[^}]*adapterReadiness[^}]*\} from/.test(routeSrc),
+  "and imports it, so the call is the real one"
+);
 const modalSrc = stripComments(read("src/components/collections/CreateCollectionModal.tsx"));
 check(modalSrc.includes("/api/mint/chains"), "CreateCollectionModal consumes that route");
+// ⚠️ TIED TO THE `disabled` BINDING, not merely present. The bare substring
+// passed with the expression renamed to `dimmed` and used only for opacity —
+// the chain then LOOKS unavailable and is still clickable.
 check(
-  modalSrc.includes("deployableChains.has(c)"),
-  "the picker disables a chain the server did not mark deployable"
+  /const disabled = c !== null && !deployableChains\.has\(c\);/.test(modalSrc),
+  "the picker's `disabled` IS derived from the server's deployable set"
+);
+check(
+  /disabled=\{disabled\}/.test(modalSrc),
+  "and that binding reaches the control's disabled prop, not just its styling"
 );
 check(
   !modalSrc.includes('title={disabled ? reasonFor(c)'),
@@ -87,25 +127,45 @@ check(
 
 console.log("\n── 4. Compressed NFTs are Solana-only, at every layer ──");
 // UI
+// ⚠️ AND THE GUARD ABOVE IT. The substring alone passed with the early return
+// widened to `if (chain !== "SOLANA") return;`, which makes the forcing line
+// unreachable for ROBINHOOD/ETHEREUM — the exact chains it exists for.
 check(
-  modalSrc.includes('setCompressed(chain === "SOLANA")'),
-  "modal FORCES the compressed STATE off-Solana, not just the control"
+  /if \(chain === null\) return;\s*setCompressed\(chain === "SOLANA"\);/.test(modalSrc),
+  "modal FORCES the compressed STATE off-Solana, and only a NULL chain skips it"
 );
 // API
 const apiSrc = stripComments(read("src/app/api/collections/route.ts"));
+// ⚠️ THE REFUSAL, NOT THE CONDITION. The substring is exactly the `if`
+// predicate and stops at its closing paren, so replacing the body with a
+// console.warn left it green while the request went through.
+// ⚠️ AND NOTHING MAY SIT BETWEEN THE GUARD AND ITS RETURN. My first version
+// spanned `[\s\S]{0,400}?` from the `if` to the `return`, which happily crossed
+// a closing brace — so wrapping the return in a second `if (false) { … }` while
+// the original block only warned still matched. `[^}]*` keeps the return inside
+// the block it belongs to.
 check(
-  apiSrc.includes('body.compressed && body.chain && body.chain !== "SOLANA"'),
-  "POST /api/collections rejects compressed on a non-Solana chain"
+  /if \(body\.compressed && body\.chain && body\.chain !== "SOLANA"\) \{[^}]*return NextResponse\.json\([\s\S]{0,300}?"COMPRESSION_UNSUPPORTED"[\s\S]{0,300}?status: 400/.test(
+    apiSrc
+  ),
+  "POST /api/collections REFUSES compressed on a non-Solana chain — 400 is the FIRST thing that block does"
 );
 check(
   apiSrc.includes("compressed: z.boolean().default(true)"),
   "compressed DEFAULTS true, so omitting it trips the guard rather than bypassing it"
 );
 // DB
-const ddl = read("prisma/sql/2026-08-30-compression-solana-only.sql");
+// STRIPPED (SQL uses `--`), because commenting the DDL out is the ordinary way
+// a blocking constraint gets disabled during a migration — and the raw read
+// still matched every literal inside the comment.
+const ddl = stripComments(read("prisma/sql/2026-08-30-compression-solana-only.sql"), ".sql");
+check(
+  /ALTER TABLE[\s\S]{0,400}?ADD CONSTRAINT[\s\S]{0,400}?CHECK/i.test(ddl),
+  "a CHECK constraint is actually ADDED, not just described"
+);
 check(
   ddl.includes(`"chain" = 'SOLANA'`) && ddl.includes(`"compressed" = false`),
-  "a CHECK constraint backs it in Postgres"
+  "and it names the chain and the flag it constrains"
 );
 // Contract
 // ⚠️ ANCHOR THE NEGATIVE. This was `!/compressed/` alone, against a file read
@@ -130,18 +190,24 @@ for (const f of [
   "src/lib/mint/traits/render.ts",
   "src/lib/mint/traits/renderWorker.ts",
 ]) {
-  // The `[^:]` guard matters: an unguarded `//` strip eats everything after
-  // `https://` on any line containing a URL, silently deleting live code the
-  // grep below was supposed to search.
-  const src = read(f)
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
-  // Widened beyond five name literals: a chain branch can also arrive as a
-  // MintChain/SigmaChain type, a caip2 string, or a chain-id number. Matching
-  // only the names let any of those through.
+  // ⚠️ THE SHARED STRIPPER, LIKE EVERY OTHER READ IN THIS FILE. §5 was the one
+  // call site still carrying its own two-line copy — and it ran the BLOCK pass
+  // FIRST, which is the exact defect scripts/lib/strip-comments.mjs was written
+  // to remove: a `//` line containing `/*` opens a phantom block that swallows
+  // everything to the next `*/`, hiding live code from the grep below.
+  const src = stripComments(read(f), f);
+  // ⚠️ AND THE BARE WORD `chain`. The list named twelve alternatives and not the
+  // one an ordinary chain branch is actually spelled with:
+  // `function paletteFor(o: { chain: string }) { return o.chain === "sol" ? 0 : 1; }`
+  // matched none of them.
   check(
-    !/SOLANA|ROBINHOOD|ETHEREUM|solana|robinhood|ethereum|MintChain|SigmaChain|caip2|evmChainId|chainId|4663/.test(src),
-    `${f} is chain-agnostic — the Robinhood path reuses it unchanged`
+    !/\bchain\b/i.test(src),
+    `${f} names no chain at all — the Robinhood path reuses it unchanged`,
+    (src.match(/.{0,60}\bchain\b.{0,60}/i) ?? [""])[0].trim()
+  );
+  check(
+    !/SOLANA|ROBINHOOD|ETHEREUM|solana|robinhood|ethereum|MintChain|SigmaChain|caip2|evmChainId|4663/.test(src),
+    `${f} names no specific chain, type or id either`
   );
 }
 
@@ -155,9 +221,12 @@ check(
     /avatarUrl: z\.string\(\)\.url\(\)\.max\(600\),/.test(apiSrc),
   "both are non-optional on the server, not client-only"
 );
+// ⚠️ BOUND TO THE GATE, not merely typed somewhere. The bare substring passed
+// with the art half split into an unread `const artOk = ...`, leaving step 1
+// advanceable with no graphic at all.
 check(
-  modalSrc.includes("!!avatarUrl && !!bannerUrl"),
-  "the client gates step 1 on both as well"
+  /const step1Valid =[^;]*!!avatarUrl && !!bannerUrl/.test(modalSrc),
+  "the client gates step 1 on both as well — in step1Valid itself"
 );
 
 console.log("\n── 7. TOKEN launches require the same profile art, on BOTH chains ──");
@@ -166,18 +235,45 @@ console.log("\n── 7. TOKEN launches require the same profile art, on BOTH ch
 // green with all five lines that write it deleted. Same check, two chains,
 // rigorous on one.
 const metaSrc = stripComments(read("src/app/api/launchpad/metadata/route.ts"));
+// ⚠️ THE REFUSAL, NOT THE SENTENCE. Both regexes matched the MESSAGE STRING, so
+// changing the sink to a console.warn kept them green while the launch went
+// through with no art.
+for (const field of ["imageUrl", "bannerUrl"]) {
+  // The missing field must reach the `issues` collector...
+  check(
+    new RegExp(`if \\(!body\\.${field}\\) issues\\.push\\("${field} is required`).test(metaSrc),
+    `a missing ${field} is recorded as a validation issue`
+  );
+}
+// ...and `issues` must actually refuse. Asserting the message alone let the
+// sink be swapped for a console.warn with both regexes still matching, so the
+// launch went through with no art. The two halves together are the guarantee.
 check(
-  /imageUrl is required/.test(metaSrc) && /bannerUrl is required/.test(metaSrc),
-  "the Solana token route rejects a launch with no graphic or no banner"
+  /if \(issues\.length > 0\) \{\s*return NextResponse\.json\(\s*\{ error: "VALIDATION_FAILED", issues \},\s*\{ status: 400 \}/.test(
+    metaSrc
+  ),
+  "and a non-empty issues list RETURNS 400 — the message is not the refusal"
 );
 // Comments stripped: a note ABOUT an ownership check is not an ownership check,
 // and §7's assertions previously matched either.
 const evmRecord = stripComments(read("src/app/api/launchpad/evm/record/route.ts"));
 // Same defect one layer down: an unanchored prefix that `.optional()`,
 // `.nullish()` and `.default(null)` all slip past.
-const required = (field: string, src: string) =>
-  new RegExp(`${field}: z\\.string\\(\\)\\.url\\(\\)[^,\\n]*,`).test(src) &&
-  !new RegExp(`${field}: z\\.string\\(\\)\\.url\\(\\)[^,\\n]*(optional|nullish|nullable|default)`).test(src);
+// ⚠️ TWO HOLES IN ONE HELPER, BOTH VERIFIED.
+//  1. The exclusion list omitted `.catch`, and `.catch("")` is the one that
+//     matters: a POST with no art then PARSES, writing an empty-graphic launch
+//     rather than being rejected.
+//  2. `[^,\n]*` stops at the first comma, so a message argument inside the
+//     chain — `.max(600, "image url too long").optional()` — put the
+//     disqualifying token beyond the span. Both halves then read only as far as
+//     that comma and saw a clean required field.
+// Read the WHOLE chain instead: from the field to the line's end, and refuse
+// any modifier that makes it not-required.
+const required = (field: string, src: string) => {
+  const line = new RegExp(`${field}: (z\\.[^\\n]*)`).exec(src)?.[1] ?? "";
+  if (!/^z\.string\(\)\.url\(\)/.test(line)) return false;
+  return !/\.(optional|nullish|nullable|default|catch)\s*\(/.test(line);
+};
 check(
   required("imageUrl", evmRecord) && required("bannerUrl", evmRecord),
   "the Robinhood token route requires both too — not a door around the rule"
@@ -199,9 +295,19 @@ check(
   /community:\s*\{[\s\S]{0,400}?create:/.test(evmRecord),
   "a Robinhood launch auto-creates its community/chat room at creation"
 );
+// ⚠️ THE CREATE BRANCH SPECIFICALLY. `community: { … upsert:` also matches the
+// UPDATE branch further down the same call, so deleting the room creation from
+// the CREATE path left this green — and a NEW Solana launch got no room while
+// the gate said it did. Anchor on the create-side shape and require both.
 check(
-  /community:\s*\{[\s\S]{0,200}?upsert:/.test(metaSrc),
-  "a Solana launch does the same"
+  /community:\s*\{\s*create:\s*\{ gateMint: body\.mint, minHoldRaw: communityMinHoldRaw \}/.test(
+    metaSrc
+  ),
+  "a NEW Solana launch creates its community/chat room"
+);
+check(
+  /community:\s*\{\s*upsert:\s*\{\s*create:/.test(metaSrc),
+  "and an existing one is upserted rather than duplicated"
 );
 // BOTH routes. Reading only the Solana one let the gate report the feature
 // present while the Robinhood path had no timer at all — a check that passes
@@ -211,9 +317,20 @@ check(
   /launchOpensAt:/.test(metaSrc) && /launchTimerHours/.test(metaSrc),
   "Solana: the 24-hour go-live timer is stored on the launch row"
 );
+// ⚠️ TWO BARE IDENTIFIERS, AND THE ROBINHOOD HALF LACKED EVEN THE COLON ITS
+// SOLANA SIBLING REQUIRES. Replacing the whole derivation with
+// `launchOpensAt: null,` kept both matching — `launchOpensAt` from the mutated
+// line, `launchTimerHours` from the zod field — while every Robinhood launch
+// silently lost its go-live timer. Bind the DERIVATION.
 check(
-  /launchOpensAt/.test(evmRecord) && /launchTimerHours/.test(evmRecord),
-  "Robinhood: the same timer is accepted and stored"
+  /launchOpensAt:\s*body\.launchTimerHours > 0\s*\?\s*new Date\(Date\.now\(\) \+ body\.launchTimerHours \* 3_600_000\)\s*:\s*null/.test(
+    evmRecord
+  ),
+  "Robinhood: launchOpensAt is DERIVED from launchTimerHours, not pinned"
+);
+check(
+  /launchTimerHours: z\./.test(evmRecord),
+  "and the route accepts the field it derives from"
 );
 
 console.log(

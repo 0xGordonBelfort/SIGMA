@@ -152,6 +152,54 @@ t(
   "gone"
 );
 
+console.log("\n── 4b. SQL comments are `--`, and ONLY in SQL ──");
+// A gate read a .sql migration through the stripper and got it back BYTE FOR
+// BYTE, so "commented out the DDL" — the ordinary way a blocking constraint is
+// disabled during a migration — was invisible to it.
+t(
+  "a -- line comment is removed from SQL",
+  "ALTER TABLE t ADD CONSTRAINT c CHECK (x);\n-- gone\n",
+  "ADD CONSTRAINT",
+  "gone",
+  ".sql"
+);
+t(
+  "and a commented-out statement leaves nothing behind",
+  '-- ALTER TABLE "Collection" ADD CONSTRAINT gone CHECK (x);\nSELECT 1;',
+  "SELECT 1",
+  "ADD CONSTRAINT",
+  ".sql"
+);
+t(
+  "a -- inside a string literal is DATA, not a comment",
+  "INSERT INTO t VALUES ('a--b'); -- gone",
+  "a--b",
+  "gone",
+  ".sql"
+);
+t(
+  'and a "quoted identifier" survives intact',
+  'ALTER TABLE "Collection" ADD CONSTRAINT k CHECK (1); -- gone',
+  '"Collection"',
+  "gone",
+  ".sql"
+);
+// ⚠️ AND NOWHERE ELSE. `--` is the DECREMENT OPERATOR in JS, Rust and
+// Solidity; treating it as a comment there would silently eat live code.
+t(
+  "a JS decrement is NOT a comment",
+  "let i = 2;\nwhile (i-- > 0) { KEEP(); }\n// gone",
+  "i-- > 0",
+  "gone"
+);
+t(
+  "and a Rust range with a negative bound is untouched",
+  "let x = a - -b; // gone\nlet KEEP = 1;",
+  "a - -b",
+  "gone",
+  ".rs"
+);
+
 console.log("\n── 5. Nothing that looks like a comment survives in the real sources ──");
 // The measure that matters: run it over every file the gates actually read.
 const REAL = [
