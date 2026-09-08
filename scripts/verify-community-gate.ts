@@ -119,6 +119,110 @@ async function main() {
 
 
 
+  console.log("\n── checkCommunityAccessForUser is EXERCISED, not just read ──");
+  {
+    // ⚠️ EVERY SECTION ABOVE CALLS checkCommunityGate. The function all three
+    // enforcement points actually call — /c/[mint]/page.tsx:114,
+    // /api/communities/[mint]/join:40, /api/rooms/[roomKey]/messages:214 — is
+    // checkCommunityAccessForUser, and it had ZERO execution coverage. Its
+    // wallet-source branch could be deleted with the gate fully green.
+    //
+    // The module imports the prisma singleton, so replacing its methods on that
+    // object is enough to observe every query the function issues. No database
+    // and no network are touched.
+    //
+    // SCOPE, STATED: this exercises the WALLET SOURCE — which rows the function
+    // asks for, on each chain. It does NOT exercise the balance loop, because
+    // checkEvmCommunityGate builds a viem client against the real Robinhood RPC
+    // and a gate in verify:all must not depend on a live endpoint. The balance
+    // behaviour is covered by the checkCommunityGate sections above.
+    const { prisma } = await import("../src/lib/prisma");
+    const { checkCommunityAccessForUser } = await import("../src/lib/communities/gate");
+
+    const walletQueries: unknown[] = [];
+    const userQueries: unknown[] = [];
+    let walletRows: { address: string }[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (prisma as any).wallet = {
+      findMany: async (q: unknown) => {
+        walletQueries.push(q);
+        return walletRows;
+      },
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (prisma as any).user = {
+      findUnique: async (q: unknown) => {
+        userQueries.push(q);
+        return { embeddedWalletAddress: null, walletAddress: null };
+      },
+    };
+
+    // ⚠️ WALLETS THAT FAIL THE SHAPE GUARD, ON PURPOSE. The prisma query under
+    // test happens BEFORE the balance loop, so a wallet that
+    // checkCommunityGate rejects on shape exercises exactly the code this
+    // section is about while guaranteeing no RPC is touched. My first version
+    // used a well-formed 0x address and the run reached the real Robinhood
+    // endpoint — a gate in verify:all must not depend on a live node.
+    const UNRESOLVABLE = "wallet-that-fails-every-shape-guard";
+
+    // ── EVM gate ──
+    walletRows = [{ address: UNRESOLVABLE }];
+    walletQueries.length = 0;
+    userQueries.length = 0;
+    await checkCommunityAccessForUser({
+      userId: "u1",
+      gateMint: EVM_MINT,
+      minHoldRaw: 1n,
+      fresh: true,
+    });
+    check(walletQueries.length === 1, "an EVM gate queries the Wallet table", `${walletQueries.length} query(s)`);
+    check(
+      JSON.stringify(walletQueries[0]).includes('"chainType":"EVM"'),
+      "  and asks for EVM rows specifically",
+      JSON.stringify(walletQueries[0])
+    );
+    check(
+      userQueries.length === 0,
+      "  and does NOT fall back to the deprecated User mirrors on the EVM path"
+    );
+
+    // ── Solana gate: BOTH sources ──
+    walletRows = [{ address: UNRESOLVABLE }];
+    walletQueries.length = 0;
+    userQueries.length = 0;
+    await checkCommunityAccessForUser({
+      userId: "u1",
+      gateMint: SOL_MINT,
+      minHoldRaw: 1n,
+      fresh: true,
+    });
+    check(
+      walletQueries.length === 1 && JSON.stringify(walletQueries[0]).includes('"chainType":"SOLANA"'),
+      "a Solana gate ALSO queries the Wallet table — the source of truth, not only the mirrors",
+      JSON.stringify(walletQueries[0])
+    );
+    check(
+      userQueries.length === 1,
+      "  and still reads the mirrors too, so no existing holder loses access",
+      `${userQueries.length} user query(s)`
+    );
+
+    // ── The cache must not be poisoned by an errored read ──
+    // Both calls above error (no RPC), so nothing may have been cached: a
+    // second call must re-issue the queries rather than serve a denial.
+    walletQueries.length = 0;
+    await checkCommunityAccessForUser({
+      userId: "u1",
+      gateMint: SOL_MINT,
+      minHoldRaw: 1n,
+    });
+    check(
+      walletQueries.length === 1,
+      "an ERRORED answer is not cached — a node blip cannot pin a denial for the TTL",
+      `${walletQueries.length} query(s) on the repeat call`
+    );
+  }
+
   console.log("\n── The wallet SOURCE, on both chains ──");
   {
     // ⚠️ EVERY SECTION ABOVE EXERCISES checkCommunityGate ONLY. The function all

@@ -282,7 +282,21 @@ export async function checkCommunityAccessForUser(opts: {
       where: { userId: opts.userId, chainType: "EVM" },
       select: { address: true },
     });
-    wallets = rows.map((r) => r.address).filter((w): w is string => !!w);
+    // ⚠️ DEDUPE. Wallet is unique on (caip2, address), and the registry carries
+    // FIVE EVM chains (base 8453, bsc 56, robinhood 4663, ethereum 1,
+    // hyperevm 999) — so ONE Privy EVM wallet is five rows holding the
+    // identical address, and the balance loop below did five identical RPC
+    // reads for it. Same answer, five times the calls, on a path that runs on
+    // every gated read.
+    //
+    // NOT filtered by caip2, deliberately: an EVM address is the same address
+    // on every EVM chain, and narrowing to the gate token's own chain would
+    // exclude a user whose row for that chain happens not to exist while their
+    // address is provably theirs. Deduping keeps the full set and removes only
+    // the repetition.
+    wallets = [
+      ...new Set(rows.map((r) => r.address).filter((w): w is string => !!w)),
+    ];
   } else {
     // ⚠️ THE SOLANA HALF WAS LEFT ON THE DEPRECATED MIRRORS. When the chain
     // branch was added, the EVM side was taught to read the `Wallet` table and
