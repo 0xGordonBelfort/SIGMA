@@ -68,10 +68,30 @@ check(
     /!isGraduated && virtualToken > 0n/.test(sweep),
   "aggregateSweep: the curve fallback is gated OFF once a market has graduated"
 );
-check(
-  /reason: "GRADUATED_POOL_UNKNOWN"/.test(evmIndex),
-  "indexMarkets: a graduated market with no readable pool is SKIPPED, not guessed"
-);
+// ⚠️ THE LABEL IS NOT THE SKIP. `/reason: "X"/` proves a string exists; the
+// `continue;` is what makes it a skip. Deleting the continue leaves the push in
+// place — the market is REPORTED as skipped and then priced anyway, which is
+// worse than either outcome alone. Every skip reason must be followed by one.
+{
+  const REASONS = [
+    "GRADUATED_POOL_UNKNOWN",
+    "POOL_NOT_SEEDED",
+    "ZERO_TOKEN_RESERVE",
+    "RATE_UNAVAILABLE",
+    "NOT_A_SIGMA_MARKET",
+  ];
+  for (const r of REASONS) {
+    const at = evmIndex.indexOf(`reason: "${r}"`);
+    check(at >= 0, `indexMarkets: ${r} is a named skip reason`);
+    // The continue must be the next statement, not merely somewhere below.
+    const after = at >= 0 ? evmIndex.slice(at, at + 200) : "";
+    check(
+      /\}\);\s*continue;/.test(after),
+      `indexMarkets: and ${r} actually CONTINUES — the label is not the skip`,
+      after.replace(/\s+/g, " ").slice(0, 90)
+    );
+  }
+}
 
 console.log("\n── 2b. Graduation is read from the CHAIN, not the mirror ──");
 {
@@ -183,10 +203,21 @@ console.log("\n── 4b. Reads that feed a money figure fail closed and do not 
   const solEnd = report.indexOf("\nexport async function treasuryReport", solStart);
   const solLeg = solStart >= 0 && solEnd > solStart ? report.slice(solStart, solEnd) : "";
   check(solLeg.length > 0, "solanaHeldLamports() was found, to scope the checks below");
-  check(
-    solLeg.indexOf("try {") < solLeg.indexOf("prisma.tokenLaunch.findMany"),
-    "its DB read sits INSIDE the try, like its EVM sibling"
-  );
+  // ⚠️ THE -1 SENTINEL DEFEATS THIS ORDERING. String.indexOf returns -1 when the
+  // needle is ABSENT, and -1 is less than every valid index — so deleting the
+  // `try {` entirely made the check pass, which is the exact opposite of what it
+  // exists to prove. Both needles must be PRESENT before their order means
+  // anything.
+  {
+    const tryAt = solLeg.indexOf("try {");
+    const readAt = solLeg.indexOf("prisma.tokenLaunch.findMany");
+    check(tryAt >= 0, "solanaHeldLamports() has a try block at all");
+    check(readAt >= 0, "and a prisma read for the try to contain");
+    check(
+      tryAt >= 0 && readAt >= 0 && tryAt < readAt,
+      "its DB read sits INSIDE the try, like its EVM sibling"
+    );
+  }
   check(
     /where: \{ chain: "solana", status: "LIVE" \}/.test(solLeg),
     "and selects only LIVE rows — PENDING/FAILED have no Market PDA to read"
@@ -552,10 +583,27 @@ check(
   !/skipped\.length/.test(cron),
   "and does NOT alert on skipped[], which carries a known scoped gap on every run"
 );
+// ⚠️ A BARE STRING TEST SAYS NOTHING ABOUT CONTROL FLOW. It passes on any file
+// that merely contains the literal — including one that logs it and carries on.
+// The property is: unset secret -> return, before any work.
 check(
-  /CRON_SECRET_NOT_CONFIGURED/.test(cron),
-  "an unset CRON_SECRET refuses rather than running the price writer wide open"
+  /const secret = process\.env\.CRON_SECRET;\s*if \(!secret\) \{\s*return NextResponse\.json\(\{ error: "CRON_SECRET_NOT_CONFIGURED" \}, \{ status: 503 \}\);/.test(
+    cron
+  ),
+  "an unset CRON_SECRET RETURNS 503 before any work, rather than running wide open"
 );
+{
+  // Against the CALL, not the import — the import sits at the top of the file
+  // and would make this trivially true. (My first version also named the wrong
+  // function; the baseline going red is what surfaced both.)
+  const refusal = cron.indexOf("CRON_SECRET_NOT_CONFIGURED");
+  const call = cron.indexOf("await indexRobinhoodMarkets(");
+  check(refusal >= 0 && call >= 0, "the refusal and the indexer call were both located");
+  check(
+    refusal >= 0 && call >= 0 && refusal < call,
+    "and that refusal precedes the indexer call"
+  );
+}
 
 console.log(
   failures === 0

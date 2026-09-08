@@ -775,41 +775,86 @@ console.log("\n── 4c. The fork's PROSE must not describe a dead fee model �
     !/0\.45%|45 bps\)|Referral\s+0\.15%|House\s+0\.70%/.test(forkConsts),
     "no 45/15/70 split survives in the fork's comments"
   );
+  // ⚠️ ONE HISTORICAL SENTENCE FRAGMENT WAS BANNED while the message claims the
+  // far broader property. Any rewording of the same false idea passes. Ban the
+  // IDEA: the fee is split four ways, so no comment may describe it arriving
+  // whole at one destination.
   check(
-    !/routes it to platform_treasury/.test(forkConsts),
-    "and it no longer claims the fee is taken in one undivided transfer"
+    !/routes it to platform_treasury|entire fee to (the )?treasury|whole fee to (the )?treasury|one undivided|single transfer to (the )?treasury/i.test(
+      forkConsts
+    ),
+    "and it no longer claims the fee is taken in one undivided transfer, in any wording"
   );
   check(
     !/^pub const HOUSE_FEE_BPS/m.test(stripRust(forkConsts)),
     "the dead HOUSE_FEE_BPS alias is gone — it had no readers in the crate"
   );
+  // ⚠️ THIS LOOP BUILT A REGEXP AND NEVER USED IT. `const re = new RegExp(...)`
+  // was dead code, so the section under the heading "The fork's PROSE must not
+  // describe a dead fee model" performed ZERO prose-versus-value verification —
+  // its four checks asserted only that the constants are DECLARED, which the
+  // section above already covers. The whole point is that the trailing comment
+  // on each line agrees with the number beside it; that is now what is checked.
   for (const name of ["CREATOR_FEE_BPS", "REFERRAL_FEE_BPS", "LP_FEE_BPS", "TREASURY_FEE_BPS"]) {
-    const re = new RegExp(`${name}\\s+0\\.\\d\\d%`);
-    check(
-      new RegExp(`pub const ${name}: u16 = \\d+;`).test(forkConsts),
-      `${name} is still declared in the fork`
+    const decl = forkConsts.match(
+      new RegExp(`pub const ${name}: u16 = (\\d+);([^\\n]*)`)
     );
+    check(!!decl, `${name} is still declared in the fork`);
+    if (decl) {
+      const bps = Number(decl[1]);
+      const prose = decl[2] ?? "";
+      const stated = prose.match(/(\d+\.\d\d)%/);
+      check(
+        !!stated,
+        `${name}: its comment states a percentage, so prose and value can be compared`,
+        prose.trim()
+      );
+      check(
+        !!stated && Math.abs(Number(stated[1]) - bps / 100) < 1e-9,
+        `${name}: and that percentage MATCHES the value (${bps} bps = ${(bps / 100).toFixed(2)}%)`,
+        stated ? `comment says ${stated[1]}%` : undefined
+      );
+    }
   }
 }
 
 console.log("\n── 5. The fork must not strand the LP reserve ──");
+// Stripped, like every neighbouring check. This was the ONE unstripped read in
+// the file, so a commented-out accrual satisfied it while the live code had
+// none — the precise hazard this file's own header documents.
 check(
-  /m\.lp_fee_reserve\s*=\s*m\.lp_fee_reserve\.checked_add/.test(forkLib),
+  /m\.lp_fee_reserve\s*=\s*m\.lp_fee_reserve\.checked_add/.test(stripRust(forkLib)),
   "fork accrues lp_fee_reserve on trade"
 );
 // SCOPED TO graduate(). `m.lp_fee_reserve = 0;` also appears in create_launch's
 // initialisation, so the file-wide version passed on a fork whose graduate()
 // never touched the reserve at all.
-{
-  const grad = fnBody(stripRust(forkLib), "graduate");
+// ⚠️ "FOLDS THE RESERVE INTO THE SEED" WAS NEVER CHECKED. Both checks asserted
+// only that the identifier `accrued_lp` appears somewhere in the body and that
+// the zeroing statement exists — so DELETING the `.checked_add(accrued_lp)`
+// from the seed arithmetic left them green, and the reserve would be zeroed
+// without ever reaching the pool. That is the LP leg destroyed at graduation,
+// which is the failure this whole section is named for.
+for (const [name, lib] of [["fork", forkLib], ["main", mainLib]]) {
+  const grad = fnBody(stripRust(lib), "graduate");
+  check(!!grad, `${name} graduate() was found, to scope the fold checks`);
   check(
-    !!grad && /accrued_lp/.test(grad) && /m\.lp_fee_reserve = 0;/.test(grad),
-    "fork graduate() ITSELF folds the reserve into the seed and zeroes it"
+    !!grad && /let accrued_lp = ctx\.accounts\.market\.lp_fee_reserve;/.test(grad),
+    `${name} graduate() reads the accrued LP reserve`
   );
-  const gradMain = fnBody(stripRust(mainLib), "graduate");
   check(
-    !!gradMain && /accrued_lp/.test(gradMain) && /m\.lp_fee_reserve = 0;/.test(gradMain),
-    "main graduate() does the same"
+    !!grad && /\.checked_add\(accrued_lp\)/.test(grad),
+    `${name} graduate() ADDS it into the seed — the fold itself, not just the name`
+  );
+  check(
+    !!grad && /m\.lp_fee_reserve = 0;/.test(grad),
+    `${name} graduate() then zeroes it, so it cannot be spent twice`
+  );
+  // Order matters: zeroing BEFORE the read would fold a zero.
+  check(
+    !!grad &&
+      grad.indexOf("let accrued_lp") < grad.indexOf("m.lp_fee_reserve = 0;"),
+    `${name} graduate() reads the reserve BEFORE zeroing it`
   );
 }
 
