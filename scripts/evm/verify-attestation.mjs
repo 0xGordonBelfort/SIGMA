@@ -21,6 +21,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { acquireLock } from "../lib/exclusive-lock.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 // EVERY harness that makes an execution claim, not just the first one. They
@@ -65,82 +66,101 @@ const VICTIM = path.join(ROOT, "contracts/evm/SigmaLaunchToken.sol");
 // from before it does anything else.
 const LOCK = path.join(ROOT, "build/evm/.attestation.lock");
 const BACKUP = path.join(ROOT, "build/evm/.attestation.victim-backup");
+const STALE_MOCK = path.join(ROOT, "contracts/evm/mocks/SigmaPool.sol");
 
-fs.mkdirSync(path.dirname(LOCK), { recursive: true });
-
-// Recover from a previous run that was killed mid-edit. The backup is written
-// BEFORE the file is broken and removed only after it is restored, so its
-// presence means exactly one thing: the last run did not finish putting the
-// tree back.
-if (fs.existsSync(BACKUP)) {
-  fs.copyFileSync(BACKUP, VICTIM);
-  fs.unlinkSync(BACKUP);
-  // Section 5 plants a duplicate-name shadow contract. Its own `finally`
-  // removes it, but a hard kill would leave it, and its mere presence makes
-  // EVERY later compile refuse (that is the point of section 5) — so the tree
-  // would stay unbuildable until someone found it by hand. Removed only here,
-  // only on the crash path, and only this exact file: nothing else is touched.
-  const stale = path.join(ROOT, "contracts/evm/mocks/SigmaPool.sol");
-  if (fs.existsSync(stale)) {
-    fs.unlinkSync(stale);
-    const dir = path.dirname(stale);
-    if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
-  }
-  console.log(
-    "\n⚠ A previous run was killed while the tree was broken — restored\n" +
-      `  ${path.relative(ROOT, VICTIM)} from its backup before starting.\n`
+// ── THE LOCK COMES FIRST, BEFORE ANYTHING TOUCHES THE TREE ──
+// It used to come second. The crash-recovery block below ran 37 lines EARLIER,
+// unlocked — and it writes a tracked source file and deletes another run's
+// backup. So the one block that mutated the tree unconditionally was the one
+// block the lock did not cover: run B, starting while run A sat in section 2
+// with the tree deliberately broken, would REPAIR run A's tree mid-test and
+// destroy its safety net, and only then notice the lock and exit. Run A's
+// remaining refusal checks then failed with "exits non-zero on broken source
+// (got 0)" — the gate reporting that its refusal guard does not fire, which is
+// the most alarming and least true message it can produce.
+//
+// The lock itself now lives in scripts/lib/exclusive-lock.mjs, where all three
+// of its properties are driven BY EXECUTION by scripts/verify-lock.mjs. Inline
+// here, all three were false: a check-then-write TOCTOU under a comment that
+// said "exclusive create", an age test that robbed LIVE owners past ten
+// minutes, and a torn read that parsed as licence to steal.
+const lock = acquireLock({ lockPath: LOCK, staleMs: 10 * 60_000 });
+if (!lock.ok) {
+  const who =
+    lock.reason === "held-live"
+      ? `another run (pid ${lock.holderPid}) holds the lock`
+      : lock.reason === "held-acquiring"
+        ? "another run is acquiring the lock right now"
+        : "another run won the lock first";
+  console.error(
+    `\n\u2717 ATTESTATION GATE REFUSED \u2014 ${who}.\n` +
+      "   This gate breaks contracts/evm on purpose and puts them back, so two\n" +
+      "   concurrent runs corrupt each other's tree (measured: 12 of 28 harness\n" +
+      "   runs failed under overlap). Run verify:all serially.\n" +
+      `   If nothing is running, delete ${path.relative(ROOT, LOCK)}.\n`
   );
+  process.exit(1);
 }
-
-// Exclusive create: fails if another run holds it. A stale lock from a killed
-// run is cleared by age rather than by trusting the pid, because a recycled pid
-// would read as "still running" forever.
-const LOCK_STALE_MS = 10 * 60_000;
-/** Is the process that wrote this lock still running? Signal 0 tests for
- *  existence without delivering anything. A RECYCLED pid reads as alive, which
- *  is the safe direction: we refuse rather than race. */
-const lockOwnerAlive = () => {
-  const pid = Number(fs.readFileSync(LOCK, "utf8").trim());
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
-if (fs.existsSync(LOCK)) {
-  const age = Date.now() - fs.statSync(LOCK).mtimeMs;
-  // A lock whose owner is gone is not a lock. Without this, a killed run
-  // blocked every later run for the full stale window — so the crash recovery
-  // above would heal the tree and then refuse to use it, which is worse than
-  // the crash: CI stays red for ten minutes for no reason.
-  if (age < LOCK_STALE_MS && lockOwnerAlive()) {
-    console.error(
-      "\n✗ ATTESTATION GATE REFUSED — another run holds the lock.\n" +
-        "   This gate breaks contracts/evm on purpose and puts them back, so two\n" +
-        "   concurrent runs corrupt each other's tree (measured: 12 of 28 harness\n" +
-        "   runs failed under overlap). Run verify:all serially.\n" +
-        `   If nothing is running, delete ${path.relative(ROOT, LOCK)}.\n`
-    );
-    process.exit(1);
-  }
-  fs.unlinkSync(LOCK);
-}
-fs.writeFileSync(LOCK, `${process.pid}\n`);
-const releaseLock = () => {
-  try {
-    if (fs.existsSync(LOCK)) fs.unlinkSync(LOCK);
-  } catch {
-    /* best effort — a stale lock ages out */
-  }
-};
+const releaseLock = lock.release;
 process.on("exit", releaseLock);
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(sig, () => {
     releaseLock();
     process.exit(130);
   });
+}
+
+// ── RECOVERY FROM A KILLED RUN — NOW UNDER THE LOCK ──
+// BACKUP is written immediately before the tree is broken and removed
+// immediately after it is put back, so its presence means exactly one thing:
+// the last run died while the tree was broken.
+//
+// It did NOT mean that before. It was written before section 1 — the longest
+// phase, several full viaIR compiles, tree completely intact — and a kill
+// anywhere in there left a backup behind. The next run then restored from it
+// UNCONDITIONALLY, so a developer who edited SigmaLaunchToken.sol in between
+// had that edit silently destroyed, with no diff and no confirmation, under a
+// message saying the tree had been broken. Both halves of that were false.
+//
+// The content comparison is belt-and-braces on top of the narrower window: if
+// the file already matches the backup there was nothing to restore, and saying
+// so would be one more sentence that is not true.
+if (fs.existsSync(BACKUP)) {
+  const backed = fs.readFileSync(BACKUP, "utf8");
+  let current = null;
+  try {
+    current = fs.readFileSync(VICTIM, "utf8");
+  } catch {
+    /* the run died between unlink and write — restore it */
+  }
+  if (current !== backed) {
+    fs.writeFileSync(VICTIM, backed);
+    console.log(
+      "\n\u26a0 A previous run was killed while the tree was broken \u2014 restored\n" +
+        `  ${path.relative(ROOT, VICTIM)} from its backup before starting.\n`
+    );
+  }
+  fs.unlinkSync(BACKUP);
+}
+
+// The duplicate-name shadow contract, cleaned on its OWN existence.
+// It used to be cleaned only inside the `if (BACKUP exists)` branch above —
+// but section 5 plants it long AFTER BACKUP is deleted at the end of section 2,
+// so that branch guarded precisely the window in which the mock cannot exist.
+// A kill during section 5 therefore left it on disk with no backup to trigger
+// the cleanup, and while it exists EVERY compile refuses (that is the point of
+// section 5), so the tree stayed unbuildable until someone found it by hand.
+//
+// Keying it on itself is safe because it is never a legitimate file: section 5
+// creates it and removes it within the same run. Nothing else is touched.
+if (fs.existsSync(STALE_MOCK)) {
+  fs.unlinkSync(STALE_MOCK);
+  const dir = path.dirname(STALE_MOCK);
+  if (fs.existsSync(dir) && fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
+  console.log(
+    "\n\u26a0 A previous run left the duplicate-name shadow contract behind \u2014\n" +
+      `  removed ${path.relative(ROOT, STALE_MOCK)}, which made every compile refuse.\n`
+  );
 }
 
 let failures = 0;
@@ -153,9 +173,6 @@ const runHarness = (h) =>
   spawnSync(process.execPath, [h.abs], { cwd: ROOT, encoding: "utf8" });
 
 const original = fs.readFileSync(VICTIM, "utf8");
-// Written BEFORE any mutation, so a kill at any point after this leaves a file
-// the next run can restore from.
-fs.writeFileSync(BACKUP, original);
 
 try {
   console.log("\n── 1. Every harness passes on an intact tree ──");
@@ -199,6 +216,16 @@ try {
   console.log("\n── 2. Every harness REFUSES when the contracts do not compile ──");
   // A syntax error the compiler must reject. If a harness were still loading
   // stale artifacts, this run would sail through on the previous build.
+  //
+  // The backup is written HERE, one statement before the break, and removed in
+  // the `finally` one statement after the restore. That is the whole window in
+  // which the tree is invalid, and now the whole window in which BACKUP exists
+  // — which is what lets the recovery block at the top of this file say
+  // "the last run died while the tree was broken" and be telling the truth.
+  // It used to be written before section 1, so a kill during the longest,
+  // entirely read-only phase left a backup behind and the next run restored
+  // over whatever the developer had edited since.
+  fs.writeFileSync(BACKUP, original);
   fs.writeFileSync(VICTIM, `${original}\nthis is not solidity;\n`);
   for (const h of HARNESSES) {
     const broken = runHarness(h);
