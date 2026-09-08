@@ -60,7 +60,11 @@ console.log("\n── 2. A graduated market is never priced off the frozen curve
 // fresh timestamp — which is worse than writing nothing, because nothing about
 // it looks stale.
 check(
-  /const isGraduated = launch\.status === "GRADUATED";/.test(sweep) &&
+  // isGraduated now comes from the CHAIN (§2b), with the mirror only as
+  // fallback — a strictly stronger source than the DB read this used to pin.
+  // The property under test is unchanged: a graduated market never falls back
+  // to the frozen curve.
+  /const isGraduated = chainGraduated \?\? launch\.status === "GRADUATED";/.test(sweep) &&
     /!isGraduated && virtualToken > 0n/.test(sweep),
   "aggregateSweep: the curve fallback is gated OFF once a market has graduated"
 );
@@ -68,6 +72,47 @@ check(
   /reason: "GRADUATED_POOL_UNKNOWN"/.test(evmIndex),
   "indexMarkets: a graduated market with no readable pool is SKIPPED, not guessed"
 );
+
+console.log("\n── 2b. Graduation is read from the CHAIN, not the mirror ──");
+{
+  // computePatch decodes snap.finalized / snap.status and then used to ask the
+  // DB whether the market had graduated, 100 lines later. A dropped Graduated
+  // event is enough to desync the row — sigma-indexer logs and DISCARDS one for
+  // an unindexed mint — and the market was then priced off virtual reserves
+  // graduate() never touches: frozen at the graduation price, rewritten every
+  // sweep with a fresh updatedAt so nothing looked stale.
+  check(
+    /chainGraduated = snap\.finalized \|\| snap\.status === "graduated";/.test(sweep),
+    "the sweep derives graduation from the decoded Market account"
+  );
+  check(
+    /const isGraduated = chainGraduated \?\? launch\.status === "GRADUATED";/.test(sweep),
+    "and the pricing decision uses it, with the mirror only as fallback"
+  );
+  check(
+    !/const isGraduated = launch\.status === "GRADUATED";/.test(sweep),
+    "the mirror is no longer the primary source"
+  );
+  // The pool fetch must agree, or a desynced row skips the pool read AND falls
+  // through to the curve — the same wrong answer twice, from two places.
+  check(
+    /const graduated = chainGraduated \?\? launch\.status === "GRADUATED";/.test(sweep) &&
+      /fetchDexPoolPriceSol\(launch, connection, chainGraduated\)/.test(sweep),
+    "fetchDexPoolPriceSol is handed the same truth rather than reading the mirror itself"
+  );
+  // A failed read is NOT "not graduated". Null must stay null.
+  check(
+    /let chainGraduated: boolean \| null = null;/.test(sweep),
+    "an unreadable Market account is NULL, not false"
+  );
+  // And the sweep HEALS the mirror rather than leaving it wrong for the next
+  // reader. Additive: a status correction, never a delete.
+  check(
+    /patch\.status = "GRADUATED";/.test(sweep) &&
+      /is graduated on chain but the row says/.test(read("src/lib/launchpad/aggregateSweep.ts")),
+    "and a desynced row is corrected and logged, not silently worked around"
+  );
+}
 
 console.log("\n── 3. A failed read never becomes a number ──");
 for (const [name, src, reasons] of [

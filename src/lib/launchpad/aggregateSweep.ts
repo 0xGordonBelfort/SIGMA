@@ -81,6 +81,7 @@ export async function runAggregateSweep(
       mint: true,
       kind: true,
       status: true,
+      graduatedAt: true,
       circulatingRaw: true,
       raisedLamports: true,
       virtualSolLamports: true,
@@ -134,6 +135,9 @@ interface LaunchRow {
   mint: string;
   kind: "PUMP_MAX" | "FAIR_LAUNCH";
   status: TokenLaunchStatus;
+  /** Stamped when the row first learns of graduation; used to avoid
+   *  re-stamping a row the sweep is correcting from chain. */
+  graduatedAt: Date | null;
   circulatingRaw: bigint;
   raisedLamports: bigint;
   virtualSolLamports: bigint;
@@ -142,7 +146,10 @@ interface LaunchRow {
   createdAt: Date;
 }
 
-async function computePatch(
+/** Exported for scripts/verify-sweep-desync.ts — the desync case cannot be
+ *  reached through runAggregateSweep without a live DB, and a guard whose
+ *  failure mode is "reports a plausible number" has to be exercised, not read. */
+export async function computePatch(
   launch: LaunchRow,
   solUsd: number | null,
   cutoff24h: Date,
@@ -150,6 +157,12 @@ async function computePatch(
   connection: Connection
 ): Promise<Partial<Prisma.TokenLaunchUpdateInput>> {
   const patch: Partial<Prisma.TokenLaunchUpdateInput> = {};
+  /**
+   * Graduation as the CHAIN reports it. Null when the Market account could not
+   * be read at all — which is different from "not graduated" and must not be
+   * collapsed into it.
+   */
+  let chainGraduated: boolean | null = null;
 
   // ── On-chain reconciliation ────────────────────────────
   // Read the canonical Market account so an in-flight WS gap
@@ -167,6 +180,25 @@ async function computePatch(
         }
         if (snap.virtualToken !== launch.virtualTokenRaw) {
           patch.virtualTokenRaw = snap.virtualToken;
+        }
+        // ⚠️ GRADUATION COMES FROM THE CHAIN, NOT THE MIRROR.
+        // This function decoded `snap.finalized` / `snap.status` here and then
+        // asked the DB whether the market had graduated, 100 lines later. A row
+        // still saying LIVE for a market that graduated on chain — a dropped
+        // Graduated event is enough, and sigma-indexer logs and DISCARDS one for
+        // an unindexed mint — was priced off virtual reserves that graduate()
+        // never touches. Frozen at the graduation price, rewritten every sweep
+        // with a fresh updatedAt so nothing looked stale.
+        //
+        // The DB is a cache. Read the chain, and HEAL the mirror while here:
+        // the sweep already writes a patch, and a status correction is additive.
+        chainGraduated = snap.finalized || snap.status === "graduated";
+        if (chainGraduated && launch.status !== "GRADUATED") {
+          console.warn(
+            `[sweep] ${launch.mint} is graduated on chain but the row says ${launch.status} — correcting`
+          );
+          patch.status = "GRADUATED";
+          if (!launch.graduatedAt) patch.graduatedAt = new Date();
         }
         // ── THE PRESALE RAISE, WHICH NOTHING ELSE EVER WRITES ──
         // raisedLamports drives the curve-fill / raise bar (terminal board,
@@ -241,7 +273,10 @@ async function computePatch(
   // oracle. The AMM pool wins whenever it can be read: once a launch
   // GRADUATES the curve's virtual reserves are finalized on chain, so
   // pricing off them pins the token to its graduation price forever.
-  const ammPriceSol = await fetchDexPoolPriceSol(launch, connection);
+  // Same source of truth as the pricing decision below — this used to read
+  // launch.status independently, so a desynced mirror skipped the pool read AND
+  // fell through to the curve.
+  const ammPriceSol = await fetchDexPoolPriceSol(launch, connection, chainGraduated);
 
   const virtualSol =
     (patch.virtualSolLamports as bigint | undefined) ??
@@ -263,7 +298,9 @@ async function computePatch(
   // Fail closed: leave the previous figure alone and let the next sweep try
   // again. This is the same rule the EVM indexer already follows with
   // GRADUATED_POOL_UNKNOWN; the Solana half wrote instead of skipping.
-  const isGraduated = launch.status === "GRADUATED";
+  // Chain first; the mirror only when the chain could not be read. A failed
+  // read is not evidence of anything, so it falls back rather than deciding.
+  const isGraduated = chainGraduated ?? launch.status === "GRADUATED";
   const priceSol =
     ammPriceSol ??
     (!isGraduated && virtualToken > 0n
@@ -428,9 +465,15 @@ function reserveSpotPriceSol(
  *  A null must never be mistaken for "price is zero". */
 async function fetchDexPoolPriceSol(
   launch: LaunchRow,
-  connection: Connection
+  connection: Connection,
+  /** Graduation as the CHAIN reports it; null when it could not be read. */
+  chainGraduated: boolean | null
 ): Promise<number | null> {
-  if (launch.status !== "GRADUATED" || !isDexConfigured()) return null;
+  // The chain decides, the mirror is the fallback. Reading launch.status here
+  // independently meant a desynced row skipped the pool read AND then fell
+  // through to the frozen curve — the same wrong answer twice, from two places.
+  const graduated = chainGraduated ?? launch.status === "GRADUATED";
+  if (!graduated || !isDexConfigured()) return null;
   try {
     const [poolPda] = deriveDexPool(new PublicKey(launch.mint));
     const acc = await connection.getAccountInfo(poolPda, "confirmed");
