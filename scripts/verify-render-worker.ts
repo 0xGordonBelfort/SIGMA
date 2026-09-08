@@ -172,6 +172,7 @@ async function main() {
 
   let ticks = 0;
   const seen: number[] = [];
+  let stalled: string | null = null;
   const t0 = Date.now();
   for (;;) {
     if (ticks++ > 20) break;
@@ -182,8 +183,37 @@ async function main() {
     seen.push(done);
     console.log(`     tick ${ticks}: status=${r.status} rendered=${r.rendered} failed=${r.failed} total_done=${done}/${SUPPLY}`);
     if (r.status === "COMPLETE" || r.status === "FAILED") break;
+    // ⚠️ CLAIMED_ELSEWHERE IS A STOP, AND IT IS A FAILURE.
+    // Nothing else holds this job — this loop is the only worker — so a refusal
+    // to claim means the job is refusing ITSELF, which is exactly what an
+    // unreleased lease does. The old loop treated it as "keep going": it spun
+    // the remaining ticks doing nothing, and then the resume section below
+    // created a SECOND job for a collection whose first was still active,
+    // hitting the P2002 this very file asserts at "a SECOND active job for the
+    // same collection is refused" — an unhandled throw partway through the run.
+    if (r.status === "CLAIMED_ELSEWHERE") {
+      stalled = `renderPage refused its own job at tick ${ticks} — the lease was taken and not released`;
+      break;
+    }
   }
   const elapsed = Date.now() - t0;
+
+  ok("the worker never refuses its own job", stalled === null, stalled ?? "");
+  // ⚠️ NON-VACUITY. The two shape assertions below hold trivially when nothing
+  // renders after page 1: a one-element `seen` is monotonic and is <= pageSize.
+  // They passed BECAUSE the pipeline had stalled. Require the run to have
+  // actually finished the supply before believing either of them.
+  const finalDone = seen.length > 0 ? seen[seen.length - 1] : 0;
+  ok(
+    `the run actually rendered the whole supply (${finalDone}/${SUPPLY} in ${ticks} tick(s))`,
+    finalDone === SUPPLY,
+    seen
+  );
+  ok(
+    `and needed more than one page to do it (${seen.length} page(s), pageSize ${PAGE})`,
+    SUPPLY <= PAGE || seen.length > 1,
+    seen
+  );
 
   ok("progress is monotonic (never goes backwards)", seen.every((v, i) => i === 0 || v >= seen[i - 1]), seen);
   ok(

@@ -773,6 +773,23 @@ console.log("\n── C4c. A render job can be claimed by ONE worker ──");
     /const RENDER_LEASE_MS = /.test(worker),
     "with the lease window named, so a crashed worker's job is still recoverable"
   );
+  // ⚠️ AND IT MUST BE GIVEN BACK. THIS SECTION PROVED THE LEASE WAS TAKEN AND
+  // NEVER THAT IT WAS RELEASED — so the fix above, which these three checks
+  // certified, throttled the whole render pipeline.
+  //
+  // `startedAt` had exactly one writer: the claim. The page-end write left it
+  // set, so a job that finished a page went back to the pool still holding its
+  // own lease and was refused by its own predicate for the full window. The
+  // cron loop breaks on CLAIMED_ELSEWHERE, so each tick did ONE page and the
+  // next ten minutes of ticks did nothing.
+  //
+  // MODELLED AGAINST THE REAL PREDICATE, 1440 cron ticks, 10,000 pieces at
+  // pageSize 100: never released -> complete in 1090 minutes; released at page
+  // end -> 10 minutes. A 109x throttle, not a subtlety.
+  check(
+    /status: giveUp \? "FAILED" : "RUNNING",[\s\S]{0,1400}?startedAt: null,/.test(worker),
+    "and the page-end write RELEASES it, so the job's own next page is not refused"
+  );
 }
 
 console.log("\n── C5. The seed cannot be set by a donor ──");

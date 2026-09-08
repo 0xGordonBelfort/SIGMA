@@ -422,6 +422,25 @@ export async function renderPage(jobId: string): Promise<PageResult> {
       attempts,
       lastError: firstError ?? null,
       status: giveUp ? "FAILED" : "RUNNING",
+      // ⚠️ AND THE LEASE IS RELEASED HERE. IT WAS TAKEN AND NEVER GIVEN BACK.
+      //
+      // `startedAt` had exactly ONE writer — the claim above — and this write
+      // left it alone. So a job that finished a page perfectly well went back
+      // to the pool still holding its own lease, and its NEXT pass was refused
+      // by its own claim predicate for the full RENDER_LEASE_MS. The cron loop
+      // (api/collections/cron/render) breaks on CLAIMED_ELSEWHERE, so the tick
+      // ended after ONE page, and every tick for the next ten minutes did the
+      // same. A 10,000-piece collection at pageSize 100 needs 100 pages: about
+      // 25 minutes of real work, stretched to ~16.7 hours.
+      //
+      // `startedAt` is the LEASE HOLDER, not "when the job began" — nothing
+      // reads it as a start time (the GET route selects it and never returns
+      // it). Null means "no worker holds this right now", which is exactly the
+      // state a job is in between pages. The claim predicate already treats
+      // a null-startedAt RUNNING row as claimable, and Postgres re-evaluates
+      // the WHERE after taking the row lock, so two workers racing for a
+      // released job still resolve to exactly one winner.
+      startedAt: null,
       ...(giveUp ? { finishedAt: new Date() } : {}),
     },
   });
