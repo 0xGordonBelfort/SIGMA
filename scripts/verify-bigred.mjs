@@ -628,10 +628,57 @@ check(
   ),
   "migrate hands the pool the market's creator-leg recipient"
 );
+// ⚠️ AND IT MUST BE THE ONLY SEED CALL. The check above is a file-wide
+// substring search with no function scoping, so adding an unreachable helper
+// containing the original expression let the LIVE call at the migration site be
+// changed to `seed(lpQuote, lpTokens, msg.sender)` with everything green. For
+// migrateStalled — which is permissionless — that names an arbitrary bystander
+// as the recipient of the creator's entire post-graduation fee stream.
+{
+  // `[^)]*` stopped at the `)` inside `address(0)` — the argument list contains
+  // nested parens, so match to the statement's own `);` instead.
+  const seedCalls = [...curve.matchAll(/ISigmaPool\(pool\)\.seed\(([\s\S]*?)\);/g)].map((m) =>
+    m[1].trim()
+  );
+  check(
+    seedCalls.length === 1,
+    `the curve seeds a pool from exactly ONE call site (found ${seedCalls.length})`,
+    seedCalls.join("  |  ")
+  );
+  check(
+    seedCalls.length === 1 &&
+      /m\.bigRed == address\(0\) \? m\.creator : m\.bigRed/.test(seedCalls[0]),
+    "and that call names the MARKET's own creator/bigRed, never the caller"
+  );
+}
 check(
   /claimable\[creatorLegRecipient\] \+= creatorCut;/.test(pool),
   "and the pool pays that recipient, not an operator-supplied address"
 );
+// ⚠️ AND NOTHING MAY RE-POINT IT. The check above reads the CONSUMER of
+// creatorLegRecipient and says nothing about its writers. The field is a plain
+// `address public`, not `immutable` — the contract's own comment claims
+// write-once but the property is enforced only by the ABSENCE of a setter, and
+// absence is exactly what was untested. Adding
+// `function setCreatorLegRecipient(address r) external { ... }` lets the
+// launchpad authority re-point every Big Red vault's creator leg after
+// migration, and every check stayed green.
+{
+  const writes = [...pool.matchAll(/creatorLegRecipient\s*=/g)].length;
+  check(
+    writes === 1,
+    `creatorLegRecipient is assigned EXACTLY once (found ${writes})`,
+    "a second writer is a re-point of every market's creator fee stream"
+  );
+  const seedFn =
+    pool.match(
+      /function seed\(uint256 expectedQuote, uint256 expectedTokens, address creatorLegRecipient_\)[\s\S]*?\n    \}/
+    )?.[0] ?? "";
+  check(
+    seedFn.length > 0 && /creatorLegRecipient = creatorLegRecipient_;/.test(seedFn),
+    "and that one write is inside seed(), which is launchpad-only and one-shot"
+  );
+}
 
 console.log("\n── C5. The seed cannot be set by a donor ──");
 check(
@@ -783,7 +830,15 @@ check(
     }
   };
   walk("src/app/api");
-  check(routes.length >= 5, `found ${routes.length} routes under a [mint] segment to check`);
+  // ⚠️ A `>=` FLOOR ONE BELOW THE TRUE COUNT TOLERATES SILENT LOSS OF COVERAGE.
+  // With six routes and a floor of five, deleting one left the gate green — a
+  // by-mint route could leave coverage without the gate noticing. Exact count,
+  // so both losing and adding one is a decision someone has to make explicitly.
+  check(
+    routes.length === 6,
+    `found ${routes.length} routes under a [mint] segment (expected exactly 6)`,
+    routes.join(", ")
+  );
   // ⚠️ THIS FILTER LOOKED FOR A STRING THAT IS IN NONE OF THESE FILES. Once the
   // routes were fixed, `/1-9A-HJ-NP-Za-km-z/` matched nothing anywhere, so the
   // collection it filtered was permanently empty and the check reported OK
