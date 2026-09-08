@@ -165,6 +165,18 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
       "a resolver call with no toFeeChain() beside it"
     );
   }
+  // ⚠️ AND THE SCREENER MUST SAY THE ROWS ARE NOT OURS.
+  // Every /api/market-tokens row is isSigma:false. Without the flag they all
+  // resolved to Sigma's PLATFORM bonding tier and the Buy popover quoted 1.30%
+  // with a Creator leg on someone else's Base pair.
+  {
+    const dex = stripComments(read("src/components/launchpad/DexScreener.tsx"));
+    check(
+      /isPlatformLaunch: row\.isSigma,/.test(dex),
+      "DexScreener passes isPlatformLaunch from the row, so external pairs get the non-platform schedule"
+    );
+  }
+
   // The LIVE path must carry a chain too. The three files above read
   // `launch.chain`, which was optional and never set on the terminal pipeline —
   // so toFeeChain() returned "solana" for every live row and the whole

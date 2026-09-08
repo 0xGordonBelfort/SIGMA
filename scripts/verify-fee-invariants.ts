@@ -35,6 +35,7 @@ import {
   FEE_TIERS,
   platformFeeLabelFor,
   resolveFeeTier,
+  toFeeChain,
   type FeeTier,
 } from "../src/lib/launchpad/fees";
 
@@ -149,6 +150,85 @@ function main() {
   for (const [name, ts] of pairsDex) {
     const rs = rustConst(DEX_RS, name);
     check(rs === ts, `dex program ${name}=${rs} matches fees.ts ${ts}`);
+  }
+
+  // ── 3b. AN EXTERNAL PAIR MUST NOT CARRY A SIGMA PLATFORM RATE ──
+  // Every DEX-screener row comes from /api/market-tokens with isSigma:false and
+  // a "new"/"mid" bucket — never "graduated" — so resolveFeeStage returned
+  // "bonding" for 100% of them and toFeeChain folded ethereum/base/bsc/hyperevm
+  // to solana. Hovering Buy on a real Base pair rendered "Trading fee 1.30% ·
+  // Bonding curve · Sigma 0.50% / Creator 0.50% / Liquidity 0.20% / Referral
+  // 0.10%" and "Auto-switches to the DEX fee when $X graduates". None of it
+  // exists for a token Sigma never launched.
+  console.log("\n── 3b. Non-platform pairs get the non-platform schedule ──");
+  {
+    // The fixture IS the bug: without the flag these resolve to the platform
+    // bonding tier, which is what the screener was showing.
+    for (const chain of ["ethereum", "base", "bsc", "hyperevm"] as const) {
+      const asPlatform = resolveFeeTier({ bucket: "mid", chain: toFeeChain(chain) });
+      check(
+        asPlatform.id === "bonding_evm" || asPlatform.id === "bonding",
+        `${chain}: WITHOUT the flag it still resolves to a platform bonding tier (${asPlatform.id}) — the defect is real`
+      );
+      const external = resolveFeeTier({
+        bucket: "mid",
+        chain: toFeeChain(chain),
+        isPlatformLaunch: false,
+      });
+      check(
+        external.id === "nonplatform_evm",
+        `${chain}: with it, the EVM non-platform tier (${external.id})`
+      );
+      check(
+        external.totalBps === 50,
+        `${chain}: 0.50% total, not 1.30% (${external.totalBps} bps)`
+      );
+    }
+    const solExternal = resolveFeeTier({ bucket: "mid", chain: "solana", isPlatformLaunch: false });
+    check(solExternal.id === "nonplatform_solana", "an external SOLANA pair gets its own tier");
+    check(solExternal.totalBps === 70, `0.70% total (${solExternal.totalBps} bps)`);
+    check(solExternal.split.referral === 20, `0.20% referral (${solExternal.split.referral} bps)`);
+
+    // No creator and no LP leg: Sigma is routing someone else's pair, not
+    // running the venue. A creator leg names a recipient who does not exist.
+    for (const id of ["nonplatform_solana", "nonplatform_evm"] as const) {
+      const t = FEE_TIERS[id];
+      check(t.split.creator === 0, `${id}: NO creator leg — there is no creator to pay`);
+      check(t.split.lp === 0, `${id}: NO LP leg — Sigma does not run this pool`);
+      check(
+        t.split.creator + t.split.referral + t.split.house + t.split.lp === t.totalBps,
+        `${id}: legs sum to the total (${t.totalBps} bps)`
+      );
+    }
+    // A non-platform token has no lifecycle here, so no cliff can apply.
+    check(
+      resolveFeeTier({ bucket: "graduated", chain: "solana", isPlatformLaunch: false }).id ===
+        "nonplatform_solana",
+      "and a 'graduated' bucket cannot move an external pair onto a DEX tier"
+    );
+    check(
+      resolveFeeTier({
+        graduated: true,
+        marketCapUsd: 50_000_000,
+        chain: "solana",
+        isPlatformLaunch: false,
+      }).id === "nonplatform_solana",
+      "nor can a $50M market cap reach the large-cap cliff"
+    );
+    // Absent means platform, so every pre-existing caller is unchanged.
+    check(
+      resolveFeeTier({ bucket: "mid", chain: "solana" }).id === "bonding",
+      "an ABSENT flag still means a Sigma launch — no existing caller moved"
+    );
+  }
+
+  // ── 3c. toFeeChain knows every EVM chain, not just Robinhood ──
+  {
+    for (const c of ["ethereum", "base", "bsc", "hyperevm", "robinhood"] as const) {
+      check(toFeeChain(c) === "robinhood", `toFeeChain("${c}") -> the EVM schedule`);
+    }
+    check(toFeeChain("solana") === "solana", 'toFeeChain("solana") -> solana');
+    check(toFeeChain(undefined) === "solana", "and an absent chain still defaults to solana");
   }
 
   // ── 4. A cross-chain tier must never be reachable as a SOLANA tier ──

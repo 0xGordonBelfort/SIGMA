@@ -1647,8 +1647,20 @@ function DexRowItem({
   // shared fee popover (FeeHoverPopover) shows the exact same breakdown. Keys
   // off the row's own bucket + market cap; the "cashback" contract perk
   // redirects the creator slice to traders on the bonding curve.
+  // ⚠️ isPlatformLaunch IS THE WHOLE POINT ON THIS SCREEN.
+  // Every row from /api/market-tokens is an EXTERNAL pair (isSigma:false), and
+  // without this flag they all resolved to Sigma's PLATFORM bonding tier: the
+  // popover rendered "Trading fee 1.30% · Bonding curve · Sigma 0.50% / Creator
+  // 0.50% / Liquidity 0.20% / Referral 0.10%" and "Auto-switches to the DEX fee
+  // when $X graduates" — on a Base or Ethereum pair Sigma never launched. There
+  // is no curve to be on, no creator to pay, and nothing to graduate.
   const tradeFee = getTokenTradeFees(
-    { bucket: row.bucket, marketCapUsd: row.marketCapUsd, chain: toFeeChain(row.chain) },
+    {
+      bucket: row.bucket,
+      marketCapUsd: row.marketCapUsd,
+      chain: toFeeChain(row.chain),
+      isPlatformLaunch: row.isSigma,
+    },
     { hasReferrer: true, cashbackEnabled: row.features.contract === "cashback" }
   );
 

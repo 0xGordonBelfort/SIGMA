@@ -110,7 +110,7 @@ export interface FeeSplitBps {
 }
 
 /** Where a token sits, which determines its fee schedule. */
-export type FeeStage = "bonding" | "dex" | "cross_chain";
+export type FeeStage = "bonding" | "dex" | "cross_chain" | "nonplatform";
 
 /** Stable identifier for each fee tier. */
 export type FeeTierId =
@@ -119,7 +119,9 @@ export type FeeTierId =
   | "dex_evm"
   | "dex_standard"
   | "dex_large"
-  | "cross_chain";
+  | "cross_chain"
+  | "nonplatform_solana"
+  | "nonplatform_evm";
 
 /** One band of a size-banded schedule. Exactly one of `flatMicroUsd` / `bps`.
  *
@@ -285,6 +287,31 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
   //
   // The schedule is BANDED, not a single rate — see CROSS_CHAIN_BANDS.
   // `totalBps` is the headline rate (the top band), which is what we advertise.
+  // ── NON-PLATFORM TOKENS — a pair Sigma did not launch ──
+  // ⚠️ THESE ARE NOT THE BONDING SCHEDULE, AND THE DIFFERENCE IS NOT COSMETIC.
+  // The DEX screener showed Sigma's PLATFORM bonding tier — 1.30% with a 0.50%
+  // "Creator" leg and the line "Auto-switches to the DEX fee when $X graduates"
+  // — on external Base / BNB / Ethereum / HyperEVM pairs. None of that exists
+  // for a token Sigma never launched: no bonding curve to be on, no creator to
+  // pay, and nothing to graduate. It overstated the rate by 2.6x on EVM and
+  // named a recipient who does not exist.
+  //
+  // No creator leg and no LP leg: Sigma is routing someone else's pair, not
+  // running the venue.
+  nonplatform_solana: {
+    id: "nonplatform_solana",
+    stage: "nonplatform",
+    label: "Non-platform token",
+    totalBps: 70, // 0.70%
+    split: { creator: 0, referral: 20, house: 50, lp: 0 },
+  },
+  nonplatform_evm: {
+    id: "nonplatform_evm",
+    stage: "nonplatform",
+    label: "Non-platform token",
+    totalBps: 50, // 0.50%
+    split: { creator: 0, referral: 5, house: 45, lp: 0 },
+  },
   cross_chain: {
     id: "cross_chain",
     stage: "cross_chain",
@@ -402,10 +429,24 @@ export interface FeeStageInput {
   /** Defaults to "solana" when absent, which keeps every existing caller on
    *  exactly the behaviour it had before this field existed. */
   chain?: FeeChain | null;
+  /**
+   * Did SIGMA launch this token?
+   *
+   * ⚠️ ABSENT MEANS "YES", to keep every pre-existing caller on the behaviour it
+   * had — every one of them is a Sigma launch surface. The DEX screener is the
+   * one caller that must pass false: its rows come from /api/market-tokens and
+   * are external pairs on Base, BNB, Ethereum and HyperEVM, and it was
+   * inheriting the platform bonding schedule for all of them.
+   */
+  isPlatformLaunch?: boolean | null;
 }
 
 /** Resolve the lifecycle stage from a token's current status. */
 export function resolveFeeStage(token: FeeStageInput): FeeStage {
+  // A token Sigma did not launch has no lifecycle here: it was never on a
+  // bonding curve and cannot graduate off one. Checked FIRST, because both
+  // clauses below would otherwise answer a question that does not apply.
+  if (token.isPlatformLaunch === false) return "nonplatform";
   if (token.graduated === true) return "dex";
   if (token.bucket === "graduated") return "dex";
   return "bonding";
@@ -459,7 +500,15 @@ export function resolveFeeTier(
    *  market cap. See resolveDexTier for why the two can disagree. */
   onChainLargeCap?: boolean | null
 ): FeeTier {
-  if (resolveFeeStage(token) === "dex") {
+  const stage = resolveFeeStage(token);
+  if (stage === "nonplatform") {
+    // No cliff on either chain: Sigma is not the venue, so there is no pool
+    // whose tier could change.
+    return token.chain === "robinhood"
+      ? FEE_TIERS.nonplatform_evm
+      : FEE_TIERS.nonplatform_solana;
+  }
+  if (stage === "dex") {
     // The EVM pool has one rate at every size — no large_cap flag exists on it,
     // so passing a market cap here would imply a cliff the contract cannot
     // honour.
@@ -472,14 +521,23 @@ export function resolveFeeTier(
 /**
  * Narrow any chain-ish string to the two the fee model distinguishes.
  *
- * LaunchChain carries base / bnb as well, but neither has a Sigma launchpad, so
- * they can never reach a bonding or DEX tier. Anything that is not literally
- * "robinhood" resolves to Solana — the SAFE default, because it is what every
- * caller meant before chains existed, and a wrong guess the other way would
- * quote a Robinhood split for a Solana token.
+ * ⚠️ THE OLD DOCBLOCK WAS WRONG, AND THE COMMENT IS WHERE THE BUG LIVED.
+ * It said base / bnb "can never reach a bonding or DEX tier". They reached
+ * FEE_TIERS.bonding every day, through this very function: the DEX screener
+ * passes external Base / BNB / Ethereum / HyperEVM rows, everything not
+ * literally "robinhood" folded to Solana, and resolveFeeStage read their "mid"
+ * bucket as "bonding". A Base pair was quoted Sigma's Solana PLATFORM schedule.
+ *
+ * Every EVM chain now maps to the EVM side, because the fee model's two values
+ * are really "the Solana schedule" and "the EVM schedule" — Robinhood is just
+ * the only EVM chain Sigma launches on. For a PLATFORM launch that is
+ * unchanged: a platform launch is only ever solana or robinhood. For a
+ * NON-PLATFORM pair it is the difference between quoting 0.70% and 0.50%.
  */
+const EVM_FEE_CHAINS = new Set(["robinhood", "ethereum", "base", "bnb", "bsc", "hyperevm"]);
+
 export function toFeeChain(chain?: string | null): FeeChain {
-  return chain === "robinhood" ? "robinhood" : "solana";
+  return chain && EVM_FEE_CHAINS.has(chain) ? "robinhood" : "solana";
 }
 
 /** The bonding tier for a chain. Absent/unknown → Solana, so a caller that has
