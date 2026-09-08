@@ -652,7 +652,9 @@ export function LaunchCreateInline({
     // The refusal used to sit inside the Robinhood branch below, so a SOLANA
     // launch with cashback on went through — and computeTradeFeesForTier then
     // zeroes the creator leg and renders that share as "cashback to traders"
-    // (fees.ts:633-636) while `split_trade_fee` pays market.creator their full
+    // (computeTradeFeesForTier, which no longer does — see the CASHBACK IS NOT
+    // PAID note there; the old comment cited fees.ts:633-636, which is the
+    // REFERRAL fold, not this) while `split_trade_fee` pays market.creator their full
     // 0.50% on every trade. A repo-wide grep of programs/ for "cashback"
     // returns nothing: no Solana program has ever paid one.
     //
@@ -977,14 +979,23 @@ export function LaunchCreateInline({
                 has no curve fees, so these stay hidden there. */}
             {isCurveToken && (
               <>
+                {/* ⚠️ THE SUBTITLE AND INFO PROMISED THE REDIRECT AS A LIVE
+                    BEHAVIOUR, 320 lines after handleSubmit in this same file
+                    started refusing the feature for the reason that it does not
+                    exist. A creator read "Your 0.50% creator fee goes to
+                    traders", switched it on, and met the refusal only at
+                    submit. Disabled at the control instead: failing closed at
+                    the point of choice beats failing closed at the end of a
+                    form the user has already filled in. */}
                 <FeatureToggleCard
                   icon={<HandCoins size={18} />}
                   tone="green"
                   title="Cash back"
-                  subtitle={`Your ${creatorFeeLabel} creator fee goes to traders.`}
-                  info={`Redirects your ${creatorFeeLabel} creator fee — your share of the ${tradeFeeLabel} trading fee — back to traders as cashback instead of paying it to you. The ${platformFeeLabel} platform fee is unchanged.`}
-                  on={cashback}
-                  onToggle={() => setCashback((v) => !v)}
+                  subtitle="Not available yet — no program pays it."
+                  info={`No launchpad program on either chain pays cashback, so your ${creatorFeeLabel} creator fee is paid to you on every trade exactly as it is with this off. The toggle stays here, disabled, so the intent is not lost — it will do something when a program implements it.`}
+                  on={false}
+                  onToggle={() => {}}
+                  disabled
                   accent={A}
                 />
                 <FeatureToggleCard

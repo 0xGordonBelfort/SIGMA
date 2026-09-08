@@ -31,6 +31,7 @@ import { join } from "node:path";
 import { stripComments } from "./lib/strip-comments.mjs";
 import {
   computeCrossChainFeeMicroUsd,
+  computeTradeFeesForTier,
   creatorFeeLabelFor,
   CROSS_CHAIN_BANDS,
   FEE_TIERS,
@@ -521,6 +522,141 @@ function main() {
     platformFeeLabelFor("robinhood") === "0.40%" && platformFeeLabelFor("solana") === "0.60%",
     `platformFeeLabelFor: solana ${platformFeeLabelFor("solana")} / robinhood ${platformFeeLabelFor("robinhood")}`
   );
+
+  // ── 4c. CASHBACK IS NOT PAID, SO IT IS NOT PROMISED ──
+  // The fee breakdown used to zero the creator leg and re-label it "Cashback"
+  // whenever a coin's toggle was on. No program pays one — so the trader was
+  // told 0.50% came back to them, the Creator row was dropped from the popover
+  // entirely (rows filter on `bps > 0`), and on chain their 0.50% went to the
+  // creator exactly as before. Both halves of that breakdown were false, and
+  // the only guard was a check in the browser.
+  console.log("");
+  {
+    // The fact the whole fix rests on. If a program ever DOES implement
+    // cashback this check fails first, which is the right order: the display
+    // may only promise what something pays.
+    const programSrc = [
+      "programs/sigma-launchpad/src/lib.rs",
+      "programs/sigma-launchpad-bigred/src/lib.rs",
+      "programs/sigma-dex/src/lib.rs",
+      "contracts/evm/SigmaBondingCurve.sol",
+      "contracts/evm/SigmaPool.sol",
+    ]
+      .map((f) => readFileSync(join(ROOT, f), "utf8"))
+      .join("\n");
+    check(
+      !/cashback/i.test(programSrc),
+      "no program or contract implements cashback — the premise of every check below"
+    );
+    const feesSrc2 = stripComments(readFileSync(join(ROOT, "src/lib/launchpad/fees.ts"), "utf8"));
+    check(
+      /const cashbackApplies = false;/.test(feesSrc2),
+      "and the fee breakdown does not move the creator's leg to it"
+    );
+    // The creator leg must survive the toggle. Executed, not grepped: this is
+    // the number the popover prints.
+    const withToggle = computeTradeFeesForTier(FEE_TIERS.bonding, {
+      hasReferrer: true,
+      cashbackEnabled: true,
+    });
+    check(
+      withToggle.recipients.creator === FEE_TIERS.bonding.split.creator,
+      `the creator leg survives the cashback toggle (${withToggle.recipients.creator} bps)`
+    );
+    check(
+      withToggle.recipients.cashback === 0,
+      `and no cashback leg is shown (${withToggle.recipients.cashback} bps)`
+    );
+    // And the write path refuses it, so no NEW row can carry the flag.
+    const metaRoute = stripComments(
+      readFileSync(join(ROOT, "src/app/api/launchpad/metadata/route.ts"), "utf8")
+    );
+    check(
+      /if \(body\.cashback\) \{[\s\S]{0,200}?issues\.push\(/.test(metaRoute),
+      "the metadata route REFUSES the flag — not just the browser form"
+    );
+    // The popover copy is where a trader reads what a trade costs them.
+    const rowSrc = stripComments(
+      readFileSync(join(ROOT, "src/components/launchpad/TerminalTokenRow.tsx"), "utf8")
+    );
+    const info = /Cashback:\s*"([^"]*)"/.exec(rowSrc)?.[1] ?? "";
+    check(info.length > 0, "the Cashback popover copy was found");
+    check(
+      !/streamed back|on-chain cashback|paid to holders/i.test(info),
+      "and it no longer claims a rebate is paid on chain",
+      info.slice(0, 90)
+    );
+    check(
+      /Not active|not available/i.test(info),
+      "and says plainly that it is not active"
+    );
+    // The create form must fail closed at the CONTROL, not only at submit. A
+    // creator who can switch it on has been told the feature exists; the
+    // refusal then lands after they have filled the form in.
+    const form = stripComments(
+      readFileSync(join(ROOT, "src/components/launchpad/LaunchCreateInline.tsx"), "utf8")
+    );
+    // ⚠️ BOUNDED TO THE CARD, NOT 600 CHARACTERS FORWARD. My first version was
+    // `/title="Cash back"[\s\S]{0,600}?disabled/`, and that window ran past the
+    // element's own closing tag into the Big Red card beside it — which has a
+    // `disabled` of its own — so removing the attribute left the check green.
+    // My second used `[^>]*`, which stops at the `>` inside
+    // `icon={<HandCoins size={18} />}` and matched nothing at all. Slice from
+    // this card's title to where the NEXT card begins: that span is exactly one
+    // element and cannot borrow an attribute from its neighbour.
+    const cashStart = form.indexOf('title="Cash back"');
+    const nextCard = form.indexOf("<FeatureToggleCard", cashStart);
+    const cashCard =
+      cashStart < 0 ? "" : form.slice(cashStart, nextCard > cashStart ? nextCard : cashStart + 900);
+    check(cashCard.length > 0, "the Cash back toggle card was found");
+    // ⚠️ THE ATTRIBUTE, NOT THE WORD. `/\bdisabled\b/` over this span was
+    // satisfied by my OWN info string — "The toggle stays here, disabled, so
+    // the intent is not lost" — so deleting the actual attribute left the check
+    // green. A regex a comment can answer, written into a gate whose whole
+    // subject is regexes a comment can answer. The attribute sits alone on its
+    // line; the prose never does.
+    check(
+      /^\s*disabled\s*$/m.test(cashCard),
+      "the create form's Cash back toggle is DISABLED, not merely refused at submit"
+    );
+    check(
+      /on=\{false\}/.test(cashCard),
+      "and is pinned off, so no stale state can re-arm it"
+    );
+    check(
+      !/subtitle=\{`Your \$\{creatorFeeLabel\} creator fee goes to traders/.test(form),
+      "and its subtitle no longer promises the redirect as live behaviour"
+    );
+    // The master vocabulary block is the one most likely to be copied from.
+    // ⚠️ RAW, NOT STRIPPED. The vocabulary block IS a comment, so checking it
+    // against stripComments'd source tests text that has already been deleted —
+    // the check passed no matter what the block said. This is the same mistake
+    // the "one-wei shortfall stated" check made earlier this session: a claim
+    // about prose cannot be verified against source with the prose removed.
+    const feesRawSrc = readFileSync(join(ROOT, "src/lib/launchpad/fees.ts"), "utf8");
+    // ⚠️ THE PARAGRAPH, AND THE POSITIVE CLAIM.
+    // Two wrong versions before this one. The first sliced
+    // `0 .. indexOf("THE CLIFF")` — copied from the curve-parity gate, where
+    // that span IS the block in question; here "THE CLIFF" is at line 25 and
+    // the cashback paragraph at line 75, so it ended fifty lines short and
+    // passed whatever the paragraph said. The second banned "0.45%" file-wide
+    // and failed on CORRECT source: 0.45% is a legitimate example in the
+    // formatter docs at :384, and the corrected paragraph QUOTES the old wrong
+    // text in order to repudiate it. A blocklist over prose that discusses its
+    // own history cannot work — assert what the block must SAY.
+    const cashIdx = feesRawSrc.indexOf("Cashback");
+    const cashPara = cashIdx < 0 ? "" : feesRawSrc.slice(cashIdx, cashIdx + 1000);
+    check(cashPara.length > 0, "fees.ts's cashback paragraph was found");
+    check(
+      /NOT IMPLEMENTED/.test(cashPara),
+      "and it states outright that cashback is not implemented"
+    );
+    check(
+      !/is redirected to traders/i.test(cashPara),
+      "and makes no present-tense claim that the creator's leg is redirected",
+      (cashPara.match(/.{0,70}is redirected to traders.{0,30}/i) ?? [""])[0].trim()
+    );
+  }
 
   // ── 5. The cross-chain schedule is pinned too ──
   // The Solana tiers are protected because a program enforces them. Nothing

@@ -2079,8 +2079,14 @@ function FeeBreakdown({
  *  the hover popover so a trader always knows what an icon means. Keyed by
  *  the same `label` the activeFeatures list emits. */
 export const FEATURE_INFO: Record<string, string> = {
+  // ⚠️ THIS SAID: "A share of every trade's fees is streamed back to holders as
+  // on-chain cashback." Nothing streams anything. `git grep -i cashback --
+  // programs/ contracts/` returns nothing on either chain — the same fact
+  // LaunchCreateInline cites as its reason to refuse the feature. A popover on
+  // a trading row is where a trader decides what a trade costs them, so a
+  // rebate named there is a money claim, not a marketing line.
   Cashback:
-    "A share of every trade's fees is streamed back to holders as on-chain cashback.",
+    "Not active. No launchpad program pays cashback on either chain, so nothing is streamed to holders and the creator still receives their full fee. Shown only because this launch has the flag set.",
   "Big Red":
     "Big Red buyback — a share of trading fees is diverted into a buyback fund. The creator can set a target market cap to auto-trigger it, or fire the buyback manually from their dashboard.",
   "Golden Hour":

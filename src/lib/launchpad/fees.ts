@@ -72,9 +72,16 @@
 // ║  is a future task; these helpers compute the canonical split today so   ║
 // ║  the UI/disclosures/analytics are correct.                             ║
 // ║                                                                          ║
-// ║  Cashback (bonding curve only, OPT-IN per coin): when a coin's          ║
-// ║  `cashback` toggle is on, the creator's 0.45% is redirected to traders  ║
-// ║  instead of paying the creator. House + Referral shares are unaffected. ║
+// ║  Cashback: NOT IMPLEMENTED, AND NOT SHOWN AS A SPLIT.                   ║
+// ║  This block used to say the toggle redirects "the creator's 0.45%" to  ║
+// ║  traders. Two things wrong with one sentence: the creator leg is 0.50% ║
+// ║  (CREATOR_FEE_BPS = 50), and nothing redirects anything — a repo-wide  ║
+// ║  grep of programs/ and contracts/ for "cashback" returns NOTHING on    ║
+// ║  either chain. split_trade_fee pays the creator their full leg on      ║
+// ║  every trade. computeTradeFeesForTier no longer moves the leg, the     ║
+// ║  metadata route refuses the flag, and the create form's toggle is      ║
+// ║  disabled. This is the block that declares itself the source of truth, ║
+// ║  so a stale number here is the one most likely to be copied.           ║
 // ║                                                                          ║
 // ║  ⚠️ ON-CHAIN ENFORCEMENT: the deployed Anchor programs charge/split the ║
 // ║  fee using their own Rust constants. The Rust constants in              ║
@@ -637,10 +644,28 @@ export function computeTradeFeesForTier(
   const referral = hasReferrer ? s.referral : 0;
   let house = hasReferrer ? s.house : s.house + s.referral;
 
-  // Cashback (bonding curve only): redirect the creator's share to traders.
-  const cashbackApplies = tier.stage === "bonding" && cashbackEnabled;
-  const creator = cashbackApplies ? 0 : s.creator;
-  const cashback = cashbackApplies ? s.creator : 0;
+  // ⚠️ CASHBACK IS NOT PAID BY ANY PROGRAM, SO IT IS NOT SHOWN AS A SPLIT.
+  //
+  // This used to zero the creator leg and re-label it "Cashback" whenever the
+  // per-coin toggle was on. On chain, `split_trade_fee`
+  // (programs/sigma-launchpad/src/lib.rs) computes `leg(CREATOR_FEE_BPS)` and
+  // pays the market creator, unconditionally — there is no cashback branch in
+  // any program or contract (`git grep -i cashback -- programs/ contracts/`
+  // returns nothing). So on a coin with the flag set, the Fast-Buy popover told
+  // the trader "Cashback -> you 0.50%" and DROPPED the Creator row entirely
+  // (rows are filtered by `bps > 0`), while the trader's 0.50% went to the
+  // creator exactly as before. Both halves of that breakdown were false.
+  //
+  // The flag is refused at creation now (client AND
+  // /api/launchpad/metadata), but rows written before that guard still carry
+  // it, so this must be correct for existing data and not only for new
+  // launches. The breakdown shows what the chain does.
+  //
+  // `cashbackEnabled` is still accepted and still surfaces on the FEATURE list;
+  // what it no longer does is move money on a screen where none moves on chain.
+  const cashbackApplies = false;
+  const creator = s.creator;
+  const cashback = 0;
 
   const recipients: FeeRecipientsBps = {
     creator,

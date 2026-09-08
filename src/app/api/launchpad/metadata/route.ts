@@ -361,6 +361,24 @@ export async function POST(req: Request) {
     }
   }
 
+  // ⚠️ CASHBACK IS REFUSED HERE, WHERE THE ROW IS ACTUALLY WRITTEN.
+  // The refusal was a client-side check in LaunchCreateInline's handleSubmit
+  // and nowhere else, so "fail closed" was one call site of three: this route
+  // wrote `cashback: !!body.cashback` in BOTH the create and the PENDING-retry
+  // branch with no validation, and GET served it straight back. A direct POST
+  // — or any launch created before that client guard landed — persisted the
+  // flag and every trader on that coin was shown a rebate.
+  //
+  // Nothing pays it. `git grep -i cashback -- programs/ contracts/` returns
+  // NOTHING on either chain: split_trade_fee pays the creator their full
+  // CREATOR_FEE_BPS on every trade, and no EVM contract has a cashback branch
+  // at all. An unhonoured promise about money is worse than a missing feature.
+  if (body.cashback) {
+    issues.push(
+      "cashback is not available: no launchpad program pays it on either chain"
+    );
+  }
+
   if (issues.length > 0) {
     return NextResponse.json(
       { error: "VALIDATION_FAILED", issues },
