@@ -543,14 +543,40 @@ pub mod sigma_launchpad_bigred {
             let m = &ctx.accounts.market;
             (m.virtual_sol, m.virtual_token)
         };
-        let sol_out_gross = curve::sell_sol_out(virtual_sol, virtual_token, tokens_in)?;
+        // ⚠️ CLAMP, DO NOT REVERT — and re-derive the fee on the clamped gross.
+        // buy_tokens_out FLOORS new_vt in the buyer's favour (curve.rs:36-39),
+        // so k = virtual_sol * virtual_token shrinks by (k mod new_vs) on every
+        // buy, while real_sol_reserves is exactly virtual_sol - INIT_VIRTUAL_SOL.
+        // Selling the entire circulating supply returns virtual_token to
+        // INIT_VIRTUAL_TOKEN, so the quote comes out STRICTLY GREATER than
+        // real_sol_reserves — by the accumulated rounding dust the buyer was
+        // given.
+        //
+        // Measured against the real constants (VS0=30e9, VT0=1.073e15, 130 bps):
+        //   after ONE 1 SOL buy   real=987,000,000  sell 100% quotes 987,000,001
+        //   after fifty 1 SOL buys the holder must leave 50 base units behind
+        // — so `require!(sol_out_gross <= real_sol_reserves)` made "sell 100%",
+        // the most common sell there is, impossible for the sole or final
+        // holder, permanently, with an error that named arithmetic and not the
+        // cause. That is a fund trap: a full-balance sell must not revert.
+        //
+        // SigmaBondingCurve.sol:579-585 already clamps for exactly this reason;
+        // the port got it right and the original did not. Clamping pays out
+        // everything the curve actually holds.
+        //
+        // The fee is cut from the CLAMPED gross, and min_sol_out is checked
+        // AFTER, so the legs still sum and the caller's slippage floor is
+        // applied to what they will actually receive.
+        let mut sol_out_gross = curve::sell_sol_out(virtual_sol, virtual_token, tokens_in)?;
+        {
+            let m = &ctx.accounts.market;
+            if sol_out_gross > m.real_sol_reserves {
+                sol_out_gross = m.real_sol_reserves;
+            }
+        }
         let fee = curve::fee_cut(sol_out_gross, trade_fee_bps)?;
         let sol_out = sol_out_gross.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
         require!(sol_out >= min_sol_out, LaunchpadError::SlippageExceeded);
-        {
-            let m = &ctx.accounts.market;
-            require!(sol_out_gross <= m.real_sol_reserves, LaunchpadError::MathOverflow);
-        }
 
         // Tokens in: user → vault_token (signed by user).
         token::transfer(

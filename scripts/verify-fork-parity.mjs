@@ -868,6 +868,63 @@ console.log("\n── 4c. The fork's PROSE must not describe a dead fee model �
   }
 }
 
+console.log("\n── 4e. A full-balance sell must CLAMP, never revert ──");
+{
+  // ⚠️ THE STANDING FUND-TRAP RULE, ON ALL THREE IMPLEMENTATIONS.
+  // buy_tokens_out FLOORS in the buyer's favour, so k = virtual_sol *
+  // virtual_token shrinks on every buy while real_sol_reserves is exactly
+  // virtual_sol - INIT_VIRTUAL_SOL. Selling the whole circulating supply
+  // therefore quotes STRICTLY MORE than the curve holds — by the accumulated
+  // rounding dust the buyer was given.
+  //
+  // Measured against the real constants (VS0=30e9, VT0=1.073e15, 130 bps):
+  //   after ONE 1 SOL buy   real = 987,000,000   sell 100% quotes 987,000,001
+  //   after fifty 1 SOL buys the holder must leave 50 base units behind
+  // So `require!(sol_out_gross <= real_sol_reserves)` made "sell 100%" — the
+  // most common sell there is — impossible for the sole or final holder,
+  // permanently, with an error naming arithmetic rather than the cause.
+  //
+  // The EVM port had this right; both Anchor programs did not. Checking a rail
+  // on one of its three implementations is how the other two lose it.
+  for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
+    const sellBody = fnBody(stripRust(lib), "sell");
+    check(!!sellBody, `${name}: sell() was found, to scope the clamp checks`);
+    check(
+      !!sellBody &&
+        /if sol_out_gross > m\.real_sol_reserves \{\s*sol_out_gross = m\.real_sol_reserves;/.test(
+          sellBody
+        ),
+      `${name}: sell() CLAMPS the gross to what the curve holds`
+    );
+    check(
+      !!sellBody && !/require!\(sol_out_gross <= m\.real_sol_reserves/.test(sellBody),
+      `${name}: and does NOT revert on it — that was the fund trap`
+    );
+    // The fee must be cut from the CLAMPED gross, or the legs over-sum by the
+    // dust; and the slippage floor must be checked AFTER, or it protects a
+    // figure the caller will not receive.
+    check(
+      !!sellBody &&
+        sellBody.indexOf("sol_out_gross = m.real_sol_reserves") <
+          sellBody.indexOf("curve::fee_cut(sol_out_gross"),
+      `${name}: the fee is cut from the CLAMPED gross`
+    );
+    check(
+      !!sellBody &&
+        sellBody.indexOf("curve::fee_cut(sol_out_gross") <
+          sellBody.indexOf("require!(sol_out >= min_sol_out"),
+      `${name}: and min_sol_out is checked after the clamp, on the real payout`
+    );
+  }
+  // And the EVM twin, which is where the correct version already lived.
+  check(
+    /if \(quoteOutGross > m\.realQuoteReserves\) quoteOutGross = m\.realQuoteReserves;/.test(
+      stripSol(read("contracts/evm/SigmaBondingCurve.sol"))
+    ),
+    "evm: sell() clamps too — the rail holds on all three"
+  );
+}
+
 console.log("\n── 5. The fork must not strand the LP reserve ──");
 // Stripped, like every neighbouring check. This was the ONE unstripped read in
 // the file, so a commented-out accrual satisfied it while the live code had
