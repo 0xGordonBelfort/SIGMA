@@ -54,16 +54,43 @@ console.log("\n── 1. No raw native AMOUNT is rendered ──");
 // Formatters that turn wei/lamports into a human number. If one of these is
 // called in a component, something native is about to be displayed.
 const FORMATTERS = /\b(formatEther|formatUnits|parseEther|parseUnits|lamportsToSol|formatSol)\s*\(/;
+// ⚠️ NAMING SIX LIBRARY HELPERS CANNOT SEE THE IDIOM THIS REPO ACTUALLY USES.
+// Turning lamports or wei into a human number here is a DIVISION —
+// `Number(raw) / 1e9`, `/ 1e18`, `/ LAMPORTS_PER_SOL` — and none of the six
+// names appears. src/app/api/terminal/board/route.ts is on this very list and
+// was reported OK while doing exactly that.
+//
+// The division is only a defect on a USER-FACING path, and the chain-aware
+// helpers are the licensed way to do it, so those are exempt by name.
+const NATIVE_DIVISION = /\/\s*(1e9|1e18|1_000_000_000|1_000_000_000_000_000_000|LAMPORTS_PER_SOL)\b/;
+const VIA_HELPER = /bondingProgressPct\(|raisedNativeWhole\(|NATIVE_RAW_PER_UNIT|nativeSpotToMicroUsd\(|tv2CurveFacts\(/;
 for (const f of USER_FACING) {
   const src = stripComments(read(f));
   check(!FORMATTERS.test(src), `${f}: no native formatter called`, src.match(FORMATTERS)?.[0]);
+  // ⚠️ MY FIRST VERSION EXEMPTED THE WHOLE FILE IF IT MENTIONED A HELPER
+  // ANYWHERE — the same file-wide-escape defect this pass exists to remove. A
+  // division added beside a helper call passed. None of these files needs a
+  // native division at all (the chain-aware helpers own that arithmetic), so
+  // the rule is absolute here and VIA_HELPER only documents where it lives.
+  void VIA_HELPER;
+  check(
+    !NATIVE_DIVISION.test(src),
+    `${f}: and no bare native DIVISION either — the idiom the name list missed`,
+    src.match(NATIVE_DIVISION)?.[0]
+  );
 }
 
 console.log("\n── 2. No native ticker or glyph in rendered strings ──");
 // A chain NAME in a picker is allowed — that is the user choosing where their
 // contract lives. A native ticker in a PRICE is not. These patterns target the
 // second: a symbol adjacent to a number or interpolation.
-const TICKER_IN_VALUE = /\$\{[^}]*\}\s*(ETH|SOL|BNB|HYPE|wei|gwei|lamports)\b|\b\d+(\.\d+)?\s*(ETH|SOL|BNB|HYPE)\b|◎|Ξ/;
+// ⚠️ THE INTERPOLATION BRANCH REQUIRED `${...}` — A TEMPLATE LITERAL — so in a
+// .tsx file, where a value is rendered with JSX braces `{...}`, it could never
+// fire. The numeric branch needs a literal digit, so `{amount} ETH` (a variable
+// beside a ticker, the actual shape of the defect) matched neither. JSX braces
+// are now a first-class alternative.
+const TICKER_IN_VALUE =
+  /\$\{[^}]*\}\s*(ETH|SOL|BNB|HYPE|wei|gwei|lamports)\b|\{[^}<>]{1,60}\}\s*(ETH|SOL|BNB|HYPE)\b|\b\d+(\.\d+)?\s*(ETH|SOL|BNB|HYPE)\b|◎|Ξ/;
 for (const f of USER_FACING) {
   const src = stripComments(read(f));
   const hit = src.match(TICKER_IN_VALUE);
@@ -98,29 +125,117 @@ check(
 
 console.log("\n── 5. Unpriceable is NULL, never zero ──");
 const report = stripComments(read("src/lib/treasury/report.ts"));
+// ⚠️ THIS MATCHED ONLY THE ERROR-PATH LITERALS. The three `unclaimedMicroUsd:
+// null` assignments are the env-var-missing and catch fallbacks; the ACTUAL
+// pricing branches are ternaries this regex cannot reach, so they could be
+// flipped to zero freely while the check stayed green. Pin the ternaries: an
+// unpriceable leg must fall to null at the point where the price is decided.
 check(
   /unclaimedMicroUsd:\s*null/.test(report),
-  "a leg that cannot be priced is null"
+  "the error paths leave the leg null"
 );
+{
+  // Object-literal assignments only — a type declaration ends in `;` and is not
+  // a value site. (My first version counted `unclaimedMicroUsd: bigint | null;`
+  // and failed on it, which is the same not-reading-what-it-claims defect this
+  // whole pass is about.)
+  const priced = [...report.matchAll(/(unclaimed|held)MicroUsd:\s*([^;\n]+),/g)].map((m) =>
+    m[2].trim()
+  );
+  check(priced.length >= 6, `${priced.length} pricing VALUE sites found, to check their fallbacks`);
+  // Every one must end in null — never `0n`, never a bare number.
+  const bad = priced.filter((v) => v !== "null" && !/:\s*null$/.test(v));
+  check(
+    bad.length === 0,
+    "and every PRICED site falls back to null, not to a zero",
+    bad.join("  |  ")
+  );
+}
 check(
   /degraded\s*\?\s*null/.test(report),
   "a partial total is withheld rather than presented as a total"
 );
+// ⚠️ THE ORIGINAL BANNED A STRING NO REALISTIC CODE WOULD CONTAIN — a bare
+// `unclaimedMicroUsd: 0n` property assignment is not how a zero substitution
+// gets written. `?? 0n` is. But `?? 0n` is not wrong here either: the ONE use
+// sits inside the non-degraded branch of `degraded ? null : ...`, where no leg
+// can be null, so it narrows a type rather than inventing a number.
+//
+// So the property is the GUARD, not the idiom: every `?? 0n` must be downstream
+// of the degraded ternary. That is also GW-118's point — the two sibling checks
+// test patterns whose inputs a zero-substitution neutralises, so they stay green
+// while `degraded` becomes permanently false.
 check(
-  !/unclaimedMicroUsd:\s*0n/.test(report),
-  "no failure path substitutes 0 for an unknown balance"
+  !/(unclaimed|held)MicroUsd:[^,\n]*\b0n\b/.test(report),
+  "no leg is ASSIGNED a zero for an unknown balance"
 );
+{
+  const ternary = report.indexOf("const totalMicroUsd = degraded");
+  const coalesce = [...report.matchAll(/\?\?\s*0n/g)].map((m) => m.index);
+  check(
+    ternary > 0,
+    "the degraded ternary was located, so the guard below is not vacuous"
+  );
+  check(
+    coalesce.every((i) => i > ternary),
+    "and every `?? 0n` sits inside it — a zero only where no leg can be null",
+    coalesce.filter((i) => i <= ternary).length
+      ? `${coalesce.filter((i) => i <= ternary).length} outside the guard`
+      : undefined
+  );
+  // And `degraded` must be computed from BOTH legs, or it stops protecting them.
+  check(
+    /const degraded = legs\.some\(\(l\) => l\.unclaimedMicroUsd === null \|\| l\.heldMicroUsd === null\);/.test(
+      report
+    ),
+    "and `degraded` is true when EITHER leg is unknown"
+  );
+}
 // The LP-reserve rule moved the protocol leg out of claimable[] and into each
 // market's reserve. A reader that only sums claimable[] under-reports the
 // protocol's earnings for the whole bonding phase while still looking right.
+// ⚠️ BOTH IDENTIFIERS MERELY EXISTED SOMEWHERE IN THE FILE — neither lives in
+// the summation, so the held leg could be dropped from the total entirely while
+// the check stayed green. That under-reports the protocol's earnings for the
+// whole bonding phase while still looking right.
 check(
   /heldMicroUsd/.test(report) && /protocolFeeReserve/.test(report),
-  "the report sums the HELD protocol leg, not just the claimable balance"
+  "the report knows about the HELD protocol leg"
+);
+check(
+  /l\.heldMicroUsd/.test(report) &&
+    /\+[^;\n]*l\.heldMicroUsd|l\.heldMicroUsd[^;\n]*\+/.test(report),
+  "and ADDS it into the total, not just declares it"
 );
 check(
   /heldMarketsScanned/.test(report),
-  "the held scan reports its bound, so an under-count is visible"
+  "the held scan reports how many markets it summed"
 );
+// ⚠️ AND THE FIELD THAT ACTUALLY SIGNALS THE BOUND WAS HIT. `heldMarketsScanned`
+// is a count; `heldTruncated` is the flag that says the count is short. It was
+// checked nowhere, so the scan could silently stop early.
+{
+  // Whole-file `/heldTruncated: held\.truncated/` passed with ONE of the two
+  // real sites hardcoded to false — the same one-of-N shape. Count them: every
+  // site that reports a scan must forward the scanner's own flag, and only the
+  // error paths (which scanned nothing) may say false.
+  // Value sites only — a type declaration (`heldTruncated: boolean;`) ends in a
+  // semicolon and is not an assignment. Counting it made the arithmetic below
+  // wrong and failed on correct code, which is the same not-reading-what-it-
+  // claims slip this whole pass is about; caught by the baseline going to 1.
+  const truncSites = [...report.matchAll(/heldTruncated:\s*([^;\n]+),/g)].map((m) => m[1].trim());
+  const fromScan = truncSites.filter((v) => v === "held.truncated").length;
+  const hardFalse = truncSites.filter((v) => v === "false").length;
+  check(
+    truncSites.length >= 4 && fromScan >= 2,
+    `heldTruncated is forwarded from the scanner at every scanning site (${fromScan} of ${truncSites.length})`,
+    truncSites.join(" | ")
+  );
+  check(
+    hardFalse === truncSites.length - fromScan,
+    "and the only hardcoded falses are the paths that scanned nothing"
+  );
+}
 check(
   /l\.unclaimedMicroUsd === null \|\| l\.heldMicroUsd === null/.test(report),
   "a missing held figure degrades the total too, rather than silently omitting it"
@@ -129,13 +244,29 @@ check(
 console.log("\n── 6. Deploy tooling takes USD, derives the native amount ──");
 for (const f of ["scripts/evm/deploy-nft-collection.ts", "scripts/evm/deploy-launchpad.ts"]) {
   const src = read(f);
-  check(/--eth-usd/.test(src), `${f}: requires an explicit USD rate`);
+  // ⚠️ ANCHORED ON A COMMENT. This read the file RAW, and both scripts carry
+  // `--eth-usd` in their usage HEADER — so deleting the flag from the code left
+  // the check green. The rule is that the rate must be READ, and its absence
+  // must stop the script.
+  const stripped = stripComments(src);
+  check(
+    /(arg|required)\(\s*["']eth-usd["']\s*\)/.test(stripped),
+    `${f}: actually READS an explicit USD rate, not just documents one`
+  );
+  check(
+    /die\(|process\.exit\(1\)/.test(stripped) && /eth-usd/.test(stripped),
+    `${f}: and refuses without it`
+  );
   // Comments stripped for the same reason as above: the NFT script's header
   // says "`--price-eth` does not exist", which is documentation of the rule,
   // not a violation of it. What matters is that no arg() call reads one.
+  // ⚠️ ONE SPELLING WAS BANNED. deploy-nft-collection reads every mandatory
+  // argument through its own `required()` wrapper, which `arg("price-eth")`
+  // does not match — so the very script the rule is aimed at could accept a
+  // native price. Ban the NAME however it is read.
   check(
-    !/arg\(\s*["']price-eth["']\s*\)/.test(stripComments(src)),
-    `${f}: offers no way to type a native price`
+    !/(arg|required)\(\s*["']price-(eth|sol|native)["']\s*\)/.test(stripped),
+    `${f}: offers no way to type a native price, whichever reader is used`
   );
 }
 
@@ -157,12 +288,20 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
     // anywhere, and does it mention toFeeChain anywhere", so a second,
     // chain-blind call added beside a chain-aware one kept it green. Each file
     // has exactly one call site today, so it held by luck of arity.
-    const sites = src.match(new RegExp(RESOLVERS.source, "g")) ?? [];
-    const chained = src.match(/toFeeChain\(/g) ?? [];
+    // ⚠️ COMPARING TWO FILE-WIDE COUNTS IS NOT PAIRING. The comment above claims
+    // this is per-call-site; it is not — `chained.length >= sites.length` passes
+    // as long as ENOUGH toFeeChain calls exist anywhere in the file, wherever
+    // they are. Read each call's own argument list instead.
+    const sites = [...src.matchAll(new RegExp(`${RESOLVERS.source}([\\s\\S]{0,400}?)\\)\\s*;`, "g"))];
+    const blind = sites.filter((m) => !/chain:/.test(m[2] ?? ""));
     check(
-      sites.length === 0 || chained.length >= sites.length,
-      `${f}: every fee-resolver call site passes a chain (${sites.length} call(s), ${chained.length} toFeeChain)`,
-      "a resolver call with no toFeeChain() beside it"
+      sites.length > 0,
+      `${f}: has ${sites.length} fee-resolver call site(s) for the rule to bind to`
+    );
+    check(
+      blind.length === 0,
+      `${f}: and EVERY one of them passes a chain: in its own argument list`,
+      blind.map((m) => (m[0] ?? "").replace(/\s+/g, " ").slice(0, 120)).join("  |  ")
     );
   }
   // ⚠️ AND THE SCREENER MUST SAY THE ROWS ARE NOT OURS.
@@ -183,8 +322,12 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
   // chain-aware model was inert on the busiest surface in the app. Checking
   // only the consumers missed that entirely.
   const src = stripComments(read("src/lib/terminal/source.ts"));
+  // ⚠️ HARD-CODING THE OPTIONAL SPELLING PUNISHES THE FIX. `chain?:` means the
+  // gate FAILS if someone makes the field REQUIRED — which is strictly better
+  // and is what this section's own comment says went wrong (an optional field
+  // nobody set). Accept either, and prefer required.
   check(
-    /chain\?:\s*"solana"\s*\|\s*"robinhood"/.test(src),
+    /chain\??:\s*"solana"\s*\|\s*"robinhood"/.test(src),
     "TerminalApiToken carries a chain"
   );
   check(
@@ -236,13 +379,50 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
       /const EXECUTE = process\.argv\.includes\("--execute"\);/.test(src),
       `${f}: reads an --execute flag`
     );
-    check(/DRY RUN/.test(read(f)), `${f}: says so, rather than exiting silently`);
+    // ⚠️ ANCHORED ON A COMMENT. `read(f)` is RAW, and all three scripts carry
+    // "DRY RUN BY DEFAULT" in their file header at line 4 — so the check passed
+    // whether or not the script ever printed anything to the operator. Strip
+    // first, and require it in a console.log, which is the only version the
+    // person running it can see.
+    check(
+      /console\.log\([^)]*DRY RUN/.test(src),
+      `${f}: PRINTS a dry-run notice, rather than exiting silently`
+    );
     // The RETURN matters more than the message: printing "DRY RUN" and then
     // signing anyway is the failure this check exists for.
-    check(
-      /if \(!EXECUTE\) \{[\s\S]{0,200}?return;/.test(src),
-      `${f}: and RETURNS on the dry path before any signing`
-    );
+    // ⚠️ THE SPAN JUMPED OUT OF THE BLOCK. `[\s\S]{0,200}?return;` finds the
+    // FIRST `return;` within 200 chars — which need not be inside the
+    // `if (!EXECUTE)` body at all — so a script that prints a dry-run notice and
+    // then deploys anyway passed. Extract the block by brace balance and look
+    // for the return inside it.
+    {
+      const at = src.indexOf("if (!EXECUTE) {");
+      let body = "";
+      if (at >= 0) {
+        let depth = 0;
+        let i = src.indexOf("{", at);
+        const start = i;
+        for (; i < src.length; i++) {
+          if (src[i] === "{") depth++;
+          else if (src[i] === "}") {
+            depth--;
+            if (depth === 0) break;
+          }
+        }
+        body = src.slice(start, i + 1);
+      }
+      check(at >= 0 && body.length > 0, `${f}: the !EXECUTE block was located`);
+      check(
+        /\breturn;/.test(body),
+        `${f}: and RETURNS inside that block, before any signing`,
+        body.replace(/\s+/g, " ").slice(0, 160)
+      );
+      // And nothing may sign inside the dry block.
+      check(
+        !/writeContract|deployContract|sendTransaction|privateKeyToAccount/.test(body),
+        `${f}: and signs nothing on the dry path`
+      );
+    }
   }
   // The pool factory has to be visible before signing: a zero re-opens the fund
   // trap migrateStalled exists to close, and an operator cannot check what the
