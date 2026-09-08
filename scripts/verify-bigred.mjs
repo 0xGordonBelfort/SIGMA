@@ -561,6 +561,39 @@ check(
   /function seed\(uint256 expectedQuote, uint256 expectedTokens, address creatorLegRecipient_\)/.test(pool),
   "seed takes the amounts the launchpad actually sent"
 );
+// ⚠️ THE SECTION IS TITLED "the seed cannot be set by a donor" AND NOTHING
+// CHECKED THE CALLER. The four checks asserted the SIGNATURE and the RESERVE
+// SOURCE; no gate in scripts/ asserted `msg.sender != launchpad` or the
+// `seeded` one-shot. Reading arguments instead of the balance stops a donation
+// moving the opening price — it does not stop anyone else calling seed at all.
+// ⚠️ SCOPED TO seed()'s OWN BODY. `if (msg.sender != launchpad) revert
+// NotLaunchpad();` appears TWICE in this contract (seed and one other), so a
+// whole-file test passes with seed's gate deleted — it matches the OTHER
+// function's. Caught by running exactly that mutation: 0 failures until this
+// was scoped.
+const seedBody =
+  pool.match(
+    /function seed\(uint256 expectedQuote, uint256 expectedTokens, address creatorLegRecipient_\)[\s\S]*?\n    \}/
+  )?.[0] ?? "";
+check(seedBody.length > 0, "seed() was found, to scope the caller checks to its own body");
+check(
+  /if \(msg\.sender != launchpad\) revert NotLaunchpad\(\);/.test(seedBody),
+  "and ONLY the launchpad may call it — the caller gate the title claims"
+);
+check(
+  /if \(seeded\) revert AlreadySeeded\(\);/.test(seedBody),
+  "and it is one-shot, so a second seed cannot re-price a live pool"
+);
+// The three sub-regexes below are unanchored to each other, so a reassignment
+// between the declaration and the use would defeat all three at once. Anchored
+// explicitly: nothing may touch `quote`/`tokens` between the two.
+check(
+  /uint256 quote = expectedQuote;[\s\S]{0,400}?reserveQuote = quote;/.test(pool) &&
+    !/\bquote =(?! expectedQuote)/.test(
+      pool.slice(pool.indexOf("uint256 quote = expectedQuote;"), pool.indexOf("reserveQuote = quote;"))
+    ),
+  "the ETH reserve reaches the assignment unmodified from the argument"
+);
 check(
   /reserveQuote = quote;[\s\S]{0,80}?reserveToken = tokens;/.test(pool) &&
     /uint256 quote = expectedQuote;/.test(pool) &&
@@ -570,27 +603,99 @@ check(
     /uint256 tokens = expectedTokens;/.test(pool),
   "BOTH reserves come from those arguments, not from the contract's balance"
 );
+// ⚠️ A COMPARISON IS NOT A GUARD. `/tokenBal < expectedTokens/` matched a bare
+// EXPRESSION: it never required the comparison to revert, nor that it be
+// combined with the ETH side disjunctively (`&&` would let an under-delivery on
+// ONE side through). The full statement is pinned instead.
 check(
-  /tokenBal < expectedTokens/.test(pool),
-  "and the token balance is checked as a floor, so an under-delivery fails loudly"
+  /if \(quoteBal < expectedQuote \+ owedQuote \|\| tokenBal < expectedTokens \+ owedToken\) \{\s*revert/.test(
+    pool
+  ),
+  "and EITHER under-delivery REVERTS — a floor on both legs, not one"
 );
-check(/lockedShares = minted;/.test(pool) && !/shares\[address\(this\)\]/.test(pool),
-  "seed shares are BURNED — counted in totalShares, credited to no address");
+// "counted in totalShares, credited to no address" — and only the second half
+// was checked, by forbidding ONE spelling of the old bug. Both halves now.
+check(
+  /lockedShares = minted;\s*totalShares = minted;/.test(pool),
+  "seed shares are counted in totalShares, so every later LP share dilutes against them"
+);
+check(
+  !/shares\[address\(this\)\]|shares\[launchpad\]|shares\[treasury\]/.test(pool),
+  "and are credited to NO address — burned, not held by anyone"
+);
 
 console.log("\n── D. Chain-aware surfaces and the EVM record path ──");
 const record = strip(read("src/app/api/launchpad/evm/record/route.ts"));
-check(/verifyMarketOnChain/.test(record), "record verifies the market on chain");
-check(/CREATOR_NOT_YOUR_WALLET/.test(record), "record proves the caller owns the creator wallet");
+// ⚠️ A DECLARATION IS NOT A CALL, AND A STRING IS NOT A CHECK.
+// `/verifyMarketOnChain/` matched the local `async function` declaration, so it
+// passed whether or not anything ever called it. `/CREATOR_NOT_YOUR_WALLET/`
+// matched an error string, saying nothing about the query behind it. Together
+// they are the whole defence against squatting a listing — its name, art and
+// community room — for a market the poster did not create.
+check(
+  /const verified = await verifyMarketOnChain\(contractAddress, creatorAddress\);/.test(record),
+  "record CALLS the on-chain verification, not just declares it"
+);
+check(
+  /if \(!verified\.ok\) \{\s*return NextResponse\.json\(\{ error: verified\.error \}, \{ status: 400 \}\);/.test(
+    record
+  ),
+  "and REFUSES when it fails, rather than reading the result and continuing"
+);
+// The ownership proof has to BIND the wallet to the calling user. An error
+// string proves nothing; the query's `userId: user.id` is the whole guarantee.
+check(
+  /await prisma\.wallet\.findFirst\(\{[\s\S]{0,300}?userId: user\.id,[\s\S]{0,200}?address: creatorAddress,/.test(
+    record
+  ),
+  "record binds creatorAddress to the CALLING user's own linked wallets"
+);
+check(
+  /if \(!ownsWallet\) \{\s*return NextResponse\.json\(\{ error: "CREATOR_NOT_YOUR_WALLET" \}, \{ status: 403 \}\);/.test(
+    record
+  ),
+  "and 403s when it is not theirs — the string alone was the old check"
+);
 // ⚠️ CHECK THE CALLERS, NOT THE DEFINITION.
 // This grepped mintParam.ts for the 0x pattern and stopped — so the validator
 // could keep telling the truth while every route ignored it. It did: a fifth
 // [mint] route carried its own base58-only regex and served EMPTY for every
 // Robinhood token. The definition being right is necessary and proves nothing.
-const mintParam = strip(read("src/lib/launchpad/mintParam.ts"));
-check(
-  /0x\[0-9a-fA-F\]\{40\}/.test(mintParam),
-  "the shared mint validator accepts a 0x EVM address"
-);
+// ⚠️ GREPPING FOR THE PATTERN TEXT CANNOT FAIL. The string `0x[0-9a-fA-F]{40}`
+// lives in a module-scope constant that a SECOND exported function keeps alive,
+// so deleting the EVM branch from isValidMintParam left the text — and the
+// check — untouched. Ask the function instead of reading it.
+{
+  const mp = await import(`file://${path.join(ROOT, "src/lib/launchpad/mintParam.ts")}`).catch(
+    () => null
+  );
+  if (mp) {
+    check(
+      mp.isValidMintParam("0x1234567890abcdef1234567890abcdef12345678") === true,
+      "isValidMintParam ACCEPTS a 0x EVM address — asked, not grepped"
+    );
+    check(
+      mp.isValidMintParam("So11111111111111111111111111111111111111112") === true,
+      "and still accepts a base58 Solana mint"
+    );
+    check(
+      mp.isValidMintParam("0xnope") === false && mp.isValidMintParam("") === false,
+      "and refuses a malformed one, so it is not a rubber stamp"
+    );
+  } else {
+    // Node cannot import .ts directly; fall back to the source check and SAY so
+    // rather than reporting a stronger guarantee than was obtained.
+    const mintParam = strip(read("src/lib/launchpad/mintParam.ts"));
+    check(
+      /return BASE58_MINT\.test\(mint\) \|\| EVM_ADDRESS\.test\(mint\);/.test(mintParam),
+      "isValidMintParam returns base58 OR EVM (by source — no TS loader here)"
+    );
+    check(
+      /const EVM_ADDRESS = \/\^0x\[0-9a-fA-F\]\{40\}\$\//.test(mintParam),
+      "and EVM_ADDRESS is the anchored 20-byte pattern"
+    );
+  }
+}
 {
   const routes = [];
   const walk = (dir) => {
@@ -602,19 +707,69 @@ check(
   };
   walk("src/app/api");
   check(routes.length >= 5, `found ${routes.length} routes under a [mint] segment to check`);
-  const base58Only = routes.filter((r) => /1-9A-HJ-NP-Za-km-z/.test(strip(read(r))));
+  // ⚠️ THIS FILTER LOOKED FOR A STRING THAT IS IN NONE OF THESE FILES. Once the
+  // routes were fixed, `/1-9A-HJ-NP-Za-km-z/` matched nothing anywhere, so the
+  // collection it filtered was permanently empty and the check reported OK
+  // about a property it was no longer able to observe. A route that
+  // reintroduced the restriction by ANY other spelling — a length test, a
+  // startsWith("0x") rejection, a different character class — passed too.
+  //
+  // The positive property is what matters: every by-mint route reaches the ONE
+  // shared validator, and none carries a private mint pattern.
+  // The property is "no by-mint route REJECTS an EVM mint". A route that never
+  // parses the param cannot reject it — /api/communities/[mint]/join uses it
+  // only as a DB lookup key (`where: { launch: { mint } }`) and is chain-
+  // agnostic by construction. Demanding the validator there was my own
+  // over-widening: it would push someone to add a parse that isn't needed.
+  //
+  // So the rule binds only routes that DO something mint-shaped with the param.
+  const parsesMint = (src) =>
+    /new PublicKey\(\s*mint/.test(src) ||
+    /mint\.length\s*[<>=]/.test(src) ||
+    /mint\.startsWith\(/.test(src) ||
+    /\/\^?\[?[1-9A-Za-z-]*\]?\{(?:32|43|44)/.test(src);
+  const unguarded = routes.filter((r) => {
+    const src = strip(read(r));
+    return parsesMint(src) && !/isValidMintParam|isEvmMintParam/.test(src);
+  });
   check(
-    base58Only.length === 0,
-    "and NO by-mint route hard-codes a base58-only mint, so Robinhood rows are reachable",
-    `still base58-only: ${base58Only.join(", ")}`
+    unguarded.length === 0,
+    "every by-mint route that PARSES the mint goes through the shared validator",
+    `parses it privately: ${unguarded.join(", ")}`
+  );
+  // Non-vacuity: at least one route must actually reach the validator, or the
+  // rule above holds trivially over an empty set.
+  check(
+    routes.some((r) => /isValidMintParam|isEvmMintParam/.test(strip(read(r)))),
+    "and at least one route reaches it, so the rule is not vacuous"
+  );
+  const ownRegex = routes.filter((r) => {
+    const src = strip(read(r));
+    // Any locally-declared mint-shaped pattern, whatever its character class.
+    return /\/\^?\[?[1-9A-Za-z-]*\]?\{(?:32|43|44)/.test(src) || /1-9A-HJ-NP-Za-km-z/.test(src);
+  });
+  check(
+    ownRegex.length === 0,
+    "and NONE carries its own mint pattern, whatever spelling it would use",
+    `private pattern in: ${ownRegex.join(", ")}`
   );
 }
+// ⚠️ `/toFeeChain\(/` MATCHES THE CALL TOKEN, NOT ITS ARGUMENT. `toFeeChain("solana")`
+// — or toFeeChain of any constant — passed, which is the exact defect the check
+// exists to prevent: a fee schedule that says it asks the chain and doesn't.
 for (const f of [
   "src/components/launchpad/TokenTradingView.tsx",
   "src/components/launchpad/TerminalTokenRow.tsx",
   "src/components/launchpad/DexScreener.tsx",
 ]) {
-  check(/toFeeChain\(/.test(strip(read(f))), `${f.split("/").pop()} resolves fees per chain`);
+  const src = strip(read(f));
+  const calls = [...src.matchAll(/toFeeChain\(([^)]*)\)/g)].map((m) => m[1].trim());
+  check(calls.length > 0, `${f.split("/").pop()} resolves fees per chain`);
+  check(
+    calls.length > 0 && calls.every((a) => /\.chain\b/.test(a)),
+    `  and reads a ROW's own .chain, never a constant`,
+    calls.filter((a) => !/\.chain\b/.test(a)).map((a) => `toFeeChain(${a})`).join(", ")
+  );
 }
 
 console.log(
