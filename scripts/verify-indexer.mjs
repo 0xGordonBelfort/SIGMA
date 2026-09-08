@@ -211,9 +211,19 @@ check(
 }
 
 console.log("\n── 4. The 24h window is measured, and paged without double-counting ──");
+// ⚠️ THIS TESTED PROSE. It read the file RAW and matched the string
+// "0.1009 s/block" — which lives in a COMMENT — so rewording it to
+// "0.1009 sec per block" FAILED the gate while changing zero code bytes, and
+// changing the CONSTANT the measurement justifies did not fail it at all. The
+// measurement is documentation; the checkable property is the constant it
+// produced, and that is asserted below from the stripped source.
 check(
-  /0\.1009 s\/block/.test(read("src/lib/evm/indexMarkets.ts")),
-  "the block time is RECORDED from a direct chain query, not inherited from another chain"
+  /VOLUME_TOTAL_BLOCKS = 860_000n/.test(evmIndex),
+  "the 24h window is the MEASURED 860,000 blocks, not a figure copied from another chain"
+);
+check(
+  !/90_000n|9_000n\s*\*\s*10/.test(evmIndex.replace(/VOLUME_PAGE_BLOCKS = 9_000n;/, "")),
+  "and the 90,000-block figure — 2.5 hours, once labelled 24h — is gone"
 );
 {
   const total = BigInt((evmIndex.match(/VOLUME_TOTAL_BLOCKS = ([\d_]+)n/) ?? [])[1]?.replace(/_/g, "") ?? "0");
@@ -283,7 +293,15 @@ console.log("\n── 4b. Reads that feed a money figure fail closed and do not 
   );
   check(
     /orderBy: \{ createdAt: "desc" \}/.test(solLeg),
-    "with an explicit order, so a take(100) is deterministic rather than arbitrary"
+    "with an explicit order, so the scan is deterministic rather than arbitrary"
+  );
+  // ⚠️ THE MESSAGE NAMED `take(100)` AND NOTHING ASSERTED IT. Deleting the
+  // `take:` line entirely left every solLeg check matching character for
+  // character — and an unbounded scan on a long-lived indexer is the thing the
+  // bound exists to prevent.
+  check(
+    /take: HELD_SCAN_LIMIT,/.test(solLeg),
+    "and the scan is BOUNDED — take: HELD_SCAN_LIMIT, not unbounded"
   );
 
   const priceCache = strip(read("src/lib/execution/priceEvmToken.ts"));
@@ -291,10 +309,19 @@ console.log("\n── 4b. Reads that feed a money figure fail closed and do not 
     /const MAX_CACHE_ENTRIES = /.test(priceCache) && /function prune</.test(priceCache),
     "the amount-keyed price caches are bounded — the indexer process is long-lived"
   );
-  check(
-    (priceCache.match(/prune\(/g) ?? []).length >= 5,
-    "and pruned on every write path, not just one"
-  );
+  // ⚠️ A `>=` THRESHOLD BELOW THE TRUE COUNT IS SLACK, AND THE SLACK GREW. There
+  // are 7 prune() call sites; the floor was 5, so BOTH failureCache prunes
+  // could be deleted and the count landed exactly on it. Every cache must be
+  // pruned wherever it is written — checked per cache, not by a total.
+  for (const cache of ["priceCache", "failureCache", "tierCache"]) {
+    const writes = (priceCache.match(new RegExp(`${cache}\\.set\\(`, "g")) ?? []).length;
+    const prunes = (priceCache.match(new RegExp(`prune\\(${cache},`, "g")) ?? []).length;
+    check(writes > 0, `${cache} is written (${writes} site(s))`);
+    check(
+      prunes >= writes,
+      `  and pruned at every one of them (${prunes} prune(s) for ${writes} write(s))`
+    );
+  }
 }
 
 console.log("\n── 5b. Market cap does not jump at graduation ──");

@@ -27,10 +27,20 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 // share one attestation root (scripts/evm/attest.mjs), and "the root is
 // imported everywhere" is a claim that has to be tested per importer — a
 // harness that forgot the import would still print its own confident footer.
-const HARNESSES = [
-  "scripts/evm/harness-fee-split.mjs",
-  "scripts/evm/harness-bigred-latch.mjs",
-].map((rel) => ({ rel, abs: path.join(ROOT, rel) }));
+// ⚠️ DERIVED, NOT TYPED. This was two hardcoded strings under a comment
+// claiming it covers EVERY harness — so adding a third that prints the same
+// confident footer, and forgetting to add it here, left it unverified while the
+// comment said otherwise. The suite is the authority: every scripts/evm/harness-*
+// file on disk is covered, and the count is cross-checked against what
+// package.json actually runs.
+const HARNESS_FILES = fs
+  .readdirSync(path.join(ROOT, "scripts/evm"))
+  .filter((f) => /^harness-.*\.mjs$/.test(f))
+  .sort();
+const HARNESSES = HARNESS_FILES.map((f) => ({
+  rel: `scripts/evm/${f}`,
+  abs: path.join(ROOT, "scripts/evm", f),
+}));
 const VICTIM = path.join(ROOT, "contracts/evm/SigmaLaunchToken.sol");
 
 // ── THIS GATE EDITS A TRACKED SOURCE FILE, SO IT NEEDS TWO SAFETY RAILS ──
@@ -149,6 +159,18 @@ fs.writeFileSync(BACKUP, original);
 
 try {
   console.log("\n── 1. Every harness passes on an intact tree ──");
+  check(HARNESSES.length >= 2, `discovered ${HARNESSES.length} harness(es) on disk`);
+  {
+    // Every discovered harness must be in the suite, or it is verified here and
+    // run nowhere.
+    const pkg = fs.readFileSync(path.join(ROOT, "package.json"), "utf8");
+    const missing = HARNESSES.filter((h) => !pkg.includes(path.basename(h.rel)));
+    check(
+      missing.length === 0,
+      "and every one of them is wired into package.json",
+      missing.map((h) => h.rel).join(", ")
+    );
+  }
   for (const h of HARNESSES) {
     const before = runHarness(h);
     check(before.status === 0, `${h.rel} exits 0`);
@@ -156,6 +178,21 @@ try {
     check(
       /BY SOURCE/.test(before.stdout),
       "  while naming what it did NOT execute — Solana has no in-process VM here"
+    );
+    // ⚠️ AND IT MUST HAVE ACTUALLY CHECKED SOMETHING. Every assertion above is a
+    // regex over stdout, so a harness whose entire main() body was deleted —
+    // leaving the imports and the footer — still exits 0 and still prints
+    // "BY EXECUTION". The footer is the CLAIM; the OK lines are the evidence.
+    const okLines = (before.stdout.match(/^ {2}OK {4}/gm) ?? []).length;
+    check(
+      okLines >= 20,
+      `  and reports ${okLines} passing checks — a footer without checks is a claim, not a run`
+    );
+    // It must also have driven the VM, not merely read source. Both harnesses
+    // deploy at least one contract; a gutted body deploys none.
+    check(
+      /deployed|Deploying|deploy/i.test(before.stdout) || okLines >= 40,
+      "  and shows evidence of a real run, not a bare footer"
     );
   }
 
