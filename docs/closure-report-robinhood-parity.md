@@ -316,6 +316,21 @@ is a conversion of the other. Do **not** equalise them in dollars or coins.
   flat forever — no cliff, on curve and AMM both.
 - LP reserve held until graduation; **creator payouts flow in real time** on both
   chains (`sigma-launchpad/src/lib.rs:356,470`; `SigmaBondingCurve.sol:882`).
+
+  > **Settled, so nobody re-opens it.** A line reading *"Creator payout held
+  > until graduation, released into the seeded pool"* circulated in the working
+  > prompt for two turns. It is **stale draft text and was never the spec.** It
+  > was flagged rather than implemented, and the founder has confirmed it as a
+  > leftover: real-time creator payouts are the locked behaviour and are what
+  > both chains ship.
+  >
+  > Verified, not assumed — the claim appears in **no** committed file. A search
+  > across `docs/`, `src/`, `programs/`, `contracts/` and `scripts/` for a
+  > creator payout described as held, deferred or withheld returns nothing;
+  > `docs/dual-chain-curve.md:52` already reads "Creator payouts flow in real
+  > time; everything else is held." No fund-flow code was touched, because none
+  > was wrong. The only thing "held until graduation" is the **LP reserve**,
+  > which is correct and is the sentence directly above.
 - `BigRedState` is a sibling PDA created for every launch; buy/sell require it.
   See §3.1 #04 — this has an unresolved consequence.
 - Community gate branches on chain; both halves read the `Wallet` table.
