@@ -61,14 +61,24 @@ const BPS = 10_000n;
 // The constants are now PARSED from the real files, and the literals below are
 // kept as the EXPECTED values so a drift is reported as a disagreement rather
 // than silently adopted.
-const rustConstsSrc = fs.readFileSync(
-  path.join(ROOT_DIR, "programs/sigma-launchpad/src/constants.rs"),
-  "utf8"
-);
-const solidityCurveSrc = fs.readFileSync(
-  path.join(ROOT_DIR, "contracts/evm/SigmaBondingCurve.sol"),
-  "utf8"
-);
+// ⚠️ STRIPPED AT THE READ, NOT AT THE CALL SITES.
+// Both of these were RAW. Every parser in this file is downstream of them —
+// rustConst, solidityConst, solBps, rustBps, evmCurveSrc and the snipe-window
+// match — and `String.match` returns the FIRST hit, so a commented-out
+// declaration earlier in either file ANSWERS the check while the live constant
+// below it goes unread. That is the "a regex a comment can answer" defect §6b
+// documents at length; §6b had been given the stripped read and the file's
+// other five parsers had not. One fix here covers all of them, and there is no
+// second raw binding left for the next one to be written against.
+const RUST_CONSTS_PATH = path.join(ROOT_DIR, "programs/sigma-launchpad/src/constants.rs");
+const CURVE_SOL_PATH = path.join(ROOT_DIR, "contracts/evm/SigmaBondingCurve.sol");
+const rustConstsSrc = stripComments(fs.readFileSync(RUST_CONSTS_PATH, "utf8"), ".rs");
+const solidityCurveSrc = stripComments(fs.readFileSync(CURVE_SOL_PATH, "utf8"), ".sol");
+// fees.ts is read RAW on purpose: §6c and §8 both assert things about its
+// COMMENT prose (the vocabulary block), which stripping would delete. One
+// binding, so the two sections cannot end up reading different files.
+const FEES_TS_PATH = path.join(ROOT_DIR, "src/lib/launchpad/fees.ts");
+const feesRaw = fs.readFileSync(FEES_TS_PATH, "utf8");
 
 /** `pub const NAME: uNN = <expr>;` where expr is an integer product. */
 function rustConst(name) {
@@ -107,13 +117,22 @@ const SOL = {
 
 // The citations above are now CHECKED. A change to constants.rs that this
 // script has not been taught about fails here rather than passing unnoticed.
-const SOL_SOURCE = {
-  initVirtualQuote: rustConst("INIT_VIRTUAL_SOL"),
-  initVirtualToken: rustConst("INIT_VIRTUAL_TOKEN"),
-  curveTokens: rustConst("CURVE_TOKENS"),
-  totalSupply: rustConst("TOTAL_SUPPLY"),
-  graduation: rustConst("GRADUATION_SOL_THRESHOLD"),
+// ⚠️ THE RUST NAME TRAVELS WITH THE VALUE. §0 printed the script's own
+// camelCase key — "constants.rs initVirtualQuote = 30000000000" — and
+// constants.rs contains no such identifier; it is INIT_VIRTUAL_SOL. A reader
+// grepping for the name the gate printed finds nothing, and a message that
+// names a symbol the cited file does not contain is a false statement of
+// evidence even when the number behind it is right.
+const SOL_RUST_NAMES = {
+  initVirtualQuote: "INIT_VIRTUAL_SOL",
+  initVirtualToken: "INIT_VIRTUAL_TOKEN",
+  curveTokens: "CURVE_TOKENS",
+  totalSupply: "TOTAL_SUPPLY",
+  graduation: "GRADUATION_SOL_THRESHOLD",
 };
+const SOL_SOURCE = Object.fromEntries(
+  Object.entries(SOL_RUST_NAMES).map(([key, rustName]) => [key, rustConst(rustName)])
+);
 
 /**
  * ⚠️ THE ROBINHOOD GRADUATION POINT — 4.2 ETH, NATIVE, FOUNDER-LOCKED.
@@ -183,13 +202,14 @@ console.log("\n0. THE CONSTANTS THIS SCRIPT USES ARE THE ONES THE PROGRAMS DECLA
 // curve, checked against the gate's own copy of the curve. Every literal above
 // is now confronted with the source it cites.
 for (const [name, expected] of Object.entries(SOL_SOURCE)) {
+  const rustName = SOL_RUST_NAMES[name];
   ok(
     expected !== null,
-    `constants.rs declares ${name} in a form this script can read`
+    `constants.rs declares ${rustName} in a form this script can read`
   );
   ok(
     expected !== null && expected === SOL[name],
-    `constants.rs ${name} = ${expected} matches the value this script uses (${SOL[name]})`
+    `constants.rs ${rustName} = ${expected} matches the value this script uses (${SOL[name]})`
   );
 }
 for (const [name, key] of [
@@ -466,6 +486,27 @@ console.log("\n6b. GRADUATION POINTS — Pump.fun on Solana, Pons on Robinhood")
     ),
     "the quote scale is derived from that native target as target * 30 / 85"
   );
+  // ⚠️ AND THE DEPLOY MUST ACTUALLY PASS IT. Everything above proves a correct
+  // binding EXISTS; none of it proves the constructor receives it. A second,
+  // USD-derived value passed in the args array left `initVirtualQuote` a dead
+  // local and every check here green — which is the exact scenario the comment
+  // above says it closed. The args list uses ES shorthand, so bind the
+  // identifier at its position in that list.
+  ok(
+    /args: \[[\s\S]{0,400}?^\s*initVirtualQuote,$/m.test(deploySrc),
+    "and THAT binding is what the constructor is handed, not a second value"
+  );
+  // ⚠️ AND NOT REASSIGNED BETWEEN THE TWO. My first version of this check
+  // demanded the name appear exactly TWICE and failed on correct source: it
+  // legitimately appears five times — the derivation, the round-trip
+  // re-derivation, the console line that states the shortfall, and the
+  // argument. Counting occurrences was an invented constraint. The property
+  // that actually matters is that nothing ASSIGNS to it after the derivation.
+  const assignments = (deploySrc.match(/\binitVirtualQuote\s*=[^=]/g) ?? []).length;
+  ok(
+    assignments === 1,
+    `and is assigned exactly once — no value substituted after it is derived (${assignments})`
+  );
   // ⚠️ AND THE 30/85 MUST BE 30 AND 85. GW-082: the check matched the
   // IDENTIFIER names, so redefining CURVE_VIRTUAL_NUM to 60n moved graduation
   // to 2.965 ETH with the gate green.
@@ -482,10 +523,15 @@ console.log("\n6b. GRADUATION POINTS — Pump.fun on Solana, Pons on Robinhood")
   // 85 * 1_000_000_000;` above a live declaration of any other value satisfied
   // the whole check. That is the SEED RULE, defended by a regex a comment can
   // answer.
-  const rustConsts = stripComments(
-    fs.readFileSync(path.join(ROOT_DIR, "programs/sigma-launchpad/src/constants.rs"), "utf8"),
-    "constants.rs"
-  );
+  // ⚠️ THE READ AT THE TOP OF THIS FILE, NOT A SECOND ONE. The comment at §3
+  // states the discipline — "Both sources are read once, at the top… Two reads
+  // of the same file is two chances for one of them to drift to a different
+  // path" — and this file violated it three times: constants.rs here,
+  // SigmaBondingCurve.sol in §7, fees.ts in §8. Pointing this path at a
+  // different file left §0 confronting the original and §6b reading the other,
+  // with both green. Now there is one binding per file and no second path to
+  // drift.
+  const rustConsts = rustConstsSrc;
   const gradExpr = (rustConsts.match(/GRADUATION_SOL_THRESHOLD: u64 = ([^;]+);/) ?? [])[1] ?? "";
   ok(gradExpr.length > 0, "GRADUATION_SOL_THRESHOLD was found in constants.rs");
   // It is written as `85 * 1_000_000_000`, so it has to be EVALUATED. Matching
@@ -500,9 +546,23 @@ console.log("\n6b. GRADUATION POINTS — Pump.fun on Solana, Pons on Robinhood")
   // it green. Re-derive from the DEPLOY SCRIPT's own parsed target instead, so
   // both operands come from the source under test.
   const deployedScale = (target * 30n) / 85n;
+  // ⚠️ AND THE REPLACEMENT FOR THE SELF-COMPARISON WAS ITSELF VACUOUS.
+  // The previous predicate was `roundtrip <= target && roundtrip > target - 10n`.
+  // For EVERY non-negative integer t, ((t*30)/85*85)/30 lands in [t-3, t] —
+  // verified over 200,000 random t plus the edge cases — so both conjuncts hold
+  // for any target the parser returns, including 1n. Deleting the check changed
+  // nothing on any input, which is the definition of vacuous. The message also
+  // said "within a wei" while the predicate allowed ten.
+  //
+  // The shortfall is a specific number, so assert THAT number. At the locked
+  // 4.2 ETH target it is exactly 1 wei; the theoretical maximum over all
+  // residues is 3. Pinning the exact value means a changed derivation — 30/85
+  // becoming 60/85, or the division reordered — moves it and fails here.
+  const roundTrip = (deployedScale * 85n) / 30n;
+  const shortfall = target - roundTrip;
   ok(
-    (deployedScale * 85n) / 30n <= target && (deployedScale * 85n) / 30n > target - 10n,
-    `and the scale the deploy derives lands on ITS target (${deployedScale} wei, within a wei of ${target})`
+    shortfall === 1n,
+    `and the scale round-trips to its target with the stated ONE wei short (${shortfall} wei)`
   );
   ok(
     deployedScale === EVM_INIT_VIRTUAL_QUOTE,
@@ -537,16 +597,45 @@ console.log("\n6c. THE VOCABULARY BLOCK STATES BOTH POINTS, NOT ONE");
   // curve SHAPE is shared; the graduation POINT is not. Robinhood graduates at
   // 4.2 ETH, and the sentence asserted a per-chain number every other authority
   // on this branch contradicts, in the file most likely to be copied from.
-  const feesRaw = fs.readFileSync(path.join(ROOT_DIR, "src/lib/launchpad/fees.ts"), "utf8");
-  const vocab = feesRaw.slice(0, feesRaw.indexOf("THE CLIFF"));
-  ok(vocab.length > 0, "the vocabulary block was found");
+  const vocabRaw = feesRaw.slice(0, feesRaw.indexOf("THE CLIFF"));
+  ok(vocabRaw.length > 0, "the vocabulary block was found");
+  // ⚠️ NORMALISED FIRST. The block is drawn in a box, so its sentences are
+  // broken across lines by `║` and padding — which is the only reason the
+  // blocklist below used to pass, and means any reflow of the comment would
+  // have failed the gate on CORRECT prose. Strip the frame and collapse
+  // whitespace so the checks read sentences rather than line fragments.
+  const vocab = vocabRaw.replace(/^\s*\/\/\s*║?/gm, " ").replace(/║/g, " ").replace(/\s+/g, " ");
+  // ⚠️ AND THE NUMBERS MUST BE TIED TO THEIR CHAINS. This was two independent
+  // substring presences — `/85 SOL/ && /4.2 ETH/` — so a block that assigned
+  // both numbers to the WRONG chains satisfied it, in the file that declares
+  // itself the one place other files may take numbers from.
   ok(
-    /85 SOL/.test(vocab) && /4\.2 ETH/.test(vocab),
-    "and it names BOTH graduation points, per chain"
+    /85 SOL on Solana/i.test(vocab),
+    "and it ties 85 SOL to Solana, not merely mentions both numbers"
   );
   ok(
-    !/same point on the same curve/i.test(vocab),
-    "and does not claim Robinhood graduates at the same point"
+    /4\.2 ETH on\s+Robinhood/i.test(vocab),
+    "and ties 4.2 ETH to Robinhood"
+  );
+  // ⚠️ A ONE-PHRASE BLOCKLIST CANNOT DO THIS JOB — and this block deliberately
+  // QUOTES the wrong phrase in order to repudiate it, so a bare ban is at odds
+  // with correct prose. The property that matters is the positive claim: the
+  // point is per-chain and derived from nothing else. Any appearance of the old
+  // phrase must be accompanied by its repudiation.
+  ok(
+    /graduation POINT is not/i.test(vocab),
+    "and states outright that the graduation POINT is not shared"
+  );
+  ok(
+    /neither is derived from the\s+other or from a dollar figure|neither is derived from the other or from a dollar figure/i.test(
+      vocab
+    ),
+    "and that neither point is derived from the other or from a dollar figure"
+  );
+  ok(
+    !/same point on the same curve/i.test(vocab) ||
+      /"?The same point on the\s*same curve"? was wrong/i.test(vocab),
+    "and where it quotes the old wording it repudiates it, rather than asserting it"
   );
   ok(
     /Pump\.fun/.test(vocab) && /Pons/.test(vocab),
@@ -595,9 +684,12 @@ console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both c
     !/lp_sol\s*=\s*[\s\S]{0,200}?(deposit|top_?up|subsid)/i.test(rustGraduate),
     "Rust: no deposit, top-up or subsidy term in the seed"
   );
-  const solGraduate = fs
-    .readFileSync(path.join(ROOT_DIR, "contracts/evm/SigmaBondingCurve.sol"), "utf8")
-    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  // ⚠️ AND THE INLINE STRIPPER IS GONE WITH IT. This carried its own one-line
+  // comment pass — `.replace(/(^|[^:])\/\/[^\n]*/g, "$1")` — which is exactly
+  // the copy scripts/lib/strip-comments.mjs was written to replace: it handles
+  // no block comments at all, so a `/* … */` around live code was invisible to
+  // it while a `//` inside a string was destroyed.
+  const solGraduate = solidityCurveSrc;
   // Extract graduate()'s ACTUAL lpQuote expression and compare its TERMS, so a
   // third term fails instead of being swallowed by an `||` fallback that
   // matched a prefix of the same line.
@@ -627,8 +719,7 @@ console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both c
 // ── 8. VOCABULARY — graduation and the cliff are different events ──
 console.log("\n8. VOCABULARY — 'graduation' never means the $15M cliff");
 {
-  const fs2 = fs;
-  const feesSrc = fs2.readFileSync(path.join(ROOT_DIR, "src/lib/launchpad/fees.ts"), "utf8");
+  const feesSrc = feesRaw;
   ok(/GRADUATION\s+the bonding curve hands off to the DEX pool/.test(feesSrc),
     "fees.ts defines GRADUATION as the curve -> pool handoff");
   ok(/THE CLIFF\s+a \$15M MARKET CAP threshold/.test(feesSrc),
@@ -648,7 +739,7 @@ console.log("\n8. VOCABULARY — 'graduation' never means the $15M cliff");
     "contracts/evm/SigmaBondingCurve.sol",
   ];
   for (const f of scanned) {
-    const src = fs2.readFileSync(path.join(ROOT_DIR, f), "utf8");
+    const src = fs.readFileSync(path.join(ROOT_DIR, f), "utf8");
     const hit = src.match(CONFLATION);
     ok(!hit, `${f}: never says a token "graduates at $15M"`, hit ? `matched: ${hit[0]}` : undefined);
   }
