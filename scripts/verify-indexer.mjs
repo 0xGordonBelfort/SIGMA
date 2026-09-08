@@ -450,8 +450,45 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
   );
   // The EVM indexer must actually WRITE the numerator, or the bar is 0 forever.
   check(
-    /raisedLamports: realQuoteReserves,/.test(evmIndex),
+    /raisedLamports: realQuoteReserves/.test(evmIndex),
     "and the EVM indexer writes the raise, so the numerator exists at all"
+  );
+}
+
+console.log("\n── 6f. Graduation must not erase the raise ──");
+{
+  // SigmaBondingCurve.graduate() moves the raise into lpReservedQuote and sets
+  // `m.realQuoteReserves = 0`. The indexer wrote `raisedLamports:
+  // realQuoteReserves` UNCONDITIONALLY, so the first cron tick after graduation
+  // overwrote the real raise with 0 — permanently, and publicly
+  // (/api/launchpad/metadata serves the column). _migrateInto zeroes
+  // lpReservedQuote too, so no on-chain copy survives; the only record left is
+  // a Graduated event nothing here indexes.
+  //
+  // The Solana twin does write this unconditionally and is safe: aggregateSweep
+  // says why — "neither graduate() nor migrate() decrements it". The write was
+  // ported, the precondition was not.
+  check(
+    /m\.realQuoteReserves = 0;/.test(strip(read("contracts/evm/SigmaBondingCurve.sol"))),
+    "the contract really does zero realQuoteReserves at graduation (the premise)"
+  );
+  check(
+    /\.\.\.\(graduated \? \{\} : \{ raisedLamports: realQuoteReserves \}\)/.test(evmIndex),
+    "so the EVM indexer stops writing the raise once graduated — the last figure stands"
+  );
+  check(
+    !/^\s*raisedLamports: realQuoteReserves,\s*$/m.test(evmIndex),
+    "and never writes it unconditionally"
+  );
+  // The Solana side's write stays unconditional, and that asymmetry is real —
+  // but it is justified by the PROGRAM's behaviour, not by a comment. Asserting
+  // the comment would be the anchored-on-prose defect this whole pass removed
+  // (and `sweep` is stripped, so it could only ever fail). What is checkable is
+  // that the Solana sweep still sets it from the chain snapshot rather than
+  // from a derived figure.
+  check(
+    /patch\.raisedLamports = snap\.realSolReserves;/.test(sweep),
+    "and the Solana sweep still takes its raise from the chain snapshot"
   );
 }
 

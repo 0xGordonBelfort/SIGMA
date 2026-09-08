@@ -16,6 +16,7 @@
 // not "settled", and the UI must say so.
 
 import { useCallback, useState } from "react";
+import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { evmSponsorshipEnabled } from "@/lib/gas/policy";
 import {
@@ -122,9 +123,21 @@ export function useWithdraw() {
             value: string;
             chainId: number;
           };
-          const from = linkedWallets.find(
-            (w) => w.chainType === "ethereum"
-          )?.address;
+          // ⚠️ THE EMBEDDED WALLET, EXPLICITLY — NEVER `find(chainType ===
+          // "ethereum")`. Privy builds linkedWallets as
+          // `[...embedded, ...external].sort((a, b) => b.connectedAt - a.connectedAt)`,
+          // MOST-RECENTLY-CONNECTED FIRST. So this picked whichever wallet the
+          // user connected last: connect MetaMask once from Settings → Wallet —
+          // which the app invites — and every EVM withdrawal is sent from it
+          // instead of the Sigma-custodied wallet the balance actually lives in.
+          //
+          // The Solana branch above never had this problem because it reads the
+          // signer out of the transaction (`requiredSignerOf`) and the bridge
+          // refuses an address Privy has not linked. The EVM branch chose.
+          //
+          // findEmbeddedWallet has NO fallback, deliberately: signing from the
+          // wrong address is worse than not signing.
+          const from = findEmbeddedWallet(linkedWallets, "ethereum")?.address;
           if (!from) {
             setState({ phase: "error", message: "NO_EVM_WALLET" });
             return { ok: false, error: "NO_EVM_WALLET" };

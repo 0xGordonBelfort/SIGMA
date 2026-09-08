@@ -344,7 +344,22 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
           // Omitted entirely when unmeasured, so the previous figure stands.
           ...(volumeUsd === null ? {} : { volume24hUsd: volumeUsd.toFixed(6) }),
           ...(graduated ? { status: "GRADUATED" as const } : {}),
-          raisedLamports: realQuoteReserves,
+          // ⚠️ NOT ONCE GRADUATED. SigmaBondingCurve.graduate() sets
+          // `m.realQuoteReserves = 0` after moving the raise into
+          // lpReservedQuote, so the first cron tick after graduation wrote a 0
+          // over the real 4.2 ETH raise — permanently, and publicly:
+          // /api/launchpad/metadata serves raisedLamports on an allowlist. The
+          // on-chain copy does not survive either (_migrateInto zeroes
+          // lpReservedQuote too), so the only remaining record is the
+          // Graduated event, which nothing here indexes.
+          //
+          // The Solana twin writes this unconditionally and is SAFE doing so
+          // for a reason that does not port: aggregateSweep's own comment says
+          // "neither graduate() nor migrate() decrements it, so a graduated
+          // launch keeps its ~85 SOL". The write was ported; the precondition
+          // was not. A graduated market's raise is final — the last figure
+          // stands, which is the same posture volume24hUsd above already takes.
+          ...(graduated ? {} : { raisedLamports: realQuoteReserves }),
         },
       });
       updated += 1;

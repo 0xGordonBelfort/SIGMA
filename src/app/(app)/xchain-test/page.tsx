@@ -23,6 +23,7 @@
 // ⚠︎ THIS SPENDS REAL MONEY ON SOLANA MAINNET. Nothing here is a simulation.
 
 import { useState } from "react";
+import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
 // NOT `@privy-io/react-auth/solana` — those hooks need PrivyProvider, which no
 // app page is inside. Read the mirrored snapshot instead.
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
@@ -123,7 +124,11 @@ export default function XChainTestPage() {
   const [result, setResult] = useState<string | null>(null);
 
   // ── WETH -> USDC swap (one-off recovery) ──
-  const evmAddr = linkedWallets.find((w) => w.chainType === "ethereum")?.address ?? null;
+  // The EMBEDDED wallet, like every other signer path. This page signs real
+  // transactions ("one-off recovery"), and `linkedWallets` is
+  // most-recently-connected first — so a connected MetaMask would have become
+  // the sender here too.
+  const evmAddr = findEmbeddedWallet(linkedWallets, "ethereum")?.address ?? null;
   const [swapAmt, setSwapAmt] = useState("2114467068689631");
   const [swapMin, setSwapMin] = useState("5000000");
   const [swapBusy, setSwapBusy] = useState(false);
