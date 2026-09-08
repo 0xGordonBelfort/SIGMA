@@ -395,9 +395,14 @@ for (const [name, libRaw, constsRaw] of [
     !!sweep && /debit_market\(&ctx\.accounts\.market, &ctx\.accounts\.treasury, amount\)/.test(sweep),
     `${name}: and the transfer actually TARGETS that treasury account`
   );
+  // GW-044: this was `/m\.last_activity_at = Clock::get.../.test(lib)`, which
+  // cannot fail unless the STRONGER count check below (>= 3 stamps) also fails
+  // — a duplicate that read as an extra line of coverage in every run. The
+  // count subsumes it, so the useful thing to assert here instead is the
+  // FIELD's existence in state, which the count does NOT imply.
   check(
-    /m\.last_activity_at = Clock::get\(\)\?\.unix_timestamp/.test(lib),
-    `${name}: last_activity_at is stamped, so staleness is measurable`
+    /pub last_activity_at: i64,/.test(name === "main" ? mainState : forkState),
+    `${name}: Market declares last_activity_at, so staleness has somewhere to live`
   );
   // The stall period must be a real duration, not a token value that happens
   // to parse — a 1-second window would pass every check above.
@@ -599,12 +604,27 @@ console.log("\n── 4b. Error CODES must line up, not just error names ──"
     "every SHARED variant sits at the same index in both, so 6000+i means one thing",
     misplaced.map(([n, i, j]) => `${n}: main ${6000 + i} vs fork ${j < 0 ? "MISSING" : 6000 + j}`).join(", ")
   );
-  check(
-    /FORK-ONLY VARIANTS ARE APPENDED AFTER THEM\. DO NOT INSERT\./.test(
-      read("programs/sigma-launchpad-bigred/src/errors.rs")
-    ),
-    "and the fork says so at the top, where the next person adding one will read it"
-  );
+  // ⚠️ "AT THE TOP" WAS NOT TESTED. The file was searched whole and unstripped,
+  // so the banner could be moved to the last line, inside a `#[msg("...")]`
+  // string, or below the enum — anywhere the next person adding a variant will
+  // never see it — and the check still reported OK. The whole value of this
+  // line is its POSITION.
+  {
+    const errSrc = read("programs/sigma-launchpad-bigred/src/errors.rs");
+    const bannerIdx = errSrc.indexOf("FORK-ONLY VARIANTS ARE APPENDED AFTER THEM. DO NOT INSERT.");
+    const enumIdx = errSrc.indexOf("pub enum LaunchpadError {");
+    check(
+      bannerIdx >= 0 && enumIdx > 0 && bannerIdx < enumIdx,
+      "and the fork says so ABOVE the enum, where the next person adding one will read it",
+      bannerIdx < 0 ? "banner absent" : `banner at ${bannerIdx}, enum at ${enumIdx}`
+    );
+    // And it must be a real comment line, not text inside an #[msg("...")].
+    const bannerLine = errSrc.slice(0, bannerIdx).split("\n").pop() ?? "";
+    check(
+      bannerIdx >= 0 && /^\s*\/\/\/?/.test(bannerLine),
+      "and it is a comment line, not a string inside an attribute"
+    );
+  }
 }
 
 console.log("\n── 4d. ONE fee-split formula, not two ──");
