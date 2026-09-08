@@ -314,15 +314,43 @@ async function main() {
   // then passed vacuously, which is exactly the failure a gate must not have.
   let buys = 0;
   let graduated = false;
+  // ⚠️ SNAPSHOT THE HELD LEGS IMMEDIATELY BEFORE graduate().
+  // The LP reserve's RELEASE was never read back from chain: the only assertion
+  // on the seeded pool was `reserve > 0n`. Changing graduate() to
+  // `m.lpReservedQuote = raised - gradFee` — dropping the accrued LP leg
+  // entirely, while the line above still zeroes m.lpFeeReserve — destroys the
+  // whole 0.20% leg every trader paid, and every check in this file stayed
+  // green. "Greater than zero" is not an accounting assertion.
+  let raisedAtGraduation = 0n;
+  let lpAtGraduation = 0n;
   for (let i = 0; i < 40; i++) {
     const r = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), GRAD_BUY, 100);
     if (r.execResult.exceptionError) break;
     buys += 1;
+    const beforeRaised = await readMarketField(4); // realQuoteReserves
+    const beforeLp = await readMarketField(7); // lpFeeReserve
     const grad = await call(DEPLOYER, curve, SEL.graduate + encAddr(token), 0n, 100);
     if (!grad.execResult.exceptionError) {
       graduated = true;
+      raisedAtGraduation = beforeRaised;
+      lpAtGraduation = beforeLp;
       break;
     }
+  }
+  if (graduated) {
+    // graduationFeeBps is 0 in this harness, so lpQuote == raised + accruedLp.
+    const expectedSeed = raisedAtGraduation + lpAtGraduation;
+    const lpReservedQuote = await readMarketField(9);
+    check(lpAtGraduation > 0n, `the LP leg had actually accrued (${lpAtGraduation} wei)`);
+    check(
+      lpReservedQuote === expectedSeed,
+      `graduate() folds the accrued LP leg into the seed EXACTLY (${lpReservedQuote} == ${raisedAtGraduation} raised + ${lpAtGraduation} LP)`,
+      `expected ${expectedSeed}`
+    );
+    check(
+      (await readMarketField(7)) === 0n,
+      "and zeroes lpFeeReserve, so the leg is moved rather than duplicated"
+    );
   }
   check(
     graduated || buys > 0,
@@ -528,6 +556,9 @@ async function main() {
     );
 
     const LATER = 100 + 91 * 24 * 60 * 60; // past STALL_PERIOD (90 days)
+    // Read the released figure BEFORE migrate zeroes it — that is the number
+    // the pool must end up holding, to the wei.
+    const lpReservedQuoteAtMigrate = await readMarketField(9);
     const late = await call(BUYER, curve, SEL.migrateStalled + encAddr(token), 0n, LATER);
     check(
       !late.execResult.exceptionError,
@@ -558,7 +589,20 @@ async function main() {
         BigInt(bytesToHex(isSeeded.execResult.returnValue) || "0x0") === 1n,
         "that pool is SEEDED — not merely funded"
       );
-      check(reserve > 0n, `and holds the raise (${reserve} wei)`);
+      // EXACTLY the released figure, not "more than nothing". This was
+      // `reserve > 0n`, which passes just as happily when the LP leg has been
+      // destroyed on the way through.
+      // ⚠️ ANCHORED ON THE PRE-GRADUATION SNAPSHOT, not on lpReservedQuote.
+      // Comparing the pool against lpReservedQuote is internally consistent and
+      // therefore blind: destroy the LP leg inside graduate() and BOTH sides
+      // move together, so it passes. That is the check-the-same-number-twice
+      // shape. raisedAtGraduation + lpAtGraduation were read from chain BEFORE
+      // graduate() ran, so they are independent of anything it wrote.
+      check(
+        reserve === raisedAtGraduation + lpAtGraduation,
+        `and holds EXACTLY what was raised plus the accrued LP leg (${reserve} == ${raisedAtGraduation} + ${lpAtGraduation})`,
+        `expected ${raisedAtGraduation + lpAtGraduation}; lpReservedQuote said ${lpReservedQuoteAtMigrate}`
+      );
     }
   }
 
