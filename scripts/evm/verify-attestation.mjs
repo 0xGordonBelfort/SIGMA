@@ -228,6 +228,76 @@ try {
   if (fs.existsSync(GHOST)) fs.unlinkSync(GHOST);
 }
 
+console.log("\n── 4b. An artifact IN the manifest, swapped after the compile ──");
+// ⚠️ THE ONE GUARD THIS FILE NEVER DROVE.
+// Section 4 plants a GHOST artifact — one the manifest has never heard of — so
+// it exercises only the `!entry` half of attest.mjs's load check. The other
+// half, `entry.bytecodeSha256 !== sha(art.deployedBytecode)`, is guard #3 in
+// this module's own header: "catches an artifact swapped BETWEEN the compile
+// and the read". Nothing here ever drove it.
+//
+// ⚠️ AND THE WINDOW IS NARROW, WHICH IS WHY THE FIRST ATTEMPT FAILED.
+// compileAndVerify() runs at IMPORT, so swapping the artifact before importing
+// attest.mjs is pointless: the compile rewrites it and the load sees a clean
+// file. The probe therefore does the swap INSIDE the .then(), after the import
+// has compiled and before artifact() reads — which is precisely the window the
+// guard is documented to cover.
+{
+  const REL = "build/evm/SigmaPool.json";
+  const REAL = path.join(ROOT, REL);
+  const swapProbe = (mutate) =>
+    spawnSync(
+      process.execPath,
+      [
+        "-e",
+        `const fs=require("fs");` +
+          `import("./scripts/evm/attest.mjs").then((m)=>{` +
+          `const a=JSON.parse(fs.readFileSync(${JSON.stringify(REL)},"utf8"));` +
+          mutate +
+          `fs.writeFileSync(${JSON.stringify(REL)},JSON.stringify(a,null,2));` +
+          `m.artifact("SigmaPool");});`,
+      ],
+      { cwd: ROOT, encoding: "utf8" }
+    );
+
+  const before = fs.readFileSync(REAL, "utf8");
+  try {
+    // One byte of the DEPLOYED bytecode — the exact thing the hash covers.
+    const probe = swapProbe('a.deployedBytecode=a.deployedBytecode.slice(0,-2)+"ff";');
+    const out = probe.stdout + probe.stderr;
+    check(probe.status !== 0, `a swap AFTER the compile is refused (exit ${probe.status})`);
+    check(
+      /is not the artifact this run built/.test(out),
+      "and names the reason — the bytecode hash",
+      out.slice(0, 200)
+    );
+    check(
+      !/missing artifact/.test(out),
+      "and it is the HASH comparison that fired, not the missing-entry branch"
+    );
+  } finally {
+    fs.writeFileSync(REAL, before);
+  }
+
+  // The sourceName lock is a separate branch and was never driven either.
+  try {
+    const probe = swapProbe('a.sourceName="contracts/evm/SomewhereElse.sol";');
+    const out = probe.stdout + probe.stderr;
+    check(probe.status !== 0, "an artifact whose SOURCE moved is refused too");
+    check(
+      /came from contracts\/evm\/SomewhereElse\.sol/.test(out),
+      "and names where it claims to have come from",
+      out.slice(0, 200)
+    );
+  } finally {
+    fs.writeFileSync(REAL, before);
+  }
+  // Leave the tree with an artifact that matches its manifest.
+  spawnSync(process.execPath, [path.join(ROOT, "scripts/evm/compile.mjs"), "--quiet"], {
+    cwd: ROOT,
+  });
+}
+
 console.log("\n── 5. Two contracts with one name are REFUSED, not silently merged ──");
 // Artifacts are written to `${name}.json` and keyed by contract NAME, so a
 // second contract with the same name anywhere under contracts/evm overwrote the
