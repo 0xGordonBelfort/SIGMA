@@ -51,6 +51,10 @@ const MARKETS_ABI = [
       { name: "graduated", type: "bool" },
       { name: "finalized", type: "bool" },
       { name: "migrated", type: "bool" },
+      { name: "lastActivityAt", type: "uint64" },
+      // Appended on chain so the PERMISSIONLESS migrate path is discoverable —
+      // migrateStalled deploys its own pool and only emitted the address.
+      { name: "pool", type: "address" },
     ],
   },
 ] as const;
@@ -78,6 +82,17 @@ const TRADE_EVENT = {
     { name: "realQuoteReserves", type: "uint256", indexed: false },
   ],
 } as const;
+
+/** Position of `pool` in the Market tuple the public getter returns.
+ *  Derived from MARKETS_ABI so it cannot drift from the ABI beside it — a
+ *  hand-typed index is exactly how a positional reader starts reading the
+ *  wrong field. */
+const MARKET_POOL_INDEX = (() => {
+  const outs = MARKETS_ABI[0].outputs as readonly { name: string }[];
+  const i = outs.findIndex((o) => o.name === "pool");
+  if (i < 0) throw new Error("MARKETS_ABI has no `pool` output — the Market tuple moved");
+  return i;
+})();
 
 /** 1e18 — the launched token's decimals, fixed by SigmaLaunchToken. */
 const ONE_TOKEN = 10n ** 18n;
@@ -152,6 +167,7 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
       mint: true,
       contractAddress: true,
       poolAddress: true,
+      status: true,
       lastPriceUsd: true,
     },
     orderBy: { updatedAt: "asc" },
@@ -198,8 +214,25 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
       // with a fresh timestamp, so nothing looks stale.
       let quoteReserve: bigint;
       let tokenReserve: bigint;
-      if (graduated && row.poolAddress) {
-        const pool = row.poolAddress as `0x${string}`;
+      let patchPoolAddress: string | null = null;
+      // ⚠️ THE CHAIN KNOWS THE POOL; THE ROW MIGHT NOT.
+      // TokenLaunch.poolAddress has exactly one writer — scripts/evm/deploy-pool.ts,
+      // the AUTHORITY flow. A market that took the permissionless
+      // migrateStalled() fallback therefore had a real, seeded pool that no
+      // off-chain reader could learn, and this branch fell through to
+      // GRADUATED_POOL_UNKNOWN forever: unpriced, and stuck at LIVE because the
+      // `continue` sits before the status write.
+      //
+      // SigmaBondingCurve now records the pool on the Market itself, for both
+      // paths. Prefer the chain, fall back to the row, and HEAL the row when
+      // the chain knows something it does not.
+      const onChainPool = (m[MARKET_POOL_INDEX] as string | undefined) ?? undefined;
+      const knownPool =
+        onChainPool && /^0x[0-9a-fA-F]{40}$/.test(onChainPool) && !/^0x0{40}$/.test(onChainPool)
+          ? onChainPool
+          : row.poolAddress ?? null;
+      if (graduated && knownPool) {
+        const pool = knownPool as `0x${string}`;
         const [isSeeded, rq, rt] = await Promise.all([
           client.readContract({ address: pool, abi: POOL_ABI, functionName: "seeded" }),
           client.readContract({ address: pool, abi: POOL_ABI, functionName: "reserveQuote" }),
@@ -211,9 +244,30 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
         }
         quoteReserve = rq;
         tokenReserve = rt;
+        // Persist a pool the row did not have, so the next run needs no chain
+        // read to find it and the treasury report can see the market at all.
+        if (!row.poolAddress && onChainPool) {
+          patchPoolAddress = onChainPool.toLowerCase();
+        }
       } else if (graduated) {
-        // Graduated with no pool recorded: writing the frozen curve price would
-        // be a knowingly wrong number. Skip and say why.
+        // Graduated with no pool this reader can find: writing the frozen curve
+        // price would be a knowingly wrong number. Skip the PRICE and say why.
+        //
+        // ⚠️ BUT FLIP THE STATUS FIRST. The `continue` sat before the only
+        // write, so such a row stayed at LIVE forever — and the treasury's pool
+        // scan selects `status: "GRADUATED"`, so the market could not even be
+        // COUNTED as unaccounted. The skip was a permanent dead end that hid
+        // itself from the one report designed to notice it.
+        //
+        // Graduation is known from the chain read regardless of whether the
+        // pool is, so the status is a fact we have. Stamping it also bumps
+        // updatedAt, so the row stops re-consuming the scan budget every run.
+        if (row.status !== "GRADUATED") {
+          await prisma.tokenLaunch.update({
+            where: { id: row.id },
+            data: { status: "GRADUATED" },
+          });
+        }
         skipped.push({ mint: row.mint, reason: "GRADUATED_POOL_UNKNOWN" });
         continue;
       } else {
@@ -260,8 +314,22 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
       // already read above for pricing: it equals lpReservedTokens at the
       // instant of seeding (hence no discontinuity) and then tracks reality as
       // the pool trades, which a frozen constant would not.
-      const notCirculating =
-        graduated && row.poolAddress ? tokenReserve : m[5] + m[6];
+      //
+      // ⚠️ BUT THE POOL'S BALANCE IS NOT A SUPPLY FACT — ANYONE CAN MOVE IT.
+      // SigmaPool.addLiquidity and removeLiquidity are permissionless, so a
+      // third party adding tokens raises `tokenReserve`, cuts circulating, and
+      // cuts the reported market cap; removing does the reverse. The board
+      // sorts on that column, so an outsider could move a token up or down the
+      // /dex ranking with a liquidity round-trip that costs them a swap fee.
+      //
+      // CLAMP to the allocation that was actually locked. Below
+      // lpReservedTokens the pool has genuinely sold some into circulation, and
+      // that IS a supply fact; above it, the excess is someone else's
+      // liquidity, not the launch's. `m[6]` is lpReservedTokens, fixed at
+      // creation and never rewritten.
+      const lpAllocation = m[6];
+      const poolLocked = tokenReserve < lpAllocation ? tokenReserve : lpAllocation;
+      const notCirculating = graduated && knownPool ? poolLocked : m[5] + m[6];
       const circulatingWhole =
         Number((TOTAL_SUPPLY_WHOLE * ONE_TOKEN - notCirculating) / ONE_TOKEN);
       const marketCapUsd = priceUsd * Math.max(0, circulatingWhole);
@@ -344,6 +412,7 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
           // Omitted entirely when unmeasured, so the previous figure stands.
           ...(volumeUsd === null ? {} : { volume24hUsd: volumeUsd.toFixed(6) }),
           ...(graduated ? { status: "GRADUATED" as const } : {}),
+          ...(patchPoolAddress ? { poolAddress: patchPoolAddress } : {}),
           // ⚠️ NOT ONCE GRADUATED. SigmaBondingCurve.graduate() sets
           // `m.realQuoteReserves = 0` after moving the raise into
           // lpReservedQuote, so the first cron tick after graduation wrote a 0

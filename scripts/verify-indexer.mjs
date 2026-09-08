@@ -324,6 +324,63 @@ console.log("\n── 4b. Reads that feed a money figure fail closed and do not 
   }
 }
 
+console.log("\n── 5c. The permissionless migrate path is discoverable ──");
+{
+  // ⚠️ THE FALLBACK DEPLOYED A POOL NOBODY COULD FIND. migrateStalled() creates
+  // its own pool through the factory and only EMITTED the address; nothing here
+  // indexes that event, and TokenLaunch.poolAddress has exactly one writer —
+  // scripts/evm/deploy-pool.ts, the AUTHORITY flow migrateStalled exists to
+  // replace. So a market that took the fallback had a real, seeded pool no
+  // off-chain reader could learn: GRADUATED_POOL_UNKNOWN forever, unpriced, and
+  // stuck at LIVE because the `continue` sat before the only status write —
+  // which also hid it from the treasury's pool scan, since that selects on
+  // status GRADUATED.
+  const curveSrc2 = strip(read("contracts/evm/SigmaBondingCurve.sol"));
+  check(
+    /address pool;/.test(curveSrc2),
+    "the Market records its pool on chain"
+  );
+  check(
+    /m\.pool = pool;/.test(curveSrc2),
+    "and _migrateInto writes it — so BOTH the authority and permissionless paths record it"
+  );
+  // Appended, never inserted: the getter returns a tuple read positionally.
+  const structBody = curveSrc2.match(/struct Market \{[\s\S]*?\n    \}/)?.[0] ?? "";
+  check(structBody.length > 0, "the Market struct was found");
+  check(
+    structBody.trimEnd().endsWith("address pool;\n    }") ||
+      /address pool;\s*\}$/.test(structBody.trimEnd()),
+    "and it is the LAST field — an inserted one silently re-indexes every positional reader"
+  );
+
+  check(
+    /\{ name: "pool", type: "address" \}/.test(evmIndex),
+    "the indexer's ABI declares it"
+  );
+  check(
+    /const MARKET_POOL_INDEX = \(\(\) => \{/.test(evmIndex) &&
+      /outs\.findIndex\(\(o\) => o\.name === "pool"\)/.test(evmIndex),
+    "and its tuple index is DERIVED from that ABI, not typed — a hand-written index is how a positional reader drifts"
+  );
+  check(
+    /const knownPool =/.test(evmIndex) && /onChainPool[\s\S]{0,200}?row\.poolAddress/.test(evmIndex),
+    "the indexer prefers the chain and falls back to the row"
+  );
+  check(
+    /patchPoolAddress = onChainPool\.toLowerCase\(\);/.test(evmIndex),
+    "and HEALS the row when the chain knows a pool it does not"
+  );
+  // The dead end must flip the status BEFORE it gives up.
+  const deadEnd = evmIndex.slice(
+    evmIndex.indexOf("} else if (graduated) {"),
+    evmIndex.indexOf('reason: "GRADUATED_POOL_UNKNOWN"')
+  );
+  check(
+    /status: "GRADUATED"/.test(deadEnd),
+    "and a market it still cannot price is at least marked GRADUATED, so the treasury scan can see it"
+  );
+}
+
 console.log("\n── 5b. Market cap does not jump at graduation ──");
 {
   // migrate() seeds the pool at the SAME price the curve ended on, by
@@ -332,9 +389,27 @@ console.log("\n── 5b. Market cap does not jump at graduation ──");
   // the moment `migrated` flipped, for a +26.09% marketCapUsd jump with zero
   // trades — and the /dex board sorts on that column.
   check(
-    /const notCirculating =\s*\n?\s*graduated && row\.poolAddress \? tokenReserve : m\[5\] \+ m\[6\];/.test(evmIndex),
-    "the locked supply post-graduation is the POOL'S balance, not a constant that stops applying"
+    /const notCirculating = graduated && knownPool \? poolLocked : m\[5\] \+ m\[6\];/.test(evmIndex),
+    "the locked supply post-graduation is the pool's LOCKED balance, pre-graduation the curve's"
   );
+  // ⚠️ AND IT IS CLAMPED, BECAUSE THE POOL'S BALANCE IS NOT A SUPPLY FACT.
+  // addLiquidity and removeLiquidity are permissionless, so a third party could
+  // raise tokenReserve, cut reported circulating, and move the token up the
+  // /dex board — which sorts on that column — for the price of a liquidity
+  // round trip. Above lpReservedTokens the excess is someone else's liquidity,
+  // not the launch's.
+  check(
+    /const poolLocked = tokenReserve < lpAllocation \? tokenReserve : lpAllocation;/.test(evmIndex),
+    "and CLAMPED to lpReservedTokens, so an outsider's liquidity cannot move the market cap"
+  );
+  check(
+    /const lpAllocation = m\[6\];/.test(evmIndex),
+    "with the allocation read from the market, fixed at creation"
+  );
+  // The no-jump property still holds by construction: at the instant of seeding
+  // tokenReserve == lpReservedTokens, so poolLocked == m[6], and just before
+  // graduation the curve's own reserve is exhausted so m[5] + m[6] == m[6].
+  // Same value either side.
   check(
     !/m\[5\] \+ \(m\[14\] \? 0n : m\[6\]\)/.test(evmIndex),
     "and the `migrated ? 0 : lpReservedTokens` form is gone"

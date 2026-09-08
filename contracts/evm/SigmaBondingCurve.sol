@@ -277,6 +277,22 @@ contract SigmaBondingCurve {
         /// src/lib/treasury/report.ts). Inserting mid-struct would silently
         /// renumber every field after it.
         uint64 lastActivityAt;
+        /// @dev The AMM pool this market migrated into, or address(0) before
+        ///      migration.
+        ///
+        /// ⚠️ RECORDED ON CHAIN BECAUSE THE PERMISSIONLESS EXIT HAS NO WRITER.
+        /// migrateStalled() deploys its own pool through the factory and only
+        /// EMITTED the address. Nothing in this repo indexes that event, and
+        /// TokenLaunch.poolAddress has exactly one writer — scripts/evm/deploy-pool.ts,
+        /// the AUTHORITY flow migrateStalled exists to replace. So a market that
+        /// took the fallback had a real, seeded pool that no off-chain reader
+        /// could ever learn: the indexer hit GRADUATED_POOL_UNKNOWN and skipped
+        /// it forever, leaving the row unpriced and stuck at LIVE.
+        ///
+        /// APPENDED, never inserted: the public getter returns this struct as a
+        /// tuple and callers read it positionally, so a field added anywhere
+        /// else silently re-indexes every reader.
+        address pool;
     }
 
     mapping(address => Market) public markets;
@@ -717,6 +733,10 @@ contract SigmaBondingCurve {
         uint256 lpTokens = m.lpReservedTokens;
         m.lpReservedQuote = 0;
         m.migrated = true;
+        // Written for BOTH paths — the authority migrate() and the
+        // permissionless migrateStalled() — so the record does not depend on
+        // which one ran.
+        m.pool = pool;
 
         if (!IERC20(token).transfer(pool, lpTokens)) revert TransferFailed();
         _send(pool, lpQuote);
