@@ -47,6 +47,54 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 
 const BPS = 10_000n;
 
+// ── THE SOURCES, READ — NOT CITED ───────────────────────────────────────────
+// ⚠️ EVERY CONSTANT BELOW USED TO BE A SCRIPT LITERAL WITH A LINE CITATION.
+// `SOL` carried `:17 :18 :20 :13 :26` into constants.rs and `evmConstants`
+// hardcoded initVirtualToken / curveTokens / totalSupply — and neither source
+// was opened for them (constants.rs was parsed only for fee bps in section 4;
+// SigmaBondingCurve.sol not until line 181). So sections 1-3 compared the
+// gate's own copy of the curve against the gate's own copy of the curve, and
+// changing INIT_VIRTUAL_TOKEN in either program would not have moved a single
+// check. That is the same compare-a-value-to-itself hole this branch already
+// found in the attestation root.
+//
+// The constants are now PARSED from the real files, and the literals below are
+// kept as the EXPECTED values so a drift is reported as a disagreement rather
+// than silently adopted.
+const rustConstsSrc = fs.readFileSync(
+  path.join(ROOT_DIR, "programs/sigma-launchpad/src/constants.rs"),
+  "utf8"
+);
+const solidityCurveSrc = fs.readFileSync(
+  path.join(ROOT_DIR, "contracts/evm/SigmaBondingCurve.sol"),
+  "utf8"
+);
+
+/** `pub const NAME: uNN = <expr>;` where expr is an integer product. */
+function rustConst(name) {
+  const m = rustConstsSrc.match(new RegExp(`pub const ${name}: u\\d+ = ([^;]+);`));
+  if (!m) return null;
+  const expr = m[1].replace(/_/g, "").trim();
+  if (!/^[\d\s*+]+$/.test(expr)) return null;
+  return expr
+    .split("+")
+    .map((term) => term.split("*").reduce((a, b) => a * BigInt(b.trim()), 1n))
+    .reduce((a, b) => a + b, 0n);
+}
+
+/** `uint256 public constant NAME = <literal>;` with optional `e18` suffix. */
+function solidityConst(name) {
+  const m = solidityCurveSrc.match(
+    new RegExp(`uint256 public constant ${name} = ([^;]+);`)
+  );
+  if (!m) return null;
+  const raw = m[1].replace(/_/g, "").trim();
+  const e = raw.match(/^(\d+)e(\d+)$/);
+  if (e) return BigInt(e[1]) * 10n ** BigInt(e[2]);
+  if (/^\d+$/.test(raw)) return BigInt(raw);
+  return null;
+}
+
 // ── Solana, from programs/sigma-launchpad/src/constants.rs ──────────────────
 const SOL = {
   label: "Solana (lamports / 6-dec token)",
@@ -55,6 +103,16 @@ const SOL = {
   curveTokens: 793_100_000n * 1_000_000n, // :20  7.931e14
   totalSupply: 1_000_000_000n * 1_000_000n, // :13  1e15
   graduation: 85n * 1_000_000_000n, // :26  85 SOL
+};
+
+// The citations above are now CHECKED. A change to constants.rs that this
+// script has not been taught about fails here rather than passing unnoticed.
+const SOL_SOURCE = {
+  initVirtualQuote: rustConst("INIT_VIRTUAL_SOL"),
+  initVirtualToken: rustConst("INIT_VIRTUAL_TOKEN"),
+  curveTokens: rustConst("CURVE_TOKENS"),
+  totalSupply: rustConst("TOTAL_SUPPLY"),
+  graduation: rustConst("GRADUATION_SOL_THRESHOLD"),
 };
 
 /**
@@ -120,6 +178,47 @@ function soldAtGraduation(c) {
   return buyTokensOut(c.initVirtualQuote, c.initVirtualToken, c.graduation);
 }
 
+console.log("\n0. THE CONSTANTS THIS SCRIPT USES ARE THE ONES THE PROGRAMS DECLARE");
+// Without this, sections 1-3 are a closed loop: the gate's own copy of the
+// curve, checked against the gate's own copy of the curve. Every literal above
+// is now confronted with the source it cites.
+for (const [name, expected] of Object.entries(SOL_SOURCE)) {
+  ok(
+    expected !== null,
+    `constants.rs declares ${name} in a form this script can read`
+  );
+  ok(
+    expected !== null && expected === SOL[name],
+    `constants.rs ${name} = ${expected} matches the value this script uses (${SOL[name]})`
+  );
+}
+for (const [name, key] of [
+  ["INIT_VIRTUAL_TOKEN", "initVirtualToken"],
+  ["CURVE_TOKENS", "curveTokens"],
+  ["TOTAL_SUPPLY", "totalSupply"],
+]) {
+  const fromSol = solidityConst(name);
+  const used = evmConstants(EVM_INIT_VIRTUAL_QUOTE)[key];
+  ok(fromSol !== null, `SigmaBondingCurve.sol declares ${name} in a readable form`);
+  ok(
+    fromSol !== null && fromSol === used,
+    `SigmaBondingCurve.sol ${name} = ${fromSol} matches the value this script uses (${used})`
+  );
+}
+// And the 85/30 ratio the EVM derives its graduation from must be the one the
+// Solidity declares — not a number this script chose.
+{
+  const num = solidityConst("GRADUATION_NUM");
+  const den = solidityConst("GRADUATION_DEN");
+  ok(num === 85n && den === 30n, `GRADUATION_NUM/DEN = ${num}/${den}, as this script assumes`);
+  ok(
+    SOL_SOURCE.graduation !== null &&
+      SOL_SOURCE.initVirtualQuote !== null &&
+      SOL_SOURCE.graduation * 30n === SOL_SOURCE.initVirtualQuote * 85n,
+    "and Solana's own 85 SOL / 30 SOL is that same ratio — one curve shape, two venues"
+  );
+}
+
 console.log("\n1. EXHAUSTION INVARIANT — curve sells exactly CURVE_TOKENS by graduation");
 // 793,086,957 vs the declared 793,100,000: the constants are round numbers, so
 // the identity holds to ~13k tokens in 1.073e9, i.e. 0.0016%. Tolerance is set
@@ -139,7 +238,13 @@ const scales = [
   ["30 ETH (a deliberately different scale)", 30n * 10n ** 18n],
   ["0.05 ETH (a deliberately tiny scale)", 50_000_000_000_000_000n],
 ];
-const reference = soldAtGraduation(evmConstants(scales[0][1]));
+// ⚠️ THE REFERENCE IS THE FIRST SCALE, so the loop's first pass recomputed the
+// identical expression and compared it to itself — one of three iterations
+// asserting nothing. The reference is now an INDEPENDENT anchor: CURVE_TOKENS
+// as the Solidity declares it, which is what "sold at graduation" is supposed
+// to equal in the first place. Every scale is then a real comparison.
+const reference = solidityConst("CURVE_TOKENS");
+ok(reference !== null, "the scale-invariance anchor comes from the contract, not from scale[0]");
 for (const [label, scale] of scales) {
   const c = evmConstants(scale);
   // Same proportion of the curve sold, to within the integer floor.
@@ -152,17 +257,35 @@ console.log("\n3. ROUNDING — quoteInForTokens is a safe inverse of buyTokensOu
   const c = evmConstants(EVM_INIT_VIRTUAL_QUOTE);
   let worst = 0n;
   let underDelivered = 0;
-  for (let i = 1n; i <= 64n; i += 1n) {
+  // ⚠️ THE RANGE STOPPED AT 64% OF CURVE_TOKENS, but SigmaBondingCurve calls
+  // quoteInForTokens with `tokensOut = m.realTokenReserves` — up to 100%. The
+  // sizes that were never exercised are exactly the ones nearest the
+  // asymptote, where the ceil/floor pair is tightest. 1..99 now, plus the
+  // boundary itself.
+  let sizes = 0;
+  for (let i = 1n; i <= 99n; i += 1n) {
     const target = (c.curveTokens * i) / 100n;
     if (target === 0n) continue;
+    sizes += 1;
     const needed = quoteInForTokens(c.initVirtualQuote, c.initVirtualToken, target);
     const got = buyTokensOut(c.initVirtualQuote, c.initVirtualToken, needed);
     if (got < target) underDelivered += 1;
     const over = got - target;
     if (over > worst) worst = over;
   }
-  check("no target under-delivers across 64 fill sizes", BigInt(underDelivered), 0n);
-  console.log(`        worst over-delivery: ${worst} base units (must be small and positive)`);
+  ok(sizes >= 99, `the sweep exercised ${sizes} fill sizes, up to 99% of the curve`);
+  check(`no target under-delivers across ${sizes} fill sizes`, BigInt(underDelivered), 0n);
+  // ⚠️ "must be small and positive" WAS STATED IN A console.log AND NEVER
+  // ASSERTED. `worst` was accumulated, printed, and passed to nothing — so an
+  // over-delivery of any size, including one that hands out free tokens on
+  // every buy, printed and passed. Both halves are checked now.
+  ok(worst >= 0n, `the inverse never under-delivers (worst over-delivery ${worst} base units)`);
+  // A whole token is 1e18 base units; anything at that scale is a rounding bug,
+  // not a rounding remainder.
+  ok(
+    worst < 10n ** 18n,
+    `and the over-delivery stays below one whole token (${worst} < 1e18)`
+  );
 }
 
 // ── 4. Fee split sums to the total (the defect Solana has today) ────────────
@@ -178,8 +301,10 @@ const solBps = (src, name) =>
 const rustBps = (src, name) =>
   BigInt((src.match(new RegExp(`pub const ${name}: u16 = ([\\d_]+);`)) ?? [])[1]?.replace(/_/g, "") ?? "-1");
 
-const evmCurveSrc = fs.readFileSync(path.join(ROOT_DIR, "contracts/evm/SigmaBondingCurve.sol"), "utf8");
-const rustConstsSrc = fs.readFileSync(path.join(ROOT_DIR, "programs/sigma-launchpad/src/constants.rs"), "utf8");
+// Both sources are read once, at the top — section 0 needs them to confront the
+// curve constants, and this section needs them for the fee bps. Two reads of
+// the same file is two chances for one of them to drift to a different path.
+const evmCurveSrc = solidityCurveSrc;
 
 const EVM_SPLIT = {
   creator: solBps(evmCurveSrc, "CREATOR_FEE_BPS"),
