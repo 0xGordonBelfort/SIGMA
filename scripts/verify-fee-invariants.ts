@@ -28,6 +28,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { stripComments } from "./lib/strip-comments.mjs";
 import {
   computeCrossChainFeeMicroUsd,
   creatorFeeLabelFor,
@@ -50,15 +51,29 @@ const LAUNCHPAD_RS = join(ROOT, "programs/sigma-launchpad/src/constants.rs");
 const DEX_RS = join(ROOT, "programs/sigma-dex/src/constants.rs");
 
 let failures = 0;
-function check(ok: boolean, msg: string) {
+function check(ok: boolean, msg: string, detail?: string) {
   if (!ok) failures++;
-  console.log(`  ${ok ? "OK  " : "FAIL"}  ${msg}`);
+  console.log(`  ${ok ? "OK  " : "FAIL"}  ${msg}${!ok && detail ? `\n        ${detail}` : ""}`);
 }
 
-/** Pull `pub const NAME: u16 = 123;` out of a Rust source file. */
+/** Pull `pub const NAME: u16 = 123;` out of a Rust source file.
+ *
+ * ⚠️ STRIPPED. This read the file RAW and `String.match` returns the FIRST hit,
+ * so a commented-out `// legacy: pub const CREATOR_FEE_BPS: u16 = 50;` above a
+ * live declaration of any other value satisfied every comparison below. That is
+ * the whole point of section 3 — the program decides, and a UI quoting a
+ * different number is lying about the price — defended by a regex a comment
+ * could answer. */
 function rustConst(file: string, name: string): number | null {
-  const src = readFileSync(file, "utf8");
+  const src = stripComments(readFileSync(file, "utf8"), ".rs");
   const m = src.match(new RegExp(`pub const ${name}\\s*:\\s*u16\\s*=\\s*(\\d+)`));
+  return m ? Number(m[1]) : null;
+}
+
+/** The same, for `uint16 public constant NAME = 123;` in Solidity. */
+function solConst(file: string, name: string): number | null {
+  const src = stripComments(readFileSync(file, "utf8"), ".sol");
+  const m = src.match(new RegExp(`uint16 public constant ${name}\\s*=\\s*(\\d+)`));
   return m ? Number(m[1]) : null;
 }
 
@@ -252,9 +267,102 @@ function main() {
       const t = FEE_TIERS[id as keyof typeof FEE_TIERS];
       check(
         (t.stage as string) !== "bonding" && (t.stage as string) !== "dex",
-        `${id}: stage "${t.stage}" is not a Solana stage, so resolveFeeTier cannot return it`
+        `${id}: stage "${t.stage}" is not a Solana stage`
       );
     }
+    // ⚠️ THE STAGE STRING IS NOT REACHABILITY. The check above says the tier is
+    // LABELLED non-Solana; it says nothing about what resolveFeeTier actually
+    // returns. Pointing the dex_large branch at FEE_TIERS.cross_chain kept
+    // sections 1-4 green while every large Solana market was quoted the
+    // cross-chain schedule. Ask the resolver.
+    const REACHABLE = new Set<string>();
+    for (const chain of ["solana", "robinhood"] as const) {
+      for (const graduated of [false, true]) {
+        for (const mc of [0, 1_000_000, 20_000_000, 200_000_000]) {
+          for (const isPlatformLaunch of [true, false]) {
+            REACHABLE.add(
+              resolveFeeTier({ chain, graduated, marketCapUsd: mc, isPlatformLaunch }).id
+            );
+          }
+        }
+      }
+    }
+    // ⚠️ AND THE RULE IS PER TIER, NOT "everything not on the Solana list".
+    // My first version demanded that EVERY extra tier be unreachable, and the
+    // sweep correctly failed on nonplatform_solana / nonplatform_evm — which
+    // ARE resolveFeeTier's job, since routing someone else's pair is exactly
+    // what they exist for. The tier that must never be reachable is
+    // cross_chain: it is the BRIDGE schedule, priced by
+    // computeCrossChainFeeMicroUsd, and a trade quoted from it would be
+    // charging bridge economics for a swap.
+    check(
+      !REACHABLE.has("cross_chain"),
+      "cross_chain is NEVER returned by resolveFeeTier — it is the bridge's own schedule"
+    );
+    // The non-platform tiers are reachable, and ONLY for a non-platform input.
+    const platformOnly = new Set<string>();
+    for (const chain of ["solana", "robinhood"] as const) {
+      for (const graduated of [false, true]) {
+        for (const mc of [0, 1_000_000, 20_000_000, 200_000_000]) {
+          platformOnly.add(
+            resolveFeeTier({ chain, graduated, marketCapUsd: mc, isPlatformLaunch: true }).id
+          );
+        }
+      }
+    }
+    for (const id of ["nonplatform_solana", "nonplatform_evm"]) {
+      check(
+        REACHABLE.has(id),
+        `${id} IS reachable — routing an external pair is what it exists for`
+      );
+      check(
+        !platformOnly.has(id),
+        `  and NEVER for a platform launch, whatever the chain or market cap`
+      );
+    }
+    // Non-vacuity: the sweep must reach the tiers it is supposed to.
+    for (const id of ["bonding", "dex_standard", "dex_large", "bonding_evm", "dex_evm"]) {
+      check(REACHABLE.has(id), `  and the sweep DOES reach ${id}, so the rule is not vacuous`);
+    }
+  }
+
+  // ── 3b. The EVM POOL's split, read from the CONTRACT ──
+  // ⚠️ THIS FILE NEVER OPENED contracts/evm/SigmaPool.sol. Section 3 reads the
+  // two RUST constants files and nothing else, so dex_evm — the schedule every
+  // post-graduation Robinhood swap is quoted at — was anchored to a literal in
+  // this gate and to nothing on chain. Moving 20 bps from the creator leg to
+  // the house (35→15, 65→85) still sums to 125, so the contract's own
+  // constructor guard passes, harness-fee-split passes, and this gate passed —
+  // while every creator on Robinhood lost more than half their AMM fee.
+  console.log("");
+  {
+    const POOL_SOL = join(ROOT, "contracts/evm/SigmaPool.sol");
+    const onChain = {
+      total: solConst(POOL_SOL, "SWAP_FEE_BPS"),
+      creator: solConst(POOL_SOL, "CREATOR_FEE_BPS"),
+      lp: solConst(POOL_SOL, "LP_FEE_BPS"),
+      house: solConst(POOL_SOL, "HOUSE_FEE_BPS"),
+    };
+    for (const [k, v] of Object.entries(onChain)) {
+      check(v !== null, `SigmaPool.sol declares ${k} in a form this gate can read`);
+      void v;
+    }
+    const t = FEE_TIERS.dex_evm;
+    check(onChain.total === t.totalBps, `dex_evm total ${t.totalBps} == SigmaPool SWAP_FEE_BPS ${onChain.total}`);
+    check(onChain.creator === t.split.creator, `  creator ${t.split.creator} == CREATOR_FEE_BPS ${onChain.creator}`);
+    check(onChain.lp === t.split.lp, `  lp ${t.split.lp} == LP_FEE_BPS ${onChain.lp}`);
+    check(
+      onChain.house === t.split.house,
+      `  house ${t.split.house} == HOUSE_FEE_BPS ${onChain.house} (EVM has no referral leg)`
+    );
+    check(
+      t.split.referral === 0,
+      "  and dex_evm carries NO referral leg, matching a contract that has none"
+    );
+    check(
+      (onChain.creator ?? -1) + (onChain.lp ?? -1) + (onChain.house ?? -1) === (onChain.total ?? -2),
+      "  and the contract's own three legs sum to its total"
+    );
   }
 
   // ── 4b. bonding_evm must be reachable ONLY for a Robinhood input ──
@@ -323,6 +431,29 @@ function main() {
       `cross-chain band ${i}: upTo=${b.upToMicroUsd} flat=${b.flatMicroUsd} bps=${b.bps}`
     );
   });
+  // ⚠️ AND THE FIELDS THE BANDS DO NOT CARRY. EXPECTED_BANDS pins three
+  // properties; the referral discount lives on the TIER and was pinned nowhere,
+  // so 10% -> 40% changed what every referred cross-chain trade is charged with
+  // all 54 checks green. Anything the fee arithmetic reads has to be pinned
+  // where the arithmetic can see it.
+  check(
+    FEE_TIERS.cross_chain.referralDiscountPct === 10,
+    `cross_chain referral discount is 10% (got ${String(FEE_TIERS.cross_chain.referralDiscountPct)})`
+  );
+  // Non-vacuity: the discount must actually be READ by the fee function, or
+  // pinning it asserts nothing about a price.
+  {
+    const plain = computeCrossChainFeeMicroUsd(10_000_000n);
+    const referred = computeCrossChainFeeMicroUsd(10_000_000n, { referred: true });
+    check(
+      referred < plain,
+      `and it is APPLIED — a referred trade costs less (${referred} < ${plain})`
+    );
+    check(
+      referred === plain - (plain * 10n) / 100n,
+      `and by exactly 10% (${referred} == ${plain} - 10%)`
+    );
+  }
 
   // ── 6. NO CLIFFS ──
   // The subtle property, and the one a future edit is most likely to break. A
@@ -342,6 +473,48 @@ function main() {
       gap <= 10_000n,
       `no cliff at $${(Number(at) / 1e6).toFixed(2)}: $${(Number(below) / 1e6).toFixed(4)} -> $${(Number(above) / 1e6).toFixed(4)}`
     );
+  }
+
+  // ⚠️ AND A CLIFF NEED NOT SIT ON A BAND BOUNDARY. The three probes above only
+  // look where the SCHEDULE changes, so a discontinuity introduced anywhere
+  // else — `if (notionalMicroUsd >= 100_000_000n) fee = fee / 2n;` inserted
+  // before the referral branch — is invisible to them. The property is
+  // monotonicity across the whole domain: trading MORE must never cost LESS.
+  {
+    const probes: bigint[] = [];
+    for (let usd = 1n; usd <= 500_000_000n; usd = usd < 1_000_000n ? usd * 10n : (usd * 104n) / 100n) {
+      probes.push(usd);
+    }
+    // Every declared boundary, and a cent either side of it, on top of the sweep.
+    for (const b of BOUNDARIES) probes.push(b - 10_000n, b, b + 10_000n);
+    probes.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    check(probes.length > 150, `monotonicity sweep covers ${probes.length} notionals`);
+
+    let worst: { at: bigint; drop: bigint } | null = null;
+    for (let i = 1; i < probes.length; i += 1) {
+      const prev = computeCrossChainFeeMicroUsd(probes[i - 1]);
+      const cur = computeCrossChainFeeMicroUsd(probes[i]);
+      if (cur < prev) {
+        const drop = prev - cur;
+        if (!worst || drop > worst.drop) worst = { at: probes[i], drop };
+      }
+    }
+    check(
+      worst === null,
+      "the fee NEVER falls as the notional rises — no cliff anywhere in the domain",
+      worst
+        ? `at $${(Number(worst.at) / 1e6).toFixed(2)} the fee drops by $${(Number(worst.drop) / 1e6).toFixed(4)}`
+        : undefined
+    );
+    // And the referred schedule has to be monotone too — the discount is where
+    // a conditional is most likely to be introduced.
+    let worstRef: bigint | null = null;
+    for (let i = 1; i < probes.length; i += 1) {
+      const prev = computeCrossChainFeeMicroUsd(probes[i - 1], { referred: true });
+      const cur = computeCrossChainFeeMicroUsd(probes[i], { referred: true });
+      if (cur < prev && (worstRef === null || prev - cur > worstRef)) worstRef = prev - cur;
+    }
+    check(worstRef === null, "and the REFERRED schedule is monotone as well");
   }
 
   // ── 7. NO BAND PRICES BELOW COST ──
