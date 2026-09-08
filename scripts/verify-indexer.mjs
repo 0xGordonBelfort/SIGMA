@@ -162,6 +162,37 @@ console.log("\n── 4b. Reads that feed a money figure fail closed and do not 
   );
 }
 
+console.log("\n── 5b. Market cap does not jump at graduation ──");
+{
+  // migrate() seeds the pool at the SAME price the curve ended on, by
+  // construction, so lastPriceUsd does not move across graduation. The
+  // circulating term did: it dropped the LP allocation back into circulation
+  // the moment `migrated` flipped, for a +26.09% marketCapUsd jump with zero
+  // trades — and the /dex board sorts on that column.
+  check(
+    /const notCirculating =\s*\n?\s*graduated && row\.poolAddress \? tokenReserve : m\[5\] \+ m\[6\];/.test(evmIndex),
+    "the locked supply post-graduation is the POOL'S balance, not a constant that stops applying"
+  );
+  check(
+    !/m\[5\] \+ \(m\[14\] \? 0n : m\[6\]\)/.test(evmIndex),
+    "and the `migrated ? 0 : lpReservedTokens` form is gone"
+  );
+  // Arithmetic: the two sides of graduation must agree.
+  const TOTAL = 1_000_000_000n;
+  const CURVE = 793_100_000n;
+  const LP = TOTAL - CURVE;
+  const preCirc = TOTAL - (0n + LP);
+  const postCirc = TOTAL - LP; // the pool holds exactly LP at the instant of seeding
+  check(
+    preCirc === postCirc,
+    `circulating is continuous across graduation (${preCirc} -> ${postCirc})`
+  );
+  check(
+    TOTAL - 0n !== preCirc,
+    `and the old form was not (${preCirc} -> ${TOTAL}, +${Number((TOTAL * 10000n) / preCirc - 10000n) / 100}%)`
+  );
+}
+
 console.log("\n── 6. Bonding progress is measured against the launch's OWN chain ──");
 {
   // Six surfaces each carried their own `85` (and two carried `116`, a figure

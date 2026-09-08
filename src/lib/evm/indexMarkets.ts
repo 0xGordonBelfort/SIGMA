@@ -244,9 +244,24 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
       // circulating supply (aggregateSweep uses launch.circulatingRaw), so
       // using total here would make Robinhood tokens look ~26% larger than a
       // Solana token at the same price and sort above them on the board.
-      // Unsold curve tokens and the not-yet-migrated LP allocation are not
-      // circulating.
-      const notCirculating = m[5] + (m[14] ? 0n : m[6]); // realTokenReserves + lpReservedTokens
+      //
+      // ⚠️ AND IT MUST NOT JUMP AT GRADUATION. This read
+      // `m[5] + (m[14] ? 0n : m[6])` — dropping the LP allocation back into
+      // circulation the moment `migrated` flipped. migrate() seeds the pool at
+      // the SAME price the curve ended on, by construction, so lastPriceUsd
+      // does not move; but circulating went 793.1M -> 1,000M and marketCapUsd
+      // jumped +26.09% on the next cron tick with zero trades. The /dex board
+      // sorts on that column.
+      //
+      // Those tokens never became circulating. They moved from the curve's
+      // reserve into the pool's, where they are the launch's own locked
+      // liquidity — LP burned, locked permanently, per the seed rule. So the
+      // right figure post-graduation is the POOL'S token balance, which is
+      // already read above for pricing: it equals lpReservedTokens at the
+      // instant of seeding (hence no discontinuity) and then tracks reality as
+      // the pool trades, which a frozen constant would not.
+      const notCirculating =
+        graduated && row.poolAddress ? tokenReserve : m[5] + m[6];
       const circulatingWhole =
         Number((TOTAL_SUPPLY_WHOLE * ONE_TOKEN - notCirculating) / ONE_TOKEN);
       const marketCapUsd = priceUsd * Math.max(0, circulatingWhole);
