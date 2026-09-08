@@ -19,11 +19,41 @@ import type { PrismaClient } from "@prisma/client";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 
-// 5 minutes — generous enough that a slow Solana confirm has time
-// to land. Tunable per-deploy via env if it ever needs to change.
-const STALE_PENDING_MS = Number(
-  process.env.STALE_PENDING_MS ?? 5 * 60_000
-);
+import { decodeMarketAccount } from "@/lib/solana/marketDecode";
+import { deriveSigmaMarket } from "@/lib/solana/programs";
+
+// 5 minutes — generous enough that a slow Solana confirm has time to land.
+//
+// ⚠️ VALIDATED, NOT JUST DEFAULTED. `Number(env ?? 5 * 60_000)` looks safe and
+// is not: `??` only substitutes on UNDEFINED, and dotenv turns a bare
+// `STALE_PENDING_MS=` line into "". Number("") is 0, which makes the cutoff
+// `now` and matches every PENDING row one millisecond old — including a launch
+// a creator is mid-signing. And `STALE_PENDING_MS=5m` gives NaN, so
+// `new Date(NaN)` is an Invalid Date, the Prisma call throws, and the holder
+// refresh downstream never runs either.
+//
+// A floor rather than just a finite check: a 1-second window is not a
+// misconfiguration the job should honour, it is one it should refuse.
+export const STALE_PENDING_FLOOR_MS = 60_000;
+export const STALE_PENDING_DEFAULT_MS = 5 * 60_000;
+
+/** Exported so scripts/verify-janitor.ts can exercise every input shape — a
+ *  module-level const evaluated once is otherwise untestable, and "" and "5m"
+ *  are exactly the inputs that broke it. */
+export function resolveStalePendingMs(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === "") return STALE_PENDING_DEFAULT_MS;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < STALE_PENDING_FLOOR_MS) {
+    console.warn(
+      `[janitor] STALE_PENDING_MS=${JSON.stringify(raw)} is not a duration of at least ` +
+        `${STALE_PENDING_FLOOR_MS}ms — using the 5-minute default rather than reaping early.`
+    );
+    return STALE_PENDING_DEFAULT_MS;
+  }
+  return n;
+}
+
+const STALE_PENDING_MS = resolveStalePendingMs(process.env.STALE_PENDING_MS);
 
 export interface JanitorStats {
   staleFlipped: number;
@@ -35,7 +65,16 @@ export async function runJanitor(
   prisma: PrismaClient,
   connection: Connection
 ): Promise<JanitorStats> {
-  const staleFlipped = await flipStalePending(prisma);
+  // ⚠️ ISOLATED. These used to be two awaits in a row with nothing between
+  // them, so a throw in the first — an Invalid Date from a malformed env value
+  // was enough — silently stopped holder counts refreshing for every launch.
+  // Two jobs on one schedule are still two jobs.
+  let staleFlipped = 0;
+  try {
+    staleFlipped = await flipStalePending(prisma, connection);
+  } catch (e) {
+    console.error("[janitor] flipStalePending failed (holder refresh continues):", e);
+  }
   const { updated, errors } = await refreshHolderCounts(prisma, connection);
   return {
     staleFlipped,
@@ -58,21 +97,74 @@ export async function runJanitor(
  *  409s every retry with "metadata is frozen". `updatedAt` makes
  *  the grace window mean "abandoned for 5 minutes", which is what
  *  the job is actually for. */
-async function flipStalePending(prisma: PrismaClient): Promise<number> {
+export async function flipStalePending(
+  prisma: PrismaClient,
+  connection: Connection
+): Promise<number> {
   const cutoff = new Date(Date.now() - STALE_PENDING_MS);
-  const result = await prisma.tokenLaunch.updateMany({
-    where: {
-      status: "PENDING",
-      updatedAt: { lt: cutoff },
-    },
-    data: { status: "FAILED" },
+  const candidates = await prisma.tokenLaunch.findMany({
+    // Solana only: a Robinhood row's mint is a 0x address and has no Market PDA.
+    where: { status: "PENDING", updatedAt: { lt: cutoff }, chain: "solana" },
+    select: { id: true, mint: true },
+    take: 100, // getMultipleAccountsInfo caps here
   });
-  if (result.count > 0) {
-    console.log(
-      `[janitor] flipped ${result.count} stale PENDING → FAILED (untouched for ${STALE_PENDING_MS / 1000}s)`
+  if (candidates.length === 0) return 0;
+
+  // ⚠️ ASK THE CHAIN. A CLOCK IS NOT EVIDENCE.
+  // This flipped on elapsed time alone, and FAILED is not recoverable by anyone:
+  // metadata/route.ts 409s "metadata is frozen" on every retry, so a creator
+  // whose launch DID confirm loses it. And the losing path is ordinary — the
+  // metadata route deliberately writes PENDING when verifyCreateLaunch hits an
+  // RPC error ("An RPC outage is not a failed launch"), and the indexer is a
+  // hand-run sidecar that can start late with a cleared slot cache and skip
+  // catch-up entirely. Then the janitor's first tick reaps a live market.
+  //
+  // The Market PDA existing is the definitive signal, and runJanitor already
+  // holds the Connection for holder counts.
+  let pdas: PublicKey[];
+  try {
+    pdas = candidates.map((c) => deriveSigmaMarket(new PublicKey(c.mint))[0]);
+  } catch (e) {
+    console.error("[janitor] could not derive market PDAs; flipping nothing:", e);
+    return 0;
+  }
+  const infos = await connection.getMultipleAccountsInfo(pdas, "confirmed");
+
+  const toFail: string[] = [];
+  const toRevive: string[] = [];
+  infos.forEach((info, i) => {
+    const row = candidates[i]!;
+    if (info === null) {
+      // Definitively absent: the create never landed. FAILED is correct.
+      toFail.push(row.id);
+    } else if (decodeMarketAccount(info.data)) {
+      // It landed. The row is wrong, not the chain — heal it rather than
+      // destroy it.
+      toRevive.push(row.id);
+    }
+    // An account that exists but does not decode is neither: leave it PENDING
+    // and let a human look. Ambiguity is not a licence to reap.
+  });
+
+  if (toRevive.length > 0) {
+    await prisma.tokenLaunch.updateMany({
+      where: { id: { in: toRevive } },
+      data: { status: "LIVE" },
+    });
+    console.warn(
+      `[janitor] ${toRevive.length} PENDING row(s) have a LIVE Market on chain — promoted, not reaped`
     );
   }
-  return result.count;
+  if (toFail.length > 0) {
+    await prisma.tokenLaunch.updateMany({
+      where: { id: { in: toFail } },
+      data: { status: "FAILED" },
+    });
+    console.log(
+      `[janitor] flipped ${toFail.length} stale PENDING → FAILED (no Market account on chain after ${STALE_PENDING_MS / 1000}s)`
+    );
+  }
+  return toFail.length;
 }
 
 /** For every LIVE + GRADUATED launch, count distinct non-zero ATAs

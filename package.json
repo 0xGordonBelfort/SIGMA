@@ -52,7 +52,7 @@
     "verify:fork-parity": "node scripts/verify-fork-parity.mjs",
     "harness:evm": "node scripts/evm/harness-fee-split.mjs",
     "verify:usd-surfaces": "node scripts/verify-usd-surfaces.mjs",
-    "verify:all": "npm run verify:stripper && npm run verify:fees && npm run verify:fork-parity && npm run verify:robinhood-nft && npm run verify:usd-surfaces && npm run verify:bigred && npm run verify:curve-parity && npm run verify:sweep-desync && npm run verify:community-gate && npm run verify:wallet-selection && npm run verify:indexer && npm run verify:attestation && npm run harness:evm && npm run harness:bigred",
+    "verify:all": "npm run verify:stripper && npm run verify:fees && npm run verify:fork-parity && npm run verify:robinhood-nft && npm run verify:usd-surfaces && npm run verify:bigred && npm run verify:curve-parity && npm run verify:janitor && npm run verify:sweep-desync && npm run verify:community-gate && npm run verify:wallet-selection && npm run verify:indexer && npm run verify:attestation && npm run harness:evm && npm run harness:bigred",
     "verify:bigred": "node scripts/verify-bigred.mjs",
     "verify:attestation": "node scripts/evm/verify-attestation.mjs",
     "harness:bigred": "node scripts/evm/harness-bigred-latch.mjs",
@@ -60,7 +60,8 @@
     "verify:stripper": "node scripts/verify-stripper.mjs",
     "verify:wallet-selection": "tsx scripts/verify-wallet-selection.ts",
     "verify:community-gate": "tsx scripts/verify-community-gate.ts",
-    "verify:sweep-desync": "tsx scripts/verify-sweep-desync.ts"
+    "verify:sweep-desync": "tsx scripts/verify-sweep-desync.ts",
+    "verify:janitor": "tsx scripts/verify-janitor.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
