@@ -72,6 +72,7 @@ const SEL = {
   shares: sel("shares(address)"),
   approve: sel("approve(address,uint256)"),
   swapTokenForQuote: sel("swapTokenForQuote(uint256,uint256)"),
+  swapQuoteForToken: sel("swapQuoteForToken(uint256)"),
   removeLiquidity: sel("removeLiquidity(uint256,uint256,uint256)"),
   minAutoBpsC: sel("MIN_AUTO_FIRE_BPS_OF_DEPTH()"),
   addLiquidity: sel("addLiquidity(uint256,uint256)"),
@@ -654,6 +655,82 @@ async function main() {
     check(
       spent2 < VAULT_FUNDS2 / 2n,
       `and nothing like the vault's whole balance (${spent2} of ${VAULT_FUNDS2})`
+    );
+  }
+
+  console.log("\n── 3a3. Chained dust adds cannot pin the bound forever ──");
+  {
+    // ⚠️ THE ANTI-LAUNDERING CARRY USED TO RENEW ITSELF, WITHOUT LIMIT.
+    // Keeping the OLDER pre-add figure whenever the previous add was still
+    // maturing is right. Resetting the window to the CURRENT block at the same
+    // time is not: each add re-armed a fresh 600 blocks around the SAME old
+    // number. With no minimum add size, one dust add every 599 blocks pinned
+    // the bound at the graduation seed permanently — a gas-only throttle on
+    // every firing, and because minAutoFire scales off the same depth the
+    // one-shot AUTO latch still passes _autoFillIsReal and burns at an
+    // attacker-chosen size.
+    //
+    // The carry is now measured from the FIRST snapshot in a chain and never
+    // renewed, so it expires after LIQUIDITY_MATURITY_BLOCKS however many adds
+    // land inside it. This drives exactly that: dust adds spaced INSIDE the
+    // window, spanning more than one full window, then read the bound.
+    const tokenAddr = Address.fromString(token);
+    // BUYER put everything it held into the pool in §3a, so it buys a working
+    // balance back off the pool first. The property under test is the CHAIN,
+    // not the size of each add — on chain the adds are dust; here they only
+    // have to be VALID, because addLiquidity mints min(byQuote, byToken) and a
+    // 2-base-unit add rounds that to zero and reverts.
+    await setBalance(BUYER, 10n ** 18n * 50n);
+    const buyBack = await call(BUYER, pool, SEL.swapQuoteForToken + encUint(1), 10n ** 18n * 5n);
+    check(!buyBack.execResult.exceptionError, "the attacker acquires a token balance", revertName(buyBack));
+    const boundBefore = await readUint(pool, SEL.reserveQuoteForSizeBound);
+    const spotBefore = await readUint(pool, SEL.reserveQuote);
+    check(
+      boundBefore < spotBefore,
+      `the bound starts suppressed by the maturing add (${boundBefore} < ${spotBefore})`
+    );
+
+    // Three adds, each ~590 blocks after the last: every one lands INSIDE the
+    // 600-block window of its predecessor, which is what used to chain.
+    let landed = 0;
+    for (let i = 0; i < 3; i += 1) {
+      NOW += 590;
+      const bal = await readUint(tokenAddr, SEL.balanceOf + encAddr(BUYER.toString()));
+      const dustTokens = bal / 10n > 0n ? bal / 10n : 1n;
+      await call(
+        BUYER,
+        tokenAddr,
+        SEL.approve + encAddr(pool.toString()) + encUint(dustTokens)
+      );
+      const dust = await call(
+        BUYER,
+        pool,
+        SEL.addLiquidity + encUint(dustTokens) + encUint(1),
+        10n ** 12n
+      );
+      if (!dust.execResult.exceptionError) landed += 1;
+      else console.log(`     dust add ${i + 1} reverted: ${revertName(dust)} (tokens ${dustTokens}, bal ${bal})`);
+    }
+    check(landed === 3, `all three chained adds land (${landed}/3)`);
+
+    NOW += 12;
+    const boundAfter = await readUint(pool, SEL.reserveQuoteForSizeBound);
+    // The decisive assertion. Under the old rule the carry was still the
+    // pre-JIT figure from §3a — unchanged across all three adds and every block
+    // between them. Under the age-bounded rule the first snapshot has aged out,
+    // so the bound has risen to include liquidity that HAS now served its
+    // maturity.
+    check(
+      boundAfter > boundBefore,
+      `the bound RECOVERED once the first snapshot aged out (${boundBefore} -> ${boundAfter})`,
+      `chained dust adds did not pin it`
+    );
+    // And it is still a bound, not the spot reserve: the newest dust is itself
+    // immature, so the figure must not simply become the live number.
+    const spotAfter = await readUint(pool, SEL.reserveQuote);
+    check(
+      boundAfter <= spotAfter,
+      `and is still a floor under spot (${boundAfter} <= ${spotAfter})`
     );
   }
 

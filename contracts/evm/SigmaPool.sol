@@ -155,6 +155,37 @@ contract SigmaPool {
     /// addition is still maturing it is a third floor under the bound.
     uint256 private _preAddReserveQuote;
     uint256 private _lastAddBlock;
+    /// @dev The block at which `_preAddReserveQuote` was FIRST taken.
+    ///
+    /// ⚠️ WITHOUT THIS THE CARRY RENEWED ITSELF FOREVER. The anti-laundering
+    ///    rule kept the older, lower snapshot whenever the previous add was
+    ///    still maturing — and then reset `_lastAddBlock` to the current block,
+    ///    which re-opened a fresh window around the SAME old figure. There was
+    ///    no chain-length cap and no minimum add size, and `addLiquidity` mints
+    ///    on `min(byQuote, byToken)`, so `addLiquidity{value: 1}(6900, 0)`
+    ///    succeeds for gas plus dust and the wei is refunded on the same call.
+    ///    One dust add every 599 blocks (~60s) pinned the bound at the
+    ///    graduation seed permanently. Simulated against this exact arithmetic,
+    ///    seed 4.2 ETH with 100 ETH of real liquidity added and 80 dust adds:
+    ///
+    ///      unbounded carry : bound   4.20 ETH -> Big Red cap 0.0210 ETH
+    ///      bounded by age  : bound 104.20 ETH -> Big Red cap 0.5210 ETH
+    ///
+    ///    and the suppression grows without limit as the pool deepens. That is
+    ///    a gas-only throttle on every firing, and because `minAutoFire` scales
+    ///    off the SAME depth, `_autoFillIsReal` still passes — so the one-shot
+    ///    AUTO latch burns at an attacker-chosen size and `autoFired` is set
+    ///    permanently. The comment above says a wrong value "costs a
+    ///    conservative firing and never an oversized one"; that reasoning
+    ///    assumes the depression is transient, which is exactly what the
+    ///    unbounded chain defeated.
+    ///
+    ///    Measured from the FIRST snapshot in a chain and never renewed, so the
+    ///    carry expires after LIQUIDITY_MATURITY_BLOCKS however many adds land
+    ///    inside it. Laundering across tranches is still blocked within the
+    ///    window; past it, every tranche has served the full maturity the rule
+    ///    asks for, which is the property being bought.
+    uint256 private _preAddBlock;
 
     /// @notice Blocks a liquidity addition must survive before it counts toward
     ///         the Big Red fire bound. ~60s at Robinhood's MEASURED 0.1009
@@ -426,12 +457,20 @@ contract SigmaPool {
         // contains the first, which is the same laundering one level down.
         {
             uint256 preAdd = reserveQuote;
+            // Carry the older, lower figure only while THAT SNAPSHOT is itself
+            // still inside the maturity window. Keying this on _lastAddBlock
+            // let each new add re-arm the window around the same old figure,
+            // which made the carry unbounded — see _preAddBlock above.
             if (
-                _lastAddBlock != 0 &&
-                block.number - _lastAddBlock < LIQUIDITY_MATURITY_BLOCKS &&
+                _preAddBlock != 0 &&
+                block.number - _preAddBlock < LIQUIDITY_MATURITY_BLOCKS &&
                 _preAddReserveQuote < preAdd
             ) {
                 preAdd = _preAddReserveQuote;
+                // _preAddBlock deliberately NOT touched: the carry does not
+                // renew itself. This is the whole fix.
+            } else {
+                _preAddBlock = block.number;
             }
             _preAddReserveQuote = preAdd;
             _lastAddBlock = block.number;
