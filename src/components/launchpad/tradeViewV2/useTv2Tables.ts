@@ -313,6 +313,10 @@ interface TradesResponse {
     txHash: string;
     at: string;
   }[];
+  /** NULL when the tape is not indexed for this chain — Robinhood has no
+   *  TokenTrade/DexSwap rows (see the route). The Stats card renders "—".
+   *  It must NOT be typed non-null: the route already returned zeros for that
+   *  case and the type said they were real. */
   stats: {
     buys: number;
     sells: number;
@@ -324,7 +328,9 @@ interface TradesResponse {
     buyUsd: number | null;
     sellUsd: number | null;
     volumeUsd: number | null;
-  };
+  } | null;
+  /** Set when the tape cannot be served for this chain, naming why. */
+  unsupported?: string;
 }
 
 /** @param window one of 5m | 1h | 6h | 24h | 7d | 30d | all — drives `stats`. */

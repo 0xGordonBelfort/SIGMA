@@ -21,6 +21,7 @@
 // Heart taps flutter a heart + fly a diamond to the global counters.
 
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
+import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import { createPortal } from "react-dom";
 import {
   Activity,
@@ -1750,6 +1751,16 @@ function DexRowItem({
           `+${amount} diamonds`
         );
       };
+      // ── CHAIN FIRST, AND OUT LOUD ──
+      // This used the PublicKey parse below as its chain gate: an 0x mint threw,
+      // landed in the FIXTURE branch, and fired the purchase reward — animating
+      // a buy that never happened. The parse is a base58 parser, not a chain
+      // check, so the question is asked before it and by name.
+      const chainBlock = solanaTradeBlock(launch.mint, launch.ticker);
+      if (chainBlock?.reason === "evm") {
+        flashItemToast(chainBlock.message);
+        return;
+      }
       // REAL launch + configured program → on-chain buy at the preset
       // amount, with the active preset's slippage passed through as the
       // min_tokens_out guard; the reward fires only after the tx confirms.
@@ -1809,6 +1820,8 @@ function DexRowItem({
             : "Quick buy unavailable — the launchpad isn’t configured here"
         );
       } else {
+        // Fixture rows only (dexScreenerData mints like "goatsigmadex"), which
+        // are not addresses on any chain — the demo animation is the point.
         fireReward();
       }
     }

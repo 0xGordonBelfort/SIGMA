@@ -365,6 +365,141 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
   );
 }
 
+console.log("\n── 6b. A chain with no tape reports UNKNOWN, never zero ──");
+{
+  // Both by-mint tables are Solana's: TokenTrade comes from the Solana
+  // indexer's TradeEvent handler, DexSwap from the sigma-dex program. The EVM
+  // indexer writes NEITHER — by design, it reports no volume rather than a
+  // 3-hour figure labelled 24h.
+  //
+  // isValidMintParam accepts an 0x address (the routes serve both chains), so
+  // a Robinhood mint reached these routes and matched nothing:
+  //   • trades   -> buys: 0, sells: 0, volumeSol: 0, and `truncated: false`,
+  //                 which affirmatively claims the aggregates are EXACT. A
+  //                 market that is actively trading read "$0 volume" as fact.
+  //   • holders  -> `new PublicKey("0x…")` threw and it answered INVALID_MINT,
+  //                 which is false — the address is fine, the index is missing.
+  //
+  // Null, never 0, and the REASON named: a wrong reason sends the next reader
+  // after a malformed mint.
+  const trades = strip(read("src/app/api/launchpad/[mint]/trades/route.ts"));
+  const holders = strip(read("src/app/api/launchpad/[mint]/holders/route.ts"));
+
+  check(
+    /isEvmMintParam\(mint\)/.test(trades),
+    "the trades route branches on chain BEFORE querying Solana's tables"
+  );
+  check(
+    /stats: null/.test(trades) && /EVM_TRADES_NOT_INDEXED/.test(trades),
+    "and answers a NULL tape naming why, not a zeroed one"
+  );
+  // The branch must come before the Solana query, or it is decoration.
+  check(
+    trades.indexOf("isEvmMintParam(mint)") < trades.indexOf("prisma."),
+    "and does so before the first prisma read, not after"
+  );
+  check(
+    /isEvmMintParam\(mint\)/.test(holders) && /HOLDERS_NOT_INDEXED_ON_CHAIN/.test(holders),
+    "the holders route names the missing index rather than blaming the mint"
+  );
+  check(
+    holders.indexOf("isEvmMintParam(mint)") < holders.indexOf("new PublicKey(mint)"),
+    "and branches before the PublicKey parse that used to throw"
+  );
+  // And the client type must ADMIT the null, or the route's honesty is undone
+  // one layer up: it returned zeros for this case while the type said they
+  // were real numbers.
+  const tables = strip(read("src/components/launchpad/tradeViewV2/useTv2Tables.ts"));
+  check(
+    /volumeUsd: number \| null;\s*\} \| null;/.test(tables),
+    "and the client type admits a null tape rather than promising numbers"
+  );
+
+  // The chart reads the SAME Solana-only table, so it carries the same fact.
+  const chart = strip(read("src/app/api/launchpad/[mint]/chart/route.ts"));
+  check(
+    /isEvmMintParam\(mint\)/.test(chart) && /EVM_TRADES_NOT_INDEXED/.test(chart),
+    "the chart route says 'not indexed' rather than looking like a quiet market"
+  );
+  check(
+    chart.indexOf("isEvmMintParam(mint)") < chart.indexOf("prisma."),
+    "and before its first prisma read"
+  );
+  // tradeCount must be null there, not 0 — 0 is a measurement.
+  const evmBlock = chart.slice(chart.indexOf("isEvmMintParam(mint)"), chart.indexOf("EVM_TRADES_NOT_INDEXED"));
+  check(
+    /tradeCount: null/.test(evmBlock) && !/tradeCount: 0/.test(evmBlock),
+    "and reports an UNKNOWN trade count, not a measured zero"
+  );
+}
+
+console.log("\n── 6c. No trade path uses a base58 parse as its chain gate ──");
+{
+  // `new PublicKey(mint)` is a base58 PARSER, not a chain check. It happens to
+  // throw on an 0x address, and five quick-buy entry points leaned on that —
+  // each doing something different with the throw, four of them wrong:
+  //
+  //   DexScreener        fell into the FIXTURE branch and called fireReward(),
+  //                      animating a purchase that never happened.
+  //   DockSemiExpanded   same branch: "$TICKER is a demo token — SAMPLE fill
+  //                      only", said about a live Robinhood market.
+  //   LiveTokensModule   threw past its own "Buying $50 of $TICKER…" toast and
+  //                      surfaced "Fast Buy failed — Non-base58 character".
+  //   LaunchpadPageLayout  the same.
+  //   TokenTradingView   disabled the button — the only correct one.
+  //
+  // The question is now asked out loud, once, in lib/launchpad/tradeChainGuard.
+  const guard = strip(read("src/lib/launchpad/tradeChainGuard.ts"));
+  check(
+    /reason: "evm"/.test(guard) && /reason: "not-an-address"/.test(guard),
+    "the guard distinguishes an EVM mint from a string that is no address at all"
+  );
+  check(
+    !/demo/i.test(guard),
+    "and never calls a real market on another chain a demo"
+  );
+
+  const PATHS = [
+    "src/components/launchpad/DexScreener.tsx",
+    "src/components/dock/DockSemiExpanded.tsx",
+    "src/components/dock/modules/LiveTokensModule.tsx",
+    "src/components/launchpad/LaunchpadPageLayout.tsx",
+  ];
+  for (const f of PATHS) {
+    const src = strip(read(f));
+    check(/solanaTradeBlock\(/.test(src), `${f}: asks the chain question explicitly`);
+    // And asks it BEFORE anything is submitted. Ordering against
+    // `new PublicKey(` was the wrong proxy — DockSemiExpanded parses one for
+    // an unrelated diamonds listing 2,000 lines earlier, so that check failed
+    // on correct code. The property that actually matters is that no TRADE is
+    // initiated for a mint the guard would block, so this orders against the
+    // submit calls themselves.
+    const g = src.indexOf("solanaTradeBlock(");
+    const submits = [...src.matchAll(/\b(?:sigma|dex|venue)\.(?:buy|swap|quoteBuy)\(/g)].map(
+      (m) => m.index
+    );
+    check(
+      submits.length > 0,
+      `${f}: has a trade submit for the ordering rule to bind to`,
+      "no submit found — the ordering check below would pass vacuously"
+    );
+    check(
+      g >= 0 && submits.every((i) => g < i),
+      `${f}: and does so before every trade submit`,
+      submits.filter((i) => i < g).length
+        ? `${submits.filter((i) => i < g).length} submit(s) precede the guard`
+        : undefined
+    );
+  }
+  // The reward animation must be unreachable for anything but a fixture.
+  const dex = strip(read("src/components/launchpad/DexScreener.tsx"));
+  const rewardTail = dex.slice(dex.lastIndexOf("solanaTradeBlock("));
+  check(
+    /fireReward\(\)/.test(rewardTail),
+    "DexScreener's reward animation sits AFTER the chain branch, not before it"
+  );
+}
+
 console.log("\n── 4c. No post-graduation EVM fee is unaccounted ──");
 {
   const report = strip(read("src/lib/treasury/report.ts"));

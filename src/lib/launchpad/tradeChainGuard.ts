@@ -1,0 +1,62 @@
+// Is this mint tradable through Sigma's SOLANA trade paths, and if not, why?
+//
+// ── WHY THIS EXISTS ──
+// Five quick-buy entry points used `new PublicKey(mint)` as an accidental chain
+// gate. It is not one: it is a base58 parser that happens to throw on `0x…`, and
+// each of the five did something different with the throw —
+//
+//   • DexScreener      fell into the FIXTURE branch and called fireReward(),
+//                      animating a purchase that never happened.
+//   • DockSemiExpanded fell into the same fixture branch and told the user
+//                      "$TICKER is a demo token — SAMPLE fill only" about a
+//                      real, live Robinhood market.
+//   • LiveTokensModule let the throw reach its catch, after already toasting
+//                      "Buying $50 of $TICKER…", and surfaced
+//                      "Fast Buy failed — Non-base58 character".
+//   • LaunchpadPageLayout — the same.
+//   • TokenTradingView   disabled the button, which is correct, and was the
+//                      only one of the five that was.
+//
+// Four different wrong answers to one question, because the question was never
+// asked out loud. Ask it here, once, and the answer is a sentence a user can
+// act on rather than a parser's error text.
+//
+// This says nothing about whether EVM trading is possible in principle — only
+// that THESE paths (sigma.buy, dex.swap, quoteBuy, all PublicKey-typed) are
+// Solana's. When an EVM leg lands, this is the one place that learns about it.
+import { isEvmMintParam } from "@/lib/launchpad/mintParam";
+
+/** A base58 mint is Solana's; anything else these paths cannot sign for. */
+const BASE58_MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+export type TradeBlockReason = "evm" | "not-an-address";
+
+export interface TradeBlock {
+  reason: TradeBlockReason;
+  /** What to actually say. Names the token and the reason; never a parser error
+   *  string, and never the word "demo" for a real market on another chain. */
+  message: string;
+}
+
+/**
+ * Null when the mint can go down a Solana trade path. Otherwise the reason and
+ * the sentence to show.
+ *
+ * ⚠️ "not-an-address" is NOT the same as "fixture". A caller that has its own
+ * fixture check (getTerminalEntryByMint, isFixtureMint) must run it FIRST and
+ * keep its sample-fill copy — this only knows that the string is not a mint on
+ * either chain, which is true of a fixture and of a typo alike.
+ */
+export function solanaTradeBlock(mint: string, ticker: string): TradeBlock | null {
+  if (BASE58_MINT.test(mint)) return null;
+  if (isEvmMintParam(mint)) {
+    return {
+      reason: "evm",
+      message: `Trading $${ticker} on Robinhood isn’t wired up here yet — nothing was charged.`,
+    };
+  }
+  return {
+    reason: "not-an-address",
+    message: `$${ticker} has no tradable mint address — nothing was charged.`,
+  };
+}

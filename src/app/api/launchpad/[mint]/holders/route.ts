@@ -25,7 +25,7 @@
 // These numbers reflect whatever cluster NEXT_PUBLIC_SOLANA_RPC_URL points at.
 
 import { NextResponse } from "next/server";
-import { isValidMintParam } from "@/lib/launchpad/mintParam";
+import { isValidMintParam, isEvmMintParam } from "@/lib/launchpad/mintParam";
 import { PublicKey } from "@solana/web3.js";
 import { prisma } from "@/lib/prisma";
 import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
@@ -132,6 +132,31 @@ export async function GET(
 
 async function computeHolders(mint: string): Promise<Payload> {
   const fetchedAt = new Date().toISOString();
+
+  // ── ROBINHOOD HOLDERS ARE NOT INDEXED, AND THE MINT IS NOT INVALID ──
+  // isValidMintParam accepts an 0x address on purpose (the route serves both
+  // chains' pages), but everything below is Solana: getTokenLargestAccounts,
+  // ATA owner resolution, the curve-vault PDA. `new PublicKey("0x…")` threw and
+  // this returned error: "INVALID_MINT" — which is false. The address is
+  // perfectly valid; what is missing is an ERC-20 holder index.
+  //
+  // Building one means walking Transfer logs from genesis, and the EVM indexer
+  // documents (indexMarkets.ts) that the public 4663 endpoint refuses wide
+  // filtered ranges — 24h alone needs ~96 paged calls per market at 0.1009
+  // s/block. That is a persistence workstream, not a request-time read.
+  //
+  // Until it exists, say WHY. A wrong reason sends the next reader after a
+  // malformed mint, and reads to the user as a broken token.
+  if (isEvmMintParam(mint)) {
+    return {
+      mint,
+      top10Pct: null,
+      holders: [],
+      error: "HOLDERS_NOT_INDEXED_ON_CHAIN",
+      fetchedAt,
+    };
+  }
+
   let mintPk: PublicKey;
   try {
     mintPk = new PublicKey(mint);

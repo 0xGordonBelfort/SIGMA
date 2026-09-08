@@ -31,6 +31,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   AlarmClock,
@@ -761,6 +762,14 @@ export function LaunchpadPageLayout({
           return;
         }
         flashItemToast(`Buying $${usdAmount} of $${entry.launch.ticker}…`);
+        // Chain gate, said out loud. This parse WAS the gate: an 0x address
+        // threw here — after the "Buying $X of $TICKER…" toast had already
+        // fired — and surfaced as "Fast Buy failed — Non-base58 character".
+        const blocked = solanaTradeBlock(entry.launch.mint, entry.launch.ticker);
+        if (blocked) {
+          flashItemToast(blocked.message);
+          return;
+        }
         const mint = new PublicKey(entry.launch.mint);
         const slippagePct = getActivePreset().slippagePct;
         if (isAmm) {

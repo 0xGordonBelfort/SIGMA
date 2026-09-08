@@ -414,6 +414,7 @@ import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
 import { TRADE_DIAMONDS_PER_USD } from "@/lib/points";
 import { useSolUsd, useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { tv2CurveFacts } from "@/components/launchpad/tradeViewV2/tokenContext";
+import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import type { FeeChain } from "@/lib/launchpad/fees";
 import {
   FastBuyCelebration,
@@ -5654,13 +5655,23 @@ function DockTokenSemiRedesign({
     const venue = boltIsAmm ? dex : sigma;
     // Demo-token double check ABOVE venue.configured (doctrine 2026-08-13)
     // so fixture tokens get the honest SAMPLE message in every environment.
+    // ⚠️ FIXTURE FIRST, THEN CHAIN, THEN THE PARSE. A real Robinhood mint also
+    // fails the PublicKey parse, so it fell into the sample-fill branch below
+    // and told the user "$TICKER is a demo token — SAMPLE fill only" about a
+    // live market. Nothing was charged either way, but calling a real asset
+    // fake is its own defect — and the parse was never a chain check.
+    const isMockEntry = getTerminalEntryByMint(l.mint) !== null;
+    const chainBlock = isMockEntry ? null : solanaTradeBlock(l.mint, l.ticker);
+    if (chainBlock) {
+      sayBolt(chainBlock.message);
+      return;
+    }
     let mintPk: PublicKey | null = null;
     try {
       mintPk = new PublicKey(l.mint);
     } catch {
       mintPk = null;
     }
-    const isMockEntry = getTerminalEntryByMint(l.mint) !== null;
     if (!mintPk || isMockEntry) {
       fastBuyKey.current += 1;
       setFastBuyFill({

@@ -23,7 +23,7 @@
 // falling back to a stale or invented rate.
 
 import { NextResponse } from "next/server";
-import { isValidMintParam } from "@/lib/launchpad/mintParam";
+import { isValidMintParam, isEvmMintParam } from "@/lib/launchpad/mintParam";
 import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { resolveWalletIdentities } from "@/lib/launchpad/resolveWallets";
@@ -53,6 +53,32 @@ export async function GET(
   ctx: { params: Promise<{ mint: string }> }
 ) {
   const { mint } = await ctx.params;
+
+  // ── ROBINHOOD HAS NO TRADE TAPE, AND ZERO IS NOT THE ANSWER ──
+  // Both tables read below are Solana's: TokenTrade is written by the Solana
+  // indexer from TradeEvent, and DexSwap by the sigma-dex program. The EVM
+  // indexer (src/lib/evm/indexMarkets.ts) writes NEITHER — it deliberately
+  // reports no volume at all rather than a 3-hour figure labelled 24h, and says
+  // so in `skipped` on every market.
+  //
+  // So for a Robinhood mint every query below matched nothing and this route
+  // returned buys: 0, sells: 0, volumeSol: 0 — with `truncated: false`, which
+  // affirmatively claims the aggregates are EXACT. A market that is actively
+  // trading reported "0 buys · 0 sells · $0 volume" as measured fact.
+  //
+  // Null, never 0: an un-indexed tape is UNKNOWN, and the callers already
+  // render `stats: null` as "—" (useTv2Tables). `unsupported` names the reason
+  // so this reads as a missing indexer rather than a dead market.
+  if (mint && isEvmMintParam(mint)) {
+    return NextResponse.json({
+      mint,
+      solUsd: null,
+      trades: [],
+      stats: null,
+      unsupported: "EVM_TRADES_NOT_INDEXED",
+    });
+  }
+
   if (!mint || !isValidMintParam(mint)) {
     // Terminal-board fixture mints fail base58 by design — answer the
     // no-trades shape (useTv2Tables' DEMO_MODE fallback fills the tab)

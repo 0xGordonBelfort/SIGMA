@@ -32,6 +32,7 @@ import {
   useState,
 } from "react";
 import { useRouter } from "next/navigation";
+import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import { RotateCw } from "lucide-react";
 import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -243,6 +244,14 @@ export function LiveTokensModule() {
           return;
         }
         flashItemToast(`Buying $${usdAmount} of $${entry.launch.ticker}…`);
+        // Chain gate, said out loud. This parse WAS the gate: an 0x address
+        // threw here — after the "Buying $X of $TICKER…" toast had already
+        // fired — and surfaced as "Fast Buy failed — Non-base58 character".
+        const blocked = solanaTradeBlock(entry.launch.mint, entry.launch.ticker);
+        if (blocked) {
+          flashItemToast(blocked.message);
+          return;
+        }
         const mint = new PublicKey(entry.launch.mint);
         const slippagePct = getActivePreset().slippagePct;
         if (isAmm) {

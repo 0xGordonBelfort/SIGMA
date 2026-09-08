@@ -16,7 +16,7 @@
 // averaged out.
 
 import { NextResponse } from "next/server";
-import { isValidMintParam } from "@/lib/launchpad/mintParam";
+import { isValidMintParam, isEvmMintParam } from "@/lib/launchpad/mintParam";
 import { prisma } from "@/lib/prisma";
 import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 
@@ -54,6 +54,33 @@ export async function GET(
   ctx: { params: Promise<{ mint: string }> }
 ) {
   const { mint } = await ctx.params;
+
+  // ── SAME MISSING TAPE AS /trades ──
+  // This reads TokenTrade, which only the SOLANA indexer writes. For a
+  // Robinhood mint the query matched nothing and the response was
+  // indistinguishable from a quiet Solana market: an empty series with a
+  // tradeCount of 0. The summary nulls kept it from being a fabricated PRICE,
+  // but "no trades" and "no index" are different facts and only one of them is
+  // true here. Say which, the same way the trades route does.
+  //
+  // (TOKEN_DECIMALS below is 6 — Solana's. SigmaLaunchToken is 18. That is
+  // latent rather than live, because no EVM writer puts rows in this table;
+  // it becomes load-bearing the moment one does.)
+  if (mint && isEvmMintParam(mint)) {
+    return NextResponse.json({
+      mint,
+      range: new URL(req.url).searchParams.get("range") ?? "24h",
+      points: [],
+      summary: {
+        firstPriceUsd: null,
+        lastPriceUsd: null,
+        volumeUsd: null,
+        tradeCount: null,
+      },
+      unsupported: "EVM_TRADES_NOT_INDEXED",
+    });
+  }
+
   if (!mint || !isValidMintParam(mint)) {
     // Terminal-board fixture mints (…sigma suffixes) fail base58 BY DESIGN —
     // they're not on-chain keys, but every fixture surface still links here
