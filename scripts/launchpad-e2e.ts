@@ -16,6 +16,14 @@ import fs from "node:fs";
 // `require!(trade_fee_bps == TRADE_FEE_BPS)`, so the e2e could not complete a
 // single trade on a fresh cluster. Importing it means the two cannot drift.
 const TRADE_FEE_BPS = 130;
+// programs/sigma-dex/src/constants.rs DEFAULT_FEE_BPS. The DEX config was
+// initialised with a bare literal 100 here while the program's default — and
+// this script's own STD expectation twelve lines below — are both 125. Pools
+// inherit it verbatim (`p.fee_bps = cfg.default_fee_bps`, sigma-dex/lib.rs:83),
+// so every DEX assertion in this run was made against a pool charging 1.00%
+// while the numbers it checked were computed at 1.25%. Named, and matched to
+// the program, so verify-fee-invariants §3c can hold BOTH configs to it.
+const DEX_DEFAULT_FEE_BPS = 125;
 import os from "node:os";
 import path from "node:path";
 import * as anchor from "@coral-xyz/anchor";
@@ -129,7 +137,7 @@ async function main() {
   }
   if (!(await connection.getAccountInfo(dexConfig))) {
     await dex.methods
-      .initializeConfig(payer.publicKey, treasury.publicKey, 100)
+      .initializeConfig(payer.publicKey, treasury.publicKey, DEX_DEFAULT_FEE_BPS)
       .accounts({ config: dexConfig, payer: payer.publicKey, programData: programDataAddress(DEX_ID), systemProgram: SystemProgram.programId })
       .rpc();
   }

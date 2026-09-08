@@ -48,6 +48,7 @@ const ROOT = join(__dirname, "..");
 // failure its own section header warns about ("the program decides, and a UI
 // quoting a different number is lying about the price").
 const LAUNCHPAD_RS = join(ROOT, "programs/sigma-launchpad/src/constants.rs");
+const CURVE_SOL = join(ROOT, "contracts/evm/SigmaBondingCurve.sol");
 const DEX_RS = join(ROOT, "programs/sigma-dex/src/constants.rs");
 
 let failures = 0;
@@ -104,7 +105,13 @@ function main() {
     // same commit — which is what this pin exists to force.
     bonding: { total: 130, creator: 50, referral: 10, house: 50, lp: 20 },
     // Robinhood / EVM. Different split, same total — deliberate, not drift.
-    // Enforced on chain by contracts/evm/SigmaBondingCurve.sol.
+    // ⚠️ THE COMMENT SAID "Enforced on chain by SigmaBondingCurve.sol" AND
+    // NOTHING READ THAT FILE. Every other tier here is anchored to a constant
+    // the chain actually enforces — bonding to constants.rs, the DEX legs to
+    // SigmaPool.sol via solConst — and bonding_evm was pinned only against this
+    // table. Editing fees.ts and this line together, in one commit, moved the
+    // published EVM split away from what the contract charges and the gate
+    // exited 0. The anchor is section 2b below; the comment is now true.
     bonding_evm: { total: 130, creator: 70, referral: 0, house: 40, lp: 20 },
     // Robinhood AMM. Same total and same LP share as dex_standard; Solana's
     // referral leg folded into house because EVM has no referral programme.
@@ -199,7 +206,41 @@ function main() {
         `${chain}: 0.50% total, not 1.30% (${external.totalBps} bps)`
       );
     }
-    const solExternal = resolveFeeTier({ bucket: "mid", chain: "solana", isPlatformLaunch: false });
+// ── 2b. bonding_evm against the contract that actually charges it ──
+    // The one tier in EXPECTED whose numbers nothing on chain was compared to.
+    {
+      const evmChain = {
+        total: solConst(CURVE_SOL, "TRADE_FEE_BPS"),
+        creator: solConst(CURVE_SOL, "CREATOR_FEE_BPS"),
+        lp: solConst(CURVE_SOL, "LP_FEE_BPS"),
+        house: solConst(CURVE_SOL, "TREASURY_FEE_BPS"),
+      };
+      for (const [leg, onChain] of Object.entries(evmChain)) {
+        check(onChain !== null, `SigmaBondingCurve.sol declares ${leg}`);
+      }
+      const t = FEE_TIERS.bonding_evm;
+      check(
+        t.totalBps === evmChain.total,
+        `bonding_evm total ${t.totalBps} == SigmaBondingCurve TRADE_FEE_BPS ${evmChain.total}`
+      );
+      check(
+        t.split.creator === evmChain.creator,
+        `bonding_evm creator ${t.split.creator} == CREATOR_FEE_BPS ${evmChain.creator}`
+      );
+      check(t.split.lp === evmChain.lp, `bonding_evm lp ${t.split.lp} == LP_FEE_BPS ${evmChain.lp}`);
+      check(
+        t.split.house === evmChain.house,
+        `bonding_evm house ${t.split.house} == TREASURY_FEE_BPS ${evmChain.house}`
+      );
+      // The EVM curve has no referral leg at all — the deliberate difference
+      // from Solana, so it is pinned as an ABSENCE rather than skipped.
+      check(
+        t.split.referral === 0 && solConst(CURVE_SOL, "REFERRAL_FEE_BPS") === null,
+        "bonding_evm has NO referral leg, and the contract declares none either"
+      );
+    }
+
+        const solExternal = resolveFeeTier({ bucket: "mid", chain: "solana", isPlatformLaunch: false });
     check(solExternal.id === "nonplatform_solana", "an external SOLANA pair gets its own tier");
     check(solExternal.totalBps === 70, `0.70% total (${solExternal.totalBps} bps)`);
     check(solExternal.split.referral === 20, `0.20% referral (${solExternal.split.referral} bps)`);
@@ -210,6 +251,24 @@ function main() {
       const t = FEE_TIERS[id];
       check(t.split.creator === 0, `${id}: NO creator leg — there is no creator to pay`);
       check(t.split.lp === 0, `${id}: NO LP leg — Sigma does not run this pool`);
+      // ⚠️ THE REMAINING TWO LEGS, PER TIER. nonplatform_solana had its referral
+      // pinned explicitly above; nonplatform_evm had NEITHER leg pinned
+      // anywhere, so the whole 50 bps could move between referral and house
+      // with only the SUM check below to satisfy — and it sums either way.
+      // The values are read off fees.ts:308-321, not guessed: my first version
+      // asserted 0/50 for the EVM tier and the gate refused it. It is 5/45.
+      const legs = {
+        nonplatform_solana: { referral: 20, house: 50 },
+        nonplatform_evm: { referral: 5, house: 45 },
+      }[id];
+      check(
+        t.split.referral === legs.referral,
+        `${id}: referral leg is ${legs.referral} bps (${t.split.referral})`
+      );
+      check(
+        t.split.house === legs.house,
+        `${id}: house leg is ${legs.house} bps (${t.split.house})`
+      );
       check(
         t.split.creator + t.split.referral + t.split.house + t.split.lp === t.totalBps,
         `${id}: legs sum to the total (${t.totalBps} bps)`
@@ -275,14 +334,25 @@ function main() {
     // returns. Pointing the dex_large branch at FEE_TIERS.cross_chain kept
     // sections 1-4 green while every large Solana market was quoted the
     // cross-chain schedule. Ask the resolver.
+    // ⚠️ AND THE SECOND ARGUMENT. resolveFeeTier takes `onChainLargeCap` as a
+    // second positional parameter — fees.ts calls it authoritative over market
+    // cap — and this sweep only ever passed the object, i.e. `undefined`. Half
+    // the resolver's input space went unexplored, so "cross_chain is NEVER
+    // returned" was a claim about one column of a two-column domain:
+    // `return onChainLargeCap ? FEE_TIERS.cross_chain : …` passed it.
     const REACHABLE = new Set<string>();
     for (const chain of ["solana", "robinhood"] as const) {
       for (const graduated of [false, true]) {
         for (const mc of [0, 1_000_000, 20_000_000, 200_000_000]) {
           for (const isPlatformLaunch of [true, false]) {
-            REACHABLE.add(
-              resolveFeeTier({ chain, graduated, marketCapUsd: mc, isPlatformLaunch }).id
-            );
+            for (const onChainLargeCap of [undefined, null, true, false] as const) {
+              REACHABLE.add(
+                resolveFeeTier(
+                  { chain, graduated, marketCapUsd: mc, isPlatformLaunch },
+                  onChainLargeCap
+                ).id
+              );
+            }
           }
         }
       }
@@ -381,7 +451,33 @@ function main() {
     );
     check(
       /initializeConfig\(payer\.publicKey, payer\.publicKey, TRADE_FEE_BPS, 0\)/.test(e2e),
-      "and initializeConfig is passed it, not a literal"
+      "and the LAUNCHPAD config is passed it, not a literal"
+    );
+    // ⚠️ BOTH CONFIGS. This section's header says "the e2e initialises the
+    // config at the PROGRAM's fee" and it inspected only the launchpad's call.
+    // The DEX's, four lines below in the same file, still passed a bare literal
+    // 100 — while sigma-dex DEFAULT_FEE_BPS is 125 and pools inherit it verbatim
+    // (`p.fee_bps = cfg.default_fee_bps`, sigma-dex/lib.rs:83). Every DEX
+    // assertion in that run was measured against a pool charging 1.00% using
+    // numbers computed at 1.25%. The identical defect this section already
+    // fixed for the launchpad, left standing for its sibling.
+    const dexDefault = rustConst(DEX_RS, "DEFAULT_FEE_BPS");
+    const dexDeclared = /const DEX_DEFAULT_FEE_BPS = (\d+);/.exec(e2e)?.[1];
+    check(!!dexDeclared, "the e2e names a DEX default fee");
+    check(
+      Number(dexDeclared) === dexDefault,
+      `and it MATCHES sigma-dex (${dexDeclared} == ${dexDefault})`
+    );
+    check(
+      /initializeConfig\(payer\.publicKey, treasury\.publicKey, DEX_DEFAULT_FEE_BPS\)/.test(e2e),
+      "and the DEX config is passed it, not a literal"
+    );
+    // ⚠️ THE FEE POSITION, NOT ANY NUMBER IN THE CALL. My first version was
+    // `/initializeConfig\([^)]*,\s*\d+\s*\)/`, which matched the launchpad's
+    // trailing `, 0)` — a DIFFERENT parameter — and failed on correct source.
+    check(
+      !/initializeConfig\([^,]+,[^,]+,\s*\d/.test(e2e),
+      "and neither call passes a bare numeric literal in the FEE position"
     );
   }
 
@@ -469,9 +565,38 @@ function main() {
       referred < plain,
       `and it is APPLIED — a referred trade costs less (${referred} < ${plain})`
     );
+    // ⚠️ DERIVED FROM THE TIER, NOT A LITERAL. This compared against its own
+    // hardcoded `10n`, so it could not tell a function that READS
+    // FEE_TIERS.cross_chain.referralDiscountPct from one that hardcodes 90/100 —
+    // precisely the property the comment above claims it proves. Changing the
+    // tier's percentage alone left prices unmoved and this check green.
+    const pct = BigInt(FEE_TIERS.cross_chain.referralDiscountPct ?? 0);
+    check(pct > 0n, `the tier declares a referral discount (${pct}%)`);
     check(
-      referred === plain - (plain * 10n) / 100n,
-      `and by exactly 10% (${referred} == ${plain} - 10%)`
+      referred === plain - (plain * pct) / 100n,
+      `and the price moves by the tier's OWN ${pct}% (${referred} == ${plain} - ${pct}%)`
+    );
+    // ⚠️ AND ARITHMETIC CANNOT FINISH THIS ONE — SO SAY SO, AND USE SOURCE.
+    // The sweep's proposed fix was to derive the expected value from the tier
+    // instead of the literal `10n`. That is done above, and it is NOT
+    // sufficient: a 10% discount and `fee = (fee * 90n) / 100n` are the SAME
+    // NUMBER for every input, so no runtime comparison can separate a function
+    // that READS referralDiscountPct from one that hardcodes its current value.
+    // Verified by mutation: replacing the tier read with `* 90n / 100n` leaves
+    // every numeric check above green.
+    //
+    // The two together are what close it: the pin above forces the tier to stay
+    // 10, and this forces the PRICE to be computed from the tier rather than
+    // from a constant that happens to agree today. BY SOURCE, and labelled,
+    // because it is a grep and not a measurement.
+    const feesSrc = stripComments(
+      readFileSync(join(ROOT, "src/lib/launchpad/fees.ts"), "utf8")
+    );
+    check(
+      /const pct = FEE_TIERS\.cross_chain\.referralDiscountPct \?\? 0;\s*fee = \(fee \* BigInt\(100 - pct\)\) \/ 100n;/.test(
+        feesSrc
+      ),
+      "and the discount is READ from the tier at the point of use — BY SOURCE"
     );
   }
 
@@ -482,7 +607,19 @@ function main() {
   // then 0.5% above meant $100 cost $1.00 and $101 cost $0.505. This evaluates
   // the real function either side of every breakpoint and refuses a step.
   console.log("");
-  const BOUNDARIES = [5_000_000n, 47_500_000n, 190_000_000n];
+  // ⚠️ DERIVED, NOT HAND-COPIED. This was the literal list
+  // [5_000_000n, 47_500_000n, 190_000_000n] — the first three CROSS_CHAIN_BANDS
+  // ceilings, retyped. The comment above claims the check evaluates the
+  // function "either side of every breakpoint", and that stopped being true the
+  // moment a band was added or moved: the probes kept testing the OLD
+  // boundaries while the new one went unexamined, every check green.
+  const BOUNDARIES = CROSS_CHAIN_BANDS.map((b) => b.upToMicroUsd).filter(
+    (x): x is bigint => x !== null && x !== undefined
+  );
+  check(
+    BOUNDARIES.length === CROSS_CHAIN_BANDS.length - 1,
+    `every bounded band contributes a breakpoint (${BOUNDARIES.length} of ${CROSS_CHAIN_BANDS.length - 1})`
+  );
   for (const at of BOUNDARIES) {
     const below = computeCrossChainFeeMicroUsd(at - 10_000n); // a cent under
     const above = computeCrossChainFeeMicroUsd(at);
@@ -501,14 +638,25 @@ function main() {
   // before the referral branch — is invisible to them. The property is
   // monotonicity across the whole domain: trading MORE must never cost LESS.
   {
+    // ⚠️ THE CEILING IS PART OF THE CLAIM, SO IT IS STATED. The comment above
+    // says the property holds "across the whole domain"; the sweep stopped at
+    // $500 and printed only a probe COUNT, so a discontinuity above that —
+    // `if (notionalMicroUsd >= 1_000_000_000n) fee = fee / 2n;` — sat outside
+    // the tested range and was invisible in the message. The top band is
+    // unbounded, so the domain has no natural ceiling: this one is a decision,
+    // and a decision that is not reported is an unreported gap.
+    const DOMAIN_CEILING = 1_000_000_000_000n; // $1,000,000 of notional
     const probes: bigint[] = [];
-    for (let usd = 1n; usd <= 500_000_000n; usd = usd < 1_000_000n ? usd * 10n : (usd * 104n) / 100n) {
+    for (let usd = 1n; usd <= DOMAIN_CEILING; usd = usd < 1_000_000n ? usd * 10n : (usd * 104n) / 100n) {
       probes.push(usd);
     }
     // Every declared boundary, and a cent either side of it, on top of the sweep.
     for (const b of BOUNDARIES) probes.push(b - 10_000n, b, b + 10_000n);
     probes.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    check(probes.length > 150, `monotonicity sweep covers ${probes.length} notionals`);
+    check(
+      probes.length > 150,
+      `monotonicity sweep covers ${probes.length} notionals up to $${(Number(DOMAIN_CEILING) / 1e6).toLocaleString()} — above that is UNTESTED`
+    );
 
     let worst: { at: bigint; drop: bigint } | null = null;
     for (let i = 1; i < probes.length; i += 1) {
