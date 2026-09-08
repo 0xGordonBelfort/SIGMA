@@ -50,27 +50,111 @@ function garbageAccount() {
   return { data: Buffer.alloc(8 + 190) };
 }
 
-function fakePrisma(rows: { id: string; mint: string }[]) {
-  const writes: { ids: string[]; status: string }[] = [];
+/** A row as the janitor's own WHERE clause sees it. */
+interface FakeRow {
+  id: string;
+  mint: string;
+  status: string;
+  chain: string;
+  updatedAt: Date;
+}
+
+/**
+ * A test double that actually RUNS the query.
+ *
+ * ⚠️ THIS WAS `findMany: async () => rows` — it ignored its argument entirely.
+ * So the janitor's whole selection (`status: "PENDING"`, `updatedAt: { lt:
+ * cutoff }`, `chain: "solana"`) could be DELETED and every check here stayed
+ * green: the gate seeded exactly the rows it wanted back and got them back
+ * regardless. It tested the chain-reading half of flipStalePending and asserted
+ * nothing about which rows reach it — while `chain: "solana"` is the only thing
+ * stopping a Robinhood row (whose 0x mint has no Market PDA) from being derived
+ * as a PublicKey and reaped.
+ *
+ * `updateMany` had the same shape: it recorded `where.id.in` and the status, and
+ * ignored every other predicate — so the compare-and-set on `status: "PENDING"`
+ * that stops a stale decision overwriting a fresher one was invisible too.
+ *
+ * This applies both clauses to a seeded table, so the gate exercises the real
+ * judgment. It is deliberately tiny and supports only the operators the janitor
+ * uses; an unknown operator THROWS rather than silently matching, because a
+ * double that quietly ignores a predicate is the defect it replaces.
+ */
+function matchesWhere(row: FakeRow, where: Record<string, unknown>): boolean {
+  for (const [field, cond] of Object.entries(where)) {
+    const v = (row as unknown as Record<string, unknown>)[field];
+    if (cond !== null && typeof cond === "object") {
+      const ops = cond as Record<string, unknown>;
+      for (const [op, arg] of Object.entries(ops)) {
+        if (op === "lt") {
+          if (!((v as Date).getTime() < (arg as Date).getTime())) return false;
+        } else if (op === "in") {
+          if (!(arg as unknown[]).includes(v)) return false;
+        } else {
+          throw new Error(
+            `fakePrisma: unsupported operator "${op}" on "${field}". ` +
+              `A double that ignores a predicate is the bug this replaces — teach it the operator.`
+          );
+        }
+      }
+    } else if (v !== cond) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function fakePrisma(rows: FakeRow[]) {
+  const writes: { ids: string[]; status: string; matched: string[] }[] = [];
+  const selected: string[][] = [];
+  const table = rows.map((r) => ({ ...r }));
   return {
     writes,
+    selected,
+    table,
     client: {
       tokenLaunch: {
-        findMany: async () => rows,
-        updateMany: async ({ where, data }: never) => {
-          const w = where as { id: { in: string[] } };
-          writes.push({ ids: w.id.in, status: (data as { status: string }).status });
-          return { count: w.id.in.length };
+        findMany: async ({ where, take }: { where: Record<string, unknown>; take?: number }) => {
+          const hit = table.filter((r) => matchesWhere(r, where ?? {}));
+          const out = (take ? hit.slice(0, take) : hit).map((r) => ({ id: r.id, mint: r.mint }));
+          selected.push(out.map((r) => r.id));
+          return out;
+        },
+        updateMany: async ({
+          where,
+          data,
+        }: {
+          where: Record<string, unknown>;
+          data: { status: string };
+        }) => {
+          const hit = table.filter((r) => matchesWhere(r, where ?? {}));
+          for (const r of hit) r.status = data.status;
+          const w = where as { id?: { in: string[] } };
+          writes.push({
+            ids: w.id?.in ?? [],
+            status: data.status,
+            matched: hit.map((r) => r.id),
+          });
+          return { count: hit.length };
         },
       },
     } as never,
   };
 }
 
+/** A Solana PENDING row old enough to be a candidate. */
+const stale = (id: string, mint: string): FakeRow => ({
+  id,
+  mint,
+  status: "PENDING",
+  chain: "solana",
+  updatedAt: new Date(Date.now() - 86_400_000),
+});
+
 async function main() {
   console.log("\n── 1. A live Market on chain is PROMOTED, never reaped ──");
   {
-    const rows = MINTS.slice(0, 1).map((m, i) => ({ id: `r${i}`, mint: m }));
+    const rows = MINTS.slice(0, 1).map((m, i) => stale(`r${i}`, m));
     const p = fakePrisma(rows);
     const conn = { getMultipleAccountsInfo: async () => [goodMarket()] } as never;
     const failed = await flipStalePending(p.client, conn);
@@ -84,7 +168,7 @@ async function main() {
 
   console.log("\n── 2. No Market account at all IS the definitive signal ──");
   {
-    const rows = MINTS.slice(0, 1).map((m, i) => ({ id: `r${i}`, mint: m }));
+    const rows = MINTS.slice(0, 1).map((m, i) => stale(`r${i}`, m));
     const p = fakePrisma(rows);
     const conn = { getMultipleAccountsInfo: async () => [null] } as never;
     const failed = await flipStalePending(p.client, conn);
@@ -97,7 +181,7 @@ async function main() {
 
   console.log("\n── 3. An account that exists but does not decode is left alone ──");
   {
-    const rows = MINTS.slice(0, 1).map((m, i) => ({ id: `r${i}`, mint: m }));
+    const rows = MINTS.slice(0, 1).map((m, i) => stale(`r${i}`, m));
     const p = fakePrisma(rows);
     const conn = { getMultipleAccountsInfo: async () => [garbageAccount()] } as never;
     const failed = await flipStalePending(p.client, conn);
@@ -107,7 +191,7 @@ async function main() {
 
   console.log("\n── 4. Mixed batch: each row judged on its own signal ──");
   {
-    const rows = MINTS.map((m, i) => ({ id: `r${i}`, mint: m }));
+    const rows = MINTS.map((m, i) => stale(`r${i}`, m));
     const p = fakePrisma(rows);
     const conn = {
       getMultipleAccountsInfo: async () => [goodMarket(), null, garbageAccount()],
@@ -121,6 +205,64 @@ async function main() {
     check(
       !p.writes.some((w) => w.ids.includes("r2")),
       "the ambiguous one untouched — one bad row does not sweep its neighbours"
+    );
+  }
+
+  console.log("\n── 4b. The SELECTION itself — which rows ever reach the chain read ──");
+  {
+    // ⚠️ NONE OF THIS WAS TESTABLE BEFORE. The double returned its seed rows
+    // regardless of the query, so `status: "PENDING"`, `updatedAt: { lt: cutoff }`
+    // and `chain: "solana"` could all be deleted with every check green. The
+    // chain filter is the only thing stopping a Robinhood row — whose mint is a
+    // 0x address with no Market PDA — from reaching `new PublicKey(mint)`.
+    const rows: FakeRow[] = [
+      stale("keep", MINTS[0]),
+      { ...stale("live", MINTS[1]), status: "LIVE" },
+      { ...stale("fresh", MINTS[2]), updatedAt: new Date() },
+      { ...stale("evm", MINTS[0]), chain: "robinhood", mint: "0x" + "ab".repeat(20) },
+      { ...stale("failed", MINTS[1]), status: "FAILED" },
+    ];
+    const p = fakePrisma(rows);
+    const conn = { getMultipleAccountsInfo: async () => [goodMarket()] } as never;
+    await flipStalePending(p.client, conn);
+    const picked = p.selected[0] ?? [];
+    check(picked.length === 1 && picked[0] === "keep", `exactly the stale Solana PENDING row is selected`, JSON.stringify(picked));
+    check(!picked.includes("live"), "a LIVE row is not a candidate");
+    check(!picked.includes("failed"), "nor a FAILED one");
+    check(!picked.includes("fresh"), "nor a PENDING row inside the window");
+    check(
+      !picked.includes("evm"),
+      "and NOT a Robinhood row — its 0x mint has no Market PDA to derive"
+    );
+  }
+
+  console.log("\n── 4c. The write is a COMPARE-AND-SET, not a blind write by id ──");
+  {
+    // Candidates are chosen at T0; the chain read is a multi-hundred-ms round
+    // trip. A write keyed on `id` alone applies a decision made BEFORE that trip
+    // to a row another writer may have moved during it — and FAILED is
+    // unrecoverable. The double now applies the full WHERE, so a row whose
+    // status moved is genuinely skipped rather than merely recorded.
+    const rows: FakeRow[] = [stale("moved", MINTS[0])];
+    const p = fakePrisma(rows);
+    const conn = {
+      getMultipleAccountsInfo: async () => {
+        // The indexer wins the race while we were on the network.
+        p.table[0].status = "LIVE";
+        return [null]; // no Market account -> our stale decision says FAILED
+      },
+    } as never;
+    await flipStalePending(p.client, conn);
+    check(
+      p.table[0].status === "LIVE",
+      "a row another writer moved to LIVE is NOT overwritten with FAILED",
+      `ended as ${p.table[0].status}`
+    );
+    const failWrite = p.writes.find((w) => w.status === "FAILED");
+    check(
+      !!failWrite && failWrite.ids.includes("moved") && failWrite.matched.length === 0,
+      "the write was ATTEMPTED for that id and matched nothing — the guard is in the WHERE",
+      JSON.stringify(failWrite)
     );
   }
 

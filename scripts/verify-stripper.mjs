@@ -106,8 +106,47 @@ t(
   "KEEP",
   "formatEther"
 );
+// ⚠️ THIS SECTION USED TO PASS WITH THE REGEX BRANCH ENTIRELY DELETED.
+// Its only positive case was `/https:\/\/[a-z]*/`, whose slashes are ALL
+// backslash-escaped — so no bare `//` or `/*` ever appeared inside it and it
+// passed whether or not regex literals were recognised at all. The other cases
+// test only the NEGATIVE direction (division, `</div>`, `</>`), which a stripper
+// with no regex support also gets right. Verified: deleting the
+// `REGEX_ALLOWED_BEFORE` branch and its regexEnd lookahead left all 39 checks OK
+// and the gate at exit 0, while the mutated stripper silently ate 76 characters
+// of CODE from DockSemiExpanded.tsx (which verify-indexer §6c reads) and leaked
+// 4,079 characters of COMMENT from sanitizeSvg.ts.
+//
+// A positive case only bites if the regex contains an UNESCAPED comment marker.
+// Inside a character class `/` and `*` are literal, so both of these are valid
+// JS that a stripper without regex support must get WRONG:
 t(
-  "and a REAL regex containing a comment marker survives intact",
+  "a regex containing an unescaped // survives — a naive stripper reads a LINE comment",
+  'const re = /x[//]y/; const KEEP = 1; // gone',
+  "KEEP",
+  "gone"
+);
+t(
+  // ⚠️ THE ASSERTION HAS TO BE ON CODE THE MUTATION EATS. My first version of
+  // this case asserted `ALSO` present / `gone` absent, and a stripper with no
+  // regex support PASSED it: the phantom block comment opened at `[/*` closes
+  // at the `*/` of `/* gone */`, which eats "gone" (satisfying the negative)
+  // while `ALSO` sits safely after it. The code that actually disappears is
+  // KEEP, between the regex and the real comment. Same defect as the case this
+  // section exists to fix, one level up — caught by running the mutation.
+  "and one containing an unescaped /* survives — a naive stripper opens a BLOCK comment",
+  'const re = /a[/*]b/; const KEEP = 1;\n/* gone */\nconst ALSO = 2;',
+  "KEEP",
+  "gone"
+);
+t(
+  "and the regex's own body is preserved, not truncated at the marker",
+  'const re = /x[//]y/; const KEEP = 1;',
+  "x[//]y",
+  "gone"
+);
+t(
+  "and a REAL regex containing an ESCAPED comment marker survives too",
   'const re = /https:\\/\\/[a-z]*/; // gone\nconst KEEP = 1;',
   "https:",
   "gone"
