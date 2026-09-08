@@ -1,8 +1,8 @@
 # Robinhood parity — closure report
 
 **Branch** `feat/robinhood-parity` · 125 commits ahead of `origin/main`
-**Gate suite** `npm run verify:all` — **950 checks, 0 failures**, exit 0
-(640 at the start of this session; +310, none removed)
+**Gate suite** `npm run verify:all` — **965 checks, 0 failures**, exit 0
+(640 at the start of this session; +325, none removed)
 **Also green** `npx tsc --noEmit`, `npm run build`
 
 This is the handoff artifact. It records what was found, what was fixed, what was
@@ -59,7 +59,8 @@ community-privy 2, bonding-progress 2, harness-honesty 2, others 5.
 **The largest single cluster of new findings is in the gates written this
 session.** That is the sweep working.
 
-Of the 41 confirmed: **12 fixed and mutation-tested**, 29 open.
+Of the 41 confirmed: **16 fixed and mutation-tested**, 24 open, **1 refuted on
+re-examination** (#20 — see §2.7).
 
 ### The critic pass
 16 findings: 13 still valid, 3 already fixed, 0 refuted. 2 of the 13 have since
@@ -147,6 +148,32 @@ Six commits. Representative:
   of the curve against the gate's own copy. Now parsed from both files —
   changing the Rust `INIT_VIRTUAL_TOKEN` fails 2, the Solidity `CURVE_TOKENS`
   fails 5.
+
+### 2.7 Later fresh-sweep fixes, and one refutation
+
+- **The quote overstated the graduating buy by 11 ETH** (#00). `quoteBuy`
+  mirrored `buy()`'s clamped fee re-cut but not its snipe-tax re-derivation —
+  half of this session's own fix was ported and half was not. By execution:
+  quote said net 16.630 ETH, the transaction took 5.655. The harness now quotes
+  a clamped snipe-taxed buy, makes it, and compares against the measured
+  balance delta; reverting the fix reproduces the exact discrepancy.
+- **A stale decision overwriting a fresher one** (#15). The janitor selects
+  PENDING rows, awaits a multi-hundred-ms RPC round trip for up to 100 accounts,
+  then wrote on `id` alone. FAILED is unrecoverable. Both writes are
+  compare-and-set now.
+- **An admitted under-report published as a total** (#19). `poolsUnaccounted`'s
+  own docstring says "NON-ZERO MEANS THE TOTAL IS AN UNDER-REPORT" and it was
+  excluded from `degraded`.
+- **A partial tier sweep quoted as a price** (#23). `rpcFailures` was consulted
+  only when *nothing* answered, so best-of-what-answered was returned as
+  confident and cached. The failed tier may be the deep pool.
+
+**Refuted (#20).** The sweep claimed the treasury's `status: "GRADUATED"` filter
+"can never see" a graduated market with no recorded `poolAddress`. It can:
+`indexMarkets.ts:346` sets that status from the chain read in a patch that writes
+no `poolAddress`. The case is reachable and is counted. **No change made** — this
+is recorded because a refutation is a result, and re-filing it later would waste
+the same hour twice.
 
 ### 2.6 The two items that needed a decision, not a patch — both closed
 
