@@ -119,7 +119,10 @@ export interface FeeSplitBps {
   referral: number;
   /** House — the Sigma platform. */
   house: number;
-  /** Liquidity providers (DEX only; 0 on the bonding curve). */
+  /** Liquidity providers. NOT DEX-only: this said "DEX only; 0 on the bonding
+   *  curve" and every bonding tier carries `lp: 20`. The 0.20% LP leg accrues
+   *  during bonding and seeds the pool at graduation — the file's own note a
+   *  hundred lines below says exactly that. */
   lp: number;
 }
 
@@ -292,15 +295,6 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
     minMarketCapUsd: DEX_LARGE_TIER_MARKET_CAP_USD,
   },
 
-  // ── CROSS-CHAIN: A SEPARATE BUSINESS WITH SEPARATE COSTS ──
-  // Buying a token on another chain is not a Sigma launch. There is no creator
-  // to pay and no pool of ours to reward, so the split is house-only — which is
-  // also why this can be priced independently of the Solana tiers without
-  // touching them. `stage: "cross_chain"` keeps it outside resolveFeeTier's
-  // reach, so it can never price a Solana trade (asserted by verify:fees).
-  //
-  // The schedule is BANDED, not a single rate — see CROSS_CHAIN_BANDS.
-  // `totalBps` is the headline rate (the top band), which is what we advertise.
   // ── NON-PLATFORM TOKENS — a pair Sigma did not launch ──
   // ⚠️ THESE ARE NOT THE BONDING SCHEDULE, AND THE DIFFERENCE IS NOT COSMETIC.
   // The DEX screener showed Sigma's PLATFORM bonding tier — 1.30% with a 0.50%
@@ -326,6 +320,20 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
     totalBps: 50, // 0.50%
     split: { creator: 0, referral: 5, house: 45, lp: 0 },
   },
+  // ── CROSS-CHAIN: A SEPARATE BUSINESS WITH SEPARATE COSTS ──
+  // Buying a token on another chain is not a Sigma launch. There is no creator
+  // to pay and no pool of ours to reward, so the split is house-only — which is
+  // also why this can be priced independently of the Solana tiers without
+  // touching them. `stage: "cross_chain"` keeps it outside resolveFeeTier's
+  // reach, so it can never price a Solana trade (asserted by verify:fees).
+  //
+  // The schedule is BANDED, not a single rate — see CROSS_CHAIN_BANDS.
+  // `totalBps` is the headline rate (the top band), which is what we advertise.
+  // ⚠️ THIS BLOCK SAT NINE LINES ABOVE THE WRONG TIER. The non-platform
+  // tiers were inserted between it and `cross_chain`, so every claim it
+  // makes — house-only split, priced independently, outside
+  // resolveFeeTier's reach — read as a description of
+  // `nonplatform_solana`, and all three are false of that tier.
   cross_chain: {
     id: "cross_chain",
     stage: "cross_chain",
@@ -590,16 +598,21 @@ export function tradeFeeLabelFor(chain?: FeeChain | null): string {
 /** A trade's fee split, in basis points, broken out by recipient. Every
  *  field is a share of the trade notional; they sum to `totalBps`. */
 export interface FeeRecipientsBps {
-  /** Token creator. Redirected to `cashback` on the bonding curve when the
-   *  coin's Cashback toggle is on. */
+  /** Token creator. Paid on every trade, on both chains, always — no toggle
+   *  redirects it. This said it was "redirected to `cashback` on the bonding
+   *  curve when the coin's Cashback toggle is on"; nothing implements cashback
+   *  and computeTradeFeesForTier no longer moves the leg. */
   creator: number;
   /** Referrer/affiliate. Folded into `house` when the trade is unreferred. */
   referral: number;
   /** House — the Sigma platform. */
   house: number;
-  /** Liquidity providers (DEX only). */
+  /** Liquidity providers. Same correction as FeeSplitBps.lp above: not
+   *  DEX-only, the bonding tiers carry 20 bps. */
   lp: number;
-  /** Returned to the trader as cashback (bonding-curve toggle only). */
+  /** ALWAYS ZERO. Kept so the shape of the breakdown is stable for callers,
+   *  but no program on either chain pays a trader rebate, so nothing ever
+   *  populates it. See the CASHBACK note in computeTradeFeesForTier. */
   cashback: number;
 }
 

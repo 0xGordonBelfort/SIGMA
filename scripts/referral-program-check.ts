@@ -25,6 +25,7 @@ import {
   computeTradeFees,
   getTokenTradeFees,
   computeTradeFeeAmounts,
+  FEE_TIERS,
 } from "../src/lib/launchpad/fees";
 
 let failures = 0;
@@ -234,7 +235,7 @@ ok(
   above.recipients.house < belowNoRef.recipients.house
 );
 
-/* ── 5. Bonding curve also pays 0.15% ───────────────────────────────── */
+/* ── 5. Bonding curve pays a referral too — but NOT the same rate ────── */
 console.log("\n[bonding curve · pre-graduation]");
 const bonding = computeTradeFees("bonding", { hasReferrer: true });
 const bondingAmts = computeTradeFeeAmounts(10_000, bonding);
@@ -245,8 +246,30 @@ console.log(
     bondingAmts.recipients.creator
   )}`
 );
-ok("bonding referral is the same 15 bps", bonding.recipients.referral === REFERRAL_VOLUME_BPS);
-ok("bonding referral on $10k = $15.00", bondingAmts.recipients.referral === 15);
+// ⚠️ THIS SECTION WAS FAILING, IN THE REPO, ASSERTING A RATE THAT IS NOT THE
+// SHIPPED ONE. It read "bonding referral is the same 15 bps" against
+// REFERRAL_VOLUME_BPS (15) — the DEX/volume rate. The bonding tier's referral
+// leg is 10 bps (fees.ts: bonding split 50/10/50/20, and verify-fee-invariants
+// pins it in EXPECTED). Both assertions failed on correct code and this script
+// exited 1: `npx tsx scripts/referral-program-check.ts` -> "2 FAILURE(S)".
+//
+// The two rates differ on purpose. REFERRAL_VOLUME_BPS is what a referrer earns
+// on DEX volume; the bonding curve's referral leg is part of a different
+// schedule with a different total. Asserting they are equal encoded a
+// relationship the fee tables have never had.
+const BONDING_REFERRAL_BPS = FEE_TIERS.bonding.split.referral;
+ok(
+  `bonding referral is ${BONDING_REFERRAL_BPS} bps — its own rate, NOT the ${REFERRAL_VOLUME_BPS} bps volume rate`,
+  bonding.recipients.referral === BONDING_REFERRAL_BPS
+);
+ok(
+  "and the two schedules are deliberately different",
+  BONDING_REFERRAL_BPS !== REFERRAL_VOLUME_BPS
+);
+ok(
+  `bonding referral on $10k = ${usd((10_000 * BONDING_REFERRAL_BPS) / 10_000)}`,
+  bondingAmts.recipients.referral === (10_000 * BONDING_REFERRAL_BPS) / 10_000
+);
 
 /* ── done ───────────────────────────────────────────────────────────── */
 console.log(

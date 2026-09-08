@@ -444,10 +444,21 @@ export async function treasuryReport(): Promise<TreasuryReport> {
   // Post-graduation house fees accrue in each SigmaPool's own
   // claimable[treasury], not on the curve, so one unreachable pool is revenue
   // missing from the total with nothing on the surface to say so.
+  // ⚠️ AND heldTruncated BELONGS HERE TOO — IT WAS THE LARGER LEG LEFT OPEN.
+  // poolsTruncated was added to close the pool half of exactly this hole, and
+  // its own docstring says it is "the same signal the held leg already
+  // carries". The held leg's docstring is even plainer: "A silent truncation is
+  // an under-report with a precise number attached." Both were true, and only
+  // one was wired in. A held scan that stopped at HELD_SCAN_LIMIT therefore
+  // published `totalMicroUsd` as a complete figure while `heldTruncated: true`
+  // sat in the same JSON response — 150 live markets at 0.1 ETH each report 10
+  // ETH of a real 15 and call it the total. Fixing one of two call sites and
+  // leaving the bigger one is the shape of defect this whole pass keeps finding.
   const degraded = legs.some(
     (l) =>
       l.unclaimedMicroUsd === null ||
       l.heldMicroUsd === null ||
+      l.heldTruncated ||
       l.poolsUnaccounted > 0 ||
       l.poolsTruncated
   );

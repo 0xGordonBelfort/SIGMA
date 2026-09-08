@@ -455,7 +455,7 @@ pub mod sigma_launchpad {
         // holder, permanently, with an error that named arithmetic and not the
         // cause. That is a fund trap: a full-balance sell must not revert.
         //
-        // SigmaBondingCurve.sol:579-585 already clamps for exactly this reason;
+        // SigmaBondingCurve.sol:601 already clamps for exactly this reason (the old citation, :579-585, is the tail of buy()'s event emit);
         // the port got it right and the original did not. Clamping pays out
         // everything the curve actually holds.
         //
@@ -792,18 +792,33 @@ fn debit_market<'info>(
     if amount == 0 {
         return Ok(());
     }
-    // Curve SOL on the PDA = rent + real_sol_reserves; debiting against the
-    // tracked reserves never dips into rent.
+    // ⚠️ THE STATED INVARIANT WAS WRONG, AND SO WAS THE ARGUMENT ON TOP OF IT.
+    // This read "Curve SOL on the PDA = rent + real_sol_reserves". The PDA also
+    // holds the two accrued fee reserves, which state.rs is explicit are tracked
+    // SEPARATELY from real_sol_reserves precisely so held fees cannot push a
+    // market over the graduation threshold. The true invariant is:
+    //
+    //   PDA lamports = rent + real_sol_reserves + lp_fee_reserve + protocol_fee_reserve
     let mi = market.to_account_info();
     let after = mi.lamports().checked_sub(amount).ok_or(LaunchpadError::MathOverflow)?;
     // Defense-in-depth (mirrors sigma-launchpad-bigred's debit_market and the
     // DEX's debit_pool): the invariant above is enforced by CALLER arithmetic
-    // only — sell bounds both debits by `real_sol_reserves`, graduate cuts
-    // `grad_fee` from `raised` — so no path can reach this today. It is here so
-    // future accounting drift reverts the tx instead of dropping a
-    // program-owned PDA below rent-exemption. (`migrate` moves LP SOL with its
-    // own inline lamport swap and does not pass through here, same as in the
-    // fork.)
+    // only. The old note here enumerated TWO of this helper's FIVE call sites
+    // and concluded "no path can reach this today". All five, so the claim can
+    // be checked:
+    //   :495 sell   -> sol_out,           bounded by real_sol_reserves
+    //   :497 sell   -> legs.creator,      bounded by the same
+    //   :557 graduate -> grad_fee,        cut from `raised`
+    //   :566 graduate -> accrued_protocol, the HELD protocol leg
+    //   :737 sweep    -> lp_fee_reserve + protocol_fee_reserve, both HELD
+    // The last two are the ones the old invariant could not describe: their
+    // amounts are by construction NOT part of real_sol_reserves. They are still
+    // each bounded by the reserve they drain, and each zeroes it immediately
+    // after, so no path reaches this require today — but that is a property of
+    // five call sites, not two. It is here so future accounting drift reverts
+    // the tx instead of dropping a program-owned PDA below rent-exemption.
+    // (`migrate` moves LP SOL with its own inline lamport swap and does not
+    // pass through here, same as in the fork.)
     let rent_min = Rent::get()?.minimum_balance(mi.data_len());
     require!(after >= rent_min, LaunchpadError::BelowRentExempt);
     **mi.try_borrow_mut_lamports()? = after;

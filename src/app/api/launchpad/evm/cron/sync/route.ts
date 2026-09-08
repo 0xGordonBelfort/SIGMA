@@ -26,9 +26,13 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   const result = await indexRobinhoodMarkets();
+  // 288/day = vercel.json's `*/5 * * * *` for this path. The two comments below
+  // said 72, twice, as a stated fact used to size how bad a silent 200 is —
+  // that is the figure for `*/20`, which this path has never been on. An
+  // operator reading it budgeted for a quarter of the real stale-price windows.
   // ⚠️ A TOTAL FAILURE MUST NOT REPORT 200. This returned the result
   // unconditionally, so an Ethereum RPC outage that made every market return
-  // RATE_UNAVAILABLE still produced 200 OK on all 72 daily invocations: the
+  // RATE_UNAVAILABLE still produced 200 OK on all 288 daily invocations: the
   // cron dashboard stays green while every Robinhood price on the platform goes
   // stale, and nothing is watching `skipped`.
   //
@@ -41,7 +45,7 @@ export async function GET(req: Request) {
   // With no launchpad address configured, indexEvmMarkets returns
   // `scanned: 0` and one LAUNCHPAD_NOT_CONFIGURED skip — so `scanned > 0` is
   // false and the route answered 200 OK. An environment where the indexer
-  // cannot run at all reported healthy on all 72 daily invocations, which is
+  // cannot run at all reported healthy on all 288 daily invocations, which is
   // the same silence the totalFailure check was added to break.
   //
   // 503, distinct from the 500: one says "the run failed", the other says

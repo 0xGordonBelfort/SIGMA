@@ -675,12 +675,65 @@ console.log("\n── 6h. An admitted under-report is not a total ──");
     /l\.poolsUnaccounted > 0/.test(rep),
     "poolsUnaccounted degrades the total, as its own docstring requires"
   );
+  // ⚠️ THE PREDICATE'S STRUCTURE, NOT THE ORDER ITS SUBSTRINGS HAPPEN TO SIT IN.
+  // This was one regex chaining the three terms with `[\s\S]{0,120}?` spans. It
+  // pinned their ORDER and never the `||` between them, so flipping the whole
+  // predicate to `&&` — which makes a report degrade only when EVERY leg fails
+  // at once, i.e. effectively never — left it green. The loose spans also
+  // silently absorbed a newly inserted term, so the check could not tell a
+  // four-term predicate from a five-term one.
+  //
+  // Read the predicate and assert its shape: every term present, joined as a
+  // DISJUNCTION, in any order.
+  const pStart = rep.indexOf("const degraded = legs.some(");
+  const pred = pStart < 0 ? "" : rep.slice(pStart, rep.indexOf(");", pStart));
+  check(pred.length > 0, "the degraded predicate was found");
+  const DEGRADING = [
+    "unclaimedMicroUsd === null",
+    "heldMicroUsd === null",
+    // ⚠️ heldTruncated WAS MISSING. poolsTruncated was added to close the pool
+    // half of this hole and its own docstring calls it "the same signal the
+    // held leg already carries" — while the held leg, the LARGER one, stayed
+    // out. A scan that stopped at HELD_SCAN_LIMIT published a complete-looking
+    // total next to `heldTruncated: true` in the same response.
+    "l.heldTruncated",
+    "l.poolsUnaccounted > 0",
+    "l.poolsTruncated",
+  ];
+  for (const term of DEGRADING) {
+    check(pred.includes(term), `degraded includes ${term}`);
+  }
   check(
-    /const degraded = legs\.some\([\s\S]{0,240}?unclaimedMicroUsd === null[\s\S]{0,120}?heldMicroUsd === null[\s\S]{0,120}?poolsUnaccounted > 0/.test(
-      rep
-    ),
-    "and all three degrading conditions sit in the one predicate"
+    (pred.match(/\|\|/g) ?? []).length === DEGRADING.length - 1,
+    `and joins all ${DEGRADING.length} as a disjunction (${(pred.match(/\|\|/g) ?? []).length} of ${DEGRADING.length - 1} ||)`
   );
+  check(
+    !/&&/.test(pred),
+    "and none of them is ANDed — one failing leg degrades the total, not all of them"
+  );
+
+  // ⚠️ A NUMBER STATED AS FACT IS CHECKED LIKE ONE.
+  // The cron route sized the blast radius of a silent 200 at "all 72 daily
+  // invocations", twice. vercel.json schedules that path `*/5 * * * *` — 288 a
+  // day. 72 is the figure for `*/20`, which it has never been on. Nobody
+  // re-derived it, so it read as measured. Tie it to the schedule.
+  {
+    const vercel = JSON.parse(read("vercel.json"));
+    const entry = (vercel.crons ?? []).find(
+      (c) => c.path === "/api/launchpad/evm/cron/sync"
+    );
+    check(!!entry, "vercel.json schedules the Robinhood sync cron");
+    const everyMin = Number(/^\*\/(\d+) \* \* \* \*$/.exec(entry?.schedule ?? "")?.[1] ?? 0);
+    check(everyMin > 0, `and on a */N minute schedule (${entry?.schedule})`);
+    const perDay = everyMin > 0 ? (24 * 60) / everyMin : 0;
+    const cronSrc = read("src/app/api/launchpad/evm/cron/sync/route.ts");
+    const stated = [...cronSrc.matchAll(/all (\d+) daily invocations/g)].map((m) => Number(m[1]));
+    check(stated.length > 0, "the route states its daily invocation count");
+    check(
+      stated.every((n) => n === perDay),
+      `and every statement of it matches the schedule (${perDay}/day; found ${stated.join(", ") || "none"})`
+    );
+  }
 
   // The price cache: a PARTIAL tier sweep is a read failure, not a price.
   const pc = strip(read("src/lib/execution/priceEvmToken.ts"));

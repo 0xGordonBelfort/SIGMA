@@ -285,8 +285,13 @@ pub mod sigma_launchpad_bigred {
         let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
         // The split legs are ABSOLUTE bps against a fee taken at the CONFIG
         // rate, so the two must be equal or every leg is scaled by
-        // config.trade_fee_bps / TRADE_FEE_BPS. The main program pins this at
-        // four sites; the fork inherited none of them.
+        // config.trade_fee_bps / TRADE_FEE_BPS.
+        //
+        // ⚠️ THIS SAID "the fork inherited none of them", one line above the
+        // fork's OWN fourth pin. The fork pins it at :117, :169, :290 and here
+        // at :534 — and the module comment at :60 already says "both programs
+        // do pin at all" of them. The sentence described a state of the code
+        // that was fixed before it was written, in the file that fixed it.
         require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         let mode = ctx.accounts.market.launch_mode;
         {
