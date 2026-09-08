@@ -17,7 +17,13 @@
  *
  * Usage: npx tsx scripts/verify-janitor.ts
  */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { PublicKey } from "@solana/web3.js";
+import { stripComments } from "./lib/strip-comments.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 import {
   flipStalePending,
@@ -43,6 +49,18 @@ const MINTS = [
 function goodMarket() {
   const b = Buffer.alloc(8 + 190);
   Buffer.from(MARKET_ACCOUNT_DISCRIMINATOR).copy(b, 0);
+  return { data: b };
+}
+/** A market that has ALREADY GRADUATED on chain.
+ *  marketDecode indexes the RAW account (`const bytes = toBuffer(data)`, then
+ *  `bytes.subarray(8, 40)` for the mint), so 161/162 already include the
+ *  8-byte discriminator — no offset of my own. Adding one put the flags in the
+ *  whitelist root and the fixture decoded as active, which the gate caught. */
+function graduatedMarket() {
+  const b = Buffer.alloc(8 + 190);
+  Buffer.from(MARKET_ACCOUNT_DISCRIMINATOR).copy(b, 0);
+  b[161] = 1; // status = graduated
+  b[162] = 1; // finalized
   return { data: b };
 }
 /** Right size, wrong discriminator — exists but does not decode. */
@@ -206,6 +224,69 @@ async function main() {
       !p.writes.some((w) => w.ids.includes("r2")),
       "the ambiguous one untouched — one bad row does not sweep its neighbours"
     );
+  }
+
+  console.log("\n── 4d. A market already GRADUATED on chain is NOT promoted to LIVE ──");
+  {
+    // ⚠️ THE SNAPSHOT WAS DECODED AND THROWN AWAY. `else if
+    // (decodeMarketAccount(info.data))` used the result for truthiness only, so
+    // a market that had already graduated was healed to LIVE — the decode
+    // proves the account EXISTS, not what state it is in. aggregateSweep asks
+    // the same question correctly two files away.
+    const rows: FakeRow[] = [stale("grad", MINTS[0])];
+    const p2 = fakePrisma(rows);
+    const conn = { getMultipleAccountsInfo: async () => [graduatedMarket()] } as never;
+    const failed = await flipStalePending(p2.client, conn);
+    check(failed === 0, "a graduated market is not reaped", `got ${failed}`);
+    check(
+      p2.table[0].status === "GRADUATED",
+      "and is corrected to GRADUATED, not promoted to LIVE",
+      `ended as ${p2.table[0].status}`
+    );
+    check(
+      !p2.writes.some((w) => w.status === "LIVE" && w.matched.includes("grad")),
+      "with no LIVE write for it at all"
+    );
+  }
+
+  console.log("\n── 4e. A promotion stamps liveAt ──");
+  {
+    // PENDING -> LIVE is the ONLY transition that would ever stamp liveAt, and
+    // the janitor wrote status alone — so a row healed here stayed permanently
+    // without one, and every "how long has this been trading" read has nothing
+    // to work from.
+    const janitorSrc = stripComments(
+      fs.readFileSync(path.join(ROOT, "src/lib/launchpad/janitor.ts"), "utf8"),
+      "janitor.ts"
+    );
+    check(
+      /data: \{ status: "LIVE", liveAt: new Date\(\) \}/.test(janitorSrc),
+      "the promotion writes liveAt in the same statement as the status"
+    );
+  }
+
+  console.log("\n── 4f. Protocol-owned PDAs are not counted as holders ──");
+  {
+    // The holder set is keyed on the token account's OWNER, and two of those
+    // owners are PDAs this protocol controls: the curve vault authority (which
+    // holds nearly the whole supply during bonding) and, after migration, the
+    // DEX pool. holderCount was inflated by 1 on every bonding launch and by 2
+    // after graduation — on a launch with three real holders, a 33-66%
+    // overstatement of a number cue cards print.
+    const janitorSrc = stripComments(
+      fs.readFileSync(path.join(ROOT, "src/lib/launchpad/janitor.ts"), "utf8"),
+      "janitor.ts"
+    );
+    check(
+      /owners\.delete\(pda\.toBuffer\(\)\.toString\("hex"\)\)/.test(janitorSrc),
+      "the count excludes them"
+    );
+    for (const d of ["deriveSigmaVaultAuthority", "deriveSigmaVault", "deriveDexPool"]) {
+      check(
+        new RegExp(`${d}\\(mintPubkey\\)`).test(janitorSrc),
+        `  and ${d} is DERIVED from the mint, not a hardcoded address`
+      );
+    }
   }
 
   console.log("\n── 4b. The SELECTION itself — which rows ever reach the chain read ──");

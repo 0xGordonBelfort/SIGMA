@@ -20,7 +20,12 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 
 import { decodeMarketAccount } from "@/lib/solana/marketDecode";
-import { deriveSigmaMarket } from "@/lib/solana/programs";
+import {
+  deriveSigmaMarket,
+  deriveSigmaVault,
+  deriveSigmaVaultAuthority,
+} from "@/lib/solana/programs";
+import { deriveDexPool } from "@/lib/solana/dexPrograms";
 
 // 5 minutes — generous enough that a slow Solana confirm has time to land.
 //
@@ -132,19 +137,44 @@ export async function flipStalePending(
 
   const toFail: string[] = [];
   const toRevive: string[] = [];
+  const toGraduate: string[] = [];
   infos.forEach((info, i) => {
     const row = candidates[i]!;
     if (info === null) {
       // Definitively absent: the create never landed. FAILED is correct.
       toFail.push(row.id);
-    } else if (decodeMarketAccount(info.data)) {
-      // It landed. The row is wrong, not the chain — heal it rather than
-      // destroy it.
+      return;
+    }
+    // ⚠️ THE SNAPSHOT WAS DECODED, USED FOR TRUTHINESS, AND THROWN AWAY.
+    // `else if (decodeMarketAccount(info.data))` never bound the result, so a
+    // market that had already GRADUATED on chain was promoted to LIVE — the
+    // decode proves the account exists, not what state it is in.
+    // aggregateSweep does this correctly two files away
+    // (`snap.finalized || snap.status === "graduated"`); the janitor asked the
+    // same question and discarded the answer.
+    const snap = decodeMarketAccount(info.data);
+    if (!snap) {
+      // Exists but does not decode: neither promote nor reap. Ambiguity is not
+      // a licence to act.
+      return;
+    }
+    if (snap.finalized || snap.status === "graduated") {
+      toGraduate.push(row.id);
+    } else {
+      // It landed and is live. The row is wrong, not the chain — heal it.
       toRevive.push(row.id);
     }
-    // An account that exists but does not decode is neither: leave it PENDING
-    // and let a human look. Ambiguity is not a licence to reap.
   });
+
+  if (toGraduate.length > 0) {
+    await prisma.tokenLaunch.updateMany({
+      where: { id: { in: toGraduate }, status: "PENDING" },
+      data: { status: "GRADUATED", graduatedAt: new Date() },
+    });
+    console.warn(
+      `[janitor] ${toGraduate.length} PENDING row(s) are already GRADUATED on chain — corrected, not promoted`
+    );
+  }
 
   if (toRevive.length > 0) {
     // ⚠️ `status: "PENDING"` IN THE WHERE, NOT JUST THE ID.
@@ -157,7 +187,13 @@ export async function flipStalePending(
     // outcome — the other writer had fresher information.
     await prisma.tokenLaunch.updateMany({
       where: { id: { in: toRevive }, status: "PENDING" },
-      data: { status: "LIVE" },
+      // ⚠️ STAMP liveAt. Every other LIVE writer does, and PENDING -> LIVE is
+      // the ONLY transition that would ever stamp it — so a row healed here
+      // stayed permanently without one, and the go-live timer and every
+      // "how long has this been trading" read off it have nothing to work from.
+      // `new Date()` is the same best-available choice the indexer's own
+      // crash-recovery path makes.
+      data: { status: "LIVE", liveAt: new Date() },
     });
     console.warn(
       `[janitor] ${toRevive.length} PENDING row(s) have a LIVE Market on chain — promoted, not reaped`
@@ -292,6 +328,24 @@ async function countHolders(
     // Raw bytes as the set key — we only need distinctness here, so
     // there is no reason to pay for a base58 encode per account.
     if (!zero) owners.add(data.subarray(32, 64).toString("hex"));
+  }
+
+  // ⚠️ A PROGRAM-OWNED VAULT IS NOT A HOLDER. The set is keyed on the token
+  // account's OWNER, and two of those owners are PDAs this protocol controls:
+  // the launchpad's curve vault authority, which holds nearly the whole supply
+  // during bonding, and — after migration — the DEX pool. Counting them
+  // inflated holderCount by 1 on every bonding launch and by 2 after
+  // graduation, which on a launch with three real holders is a 33-66%
+  // overstatement of the number cue cards print.
+  //
+  // Derived, not listed: both come from the mint already in hand, so this
+  // cannot drift from wherever the PDAs are defined.
+  for (const pda of [
+    deriveSigmaVaultAuthority(mintPubkey)[0],
+    deriveSigmaVault(mintPubkey)[0],
+    deriveDexPool(mintPubkey)[0],
+  ]) {
+    owners.delete(pda.toBuffer().toString("hex"));
   }
   return owners.size;
 }
