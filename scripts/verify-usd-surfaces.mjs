@@ -749,9 +749,21 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
   // CODE on chain 4663" — telling the operator their immutable configuration is
   // wrong about something the script never observed. Both outcomes still stop
   // the deploy; they are different facts.
+  // ⚠️ THE BEHAVIOUR, NOT ONE LAMBDA. This banned `.catch(() => undefined)` and
+  // nothing else, so `.catch(() => null)` restored the swallowed read with the
+  // gate green. Required instead: no `.catch(` on the probe at all; getCode sits
+  // in a try whose catch records the failure into a flag; and that flag dies in
+  // its OWN branch, ahead of the empty-code branch.
+  const probeTail = dl.slice(Math.max(0, dl.indexOf("getCode({ address: poolFactoryEnv")));
+  const readFailVar = /catch \((\w+)\) \{\s*(\w+) = \1;\s*\}/.exec(probeTail)?.[2];
+  const readFailBranch = readFailVar ? blockAfter(dl, `if (${readFailVar}) {`) : "";
   check(
-    !/getCode\([^)]*\)\.catch\(\(\) => undefined\)/.test(dl),
-    "and does not swallow an RPC failure into the same branch as an empty result"
+    !/getCode\([^)]*\)\s*\.catch\(/.test(dl) &&
+      !!readFailVar &&
+      /\bdie\(/.test(readFailBranch) &&
+      !!codeVar &&
+      dl.indexOf(`if (${readFailVar}) {`) < dl.indexOf(`if (!${codeVar} || ${codeVar} === "0x") {`),
+    "and a failed getCode is caught into its own flag and dies in its own branch, before the empty-code branch"
   );
   check(
     /Could not READ the pool factory's code/.test(dl),
