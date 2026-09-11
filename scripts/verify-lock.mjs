@@ -410,7 +410,32 @@ const main = async () => {
     // And the deferral is one shared module, not a copy per caller.
     check(
       fs.existsSync(path.join(evmDir, "tree-under-test.mjs")),
-      "the deferral is a shared module, not a private copy"
+      "the shared deferral module exists"
+    );
+    // ⚠️ EXISTENCE WAS THE WHOLE CHECK. It asserted that tree-under-test.mjs is
+    // on disk and printed "a shared module, not a private copy" — a claim about
+    // how the callers USE it that nothing here examined. Pasting the function
+    // into compile.mjs and dropping the import passed every check in this
+    // section, and the two copies were then free to drift apart.
+    const privateCopies = compilers.filter(([, src]) =>
+      /(?:function\s+refuseIfTreeIsUnderTest\b|(?:const|let|var)\s+refuseIfTreeIsUnderTest\s*=)/.test(
+        stripComments(src, ".mjs")
+      )
+    );
+    check(
+      privateCopies.length === 0,
+      "and no compiling entry point defines its OWN copy",
+      privateCopies.map(([n]) => n).join(", ")
+    );
+    const importing = compilers.filter(([, src]) =>
+      /import\s*\{\s*refuseIfTreeIsUnderTest\s*\}\s*from\s*"\.\/tree-under-test\.mjs"/.test(
+        stripComments(src, ".mjs")
+      )
+    );
+    check(
+      importing.length === compilers.length,
+      `and every one imports it FROM that module (${importing.length}/${compilers.length})`,
+      compilers.filter((c) => !importing.includes(c)).map(([n]) => n).join(", ")
     );
   }
 
