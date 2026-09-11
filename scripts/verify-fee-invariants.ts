@@ -29,6 +29,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stripComments } from "./lib/strip-comments.mjs";
+import { CHAINS } from "../src/lib/marketTokens/dexscreener";
 import {
   computeCrossChainFeeMicroUsd,
   computeTradeFeesForTier,
@@ -299,7 +300,15 @@ function main() {
 
   // ── 3c. toFeeChain knows every EVM chain, not just Robinhood ──
   {
-    for (const c of ["ethereum", "base", "bsc", "hyperevm", "robinhood"] as const) {
+    // ⚠️ THE CHAIN VOCABULARY, IMPORTED — NOT A HAND-TYPED COPY OF IT.
+    // This iterated five literal slugs. The set it judges is CHAINS, exported
+    // from marketTokens/dexscreener, and a sixth EVM chain added there without
+    // teaching toFeeChain would be priced on the SOLANA schedule with this
+    // section green. The same file demands "DERIVED, NOT HAND-COPIED" of
+    // BOUNDARIES four hundred lines below.
+    check(CHAINS.length >= 6, `the chain vocabulary was imported (${CHAINS.length} slugs)`);
+    for (const c of CHAINS) {
+      if (c === "solana") continue;
       check(toFeeChain(c) === "robinhood", `toFeeChain("${c}") -> the EVM schedule`);
     }
     check(toFeeChain("solana") === "solana", 'toFeeChain("solana") -> solana');
