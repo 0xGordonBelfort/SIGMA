@@ -421,6 +421,35 @@ console.log("\n── 5d. Every bound the treasury report has is REPORTED ──
     "and every field is at the same INDEX with the same NAME",
     mismatch.map(({ i, n }) => `[${i}] struct ${n} vs abi ${abiOrder[i] ?? "(missing)"}`).join(", ")
   );
+  // ⚠️ AND EVERY OTHER CONSUMER OF THE SAME POSITIONAL TUPLE.
+  // The alignment above read report.ts alone. Three files decode `markets()` by
+  // position: report.ts, indexMarkets.ts and api/launchpad/evm/record/route.ts.
+  // indexMarkets derives MARKET_POOL_INDEX from its OWN ABI, so a drifted ABI
+  // there was self-consistent: `findIndex("pool")` returned the wrong slot and
+  // both this section and §5c stayed green.
+  // A consumer may legitimately declare a PREFIX — record/route.ts declares 15
+  // of 17 and reads only m[0] and m[1] — so the rule is: every declared name
+  // matches the struct at its index, and no positional read reaches past what
+  // the consumer declared. Demanding the full tuple of all three would fail on
+  // correct code.
+  for (const f of ["src/lib/treasury/report.ts", "src/lib/evm/indexMarkets.ts", "src/app/api/launchpad/evm/record/route.ts"]) {
+    const src = strip(read(f));
+    const outs = /name:\s*"markets"[\s\S]*?outputs:\s*\[([\s\S]*?)\]\s*,?\s*\}/.exec(src)?.[1] ?? "";
+    const names = [...outs.matchAll(/name:\s*"(\w+)"/g)].map((m) => m[1]);
+    check(names.length > 0, `${f}: its markets() ABI was found`);
+    const drift = names.map((n, i) => ({ i, n })).filter(({ i, n }) => onChainOrder[i] !== n);
+    check(
+      drift.length === 0,
+      `  and its ${names.length} declared field(s) are a correct PREFIX of the ${onChainOrder.length}-field struct`,
+      drift.map(({ i, n }) => `[${i}] abi ${n} vs struct ${onChainOrder[i] ?? "(none)"}`).join(", ")
+    );
+    const reads = [...src.matchAll(/\bm\[(\d+)\]/g)].map((m) => Number(m[1]));
+    const maxRead = reads.length ? Math.max(...reads) : -1;
+    check(
+      maxRead < names.length,
+      `  and no positional read reaches past it (max m[${maxRead}] of ${names.length})`
+    );
+  }
 }
 
 console.log("\n── 5e. Cashback is refused where no program pays it ──");
