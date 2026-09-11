@@ -186,9 +186,17 @@ check(
     /_preAddReserveQuote < preAdd\s*\)\s*\{\s*preAdd = _preAddReserveQuote;/.test(addBody),
     "  and a split add keeps the OLDER, lower pre-add figure — tranches cannot launder it"
   );
+  // ⚠️ -1 IS LESS THAN EVERY INDEX. Deleting the snapshot write made indexOf
+  // return -1, and `-1 < anything` printed OK under "the snapshot is taken
+  // BEFORE the reserve grows" — the check protecting the write was satisfied by
+  // its absence, while `_preAddReserveQuote` stayed 0 and clamped every firing
+  // to nothing for 600 blocks after each add. Both must be present, in order.
+  const snapAt = addBody.indexOf("_preAddReserveQuote = preAdd;");
+  const growAt = addBody.indexOf("reserveQuote += quoteUsed;");
   check(
-    addBody.indexOf("_preAddReserveQuote = preAdd;") < addBody.indexOf("reserveQuote += quoteUsed;"),
-    "  and the snapshot is taken BEFORE the reserve grows"
+    snapAt >= 0 && growAt >= 0 && snapAt < growAt,
+    "  and the snapshot is taken BEFORE the reserve grows",
+    `snapshot write at ${snapAt}, reserve growth at ${growAt}`
   );
   // ⚠️ AND THE RESTART. Every check above reads the CARRY branch. Nothing read
   // the else branch, which snapshotted the LIVE reserve — the expiring chain's
