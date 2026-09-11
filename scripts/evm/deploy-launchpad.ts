@@ -66,7 +66,7 @@ const CURVE_GRADUATION_NUM = 85n;
  * liquidity locked permanently. Only the graduation point differs.
  */
 const GRADUATION_TARGET_WEI = 4_200_000_000_000_000_000n; // 4.2 ETH
-/** MIN_BUY_LAMPORTS is 0.001 SOL (constants.rs:50) — about $0.09. Expressed in
+/** MIN_BUY_LAMPORTS is 0.001 SOL (programs/sigma-launchpad/src/constants.rs:80) — about $0.09. Expressed in
  *  USD so it means the same thing on a chain whose unit is worth 27x more. */
 const DEFAULT_MIN_BUY_USD = 0.1;
 
