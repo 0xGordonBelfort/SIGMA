@@ -289,6 +289,15 @@ check(
   ),
   "and a non-empty issues list RETURNS 400 — the message is not the refusal"
 );
+// ⚠️ AND NOTHING BEFORE THAT REFUSAL CAN THROW PAST IT. The isNewLaunch lookup
+// ran on whatever body.mint held, outside any try, before the issues were
+// returned: `{}` reached Prisma as `mint: undefined`, threw, and answered a bare
+// 500 instead of the 400 above.
+check(
+  /const mintIsValid = typeof body\.mint === "string" && MINT_BASE58_REGEX\.test\(body\.mint\);/.test(metaSrc) &&
+    /const isNewLaunch = mintIsValid\s*\?/.test(metaSrc),
+  "and the row lookup ahead of that refusal runs only on a mint that passed validation"
+);
 // ⚠️ A RETRY THAT ALREADY LANDED IS IDEMPOTENT FOR ITS OWN CREATOR. The pipeline
 // retries a lost POST and treats 409 LAUNCH_LIVE as terminal, so a network
 // failure after the write told the creator their recorded launch had failed.

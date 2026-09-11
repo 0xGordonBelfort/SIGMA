@@ -229,10 +229,20 @@ export async function POST(req: Request) {
   // is what makes requiring them here safe — but a PENDING row written before
   // this rule existed must still be able to retry, or the rule would brick
   // exactly the launches it cannot help. `existingRow` is resolved below.
-  const isNewLaunch = !(await prisma.tokenLaunch.findUnique({
-    where: { mint: body.mint },
-    select: { id: true },
-  }));
+  //
+  // ⚠️ ONLY A MINT THAT PASSED VALIDATION IS LOOKED UP. This queried Prisma with
+  // whatever `body.mint` held — undefined for `{}` — before the issues gathered
+  // above were returned and outside any try, so Prisma threw, the handler
+  // answered a bare 500, and the issues assembled to say what was wrong were
+  // never sent. 500 is not terminal to launchPipeline's retry either, so a
+  // malformed body burned every attempt. An invalid mint is already an issue.
+  const mintIsValid = typeof body.mint === "string" && MINT_BASE58_REGEX.test(body.mint);
+  const isNewLaunch = mintIsValid
+    ? !(await prisma.tokenLaunch.findUnique({
+        where: { mint: body.mint },
+        select: { id: true },
+      }))
+    : false;
   if (isNewLaunch) {
     if (!body.imageUrl) issues.push("imageUrl is required — every launch needs a main graphic");
     if (!body.bannerUrl) issues.push("bannerUrl is required — every launch needs a banner");
