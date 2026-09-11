@@ -341,18 +341,31 @@ function main() {
     // the resolver's input space went unexplored, so "cross_chain is NEVER
     // returned" was a claim about one column of a two-column domain:
     // `return onChainLargeCap ? FEE_TIERS.cross_chain : …` passed it.
+    // ⚠️ AND THE INPUT THE REAL CALLERS ACTUALLY PASS. This varied chain,
+    // graduated, market cap, platform flag and the on-chain tier flag — and
+    // never `bucket`, the only lifecycle field DexScreener and TerminalTokenRow
+    // pass (neither passes `graduated` at all). "NEVER for a platform launch"
+    // was therefore a claim about inputs no production caller sends:
+    // `if (token.bucket === "new") return FEE_TIERS.nonplatform_solana;` at the
+    // top of resolveFeeTier quoted every new Sigma coin 0.70% with the creator
+    // at 0 bps, every check green. `graduated` now includes ABSENT for the same
+    // reason, and the platform sweep below takes the on-chain flag this one
+    // already did — the second sweep had the first one's gap as well.
+    const BUCKETS = [undefined, null, "new", "mid", "graduated"] as const;
     const REACHABLE = new Set<string>();
     for (const chain of ["solana", "robinhood"] as const) {
-      for (const graduated of [false, true]) {
+      for (const graduated of [undefined, false, true] as const) {
         for (const mc of [0, 1_000_000, 20_000_000, 200_000_000]) {
           for (const isPlatformLaunch of [true, false]) {
             for (const onChainLargeCap of [undefined, null, true, false] as const) {
-              REACHABLE.add(
-                resolveFeeTier(
-                  { chain, graduated, marketCapUsd: mc, isPlatformLaunch },
-                  onChainLargeCap
-                ).id
-              );
+              for (const bucket of BUCKETS) {
+                REACHABLE.add(
+                  resolveFeeTier(
+                    { chain, graduated, bucket, marketCapUsd: mc, isPlatformLaunch },
+                    onChainLargeCap
+                  ).id
+                );
+              }
             }
           }
         }
@@ -373,11 +386,18 @@ function main() {
     // The non-platform tiers are reachable, and ONLY for a non-platform input.
     const platformOnly = new Set<string>();
     for (const chain of ["solana", "robinhood"] as const) {
-      for (const graduated of [false, true]) {
+      for (const graduated of [undefined, false, true] as const) {
         for (const mc of [0, 1_000_000, 20_000_000, 200_000_000]) {
-          platformOnly.add(
-            resolveFeeTier({ chain, graduated, marketCapUsd: mc, isPlatformLaunch: true }).id
-          );
+          for (const bucket of BUCKETS) {
+            for (const onChainLargeCap of [undefined, null, true, false] as const) {
+              platformOnly.add(
+                resolveFeeTier(
+                  { chain, graduated, bucket, marketCapUsd: mc, isPlatformLaunch: true },
+                  onChainLargeCap
+                ).id
+              );
+            }
+          }
         }
       }
     }
@@ -388,7 +408,7 @@ function main() {
       );
       check(
         !platformOnly.has(id),
-        `  and NEVER for a platform launch, whatever the chain or market cap`
+        `  and NEVER for a platform launch, whatever the chain, cap, bucket or pool flag`
       );
     }
     // Non-vacuity: the sweep must reach the tiers it is supposed to.
