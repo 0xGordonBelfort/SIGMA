@@ -140,7 +140,10 @@ async function main() {
     const gateSrc = stripComments(
       fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/lib/communities/gate.ts"), "utf8")
     );
-    const routed = (gateSrc.match(/allowed: clearsThreshold\(total, requiredRaw\)/g) ?? []).length;
+    // ⚠️ THE WHOLE PROPERTY, TERMINATED. This matched a SUBSTRING of the
+    // value, so `allowed: clearsThreshold(total, requiredRaw) || true,` — the
+    // exact always-allow this section exists to close — still counted as routed.
+    const routed = (gateSrc.match(/allowed: clearsThreshold\(total, requiredRaw\),/g) ?? []).length;
     check(routed === 2, `both chain branches decide through it (${routed}/2)`);
     check(
       !/allowed: total >= requiredRaw/.test(gateSrc),
@@ -222,7 +225,7 @@ async function main() {
     walletRows = [{ address: UNRESOLVABLE }];
     walletQueries.length = 0;
     userQueries.length = 0;
-    await checkCommunityAccessForUser({
+    const evmAnswer = await checkCommunityAccessForUser({
       userId: "u1",
       gateMint: EVM_MINT,
       minHoldRaw: 1n,
@@ -238,12 +241,21 @@ async function main() {
       userQueries.length === 0,
       "  and does NOT fall back to the deprecated User mirrors on the EVM path"
     );
+    // ⚠️ AND WHAT IT ANSWERED. All three calls in this section were bare
+    // `await`s: only prisma query COUNTS were asserted, so `allowed` — from the
+    // one function every enforcement point actually calls — was bound by
+    // nothing. `let allowed = false` -> `true` in gate.ts admitted everyone and
+    // this gate stayed green. The wallet here fails every shape guard, so the
+    // read errors and the answer is known without touching a node.
+    check(evmAnswer.allowed === false, "  and an errored read does NOT grant access", JSON.stringify(evmAnswer));
+    check(evmAnswer.hasWallet === true, "  while still reporting that a wallet was found", JSON.stringify(evmAnswer));
+    check(evmAnswer.balanceRaw === "0", "  with no balance invented for it", JSON.stringify(evmAnswer));
 
     // ── Solana gate: BOTH sources ──
     walletRows = [{ address: UNRESOLVABLE }];
     walletQueries.length = 0;
     userQueries.length = 0;
-    await checkCommunityAccessForUser({
+    const solAnswer = await checkCommunityAccessForUser({
       userId: "u1",
       gateMint: SOL_MINT,
       minHoldRaw: 1n,
@@ -259,12 +271,13 @@ async function main() {
       "  and still reads the mirrors too, so no existing holder loses access",
       `${userQueries.length} user query(s)`
     );
+    check(solAnswer.allowed === false, "  and an errored Solana read does NOT grant access either", JSON.stringify(solAnswer));
 
     // ── The cache must not be poisoned by an errored read ──
     // Both calls above error (no RPC), so nothing may have been cached: a
     // second call must re-issue the queries rather than serve a denial.
     walletQueries.length = 0;
-    await checkCommunityAccessForUser({
+    const repeatAnswer = await checkCommunityAccessForUser({
       userId: "u1",
       gateMint: SOL_MINT,
       minHoldRaw: 1n,
@@ -274,14 +287,40 @@ async function main() {
       "an ERRORED answer is not cached — a node blip cannot pin a denial for the TTL",
       `${walletQueries.length} query(s) on the repeat call`
     );
+    check(repeatAnswer.allowed === false, "  and the repeat still does not grant access", JSON.stringify(repeatAnswer));
+
+    // ── The JOIN path's `fresh` guarantee ──
+    // ⚠️ UNCOVERED UNTIL NOW, because every answer above is ERRORED and errored
+    // answers are never cached — so a cached answer never existed here for
+    // `fresh` to bypass. /api/communities/[mint]/join writes a membership row
+    // off this answer and passes `fresh: true` so it never acts on a stale one;
+    // deleting the `if (!opts.fresh)` guard left the gate green.
+    // A user with NO wallet produces an un-errored, CACHEABLE answer with no
+    // node involved: exactly the state `fresh` has to see through.
+    walletRows = [];
+    walletQueries.length = 0;
+    userQueries.length = 0;
+    const first = await checkCommunityAccessForUser({ userId: "u-fresh", gateMint: EVM_MINT, minHoldRaw: 1n });
+    check(first.allowed === false && first.hasWallet === false, "a user with no wallet is denied, and told they have none", JSON.stringify(first));
+    check(walletQueries.length === 1, "  and that answer came from a real query", `${walletQueries.length}`);
+    walletQueries.length = 0;
+    await checkCommunityAccessForUser({ userId: "u-fresh", gateMint: EVM_MINT, minHoldRaw: 1n });
+    check(walletQueries.length === 0, "a second, non-fresh call is served from the cache", `${walletQueries.length} query(s)`);
+    walletQueries.length = 0;
+    await checkCommunityAccessForUser({ userId: "u-fresh", gateMint: EVM_MINT, minHoldRaw: 1n, fresh: true });
+    check(walletQueries.length === 1, "and `fresh: true` BYPASSES that cache — the JOIN path never acts on a stale answer", `${walletQueries.length} query(s)`);
   }
 
   console.log("\n── The wallet SOURCE, on both chains ──");
   {
-    // ⚠️ EVERY SECTION ABOVE EXERCISES checkCommunityGate ONLY. The function all
-    // three enforcement points actually call is checkCommunityAccessForUser,
-    // which is where the WALLET SOURCE is chosen — and it had zero coverage, so
-    // its EVM branch could be deleted with the gate fully green.
+    // The function all three enforcement points actually call is
+    // checkCommunityAccessForUser, which is where the WALLET SOURCE is chosen.
+    // ⚠️ THIS COMMENT USED TO REPEAT, VERBATIM, THE TWO SENTENCES THE BLOCK ABOVE
+    // DECLARES FALSE: that every earlier section exercises checkCommunityGate
+    // only (§3b drives clearsThreshold, and the section above calls this very
+    // function), and that its EVM branch "could be deleted with the gate fully
+    // green" (the first check above fails if it is). Corrected in one place and
+    // left standing in the next is still a false comment.
     //
     // schema.prisma says the `Wallet` table is "THE source of truth for
     // addresses" and that embeddedWalletAddress / walletAddress are "deprecated

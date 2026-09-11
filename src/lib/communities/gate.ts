@@ -4,7 +4,6 @@ import { isEvmMintParam } from "@/lib/launchpad/mintParam";
 import { prisma } from "@/lib/prisma";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 
-/** Minimal ERC-20 balance read for an EVM-chain community gate. */
 /**
  * The gate's ONE decision: does this holding clear the threshold?
  *
@@ -24,6 +23,7 @@ export function clearsThreshold(total: bigint, requiredRaw: bigint): boolean {
   return total >= requiredRaw;
 }
 
+/** Minimal ERC-20 balance read for an EVM-chain community gate. */
 const ERC20_BALANCE_ABI = [
   {
     type: "function",
