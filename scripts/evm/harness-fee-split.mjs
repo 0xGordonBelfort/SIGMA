@@ -110,6 +110,17 @@ function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap) {
   );
 }
 
+// ⚠️ THE "0x0" FALLBACK WAS DEAD CODE IN EVERY DECODER. bytesToHex returns the
+// TRUTHY "0x" for empty returndata, so `|| "0x0"` never applied and BigInt("0x")
+// threw — a missing selector crashed the run with a SyntaxError instead of
+// failing a named check. harness-bigred-latch's readUint already returns 0n for
+// empty data for exactly this reason: a harness exists to say WHAT is wrong,
+// and a stack trace says only "something".
+const toBig = (bytes) => {
+  const hex = bytesToHex(bytes ?? new Uint8Array());
+  return hex === "0x" ? 0n : BigInt(hex);
+};
+
 async function main() {
   const common = new Common({ chain: Chain.Mainnet, hardfork: Hardfork.Shanghai });
   const vm = await VM.create({ common });
@@ -239,7 +250,7 @@ async function main() {
 
   const readClaimable = async (who) => {
     const r = await call(DEPLOYER, curve, SEL.claimable + encAddr(who));
-    return BigInt(bytesToHex(r.execResult.returnValue) || "0x0");
+    return toBig(r.execResult.returnValue);
   };
 
   const creatorOwed = await readClaimable(DEPLOYER.toString());
@@ -321,7 +332,7 @@ async function main() {
   console.log("\n── Driving the curve to GRADUATION (snipe window left behind) ──");
   const readUint = async (dataHex) => {
     const r = await call(DEPLOYER, curve, dataHex, 0n, 100);
-    return BigInt(bytesToHex(r.execResult.returnValue) || "0x0");
+    return toBig(r.execResult.returnValue);
   };
   const gradTarget = await readUint(SEL.graduationQuote);
   check(
@@ -763,12 +774,8 @@ async function main() {
     check(!big.err && !small.err, "two clamped buys at t=2 both succeed", `${big.err} / ${small.err}`);
 
     const tokensOf = async (tk, who) =>
-      BigInt(
-        bytesToHex(
-          (await call(DEPLOYER, Address.fromString(tk), SEL.balanceOf + encAddr(who.toString()), 0n, 2))
-            .execResult.returnValue
-        ) || "0x0"
-      );
+      toBig((await call(DEPLOYER, Address.fromString(tk), SEL.balanceOf + encAddr(who.toString()), 0n, 2))
+            .execResult.returnValue);
     const fillBig = await tokensOf(big.token, BUYER);
     const fillSmall = await tokensOf(small.token, BUYER);
     check(
@@ -845,9 +852,9 @@ async function main() {
       const pool = Address.fromString(poolHex);
       const isSeeded = await call(DEPLOYER, pool, SEL.seeded, 0n, LATER);
       const rq = await call(DEPLOYER, pool, SEL.reserveQuote, 0n, LATER);
-      const reserve = BigInt(bytesToHex(rq.execResult.returnValue) || "0x0");
+      const reserve = toBig(rq.execResult.returnValue);
       check(
-        BigInt(bytesToHex(isSeeded.execResult.returnValue) || "0x0") === 1n,
+        toBig(isSeeded.execResult.returnValue) === 1n,
         "that pool is SEEDED — not merely funded"
       );
       // EXACTLY the released figure, not "more than nothing". This was
