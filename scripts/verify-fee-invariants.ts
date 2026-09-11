@@ -642,10 +642,17 @@ function main() {
     );
     const info = /Cashback:\s*"([^"]*)"/.exec(rowSrc)?.[1] ?? "";
     check(info.length > 0, "the Cashback popover copy was found");
+    // ⚠️ POSITIVE, BECAUSE A BLOCKLIST OF THREE PHRASES LOSES TO A FOURTH.
+    // "Not active yet — a share of every trade's fees is streamed to holders"
+    // contains none of "streamed back", "on-chain cashback" or "paid to
+    // holders", and satisfied the positive `Not active` beside it. The copy
+    // must state both negations: that no program pays it, and that nothing is
+    // streamed. STATED LIMIT: copy that says both AND then contradicts itself
+    // would still pass; what is pinned is that the denial is present.
     check(
-      !/streamed back|on-chain cashback|paid to holders/i.test(info),
-      "and it no longer claims a rebate is paid on chain",
-      info.slice(0, 90)
+      /No launchpad program pays cashback/.test(info) && /nothing is streamed/.test(info),
+      "and it states that no program pays it and nothing is streamed",
+      info.slice(0, 120)
     );
     check(
       /Not active|not available/i.test(info),
@@ -684,9 +691,18 @@ function main() {
       /on=\{false\}/.test(cashCard),
       "and is pinned off, so no stale state can re-arm it"
     );
+    // ⚠️ WHAT THE CARD MUST SAY, READ FROM THE CARD. This banned one byte-exact
+    // historical template and tested it against the WHOLE FILE, so
+    // `subtitle="Your creator fee goes to traders."` — the same promise,
+    // rephrased — passed. A ban on payout verbs cannot replace it either: the
+    // correct copy itself says the fee is "paid to you". So the pin is
+    // positive, and scoped to this card.
+    const subtitle = /subtitle="([^"]*)"/.exec(cashCard)?.[1] ?? "";
+    check(subtitle.length > 0, "the Cash back card's subtitle was found");
     check(
-      !/subtitle=\{`Your \$\{creatorFeeLabel\} creator fee goes to traders/.test(form),
-      "and its subtitle no longer promises the redirect as live behaviour"
+      /not available/i.test(subtitle) && /no program pays/i.test(subtitle),
+      "and it says the feature is not available because no program pays it",
+      subtitle
     );
     // The master vocabulary block is the one most likely to be copied from.
     // ⚠️ RAW, NOT STRIPPED. The vocabulary block IS a comment, so checking it
