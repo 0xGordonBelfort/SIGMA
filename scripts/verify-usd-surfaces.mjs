@@ -630,11 +630,21 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
         new RegExp(`deployContract\\(\\{[\\s\\S]{0,400}?abi: ${name}\\.abi`).test(src),
       `  and THAT binding's abi`
     );
-    // Assigned once: no substitution between attestation and deploy.
-    const assigns = name ? (src.match(new RegExp(`\\b${name}\\s*=[^=]`, "g")) ?? []).length : 0;
+    // ⚠️ `assigns === 1` COULD NOT FAIL FOR THE REASON IT GAVE. The binding is
+    // `const`, so a second assignment is a TypeScript error that never reaches
+    // this gate — while `artifact.bytecode = <anything>` rewrote the attested
+    // object IN PLACE and matched nothing, and a harmless defaulted parameter
+    // named `artifact` elsewhere failed it on correct code. Ban the shape that
+    // actually substitutes: a write THROUGH the binding.
+    const writesThrough = name
+      ? new RegExp(
+          `\\b${name}\\s*(?:\\.\\s*\\w+|\\[[^\\]]*\\])\\s*[-+*/%|&^]?=(?!=)|Object\\.(?:assign|defineProperty|defineProperties|setPrototypeOf)\\(\\s*${name}\\b`
+        ).exec(src)
+      : null;
     check(
-      assigns === 1,
-      `  and it is assigned exactly once — nothing replaces it after attestation (${assigns})`
+      !!name && writesThrough === null,
+      `  and nothing writes through that binding after attestation — no member, index or Object.assign substitution`,
+      writesThrough?.[0]
     );
     // ⚠️ AND NO ARTIFACT IS READ OFF DISK AT ALL. The old negative banned one
     // literal spelling that included a local variable name (`artifactPath`), so
