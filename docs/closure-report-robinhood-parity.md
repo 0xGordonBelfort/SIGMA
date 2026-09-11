@@ -685,11 +685,15 @@ one claim this session has spent itself learning not to make.
    database and is not wired into `verify:all`, so its
    CLAIMED_ELSEWHERE-is-a-failure fix and its two non-vacuity assertions have
    not been executed. Stated rather than implied.
-3. **The EVM side has never been deployed or exercised on a live chain.** Every
-   "BY EXECUTION" claim in this repo means `@ethereumjs/vm` in-process. The
-   Solana rails that the Big Red harness mirrors — `MIN_BIGRED_POT_LAMPORTS`,
-   the `require!(deployed)` in `execute_big_red` — are asserted BY SOURCE only;
-   there is no in-process SVM here, and the harness footer says so on every run.
+3. **The EVM side has never been deployed or exercised on a live chain.** ~~Every
+   "BY EXECUTION" claim in this repo means `@ethereumjs/vm` in-process.~~ Every
+   "BY EXECUTION" claim about the **EVM** means `@ethereumjs/vm` in-process;
+   `verify-lock`'s BY EXECUTION sections are real Node processes racing a real
+   lock file, with no VM at all (R#87). The Solana rails that the Big Red harness
+   mirrors — `MIN_BIGRED_POT_LAMPORTS`, the `require!(deployed)` in
+   `execute_big_red` — are asserted BY SOURCE only; there is no in-process SVM
+   here, and the harness footer says so on every ~~run~~ **successful** run — the
+   disclosure sits inside the success branch, so a failing run prints none.
 4. **A name-based net cannot deliver "under any name".** The pool's fee-schedule
    check now covers FEE/BPS/RATE/CUT vocabulary of any type and mutability, but
    a second schedule named nothing like a rate would still pass it. What catches
