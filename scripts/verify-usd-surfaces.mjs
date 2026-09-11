@@ -687,9 +687,18 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
   // re-opens the fund trap migrateStalled exists to close, and a non-zero but
   // WRONG address (an EOA, or the factory on another chain) rendered as
   // configured with no warning at all. Refuse by default, and verify code.
+  // ⚠️ INSIDE THE BRANCH. `[\s\S]{0,400}?die\(` crossed the block's closing
+  // brace and found the NEXT die — the shape check about 140 characters on — so
+  // a branch reduced to console.warn passed. The !EXECUTE check above was
+  // rebuilt on brace balance for exactly this, and this one was left behind.
+  // Either operand order is accepted; the property is the refusal.
+  const unsetHead = [
+    "if (!poolFactoryEnv && !acceptNoFactory) {",
+    "if (!acceptNoFactory && !poolFactoryEnv) {",
+  ].find((h) => dl.includes(h));
   check(
-    /if \(!poolFactoryEnv && !acceptNoFactory\) \{[\s\S]{0,400}?die\(/.test(dl),
-    "deploy-launchpad REFUSES when the pool factory is unset, rather than defaulting to zero"
+    !!unsetHead && /\bdie\(/.test(blockAfter(dl, unsetHead)),
+    "deploy-launchpad REFUSES when the pool factory is unset — die() inside that branch, not the next one"
   );
   check(
     /--no-pool-factory/.test(dl),
