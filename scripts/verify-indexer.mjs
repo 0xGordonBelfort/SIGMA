@@ -365,6 +365,20 @@ console.log("\n── 5d. Every bound the treasury report has is REPORTED ──
     /if \(pools\.truncated\) \{\s*reasons\.push\(/.test(rep) && /if \(held\.truncated\) \{\s*reasons\.push\(/.test(rep),
     "and a scan truncated at its bound gives the leg a REASON, pool and held alike"
   );
+  // ⚠️ AND THE SOLANA LEG'S REASON NAMES WHAT FAILED. It was one string, "SOL/USD
+  // rate unavailable.", for every missing held figure — a failed database read,
+  // an undecodable market, no RPC — including when the same oracle had just
+  // priced the balance beside it; and a truncated held scan had no reason at all.
+  check(
+    /held\.failure === "no-rpc"/.test(rep) &&
+      /held\.failure === "undecodable"/.test(rep) &&
+      !/\{ reason: "SOL\/USD rate unavailable\." \}/.test(rep),
+    "and the Solana leg's reason names the failed read, not the oracle every time"
+  );
+  check(
+    (rep.match(/if \(held\.truncated\) \{\s*reasons\.push\(/g) ?? []).length === 2,
+    "and a truncated held scan gives a reason on BOTH chains"
+  );
   // ⚠️ AND THE ABI'S FIELD NAMES MUST MATCH THE CONTRACT. This decode is
   // positional, so a mislabelled slot is latent rather than broken — until
   // somebody reads the field by the name it was given. `lastActivityAt` sat

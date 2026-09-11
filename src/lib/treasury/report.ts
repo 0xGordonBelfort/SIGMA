@@ -282,6 +282,8 @@ async function solanaHeldLamports(): Promise<{
   lamports: bigint | null;
   scanned: number;
   truncated: boolean;
+  /** Why `lamports` is null, so the leg's reason can name it. */
+  failure?: "no-rpc" | "undecodable" | "read-failed";
 }> {
   try {
     // ⚠️ INSIDE THE TRY. This read sat OUTSIDE it — the exact bug the comment in
@@ -310,7 +312,7 @@ async function solanaHeldLamports(): Promise<{
     const { deriveSigmaMarket } = await import("@/lib/solana/programs");
     const { decodeMarketAccount } = await import("@/lib/solana/marketDecode");
     const rpc = process.env.SOLANA_MAINNET_RPC_URL ?? process.env.NEXT_PUBLIC_SOLANA_RPC_URL;
-    if (!rpc) return { lamports: null, scanned: 0, truncated: false };
+    if (!rpc) return { lamports: null, scanned: 0, truncated: false, failure: "no-rpc" };
     const conn = new Connection(rpc, "confirmed");
     const pdas = rows.map((r) => deriveSigmaMarket(new PublicKey(r.mint))[0]);
     let total = 0n;
@@ -327,10 +329,10 @@ async function solanaHeldLamports(): Promise<{
     // NOT zero when nothing decoded. Rows existed but no Market account was
     // readable, which is "could not measure", and reporting $0.00 for it is the
     // same false-precision this module exists to avoid.
-    if (scanned === 0) return { lamports: null, scanned: 0, truncated: false };
+    if (scanned === 0) return { lamports: null, scanned: 0, truncated: false, failure: "undecodable" };
     return { lamports: total, scanned, truncated: rows.length >= HELD_SCAN_LIMIT };
   } catch {
-    return { lamports: null, scanned: 0, truncated: false };
+    return { lamports: null, scanned: 0, truncated: false, failure: "read-failed" };
   }
 }
 
@@ -441,7 +443,30 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       poolsScanned: 0,
       poolsUnaccounted: 0,
       poolsTruncated: false,
-        ...(priced.ok && heldUsd && heldUsd.ok ? {} : { reason: "SOL/USD rate unavailable." }),
+        // ⚠️ THE REASON NAMES WHAT FAILED. This said "SOL/USD rate unavailable."
+        // whenever the held figure was missing — including when the held READ
+        // failed a moment after the same oracle had priced the treasury
+        // balance, so an operator went to check an oracle that was healthy. And
+        // it said nothing of a held scan stopped at its bound.
+        ...(() => {
+          const reasons: string[] = [];
+          if (!priced.ok || (heldUsd !== null && !heldUsd.ok)) reasons.push("SOL/USD rate unavailable.");
+          if (held.lamports === null) {
+            reasons.push(
+              held.failure === "no-rpc"
+                ? "No Solana RPC is configured, so the fees held in live markets could not be read."
+                : held.failure === "undecodable"
+                  ? "Live markets exist but no Market account decoded — the fees they hold are unmeasured."
+                  : "The held-fee read failed (database or RPC) — the fees held in live markets are unmeasured."
+            );
+          }
+          if (held.truncated) {
+            reasons.push(
+              `The held-fee scan stopped at its limit of ${HELD_SCAN_LIMIT} live markets — fees held in any beyond it are missing from this total.`
+            );
+          }
+          return reasons.length > 0 ? { reason: reasons.join(" ") } : {};
+        })(),
       });
     } catch (e) {
       legs.push({
