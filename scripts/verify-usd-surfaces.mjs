@@ -15,11 +15,306 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 
 import { stripComments } from "./lib/strip-comments.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
+// The TypeScript parser, for what a regex over text cannot see: which statement
+// runs before which, and what an expression IS rather than what it begins with.
+const ts = createRequire(import.meta.url)("typescript");
+const parseTs = (file, text) =>
+  ts.createSourceFile(
+    file,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  );
+const walkTs = (node, fn) => {
+  fn(node);
+  ts.forEachChild(node, (c) => walkTs(c, fn));
+};
+const lineOfTs = (sf, node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+// `(x)`, `x as T`, `<T>x`, `x!`, `x satisfies T`: wrappers that leave the value alone.
+const unwrapTs = (node) => {
+  while (
+    node &&
+    (ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isTypeAssertionExpression(node) ||
+      ts.isNonNullExpression(node) ||
+      ts.isSatisfiesExpression(node))
+  )
+    node = node.expression;
+  return node;
+};
+// The same wrappers climbed OUT of: the outermost node that is still `node`'s
+// value, so that its `.parent` is what really uses it.
+const outerTs = (node) => {
+  while (
+    node.parent &&
+    (ts.isParenthesizedExpression(node.parent) ||
+      ts.isAsExpression(node.parent) ||
+      ts.isTypeAssertionExpression(node.parent) ||
+      ts.isNonNullExpression(node.parent) ||
+      ts.isSatisfiesExpression(node.parent))
+  )
+    node = node.parent;
+  return node;
+};
+const insideImportTs = (node) => {
+  for (let p = node.parent; p; p = p.parent) if (ts.isImportDeclaration(p)) return true;
+  return false;
+};
+const withinTs = (outer, node) => {
+  for (let p = node; p; p = p.parent) if (p === outer) return true;
+  return false;
+};
+// The symbol an identifier refers to; for the shorthand `{ x }`, the variable x.
+const symTs = (u, id) =>
+  ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id
+    ? u.checker.getShorthandAssignmentValueSymbol(id.parent)
+    : u.checker.getSymbolAtLocation(id);
+// ONE file parsed and BOUND on its own — no lib, no import followed — so that an
+// identifier can be asked which declaration it refers to. The answer is the
+// language's own scoping: a same-named variable in an inner block, a class or
+// enum spelled alike, a catch parameter, are each a different symbol, where a
+// match on the name answers for whatever is spelled the same. `refs` maps each
+// symbol to every identifier referring to it, its declarations' names included.
+// A global the file does not declare (`process`, `require`) has NO symbol.
+const checkedTs = (file, text) => {
+  const sf = parseTs(file, text);
+  const host = {
+    getSourceFile: (n) => (n === file ? sf : undefined),
+    getDefaultLibFileName: () => "lib.d.ts",
+    writeFile: () => {},
+    getCurrentDirectory: () => "",
+    getCanonicalFileName: (n) => n,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+    fileExists: (n) => n === file,
+    readFile: () => undefined,
+  };
+  const program = ts.createProgram({ rootNames: [file], options: { noLib: true, noResolve: true, types: [] }, host });
+  const u = { sf: program.getSourceFile(file), checker: program.getTypeChecker(), refs: new Map() };
+  walkTs(u.sf, (n) => {
+    const s = ts.isIdentifier(n) ? symTs(u, n) : undefined;
+    if (s) u.refs.set(s, [...(u.refs.get(s) ?? []), n]);
+  });
+  return u;
+};
+const refsTs = (u, sym) => (sym ? u.refs.get(sym) ?? [] : []);
+// Whether the expression `node` is WRITTEN where it stands: the target of an
+// assignment operator — through wrappers or a destructuring pattern — of ++ or
+// --, of delete, or the head of a for-in/of that declares nothing.
+const writtenTs = (node) => {
+  let n = node;
+  for (let p = n.parent; p; n = p, p = p.parent) {
+    if (
+      ts.isParenthesizedExpression(p) ||
+      ts.isAsExpression(p) ||
+      ts.isTypeAssertionExpression(p) ||
+      ts.isNonNullExpression(p) ||
+      ts.isSatisfiesExpression(p) ||
+      ts.isArrayLiteralExpression(p) ||
+      ts.isObjectLiteralExpression(p) ||
+      ts.isSpreadElement(p) ||
+      ts.isSpreadAssignment(p) ||
+      (ts.isShorthandPropertyAssignment(p) && p.name === n) ||
+      (ts.isPropertyAssignment(p) && p.initializer === n)
+    )
+      continue;
+    if (ts.isBinaryExpression(p))
+      return (
+        p.left === n &&
+        p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        p.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+      );
+    if (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p))
+      return p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken;
+    if (ts.isDeleteExpression(p)) return true;
+    if (ts.isForInStatement(p) || ts.isForOfStatement(p)) return p.initializer === n;
+    return false;
+  }
+  return false;
+};
+// The index of the statement of `block` that contains `node` with no function
+// or class between them. -1 when `node` is outside `block`, or inside a
+// function or class nested in it: that code runs when it is CALLED — and a
+// function declaration is hoisted — so where it is written in `block` says
+// nothing about when it runs.
+const stmtIndexTs = (block, node) => {
+  for (let child = node; child && child !== block; child = child.parent) {
+    if (child !== node && (ts.isFunctionLike(child) || ts.isClassLike(child))) return -1;
+    if (child.parent === block) return block.statements.indexOf(child);
+  }
+  return -1;
+};
+// Whether `node` stands in a TYPE position — an annotation, `typeof x` inside a
+// type, a type alias, an interface, an `implements` clause — where it names a
+// type and runs nothing.
+const typeOnlyTs = (node) => {
+  for (let p = node.parent; p; p = p.parent) {
+    if (ts.isTypeAliasDeclaration(p) || ts.isInterfaceDeclaration(p)) return true;
+    if (ts.isExpressionWithTypeArguments(p)) {
+      if (ts.isHeritageClause(p.parent) && p.parent.token === ts.SyntaxKind.ImplementsKeyword) return true;
+      continue;
+    }
+    if (ts.isTypeNode(p)) return true;
+  }
+  return false;
+};
+// What an identifier was IMPORTED as, whatever it is called here: { name,
+// module, strict } when its one declaration is an import specifier
+// (`import { name as id } from "module"`) or a property destructured from a
+// module load (`const { name: id } = await import("module")`, or
+// `= require("module")` on the global require), the module a string literal;
+// null for anything else, a key computed at runtime included. `strict` is true
+// when nothing but that export can stand behind the binding: not type-only, and
+// a destructure that is const, from a load of exactly one argument.
+const importOfTs = (u, id) => {
+  const decls = id && ts.isIdentifier(id) ? symTs(u, id)?.declarations ?? [] : [];
+  if (decls.length !== 1) return null;
+  const d = decls[0];
+  if (ts.isImportSpecifier(d)) {
+    const imp = d.parent?.parent?.parent;
+    return imp && ts.isImportDeclaration(imp) && ts.isStringLiteral(imp.moduleSpecifier)
+      ? {
+          name: (d.propertyName ?? d.name).text,
+          module: imp.moduleSpecifier.text,
+          strict: !d.isTypeOnly && !imp.importClause?.isTypeOnly,
+        }
+      : null;
+  }
+  if (!ts.isBindingElement(d) || d.dotDotDotToken || !ts.isObjectBindingPattern(d.parent)) return null;
+  const vd = d.parent.parent;
+  const key = d.propertyName ?? d.name;
+  const init = ts.isVariableDeclaration(vd) && vd.initializer ? unwrapTs(vd.initializer) : null;
+  const awaited = !!init && ts.isAwaitExpression(init);
+  const load = awaited ? unwrapTs(init.expression) : init;
+  if (!load || !ts.isCallExpression(load) || !(ts.isIdentifier(key) || ts.isStringLiteral(key))) return null;
+  const viaImport = awaited && load.expression.kind === ts.SyntaxKind.ImportKeyword;
+  const viaRequire = ts.isIdentifier(load.expression) && load.expression.text === "require" && !symTs(u, load.expression);
+  const spec = load.arguments.length > 0 ? unwrapTs(load.arguments[0]) : null;
+  return (viaImport || viaRequire) && !!spec && (ts.isStringLiteral(spec) || ts.isNoSubstitutionTemplateLiteral(spec))
+    ? {
+        name: key.text,
+        module: spec.text,
+        strict: (ts.getCombinedNodeFlags(vd) & ts.NodeFlags.Const) !== 0 && load.arguments.length === 1,
+      }
+    : null;
+};
+// Whether `e` is exactly process.argv.includes(<flag>): the GLOBAL process (no
+// declaration of that name in the file), the flag a string literal, through
+// wrappers only.
+const argvFlagTs = (u, e, flag) => {
+  e = unwrapTs(e);
+  if (!e || !ts.isCallExpression(e) || e.arguments.length !== 1) return false;
+  const a = unwrapTs(e.arguments[0]);
+  const inc = unwrapTs(e.expression);
+  const argv = ts.isPropertyAccessExpression(inc) && inc.name.text === "includes" ? unwrapTs(inc.expression) : null;
+  const proc = argv && ts.isPropertyAccessExpression(argv) && argv.name.text === "argv" ? unwrapTs(argv.expression) : null;
+  return (
+    !!proc &&
+    ts.isIdentifier(proc) &&
+    proc.text === "process" &&
+    !symTs(u, proc) &&
+    (ts.isStringLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a)) &&
+    a.text === flag
+  );
+};
+// Every mention of argv — the name `argv`, or a string "argv" — that is NOT a
+// read of the global process.argv in a shape these scripts use:
+// process.argv.includes(<string literal>), process.argv.indexOf(<one
+// argument>), or process.argv[<index>] where that element is not written.
+const argvMisuseTs = (u) => {
+  const out = [];
+  walkTs(u.sf, (n) => {
+    const named =
+      (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && n.text === "argv";
+    if (!named || insideImportTs(n)) return;
+    const pa = n.parent;
+    let ok = false;
+    if (ts.isIdentifier(n) && ts.isPropertyAccessExpression(pa) && pa.name === n) {
+      const proc = unwrapTs(pa.expression);
+      if (ts.isIdentifier(proc) && proc.text === "process" && !symTs(u, proc)) {
+        const e = outerTs(pa);
+        const up = e.parent;
+        if (up && ts.isPropertyAccessExpression(up) && up.expression === e && ["includes", "indexOf"].includes(up.name.text)) {
+          const callee = outerTs(up);
+          const call = callee.parent;
+          ok =
+            !!call &&
+            ts.isCallExpression(call) &&
+            call.expression === callee &&
+            call.arguments.length === 1 &&
+            (up.name.text === "indexOf" ||
+              ts.isStringLiteral(call.arguments[0]) ||
+              ts.isNoSubstitutionTemplateLiteral(call.arguments[0]));
+        } else if (up && ts.isElementAccessExpression(up) && up.expression === e) ok = !writtenTs(up);
+      }
+    }
+    if (!ok) {
+      const shown = outerTs(ts.isPropertyAccessExpression(pa) ? pa : n).parent ?? pa;
+      out.push(`line ${lineOfTs(u.sf, n)}: ${shown.getText(u.sf).replace(/\s+/g, " ").slice(0, 70)}`);
+    }
+  });
+  return out;
+};
+// The script's dry-run decision, BOUND rather than matched by name: the
+// declarations initialised to process.argv.includes("--execute"); when there is
+// exactly one and it is const, its symbol and every write to it; every
+// `if (!X)` whose X RESOLVES to that const; and when there is exactly one such
+// if and it is a DIRECT statement of a function body, that body and the if's
+// index there. `aliens` names each `if (!EXECUTE)` whose EXECUTE is some other
+// declaration.
+const dryRunOfTs = (u) => {
+  const sf = u.sf;
+  const decls = [];
+  walkTs(sf, (n) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && argvFlagTs(u, n.initializer, "--execute"))
+      decls.push(n);
+  });
+  const decl = decls.length === 1 && (ts.getCombinedNodeFlags(decls[0]) & ts.NodeFlags.Const) !== 0 ? decls[0] : null;
+  const sym = decl ? symTs(u, decl.name) : undefined;
+  const refs = refsTs(u, sym).filter((id) => id !== decl?.name);
+  const ifs = [];
+  const aliens = [];
+  walkTs(sf, (n) => {
+    if (!ts.isIfStatement(n)) return;
+    const c = unwrapTs(n.expression);
+    if (!ts.isPrefixUnaryExpression(c) || c.operator !== ts.SyntaxKind.ExclamationToken) return;
+    const o = unwrapTs(c.operand);
+    if (!ts.isIdentifier(o)) return;
+    const s = symTs(u, o);
+    if (sym && s === sym) ifs.push(n);
+    else if (o.text === "EXECUTE") {
+      const d = s?.declarations?.[0];
+      aliens.push(
+        `line ${lineOfTs(sf, n)}: if (!EXECUTE) refers to ${d ? `line ${lineOfTs(sf, d)}: ${d.getText(sf).replace(/\s+/g, " ").slice(0, 60)}` : "no declaration in this file"}`
+      );
+    }
+  });
+  const node = ifs.length === 1 ? ifs[0] : null;
+  const block =
+    node && ts.isBlock(node.parent) && node.parent.parent && ts.isFunctionLike(node.parent.parent)
+      ? node.parent
+      : null;
+  return {
+    decls,
+    decl,
+    sym,
+    refs,
+    writes: refs.filter(writtenTs),
+    count: ifs.length,
+    aliens,
+    node,
+    block,
+    index: block ? block.statements.indexOf(node) : -1,
+  };
+};
 // The body of the first `{…}` block after `head`, found by brace balance. A
 // check that must find something INSIDE a branch cannot use `[\s\S]{0,N}?`:
 // that span runs past the branch's closing brace into whatever follows.
@@ -581,38 +876,125 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
     );
     // The RETURN matters more than the message: printing "DRY RUN" and then
     // signing anyway is the failure this check exists for.
-    // ⚠️ THE SPAN JUMPED OUT OF THE BLOCK. `[\s\S]{0,200}?return;` finds the
+    // ⚠️ THE SPAN JUMPED OUT OF THE BLOCK. `[\s\S]{0,200}?return;` found the
     // FIRST `return;` within 200 chars — which need not be inside the
-    // `if (!EXECUTE)` body at all — so a script that prints a dry-run notice and
-    // then deploys anyway passed. Extract the block by brace balance and look
-    // for the return inside it.
+    // `if (!EXECUTE)` body at all — so a script that printed a dry-run notice and
+    // then deployed anyway passed. The block was then cut out by brace balance.
+    // ⚠️ AND ONLY THE BLOCK'S CONTENTS WERE EVER READ. A `return;` inside it and
+    // no signer inside it both stay true with the whole block moved BELOW
+    // deployContract: the script then signs and deploys on a bare invocation and
+    // prints DRY RUN afterwards. "Before any signing" was in the message and
+    // nowhere in the check.
+    // ⚠️ AND A NAME IS NOT A BINDING, NOR A PLACE IN THE TEXT A TIME. A first
+    // rebuild read statement order and matched `EXECUTE` by name. `class
+    // EXECUTE {}` at the top of main() made `if (!EXECUTE)` test the class and
+    // never return; `process.argv.push("--execute")` ahead of the const made
+    // every bare invocation an executed one; signing code in a function declared
+    // BELOW the return, and called above it, sat in a "later" statement and ran
+    // first; and a type-only `ReturnType<typeof createWalletClient>` counted as
+    // signing, failing correct code. Read from the BOUND syntax tree now
+    // (checkedTs, top of file):
+    //   - one const is initialised to process.argv.includes("--execute") on the
+    //     global process, and nothing writes it;
+    //   - exactly one `if (!X)` has its X RESOLVE to that const, as a direct
+    //     statement of a function body, and its branch returns as a direct
+    //     statement of its own;
+    //   - process.argv is only ever read, in the shapes these scripts use;
+    //   - every signer — an identifier or a string spelling a SIGNERS name, or an
+    //     identifier that RESOLVES to an import of one under any other name
+    //     (importOfTs); an import's own text and type positions excepted — sits
+    //     in a LATER statement of that same body with no function or class
+    //     between: one inside a nested function or class FAILS even after the
+    //     return, because calls are not followed.
+    // ⚠️ AND AN IMPORT ALIAS IS STILL THE SIGNER. That rebuild matched a signer
+    // by the name written where it is used, and skipped imports, so
+    // `import { privateKeyToAccount as keyAccount }`, `createWalletClient as
+    // makeWallet` and `sendTransaction as pay`, called in a block ahead of the
+    // dry-run return, sent a transaction on a bare invocation with every check
+    // green, while the OK line said every signer came after the return.
+    // STATED LIMIT: SIGNERS is a list — viem's wallet client, its account
+    // constructors, its actions that sign or send a transaction or a call batch,
+    // and the JSON-RPC methods that do the same — so a signer under a name not
+    // on it is not seen, nor one whose name is built at runtime
+    // (`actions["send" + "Transaction"]`), nor code in another module, nor a
+    // patched global (Array.prototype.includes, say). A local alias
+    // (`const pay = sendTransaction`) is seen where it is made.
     {
-      const at = src.indexOf("if (!EXECUTE) {");
-      let body = "";
-      if (at >= 0) {
-        let depth = 0;
-        let i = src.indexOf("{", at);
-        const start = i;
-        for (; i < src.length; i++) {
-          if (src[i] === "{") depth++;
-          else if (src[i] === "}") {
-            depth--;
-            if (depth === 0) break;
-          }
-        }
-        body = src.slice(start, i + 1);
-      }
-      check(at >= 0 && body.length > 0, `${f}: the !EXECUTE block was located`);
+      const SIGNERS = new Set([
+        "privateKeyToAccount",
+        "mnemonicToAccount",
+        "hdKeyToAccount",
+        "toAccount",
+        "createWalletClient",
+        "deployContract",
+        "writeContract",
+        "writeContractSync",
+        "sendTransaction",
+        "sendTransactionSync",
+        "sendRawTransaction",
+        "sendRawTransactionSync",
+        "sendCalls",
+        "sendCallsSync",
+        "signTransaction",
+        "eth_sendTransaction",
+        "wallet_sendTransaction",
+        "eth_sendRawTransaction",
+        "eth_sendRawTransactionSync",
+        "eth_signTransaction",
+        "wallet_sendCalls",
+      ]);
+      const u = checkedTs(f, read(f));
+      const tree = u.sf;
+      const dry = dryRunOfTs(u);
       check(
-        /\breturn;/.test(body),
-        `${f}: and RETURNS inside that block, before any signing`,
-        body.replace(/\s+/g, " ").slice(0, 160)
+        !!dry.decl && dry.writes.length === 0,
+        `${f}: EXECUTE is ONE const, process.argv.includes("--execute") on the global process, never written`,
+        dry.decls.length !== 1
+          ? `${dry.decls.length} declaration(s) initialised that way`
+          : dry.writes.map((w) => `line ${lineOfTs(tree, w)}: written`).join(" · ") || "not const"
       );
-      // And nothing may sign inside the dry block.
       check(
-        !/writeContract|deployContract|sendTransaction|privateKeyToAccount/.test(body),
-        `${f}: and signs nothing on the dry path`
+        !!dry.block,
+        `${f}: and exactly one if (!EXECUTE) RESOLVES to that const — not a name spelled alike — as a direct statement of a function body`,
+        [
+          `${dry.count} found${dry.node ? `, at line ${lineOfTs(tree, dry.node)}, nested inside another statement` : ""}`,
+          ...dry.aliens,
+        ].join(" · ")
       );
+      const branch = dry.node?.thenStatement;
+      check(
+        !!branch &&
+          (ts.isReturnStatement(branch) ||
+            (ts.isBlock(branch) && branch.statements.some((x) => ts.isReturnStatement(x)))),
+        `${f}: and RETURNS as a direct statement of that branch`,
+        branch ? branch.getText(tree).replace(/\s+/g, " ").slice(0, 160) : "no branch"
+      );
+      const argvMisuse = argvMisuseTs(u);
+      check(
+        argvMisuse.length === 0,
+        `${f}: and process.argv is only READ — .includes(<string>), .indexOf(…) or [i], on the global process — so nothing hands the script an --execute it was not given`,
+        argvMisuse.join(" · ")
+      );
+      const early = [];
+      const onDryPath = [];
+      walkTs(tree, (n) => {
+        const word =
+          ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) ? n.text : null;
+        if (!word || insideImportTs(n) || !dry.block) return;
+        const imported = !SIGNERS.has(word) && ts.isIdentifier(n) ? importOfTs(u, n) : null;
+        if (!(SIGNERS.has(word) || (imported && SIGNERS.has(imported.name))) || typeOnlyTs(n)) return;
+        const at = stmtIndexTs(dry.block, n);
+        const where = `line ${lineOfTs(tree, n)} ${word}${imported ? ` (${imported.name}, imported from ${imported.module})` : ""}`;
+        if (at === dry.index) onDryPath.push(where);
+        else if (at < dry.index)
+          early.push(at === -1 && withinTs(dry.block, n) ? `${where} (inside a nested function or class)` : where);
+      });
+      check(
+        !!dry.block && early.length === 0,
+        `${f}: and every signer — by its own name, or imported under another — is reached only AFTER that return — none before it, outside its function, or inside a nested function or class`,
+        early.join(" · ")
+      );
+      check(!!dry.block && onDryPath.length === 0, `${f}: and signs nothing on the dry path`, onDryPath.join(" · "));
     }
   }
   // ⚠️ AND THE ARTIFACT MUST BE ATTESTED. All three deploy scripts read
