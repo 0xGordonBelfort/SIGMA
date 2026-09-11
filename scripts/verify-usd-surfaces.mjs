@@ -20,6 +20,21 @@ import { stripComments } from "./lib/strip-comments.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
+// The body of the first `{…}` block after `head`, found by brace balance. A
+// check that must find something INSIDE a branch cannot use `[\s\S]{0,N}?`:
+// that span runs past the branch's closing brace into whatever follows.
+const blockAfter = (src, head) => {
+  const at = src.indexOf(head);
+  if (at < 0) return "";
+  let i = src.indexOf("{", at + head.length - 1);
+  if (i < 0) return "";
+  const start = i;
+  for (let depth = 0; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}" && --depth === 0) return src.slice(start + 1, i);
+  }
+  return "";
+};
 
 let failures = 0;
 const check = (ok, msg, detail) => {
@@ -655,9 +670,20 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
     /--no-pool-factory/.test(dl),
     "and accepting that trade-off needs an explicit flag — a typed decision, like --execute"
   );
+  // ⚠️ BOUND TO THE BRANCH, NOT TWO STRINGS THAT MERELY BOTH EXIST. This was a
+  // getCode call somewhere && "has NO CODE on chain" somewhere, so turning the
+  // refusal into console.warn kept both strings and the gate green while an EOA
+  // was burned into the immutable poolFactory. 5f2fda5f replaced a span-bound
+  // predicate with that weaker pair: a regression, and mine.
+  const codeVar = /(\w+) = await \w+\.getCode\(\{\s*address: poolFactoryEnv\b/.exec(dl)?.[1];
+  const noCodeBranch = codeVar ? blockAfter(dl, `if (!${codeVar} || ${codeVar} === "0x") {`) : "";
   check(
-    /getCode\(\{ address: poolFactoryEnv/.test(dl) && /has NO CODE on chain/.test(dl),
-    "and it verifies the address is a CONTRACT, not merely well-formed"
+    !!codeVar && noCodeBranch.length > 0,
+    "and it verifies the address is a CONTRACT: getCode's own result is tested for empty code"
+  );
+  check(
+    /\bdie\(/.test(noCodeBranch) && /has NO CODE on chain/.test(noCodeBranch),
+    "and an empty result DIES inside that branch, naming the missing code — it does not merely warn"
   );
   // ⚠️ AND A FAILED READ IS REPORTED AS A FAILED READ. The probe used to be
   // `.catch(() => undefined)` feeding straight into `if (!code || code ===
