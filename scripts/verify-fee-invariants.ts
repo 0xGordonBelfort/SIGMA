@@ -615,9 +615,26 @@ function main() {
     const metaRoute = stripComments(
       readFileSync(join(ROOT, "src/app/api/launchpad/metadata/route.ts"), "utf8")
     );
+    // ⚠️ INSIDE THE BLOCK, NOT WITHIN 200 CHARACTERS OF IT. The span crossed the
+    // if-block's closing brace, so an emptied `if (body.cashback) { }` sitting
+    // near any other `issues.push(` passed while the route went back to
+    // persisting the flag. The branch is found by brace balance; the push must
+    // be in it. (That the collector refuses is verify-robinhood-nft's pin.)
+    const cashbackAt = metaRoute.indexOf("if (body.cashback) {");
+    let cashbackBlock = "";
+    if (cashbackAt >= 0) {
+      for (let i = metaRoute.indexOf("{", cashbackAt), depth = 0; i < metaRoute.length; i++) {
+        if (metaRoute[i] === "{") depth++;
+        else if (metaRoute[i] === "}" && --depth === 0) {
+          cashbackBlock = metaRoute.slice(cashbackAt, i + 1);
+          break;
+        }
+      }
+    }
     check(
-      /if \(body\.cashback\) \{[\s\S]{0,200}?issues\.push\(/.test(metaRoute),
-      "the metadata route REFUSES the flag — not just the browser form"
+      /issues\.push\(/.test(cashbackBlock),
+      "the metadata route REFUSES the flag — issues.push inside the cashback branch itself, not just the browser form",
+      cashbackBlock.replace(/\s+/g, " ").slice(0, 120)
     );
     // The popover copy is where a trader reads what a trade costs them.
     const rowSrc = stripComments(
