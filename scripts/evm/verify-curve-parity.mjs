@@ -768,15 +768,23 @@ console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both c
     fs.readFileSync(path.join(ROOT_DIR, "programs/sigma-launchpad/src/lib.rs"), "utf8"),
     ".rs"
   );
+  // ⚠️ "AND NOTHING ELSE" NEEDS THE WHOLE STATEMENT. The positive check here
+  // allowed 120 characters between `.checked_sub(grad_fee)` and
+  // `.checked_add(accrued_lp)` — 57 more than the real gap — and the negative
+  // was a three-word blocklist of the kind this file condemns above. Inserting
+  // `.saturating_add(sponsor_seed)` fit inside the slack and matched no word on
+  // the list: a third, externally funded term in the pool seed, both checks
+  // green. Read the binding to its semicolon and require exactly its terms.
+  const lpSolStmt = (rustGraduate.match(/let lp_sol = ([^;]*);/)?.[1] ?? "").replace(/\s+/g, "");
   ok(
-    /let lp_sol = raised\s*\n?\s*\.checked_sub\(grad_fee\)[\s\S]{0,120}?\.checked_add\(accrued_lp\)/.test(
-      rustGraduate
-    ),
-    "Rust: lp_sol = raised - grad_fee + accrued_lp, and nothing else"
+    lpSolStmt ===
+      "raised.checked_sub(grad_fee).ok_or(LaunchpadError::MathOverflow)?.checked_add(accrued_lp).ok_or(LaunchpadError::MathOverflow)?",
+    "Rust: lp_sol = raised - grad_fee + accrued_lp, and nothing else — the whole statement",
+    `found: ${lpSolStmt || "(no lp_sol binding)"}`
   );
   ok(
-    !/lp_sol\s*=\s*[\s\S]{0,200}?(deposit|top_?up|subsid)/i.test(rustGraduate),
-    "Rust: no deposit, top-up or subsidy term in the seed"
+    (rustGraduate.match(/\blp_sol\s*[+\-*/]?=(?!=)/g) ?? []).length === 1,
+    "Rust: and lp_sol is bound once, never reassigned before it seeds the pool"
   );
   // ⚠️ AND THE INLINE STRIPPER IS GONE WITH IT. This carried its own one-line
   // comment pass — `.replace(/(^|[^:])\/\/[^\n]*/g, "$1")` — which is exactly
