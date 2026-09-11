@@ -434,8 +434,9 @@ export async function renderPage(jobId: string): Promise<PageResult> {
       // 25 minutes of real work, stretched to ~16.7 hours.
       //
       // `startedAt` is the LEASE HOLDER, not "when the job began" — nothing
-      // reads it as a start time (the GET route selects it and never returns
-      // it). Null means "no worker holds this right now", which is exactly the
+      // reads it as a start time. (This said the GET route "selects it and never
+      // returns it". It does return it, inside `job` — no client reads it:
+      // CollectionRenderPanel's Progress type has no startedAt.) Null means "no worker holds this right now", which is exactly the
       // state a job is in between pages. The claim predicate already treats
       // a null-startedAt RUNNING row as claimable, and Postgres re-evaluates
       // the WHERE after taking the row lock, so two workers racing for a
