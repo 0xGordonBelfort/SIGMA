@@ -787,7 +787,20 @@ console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both c
   // Extract graduate()'s ACTUAL lpQuote expression and compare its TERMS, so a
   // third term fails instead of being swallowed by an `||` fallback that
   // matched a prefix of the same line.
-  const lpQuoteExpr = solGraduate.match(/uint256 lpQuote = ([^;]+);/)?.[1]?.replace(/\s+/g, " ").trim();
+  //
+  // ⚠️ graduate()'S, NOT THE FILE'S FIRST. `String.match` returned the first
+  // `uint256 lpQuote = …` anywhere in the contract, and there are two —
+  // graduate()'s and _migrateInto()'s. Moving _migrateInto above graduate, a
+  // pure reordering, failed this on correct code; a helper above graduate
+  // carrying the right expression would have answered it while graduate()
+  // itself grew a third term. The read is scoped to the function it names.
+  const graduateBody = solGraduate.match(/function graduate\([\s\S]*?\n    \}/)?.[0] ?? "";
+  const lpQuoteDecls = [...graduateBody.matchAll(/uint256 lpQuote = ([^;]+);/g)];
+  ok(
+    graduateBody.length > 0 && lpQuoteDecls.length === 1,
+    `graduate() was found, and declares lpQuote exactly once (${lpQuoteDecls.length})`
+  );
+  const lpQuoteExpr = lpQuoteDecls[0]?.[1]?.replace(/\s+/g, " ").trim();
   ok(
     lpQuoteExpr === "raised - gradFee + m.lpFeeReserve" ||
       lpQuoteExpr === "raised - gradFee + heldLp",
