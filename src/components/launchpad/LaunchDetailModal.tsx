@@ -1899,10 +1899,13 @@ function LiveHeroBlock({
 }) {
   const ath = resolveAth(launch);
   const athPct =
-    ath > 0 ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100)) : 0;
-  const athMcap = launch.priceUsd > 0
-    ? launch.marketCapUsd * (ath / launch.priceUsd)
-    : launch.marketCapUsd;
+    ath !== null && ath > 0 && launch.priceUsd > 0
+      ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100))
+      : null;
+  const athMcap =
+    ath !== null && ath > 0 && launch.priceUsd > 0
+      ? launch.marketCapUsd * (ath / launch.priceUsd)
+      : null;
   return (
     <div className="flex items-end justify-between gap-3">
       <div className="min-w-0">
@@ -1942,17 +1945,21 @@ function LiveHeroBlock({
       <div className="shrink-0 text-right">
         <div className="flex items-baseline justify-end gap-1.5">
           <span className="text-[15px] font-extrabold tabular-nums text-white">
-            ${formatCompact(athMcap)}
+            {athMcap === null ? "—" : `$${formatCompact(athMcap)}`}
           </span>
           <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
             ATH
           </span>
         </div>
-        <div className="mt-1.5 w-[140px] h-1.5 rounded-full bg-ink-800 overflow-hidden border border-ink-700/80">
+        <div
+          className={`mt-1.5 w-[140px] h-1.5 rounded-full bg-ink-800 overflow-hidden border ${
+            athPct === null ? "border-dashed border-ink-600/70" : "border-ink-700/80"
+          }`}
+        >
           <div
             className="h-full rounded-full transition-all duration-500"
             style={{
-              width: `${athPct}%`,
+              width: `${athPct ?? 0}%`,
               background:
                 "linear-gradient(90deg, rgba(74,222,128,0.9), rgba(74,222,128,0.55))",
               boxShadow: "0 0 8px rgba(74,222,128,0.55)",
@@ -2172,11 +2179,13 @@ function FullVideoMetricStrip({
 }) {
   const ath = resolveAth(launch);
   const athPct =
-    ath > 0 ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100)) : 0;
+    ath !== null && ath > 0 && launch.priceUsd > 0
+      ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100))
+      : null;
   const athMcap =
-    launch.priceUsd > 0
+    ath !== null && ath > 0 && launch.priceUsd > 0
       ? launch.marketCapUsd * (ath / launch.priceUsd)
-      : launch.marketCapUsd;
+      : null;
   return (
     <div className="shrink-0 mb-2 flex items-center justify-center gap-5">
       {/* ATH cell — label + dollar amount + ratio percent */}
@@ -2188,13 +2197,13 @@ function FullVideoMetricStrip({
           className="text-[16px] font-extrabold tabular-nums text-white"
           style={{ textShadow: "0 0 10px rgba(74,222,128,0.35)" }}
         >
-          ${formatCompact(athMcap)}
+          {athMcap === null ? "—" : `$${formatCompact(athMcap)}`}
         </span>
         <span
           className="text-[13px] font-extrabold tabular-nums text-green-300"
           style={{ textShadow: "0 0 6px rgba(74,222,128,0.55)" }}
         >
-          {athPct.toFixed(0)}%
+          {athPct === null ? "—" : `${athPct.toFixed(0)}%`}
         </span>
       </div>
       {/* Divider so the two cells read as a paired band, not a
@@ -2236,11 +2245,13 @@ function FullVideoMetricStrip({
 function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
   const ath = resolveAth(launch);
   const athPct =
-    ath > 0 ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100)) : 0;
+    ath !== null && ath > 0 && launch.priceUsd > 0
+      ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100))
+      : null;
   const athMcap =
-    launch.priceUsd > 0
+    ath !== null && ath > 0 && launch.priceUsd > 0
       ? launch.marketCapUsd * (ath / launch.priceUsd)
-      : launch.marketCapUsd;
+      : null;
   return (
     <div className="flex items-center gap-3 px-3 py-2 rounded-xl bg-ink-800 border border-ink-700">
       <span className="text-[11px] uppercase font-extrabold tracking-[0.12em] text-ink-400 shrink-0">
@@ -2250,13 +2261,17 @@ function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
         className="text-[15px] font-extrabold tabular-nums text-white shrink-0 leading-none"
         style={{ textShadow: "0 0 8px rgba(74,222,128,0.35)" }}
       >
-        ${formatCompact(athMcap)}
+        {athMcap === null ? "—" : `$${formatCompact(athMcap)}`}
       </span>
-      <div className="flex-1 h-2 rounded-full bg-ink-800 overflow-hidden border border-ink-700/80">
+      <div
+        className={`flex-1 h-2 rounded-full bg-ink-800 overflow-hidden border ${
+          athPct === null ? "border-dashed border-ink-600/70" : "border-ink-700/80"
+        }`}
+      >
         <div
           className="h-full rounded-full transition-all duration-500"
           style={{
-            width: `${athPct}%`,
+            width: `${athPct ?? 0}%`,
             background:
               "linear-gradient(90deg, rgba(74,222,128,1), rgba(74,222,128,0.6))",
             boxShadow:
@@ -2268,7 +2283,7 @@ function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
         className="text-[14px] font-extrabold tabular-nums text-green-300 shrink-0 leading-none"
         style={{ textShadow: "0 0 6px rgba(74,222,128,0.6)" }}
       >
-        {athPct.toFixed(0)}%
+        {athPct === null ? "—" : `${athPct.toFixed(0)}%`}
       </span>
     </div>
   );
@@ -2513,7 +2528,11 @@ function CompactDetailHeader({
 
 
 
-function resolveAth(launch: FakeSigmaLaunch): number {
+/** All-time-high price, or null when nobody measured one. A REAL row's
+ *  `athUsd: null` is hidden, never derived — see SharedLaunchRightRail's
+ *  resolveAth for the 95%-bar-on-every-token defect this closed. */
+function resolveAth(launch: FakeSigmaLaunch): number | null {
+  if (launch.athUsd === null) return null;
   if (launch.athUsd && launch.athUsd > 0) return launch.athUsd;
   if (launch.priceUsd <= 0) return 0;
   if (launch.change24h >= 0) return launch.priceUsd * 1.05;

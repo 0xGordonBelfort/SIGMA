@@ -325,7 +325,7 @@ function LiveFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
           className="text-[16px] font-extrabold tabular-nums text-white leading-none"
           style={{ textShadow: "0 0 10px rgba(74,222,128,0.35)" }}
         >
-          ${formatCompact(athToMcap(launch, ath))}
+          {ath === null ? "—" : `$${formatCompact(athToMcap(launch, ath))}`}
         </span>
         <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
           ATH
@@ -389,8 +389,13 @@ export function BondingCurveRow({ launch }: { launch: FakeSigmaLaunch }) {
  *  meta on the left; the current-price ÷ ATH progress bar on the right. */
 export function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
   const ath = resolveAth(launch);
+  // Unmeasured — no ATH on record, or no price to compare — renders "—" on a
+  // dashed track, the shape BondingCurveRow above uses for an unmeasurable
+  // curve. Never a number.
   const athPct =
-    ath > 0 ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100)) : 0;
+    ath !== null && ath > 0 && launch.priceUsd > 0
+      ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100))
+      : null;
   return (
     <div className="flex items-center gap-2">
       {/* LEFT — holders · age */}
@@ -404,11 +409,15 @@ export function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
       <span className="ml-auto shrink-0 text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
         ATH
       </span>
-      <div className="w-[88px] h-1.5 rounded-full bg-ink-800 overflow-hidden border border-ink-700/70 shrink-0">
+      <div
+        className={`w-[88px] h-1.5 rounded-full bg-ink-800 overflow-hidden border shrink-0 ${
+          athPct === null ? "border-dashed border-ink-600/70" : "border-ink-700/70"
+        }`}
+      >
         <div
           className="h-full rounded-full transition-all duration-500"
           style={{
-            width: `${athPct}%`,
+            width: `${athPct ?? 0}%`,
             background:
               "linear-gradient(90deg, rgba(74,222,128,0.9), rgba(74,222,128,0.55))",
             boxShadow: "0 0 6px rgba(74,222,128,0.55)",
@@ -419,7 +428,7 @@ export function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
         className="shrink-0 text-[10px] font-extrabold tabular-nums text-green-300 leading-none"
         style={{ textShadow: "0 0 5px rgba(74,222,128,0.55)" }}
       >
-        {athPct.toFixed(0)}%
+        {athPct === null ? "—" : `${athPct.toFixed(0)}%`}
       </span>
     </div>
   );
@@ -573,10 +582,16 @@ function PresaleRingRail({ pct, target }: { pct: number; target: number }) {
   );
 }
 
-/** Resolve all-time-high price. Same derivation LaunchCueCard
- *  uses: prefer explicit launch.athUsd; otherwise derive from
- *  priceUsd + change24h so the chip never renders blank. */
-function resolveAth(launch: FakeSigmaLaunch): number {
+/** Resolve all-time-high price, or null when nobody measured one.
+ *
+ *  ⚠️ NULL IS NOT "DERIVE ONE". serializeForCard stamps `athUsd: null` on every
+ *  REAL row precisely so honest surfaces HIDE the readout. This read null like
+ *  the fixtures' undefined and fell through to `priceUsd * 1.05`, painting a
+ *  95% ATH bar — the same figure for every live token, since 1/1.05 is a
+ *  constant — and "0%", an all-time low, for a token never priced. Only an
+ *  UNDEFINED athUsd (legacy fixtures) is still derived. */
+function resolveAth(launch: FakeSigmaLaunch): number | null {
+  if (launch.athUsd === null) return null;
   if (launch.athUsd && launch.athUsd > 0) return launch.athUsd;
   if (launch.priceUsd <= 0) return 0;
   if (launch.change24h >= 0) return launch.priceUsd * 1.05;

@@ -730,6 +730,46 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
   );
 }
 
+console.log("\n── 10. No all-time high is fabricated for a real launch ──");
+{
+  // ⚠️ A NUMBER NOBODY MEASURED, ON EVERY LIVE TOKEN. serializeForCard stamps
+  // `athUsd: null` on every real row so honest surfaces hide the readout. Three
+  // copies of resolveAth read that null like the fixtures' undefined and derived
+  // `priceUsd * 1.05` — a 95% ATH bar, identical for every live token — and
+  // NewLiveRoomPreview's `athUsd ?? priceUsd * 1.6` did the same for the room.
+  // Every definition is found by walking src, not by naming the three.
+  const srcFiles = [];
+  const walkSrc = (dir) => {
+    for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) walkSrc(rel);
+      else if (/\.tsx?$/.test(e.name)) srcFiles.push(rel);
+    }
+  };
+  walkSrc("src");
+  let defs = 0;
+  const fabricators = [];
+  for (const f of srcFiles) {
+    const src = stripComments(read(f));
+    for (const m of src.matchAll(/function resolveAth\((\w+): FakeSigmaLaunch\)[^{]*\{/g)) {
+      defs += 1;
+      const body = blockAfter(src.slice(m.index), m[0]);
+      check(
+        /: number \| null \{$/.test(m[0]) &&
+          new RegExp(`^\\s*if \\(${m[1]}\\.athUsd === null\\) return null;`).test(body),
+        `${f}: resolveAth returns null for a real row's null athUsd BEFORE deriving anything`
+      );
+    }
+    if (/athUsd \?\? [^,;)\n]*\*/.test(src)) fabricators.push(f);
+  }
+  check(defs > 0, `every resolveAth in src is held to that (${defs} definition(s) found)`);
+  check(
+    fabricators.length === 0,
+    "and nothing fills a null athUsd with arithmetic (`athUsd ?? price * k`)",
+    fabricators.join(", ")
+  );
+}
+
 console.log(
   failures === 0
     ? "\nUSD rule holds on every surface this branch touched.\n"

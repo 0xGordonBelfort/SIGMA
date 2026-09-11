@@ -2944,7 +2944,13 @@ export function NewLiveRoomPreview({
       ? {
           ...attachedToken,
           phase: "graduated" as const,
-          athUsd: attachedToken.athUsd ?? attachedToken.priceUsd * 1.6,
+          // Undefined is a demo fixture, which gets a target to climb toward.
+          // NULL is a real row with no ATH on record: it stays null so the bar
+          // hides its readout. `??` treated the two alike and fabricated one.
+          athUsd:
+            attachedToken.athUsd === undefined
+              ? attachedToken.priceUsd * 1.6
+              : attachedToken.athUsd,
         }
       : { ...attachedToken, phase: "live" as const };
   // The room's title + listener count. Embedded rooms render the OPENED

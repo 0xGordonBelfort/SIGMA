@@ -2177,7 +2177,10 @@ function formatCompactUsd(n: number) {
  * the trade room cannot drift apart — and the swap on graduation is now a
  * change of colour and readout, not a change of component. */
 
-function resolveAth(token: FakeSigmaLaunch): number {
+function resolveAth(token: FakeSigmaLaunch): number | null {
+  // A REAL row's null is hidden, never derived — see SharedLaunchRightRail's
+  // resolveAth for the fabricated-ATH defect this closed.
+  if (token.athUsd === null) return null;
   // Floor an explicit ATH at the current price — an all-time high can never
   // be below the live price (guards against stale athUsd showing an "ATH"
   // market cap smaller than the current MC beside it).
@@ -2194,14 +2197,15 @@ function LiveAthBar({ token }: { token: FakeSigmaLaunch }) {
   // Progress toward the ATH (price ÷ ATH). marketCap moves with price, so this
   // equals marketCap ÷ athMcap.
   const athPct =
-    ath > 0 && token.priceUsd > 0
+    ath !== null && ath > 0 && token.priceUsd > 0
       ? Math.min(100, Math.max(0, (token.priceUsd / ath) * 100))
-      : 0;
-  // ATH shown in market-cap terms (consistent with the MC on the left).
+      : null;
+  // ATH shown in market-cap terms (consistent with the MC on the left) — or not
+  // at all, when there is no ATH on record.
   const athMcap =
-    token.priceUsd > 0
+    ath !== null && ath > 0 && token.priceUsd > 0
       ? token.marketCapUsd * (ath / token.priceUsd)
-      : token.marketCapUsd;
+      : null;
   return (
     <div className="flex items-center gap-2.5">
       <div className="relative flex-1 min-w-0">
@@ -2245,12 +2249,12 @@ function LiveAthBar({ token }: { token: FakeSigmaLaunch }) {
       <span
         className="shrink-0 w-20 text-left text-[13px] leading-none tabular-nums text-yellow-200"
         style={{ textShadow: "0 0 6px rgba(234,179,8,0.55)" }}
-        title={`All-time high — ${formatCompactUsd(athMcap)}`}
+        title={athMcap === null ? "All-time high — none on record" : `All-time high — ${formatCompactUsd(athMcap)}`}
       >
         {/* Pump.fun style: "ATH" first (taller + bolder), then the value. */}
         <span className="text-[13px] font-black tracking-wide">ATH</span>
         <span className="ml-1 text-[12px] font-bold">
-          {formatCompactUsd(athMcap)}
+          {athMcap === null ? "—" : formatCompactUsd(athMcap)}
         </span>
       </span>
     </div>
