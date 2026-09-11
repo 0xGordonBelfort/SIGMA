@@ -696,8 +696,10 @@ async function main() {
     // Three adds, each ~590 blocks after the last: every one lands INSIDE the
     // 600-block window of its predecessor, which is what used to chain.
     let landed = 0;
+    const reserveBeforeAdd = [];
     for (let i = 0; i < 3; i += 1) {
       NOW += 590;
+      reserveBeforeAdd.push(await readUint(pool, SEL.reserveQuote));
       const bal = await readUint(tokenAddr, SEL.balanceOf + encAddr(BUYER.toString()));
       const dustTokens = bal / 10n > 0n ? bal / 10n : 1n;
       await call(
@@ -727,6 +729,18 @@ async function main() {
       boundAfter > boundBefore,
       `the bound RECOVERED once the first snapshot aged out (${boundBefore} -> ${boundAfter})`,
       `chained dust adds did not pin it`
+    );
+    // ⚠️ RECOVERED IS NOT CORRECT. A one-wei rise meets `boundAfter >
+    // boundBefore`; nothing asked whether the recovered bound still EXCLUDES the
+    // tranches younger than LIQUIDITY_MATURITY_BLOCKS, which is the mechanism's
+    // whole claim. The adds here are 590 blocks apart, so the third add — a
+    // restart — lands while the second is 590 blocks old. The bound taken from
+    // that restart must sit at or under the reserve as it stood before the
+    // second went in.
+    check(
+      landed === 3 && boundAfter <= reserveBeforeAdd[1],
+      `and it still EXCLUDES a tranche younger than the window (${boundAfter} <= ${reserveBeforeAdd[1]})`,
+      `the bound admits ${boundAfter - (reserveBeforeAdd[1] ?? 0n)} wei of immature depth`
     );
     // And it is still a bound, not the spot reserve: the newest dust is itself
     // immature, so the figure must not simply become the live number.
