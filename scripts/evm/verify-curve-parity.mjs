@@ -764,9 +764,15 @@ console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both c
   // The donation guard belongs to the POOL, not the curve — this previously
   // grepped the curve for a pool variable, so it could never fail whatever
   // either contract did.
-  const poolSrc = fs
-    .readFileSync(path.join(ROOT_DIR, "contracts/evm/SigmaPool.sol"), "utf8")
-    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  // ⚠️ THROUGH THE SHARED STRIPPER. The comment above says the inline one-line
+  // pass is GONE, and fifteen lines later this still used it. It handles no
+  // block comments, so `/* was: uint256 quote = expectedQuote; */` left beside
+  // a balance-derived seed answered the positive check below while a donation
+  // set the pool's price: four block comments reached what this reads as code.
+  const poolSrc = stripComments(
+    fs.readFileSync(path.join(ROOT_DIR, "contracts/evm/SigmaPool.sol"), "utf8"),
+    ".sol"
+  );
   ok(
     /uint256 quote = expectedQuote;/.test(poolSrc) && /uint256 tokens = expectedTokens;/.test(poolSrc),
     "Solidity: the pool's seed reserves come from the launchpad's arguments"
