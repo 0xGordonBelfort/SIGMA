@@ -8,8 +8,8 @@ import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
  * The gate's ONE decision: does this holding clear the threshold?
  *
  * ⚠️ EXTRACTED BECAUSE NOTHING COULD TEST IT. Both branches inlined
- * `allowed: total >= requiredRaw`, and every call in
- * scripts/verify-community-gate.ts reaches an ERROR path by construction (a
+ * `allowed: total >= requiredRaw`, and every call then in
+ * scripts/verify-community-gate.ts reached an ERROR path by construction (a
  * Solana wallet against an EVM mint, and the reverse), so the gate never
  * observed a successful chain read. Proven by execution: replacing BOTH
  * comparisons with `allowed: true` — a token gate that admits everyone, on
@@ -17,7 +17,9 @@ import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
  *
  * The comparison needs no network. Naming it makes the decision reachable by a
  * test without mocking a chain, and gives both branches one definition rather
- * than two that can drift.
+ * than two that can drift. Naming it is not enough on its own: a local binding
+ * can shadow the name where a text scan still sees it called, so that gate
+ * also runs both branches on stubbed successful reads (its §3c).
  */
 export function clearsThreshold(total: bigint, requiredRaw: bigint): boolean {
   return total >= requiredRaw;
