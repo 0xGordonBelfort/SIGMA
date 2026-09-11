@@ -1215,12 +1215,35 @@ console.log("\n── 6c. No trade path uses a base58 parse as its chain gate �
     );
   }
   // The reward animation must be unreachable for anything but a fixture.
+  //
+  // ⚠️ "A REWARD CALL AFTER THE GUARD" IS NOT "NO REWARD CALL BEFORE IT". This
+  // sliced from the guard to the end of the file and asked whether
+  // `fireReward()` appeared anywhere in that tail. The two legitimate calls
+  // always do — so re-inserting the original defect ABOVE the guard (parse the
+  // mint, fire the reward when the parse fails) left the check green. The
+  // section says POSITION IS NOT EFFECT and then ended on a position check that
+  // could not see the one position that matters.
   const dex = strip(read("src/components/launchpad/DexScreener.tsx"));
-  const rewardTail = dex.slice(dex.lastIndexOf("solanaTradeBlock("));
+  const guardAt = dex.indexOf("solanaTradeBlock(");
+  const rewardAt = [...dex.matchAll(/\bfireReward\(\)/g)].map((m) => m.index);
   check(
-    /fireReward\(\)/.test(rewardTail),
-    "DexScreener's reward animation sits AFTER the chain branch, not before it"
+    guardAt >= 0 && rewardAt.length > 0,
+    `DexScreener asks the chain question, and has ${rewardAt.length} reward call(s) for the rule to bind to`
   );
+  check(
+    rewardAt.every((i) => i > guardAt),
+    "and EVERY reward call sits after the chain guard, not merely one of them",
+    `${rewardAt.filter((i) => i < guardAt).length} reward call(s) precede the guard`
+  );
+  // After the guard is not enough on its own: the EVM branch is after it too.
+  const evmBranch = /if \(chainBlock\?\.reason === "evm"\) \{([\s\S]*?)\breturn;/.exec(dex)?.[1];
+  check(
+    evmBranch !== undefined && !/\bfireReward\(\)/.test(evmBranch),
+    "and the EVM branch itself returns without firing it",
+    evmBranch === undefined ? "the EVM branch was not found" : undefined
+  );
+  // STATED LIMIT: an alias (`const f = fireReward; f();`) is invisible to a
+  // call-site scan. What is pinned is the call, by its name.
 }
 
 console.log("\n── 4c. No post-graduation EVM fee is unaccounted ──");
