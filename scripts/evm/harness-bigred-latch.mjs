@@ -959,6 +959,124 @@ async function main() {
   const strangerManual = await call(STRANGER, vault, SEL.fire + encUint(0) + encUint(0));
   check(revertName(strangerManual) === "NotCreator", "and a stranger still cannot", `got ${revertName(strangerManual) ?? "SUCCESS"}`);
 
+  // Provide liquidity as STRANGER, reporting how much quote actually went in.
+  const provideAs = async (tokens, quoteCap) => {
+    const tok = Address.fromString(token);
+    await call(STRANGER, tok, SEL.approve + encAddr(pool.toString()) + encUint(tokens));
+    const before = await readUint(pool, SEL.reserveQuote);
+    const r = await call(STRANGER, pool, SEL.addLiquidity + encUint(tokens) + encUint(1), quoteCap);
+    const after = await readUint(pool, SEL.reserveQuote);
+    return { ok: !r.execResult.exceptionError, why: revertName(r), quote: after - before };
+  };
+  const strangerTokens = () =>
+    readUint(Address.fromString(token), SEL.balanceOf + encAddr(STRANGER.toString()));
+
+  console.log("\n── 5. A chain RESTART cannot promote the expiring chain's own tranches ──");
+  {
+    // ⚠️ NOTHING HERE ASKED WHAT A RESTART COUNTS. §3a3 proves a chain of adds
+    // cannot pin the bound forever. The restart itself snapshotted the LIVE
+    // reserve — the expiring chain's tranches included — so depth added at the
+    // chain's last block counted as mature one block later. The sweep's case:
+    // 400 ETH at chain-age 599, a dust add at 600, the bound reads 404.2 ETH,
+    // for ONE block of capital exposure.
+    await setBalance(STRANGER, 10n ** 18n * 10_000n);
+    NOW += 1_300; // past every earlier chain, so the next add STARTS one
+    const bought = await call(STRANGER, pool, SEL.swapQuoteForToken + encUint(1), 10n ** 18n * 20n);
+    check(!bought.execResult.exceptionError, "the attacker buys tokens to provide with", revertName(bought));
+    const all = await strangerTokens();
+    const dust = all / 1000n > 0n ? all / 1000n : 1n;
+
+    NOW += 12; // block M
+    const d1 = await provideAs(dust, 10n ** 18n * 100n);
+    check(d1.ok, "a dust add at block M starts a fresh chain", d1.why);
+
+    NOW += 599; // block M+599 — inside the window
+    const preTranche = await readUint(pool, SEL.reserveQuote);
+    const tranche = await provideAs(all - dust * 3n, 10n ** 18n * 9_000n);
+    check(
+      tranche.ok && tranche.quote > preTranche,
+      `a tranche deeper than the whole pool lands at chain-age 599 (+${tranche.quote} on ${preTranche})`,
+      tranche.why
+    );
+    check(
+      (await readUint(pool, SEL.reserveQuoteForSizeBound)) <= preTranche,
+      "inside the window the bound excludes it — the carry, as §3a3 requires"
+    );
+
+    NOW += 1; // block M+600 — one dust add RESTARTS the chain
+    const d2 = await provideAs(dust, 10n ** 18n * 100n);
+    check(d2.ok, "a dust add at chain-age 600 restarts the chain", d2.why);
+    const boundAtRestart = await readUint(pool, SEL.reserveQuoteForSizeBound);
+    const spotAtRestart = await readUint(pool, SEL.reserveQuote);
+    // The decisive assertion: the tranche is ONE block old.
+    check(
+      boundAtRestart <= preTranche,
+      `and the RESTART still excludes a one-block-old tranche (${boundAtRestart} <= ${preTranche}; spot ${spotAtRestart})`,
+      `the restart counted ${boundAtRestart - preTranche} wei of one-block-old depth as mature`
+    );
+    // The money, by execution: a firing in the restart block.
+    await setBalance(vault, 10n ** 18n * 2n);
+    const honestCap = (preTranche * 50n) / 10_000n;
+    const firedBefore = await readUint(vault, SEL.totalFired);
+    const fireAtRestart = await call(CREATOR, vault, SEL.fire + encUint(0) + encUint(0));
+    check(!fireAtRestart.execResult.exceptionError, "a firing in the restart block goes through", revertName(fireAtRestart));
+    const spentAtRestart = (await readUint(vault, SEL.totalFired)) - firedBefore;
+    check(
+      spentAtRestart <= honestCap,
+      `and spends at most 0.5% of MATURE depth (${spentAtRestart} <= ${honestCap})`,
+      `the tranche-inflated cap would have been ${(spotAtRestart * 50n) / 10_000n}`
+    );
+
+    // Excluded while immature, not forever.
+    NOW += 601;
+    const boundMatured = await readUint(pool, SEL.reserveQuoteForSizeBound);
+    const spotMatured = await readUint(pool, SEL.reserveQuote);
+    check(
+      boundMatured === spotMatured && boundMatured > preTranche,
+      `and once 600 quiet blocks pass it is mature and counts (${boundMatured} = spot ${spotMatured})`
+    );
+  }
+
+  console.log("\n── 6. A provider's own add-and-remove leaves no throttle behind ──");
+  {
+    // The restart now subtracts what a chain added. A withdrawal must take a
+    // provider's OWN tranche back out of that total, or add X and remove X in
+    // one transaction would leave X charged against the next restart — a
+    // flash-loan throttle on every firing, the unbounded-carry defect by
+    // another route.
+    NOW += 1_300;
+    const bought2 = await call(STRANGER, pool, SEL.swapQuoteForToken + encUint(1), 10n ** 18n * 20n);
+    check(!bought2.execResult.exceptionError, "the provider buys tokens again", revertName(bought2));
+    const all2 = await strangerTokens();
+    const dust2 = all2 / 1000n > 0n ? all2 / 1000n : 1n;
+
+    NOW += 12;
+    const e1 = await provideAs(dust2, 10n ** 18n * 100n);
+    const sharesBefore = await readUint(pool, SEL.shares + encAddr(STRANGER.toString()));
+    const flash = await provideAs(all2 - dust2 * 3n, 10n ** 18n * 9_000n);
+    const minted = (await readUint(pool, SEL.shares + encAddr(STRANGER.toString()))) - sharesBefore;
+    const pulled = await call(STRANGER, pool, SEL.removeLiquidity + encUint(minted) + encUint(1) + encUint(1));
+    check(
+      e1.ok && flash.ok && flash.quote > 0n && !pulled.execResult.exceptionError,
+      `a dust add, then an add of ${flash.quote} and its removal, all in one block`,
+      `${e1.why ?? ""} ${flash.why ?? ""} ${revertName(pulled) ?? ""}`
+    );
+
+    NOW += 599;
+    const e2 = await provideAs(dust2, 10n ** 18n * 100n);
+    NOW += 1; // restart
+    const e3 = await provideAs(dust2, 10n ** 18n * 100n);
+    check(e2.ok && e3.ok, "two more dust adds carry, then restart, the chain", `${e2.why ?? ""} ${e3.why ?? ""}`);
+    const bound = await readUint(pool, SEL.reserveQuoteForSizeBound);
+    const spot = await readUint(pool, SEL.reserveQuote);
+    const dustTotal = e1.quote + e2.quote + e3.quote;
+    check(
+      spot - bound <= dustTotal * 2n,
+      `the restart is not throttled by the withdrawn tranche (spot ${spot}, bound ${bound}, dust ${dustTotal})`,
+      `the bound sits ${spot - bound} under spot; the removed tranche was ${flash.quote}`
+    );
+  }
+
   console.log(
     failures === 0
       ? `\nAttested against bytecode compiled by THIS run (solc ${SOLC_VERSION}).\n` +

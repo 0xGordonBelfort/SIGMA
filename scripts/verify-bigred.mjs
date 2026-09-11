@@ -190,6 +190,27 @@ check(
     addBody.indexOf("_preAddReserveQuote = preAdd;") < addBody.indexOf("reserveQuote += quoteUsed;"),
     "  and the snapshot is taken BEFORE the reserve grows"
   );
+  // ⚠️ AND THE RESTART. Every check above reads the CARRY branch. Nothing read
+  // the else branch, which snapshotted the LIVE reserve — the expiring chain's
+  // tranches included — so depth added one block before a restart counted as
+  // mature at the restart. The restart must subtract what the chain added while
+  // its newest addition is still maturing, and a withdrawal must take a
+  // provider's own tranche back out. BY SOURCE; harness-bigred-latch §5 and §6
+  // execute both.
+  check(
+    /_preAddBlock != 0 && block\.number - _lastAddBlock < LIQUIDITY_MATURITY_BLOCKS\s*\?\s*_chainAddedQuote\s*:\s*0;\s*preAdd = preAdd > immature \? preAdd - immature : 0;/.test(addBody),
+    "  and a chain RESTART subtracts the expiring chain's still-maturing tranches"
+  );
+  check(
+    /_chainAddedQuote \+= quoteUsed;/.test(addBody) && /_chainAddedBy\[msg\.sender\] \+= quoteUsed;/.test(addBody),
+    "  and every add is counted into that total, and into its provider's share of it"
+  );
+  const removeBody = poolSrc4.match(/function removeLiquidity\([\s\S]*?\n    \}/)?.[0] ?? "";
+  check(
+    /_chainAddedQuote = _chainAddedQuote > taken \? _chainAddedQuote - taken : 0;/.test(removeBody) &&
+      /uint256 taken = quoteOut < mine \? quoteOut : mine;/.test(removeBody),
+    "  and a withdrawal takes back only the provider's OWN tranche"
+  );
 }
 {
   const poolSrc2 = strip(read("contracts/evm/SigmaPool.sol"));

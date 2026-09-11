@@ -187,6 +187,23 @@ contract SigmaPool {
     ///    asks for, which is the property being bought.
     uint256 private _preAddBlock;
 
+    /// @dev Quote put in by liquidity additions in the chain that began at
+    ///      `_preAddBlock`, in total and per provider.
+    ///
+    /// ⚠️ A RESTART USED TO PROMOTE THE EXPIRING CHAIN'S OWN TRANCHES. When a
+    ///    chain aged out, the next add snapshotted the LIVE reserve — every
+    ///    tranche the old chain had added included, one added a single block
+    ///    earlier among them. 400 ETH at chain-age 599 and a dust add at 600
+    ///    made the bound read 404.2 ETH: a permissionless AUTO firing could
+    ///    spend the vault's whole 1.994 ETH against an honest 0.021 ETH cap,
+    ///    ~95x, for ONE block of capital exposure. The restart now subtracts
+    ///    what the chain added while its newest addition is still maturing.
+    ///    The per-provider figure lets a withdrawal take its OWN tranche back
+    ///    out, so add-X-remove-X leaves nothing behind to throttle a restart.
+    uint256 private _chainAddedQuote;
+    mapping(address => uint256) private _chainAddedBy;
+    mapping(address => uint256) private _chainStartOf;
+
     /// @notice Blocks a liquidity addition must survive before it counts toward
     ///         the Big Red fire bound. ~60s at Robinhood's MEASURED 0.1009
     ///         s/block (860,000 blocks = 24h, so 600 = 60.5s).
@@ -485,10 +502,26 @@ contract SigmaPool {
                 // _preAddBlock deliberately NOT touched: the carry does not
                 // renew itself. This is the whole fix.
             } else {
+                // Exclude what the expiring chain added while its newest
+                // addition is still maturing. Conservative — an early tranche
+                // may already have served its window — and a MINIMUM, so it can
+                // only lower the bound. Once the newest is mature, all are.
+                uint256 immature =
+                    _preAddBlock != 0 && block.number - _lastAddBlock < LIQUIDITY_MATURITY_BLOCKS
+                        ? _chainAddedQuote
+                        : 0;
+                preAdd = preAdd > immature ? preAdd - immature : 0;
                 _preAddBlock = block.number;
+                _chainAddedQuote = 0;
             }
             _preAddReserveQuote = preAdd;
             _lastAddBlock = block.number;
+            _chainAddedQuote += quoteUsed;
+            if (_chainStartOf[msg.sender] != _preAddBlock) {
+                _chainStartOf[msg.sender] = _preAddBlock;
+                _chainAddedBy[msg.sender] = 0;
+            }
+            _chainAddedBy[msg.sender] += quoteUsed;
         }
 
         shares[msg.sender] += minted;
@@ -525,6 +558,16 @@ contract SigmaPool {
         quoteOut = (shareAmount * reserveQuote) / totalShares;
         tokensOut = (shareAmount * reserveToken) / totalShares;
         if (quoteOut < minQuoteOut || tokensOut < minTokensOut) revert SlippageExceeded();
+
+        // A provider withdrawing inside the chain their tranche was added in
+        // takes it back out of the chain's immature total — never more than
+        // they put in, and never another provider's. See _chainAddedQuote.
+        if (_preAddBlock != 0 && _chainStartOf[msg.sender] == _preAddBlock) {
+            uint256 mine = _chainAddedBy[msg.sender];
+            uint256 taken = quoteOut < mine ? quoteOut : mine;
+            _chainAddedBy[msg.sender] = mine - taken;
+            _chainAddedQuote = _chainAddedQuote > taken ? _chainAddedQuote - taken : 0;
+        }
 
         shares[msg.sender] -= shareAmount;
         totalShares -= shareAmount;
