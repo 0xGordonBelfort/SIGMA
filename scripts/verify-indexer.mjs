@@ -876,11 +876,19 @@ console.log("\n── 6h. An admitted under-report is not a total ──");
     check(everyMin > 0, `and on a */N minute schedule (${entry?.schedule})`);
     const perDay = everyMin > 0 ? (24 * 60) / everyMin : 0;
     const cronSrc = read("src/app/api/launchpad/evm/cron/sync/route.ts");
-    const stated = [...cronSrc.matchAll(/all (\d+) daily invocations/g)].map((m) => Number(m[1]));
-    check(stated.length > 0, "the route states its daily invocation count");
+    // ⚠️ EVERY SPELLING, IN EVERY FILE THAT STATES IT. This read one phrasing,
+    // "all N daily invocations", in the route alone. The route also states the
+    // figure as "N/day = vercel.json's schedule", which nothing read — and this
+    // gate itself carried the unmeasured seventy-two the check exists to refute.
+    // Both spellings, in the route and in this file.
+    const SPELLINGS = [/\ball (\d+) daily invocations/g, /\b(\d+)\/day\b/g];
+    const statedIn = (src) => SPELLINGS.flatMap((re) => [...src.matchAll(re)].map((m) => Number(m[1])));
+    const stated = statedIn(cronSrc);
+    const everyStatement = [...stated, ...statedIn(read("scripts/verify-indexer.mjs"))];
+    check(stated.length > 0, `the route states its daily invocation count (${stated.length} statement(s))`);
     check(
-      stated.every((n) => n === perDay),
-      `and every statement of it matches the schedule (${perDay}/day; found ${stated.join(", ") || "none"})`
+      everyStatement.every((n) => n === perDay),
+      `and every statement of it, in the route and in this gate, matches the schedule (${perDay}/day; found ${everyStatement.join(", ") || "none"})`
     );
   }
 
@@ -1355,7 +1363,7 @@ check(
 // ⚠️ AND A MISCONFIGURATION IS ITS OWN STATUS. With no launchpad address,
 // indexEvmMarkets returns scanned: 0 and one LAUNCHPAD_NOT_CONFIGURED skip — so
 // `scanned > 0` is false and the route answered 200 OK. An environment where the
-// indexer cannot run AT ALL reported healthy on all 72 daily invocations, which
+// indexer cannot run AT ALL reported healthy on all 288 daily invocations, which
 // is the same silence the totalFailure check exists to break. 503 says "nothing
 // here to run"; 500 says "the run failed"; they need different fixes.
 check(
