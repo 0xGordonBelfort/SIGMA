@@ -478,6 +478,11 @@ re-run before the next.
   Proven directly: with the live `CURVE_TOKENS` commented out, the raw read
   still returns `793_100_000 * 1_000_000` and the stripped read returns `null`.
   Fixed at the two bindings every parser derives from, not at N call sites.
+  **Corrected by the third sweep (R#82): not every parser.** §7 still read
+  `contracts/evm/SigmaPool.sol` through the inline `//`-only pass, fifteen lines
+  below the comment calling that pass gone, so a `/* … */` around the real seed
+  lines answered the pool-seed check. At `e31e92ad` the sentence above was
+  false; the defect was fixed in `a1a50013` (S3#36).
 
 - **SQL block comments do not nest** (`fc6fdb5c`), so a commented-out migration
   containing a commented-out line emitted its DDL as live code — GW-136 exactly,
@@ -621,8 +626,9 @@ unguarded.
   `initVirtualQuote = target * 30 / 85` in bigint and the one-wei shortfall now
   pinned to its exact value rather than a range that held for every input.
   `verify-curve-parity` §6b refuses any USD derivation **by shape, not by
-  name**, and reads STRIPPED source — as, since this stretch, does every other
-  parser in that file.
+  name**, and reads STRIPPED source. ~~As, since this stretch, does every other
+  parser in that file.~~ False at `e31e92ad`: §7 read SigmaPool.sol raw until
+  `a1a50013` — see §7.2, R#82.
 - `docs/dual-chain-curve.md` and `docs/market-layout-migration.md` are current;
   `DEPLOY_DEVNET.md` reflects Option A (the sibling `["bigred_state", mint]`
   PDA, both `Market` structs at 190 bytes, enforced by `verify-fork-parity`
