@@ -634,6 +634,20 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
     // call left in place and this check green. Bind the identifier.
     const bound = /const (\w+) = await attestedArtifact\(/.exec(src);
     check(!!bound, `${f}: binds its artifact from attestedArtifact()`);
+    // ⚠️ AND IT ATTESTS THE CONTRACT THIS SCRIPT DEPLOYS. Nothing bound the
+    // attestation's ARGUMENT: deploy-launchpad could attest SigmaPool and hand
+    // deployContract that binding's bytecode, every check below green and the
+    // wrong contract on chain. Each script is tied to its one contract here.
+    const EXPECT_CONTRACT = {
+      "scripts/evm/deploy-launchpad.ts": "SigmaBondingCurve",
+      "scripts/evm/deploy-pool.ts": "SigmaPool",
+      "scripts/evm/deploy-nft-collection.ts": "SigmaNFTCollection",
+    };
+    const attested = /const \w+ = await attestedArtifact\(\s*["'](\w+)["']\s*\)/.exec(src)?.[1];
+    check(
+      attested !== undefined && attested === EXPECT_CONTRACT[f],
+      `  and the contract it attests is the one it deploys: ${EXPECT_CONTRACT[f] ?? "(none recorded — add one)"} (got ${attested ?? "none"})`
+    );
     const name = bound?.[1];
     check(
       !!name &&
