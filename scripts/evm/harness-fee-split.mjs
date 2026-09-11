@@ -762,8 +762,10 @@ async function main() {
           qTax === actualTax,
           `and the QUOTED snipe tax equals the tax it took (${formatWei(qTax)} vs ${formatWei(actualTax)})`
         );
-        // Non-vacuity: on a clamped fill at t=0 the snipe tax is the dominant
-        // term. A zero tax would make the comparison above trivially true.
+        // Non-vacuity: the quote and the buy both run at t=2, where
+        // snipeTaxBps(2) = 2475 (9900 >> 2), a large term. A zero tax would make
+        // the comparison above trivially true. (This said t=0, where the rate is
+        // 9900 — neither call runs there.)
         check(actualTax > 0n, `and that tax is non-zero (${formatWei(actualTax)})`);
       }
       check(qTokens > 0n, "and the quote reports a real fill");
