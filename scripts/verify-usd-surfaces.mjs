@@ -680,9 +680,18 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
     // a rename — or a named `readFileSync` import — re-opened the unattested
     // path with the check green. Ban the SHAPE: nothing in a deploy script may
     // read build/evm itself.
+    // ⚠️ "BAN THE SHAPE" WAS TWO SPELLINGS: `readFileSync(` with the path in its
+    // own argument list, or the one literal "build/evm". So
+    // `path.join(ROOT, "build", "evm", "SigmaPool.json")`, a template literal, or
+    // a path built in a variable a line earlier all read the unattested artifact
+    // with the check green. Refused now: the joined path in any quote or template,
+    // its two segments as adjacent arguments, and their concatenation.
+    // STATED LIMIT: segments held in variables declared elsewhere are not traced.
+    const artifactDir = /build\/evm|["'`]build["'`]\s*,\s*["'`]evm["'`]|["'`]build["'`]\s*\+\s*["'`]\/?evm/;
     check(
-      !/readFileSync\([^)]*build\/evm/.test(src) && !/"build\/evm"/.test(src),
-      `  and reads no artifact off disk itself`
+      !artifactDir.test(src),
+      `  and names the artifact directory in none of its literal spellings`,
+      (src.match(artifactDir) ?? [""])[0]
     );
   }
   {
