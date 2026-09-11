@@ -610,9 +610,19 @@ counted `BPS_DENOMINATOR` as a fee schedule.
 Recorded in §4.2 and re-confirmed here: the line *"Creator payout held until
 graduation"* was a stale draft artifact and has been deleted. The locked spec is
 **real-time creator payouts, on both chains**, and that is what both ship.
-`git grep -i "held until graduation"` returns only the **LP reserve** (correct),
+`git grep -i "held until graduation"` ~~returns only the **LP reserve** (correct),
 this report's own record of the correction, and unrelated features (prediction
-markets, diamonds). No fund-flow code was touched for it.
+markets, diamonds).~~ **Corrected by the third sweep (R#85):** at `e31e92ad` it
+returned nine lines — none about a creator payout, and none in prediction
+markets or diamonds. They are the LP reserve (`docs/dual-chain-curve.md:51`); the
+**treasury and referral legs** held during bonding
+(`contracts/evm/SigmaBondingCurve.sol:242`,
+`programs/sigma-launchpad/src/state.rs:111`,
+`programs/sigma-launchpad-bigred/src/state.rs:106`,
+`programs/sigma-launchpad/src/lib.rs:334`), all correct; and this report's own
+lines. The rule stands — creator payouts are real time — but the sentence
+describing the grep was wrong in both directions. No fund-flow code was touched
+for it.
 
 ### 7.6 Final verification — serial, one process at a time
 
@@ -646,9 +656,11 @@ unguarded.
   `DEPLOY_DEVNET.md` reflects Option A (the sibling `["bigred_state", mint]`
   PDA, both `Market` structs at 190 bytes, enforced by `verify-fork-parity`
   §4e).
-- The stale *"Creator payout held until graduation"* line is gone. The only
+- The stale *"Creator payout held until graduation"* line is gone. ~~The only
   matches remaining are the LP reserve (correct) and this report's own record of
-  the deletion.
+  the deletion.~~ The remaining matches are the LP reserve and the treasury and
+  referral legs held during bonding — all correct — and this report's own lines
+  (§7.5, R#85).
 
 ### 7.7 What is actually still open
 
