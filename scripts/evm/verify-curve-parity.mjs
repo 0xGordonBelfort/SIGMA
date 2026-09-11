@@ -298,8 +298,14 @@ console.log("\n3. ROUNDING — quoteInForTokens is a safe inverse of buyTokensOu
   // ⚠️ "must be small and positive" WAS STATED IN A console.log AND NEVER
   // ASSERTED. `worst` was accumulated, printed, and passed to nothing — so an
   // over-delivery of any size, including one that hands out free tokens on
-  // every buy, printed and passed. Both halves are checked now.
-  ok(worst >= 0n, `the inverse never under-delivers (worst over-delivery ${worst} base units)`);
+  // every buy, printed and passed. The two halves: under-delivery is the
+  // `underDelivered` count above, over-delivery is the ceiling below.
+  //
+  // ⚠️ AND THAT FIX ADDED A CHECK THAT COULD NOT FAIL. `ok(worst >= 0n, "the
+  // inverse never under-delivers")` stood here — but `worst` starts at 0n and is
+  // only ever raised, so no input makes it negative, and deleting the line
+  // changed no exit code. The counter above is what proves that property; a
+  // tautology printing the property's name is not a second proof of it.
   // A whole token is 1e18 base units; anything at that scale is a rounding bug,
   // not a rounding remainder.
   ok(
