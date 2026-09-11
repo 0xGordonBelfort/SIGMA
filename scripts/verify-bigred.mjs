@@ -226,10 +226,16 @@ check(
     /function reserveQuotePrevBlock\(\) public view returns \(uint256\) \{[\s\S]{0,220}?block\.number == _lastTouchBlock \? _prevBlockReserveQuote : reserveQuote;/.test(poolSrc2),
     "the pool exposes pre-block depth, and a quiet block reports the live reserve"
   );
-  check(
-    (poolSrc2.match(/_touch\(\);/g) ?? []).length === 5,
-    "and every mutating entrypoint snapshots before it writes (seed, both swaps, add, remove)"
-  );
+  // ⚠️ FIVE `_touch();` ANYWHERE IS NOT "EVERY ENTRYPOINT, BEFORE IT WRITES".
+  // A bare count passed with the call moved below the reserve write in one
+  // function and doubled in another. Each named entrypoint must OPEN with it.
+  for (const fn of ["seed", "swapQuoteForToken", "swapTokenForQuote", "addLiquidity", "removeLiquidity"]) {
+    const body = poolSrc2.match(new RegExp(`function ${fn}\\([^{]*\\{([\\s\\S]*?)\\n    \\}`))?.[1] ?? "";
+    check(
+      /^\s*_touch\(\);/.test(body),
+      `and ${fn} snapshots pre-block depth as its FIRST statement, before any write`
+    );
+  }
 }
 // ⚠️ THE CAP MUST BE DERIVED FROM THE CONSTANT, NOT MERELY NAMED depthCap.
 // This matched any variable spelled depthCap within 200 chars of the clamp, so
