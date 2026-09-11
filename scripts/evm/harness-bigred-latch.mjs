@@ -745,9 +745,14 @@ async function main() {
     // And it is still a bound, not the spot reserve: the newest dust is itself
     // immature, so the figure must not simply become the live number.
     const spotAfter = await readUint(pool, SEL.reserveQuote);
+    // ⚠️ `<=` COULD NOT FAIL. The bound starts at the spot reserve and every
+    // term only lowers it, read in the same block with nothing in between — and
+    // `<=` permits exactly what the sentence above forbids, the figure becoming
+    // the live number. Deleting the whole immature-depth clause made the two
+    // equal and left this green. Strictly under.
     check(
-      boundAfter <= spotAfter,
-      `and is still a floor under spot (${boundAfter} <= ${spotAfter})`
+      boundAfter < spotAfter,
+      `and is still STRICTLY under spot — immature depth excluded, not merely capped (${boundAfter} < ${spotAfter})`
     );
   }
 
