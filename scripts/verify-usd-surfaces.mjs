@@ -765,9 +765,13 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
       dl.indexOf(`if (${readFailVar}) {`) < dl.indexOf(`if (!${codeVar} || ${codeVar} === "0x") {`),
     "and a failed getCode is caught into its own flag and dies in its own branch, before the empty-code branch"
   );
+  // ⚠️ IN ITS OWN BRANCH. This was the sentence's presence anywhere: one merged
+  // branch saying "Could not READ …, or it has NO CODE" satisfied it, and so
+  // would the string parked in an unused constant.
   check(
-    /Could not READ the pool factory's code/.test(dl),
-    "and says so when the read itself failed, rather than blaming the address"
+    /Could not READ the pool factory's code/.test(readFailBranch) &&
+      !/has NO CODE on chain/.test(readFailBranch),
+    "and the read-failure branch says the READ failed — and only that, not a verdict on the address"
   );
   check(
     dl.indexOf("has NO CODE on chain") < dl.indexOf("DRY RUN — nothing was sent"),
