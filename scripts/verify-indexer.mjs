@@ -478,9 +478,20 @@ console.log("\n── 5c. The permissionless migrate path is discoverable ──
     /address pool;/.test(curveSrc2),
     "the Market records its pool on chain"
   );
+  // ⚠️ INSIDE _migrateInto, AND BOTH PATHS THROUGH IT. This was a whole-file
+  // grep for one assignment used to assert a property of TWO code paths. Moving
+  // `m.pool = pool;` into migrate() alone kept it matching while
+  // migrateStalled() — the permissionless exit — recorded nothing again.
+  const fnBody = (name) => {
+    const at = curveSrc2.indexOf(`function ${name}(`);
+    if (at < 0) return "";
+    const next = curveSrc2.indexOf("\n    function ", at + 1);
+    return curveSrc2.slice(at, next < 0 ? curveSrc2.length : next);
+  };
+  check(/m\.pool = pool;/.test(fnBody("_migrateInto")), "and _migrateInto itself writes it");
   check(
-    /m\.pool = pool;/.test(curveSrc2),
-    "and _migrateInto writes it — so BOTH the authority and permissionless paths record it"
+    /_migrateInto\(/.test(fnBody("migrate")) && /_migrateInto\(/.test(fnBody("migrateStalled")),
+    "and BOTH migrate() and migrateStalled() go through _migrateInto"
   );
   // Appended, never inserted: the getter returns a tuple read positionally.
   const structBody = curveSrc2.match(/struct Market \{[\s\S]*?\n    \}/)?.[0] ?? "";
