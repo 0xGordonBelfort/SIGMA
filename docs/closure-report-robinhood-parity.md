@@ -671,6 +671,12 @@ one claim this session has spent itself learning not to make.
    `scripts/verify-lock.mjs` and `scripts/evm/tree-under-test.mjs` are new;
    `verify-indexer` §6c, `verify-fee-invariants` §4c, `verify-janitor` §4d/§4e,
    `verify-community-gate` §3b and `harness-bigred-latch` §3a3 are new sections.
+   **Corrected by the third sweep (R#86): wrong in both directions.**
+   `verify-indexer` §6c (`21574d9f`) and `verify-janitor` §4d/§4e (`3847b545`)
+   predate this stretch, and this stretch swept both. It ADDED three files, not
+   two — `scripts/lib/exclusive-lock.mjs`, the lock implementation itself, was
+   missing from this list — and `verify-fee-invariants` §2b was new and unlisted.
+   The third sweep (§8) covered all of them.
    Every previous sweep found its largest cluster in the instruments the
    previous stretch had just written — 9 of 41, then **61 of 90**. There is no
    reason to think this stretch is the exception, and the honest expectation is
