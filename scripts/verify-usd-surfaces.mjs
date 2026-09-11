@@ -315,6 +315,68 @@ const dryRunOfTs = (u) => {
     index: block ? block.statements.indexOf(node) : -1,
   };
 };
+// Every call `<anything>.<member>(…)` in the tree.
+const memberCallsTs = (sf, member) => {
+  const out = [];
+  walkTs(sf, (n) => {
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === member)
+      out.push(n);
+  });
+  return out;
+};
+// The value of `key` in an object literal — when the literal has no spread, no
+// computed name, and names `key` exactly once, as `key: value`. Anything else
+// is null.
+// ⚠️ A COMPUTED NAME MAY BE THE KEY. This read identifier and string names
+// only, so a later `["ar" + "gs"]: […]` in the same literal — the property that
+// wins at runtime — was invisible: a check read the earlier value while the
+// call was handed the later one. What a computed name evaluates to is not
+// worked out here: a literal with one answers null for every key, as a literal
+// without that key does.
+const propOfTs = (obj, key) => {
+  obj = unwrapTs(obj);
+  if (
+    !obj ||
+    !ts.isObjectLiteralExpression(obj) ||
+    obj.properties.some((x) => ts.isSpreadAssignment(x) || (!!x.name && ts.isComputedPropertyName(x.name)))
+  )
+    return null;
+  const hits = obj.properties.filter(
+    (x) => x.name && (ts.isIdentifier(x.name) || ts.isStringLiteral(x.name)) && x.name.text === key
+  );
+  return hits.length === 1 && ts.isPropertyAssignment(hits[0]) ? unwrapTs(hits[0].initializer) : null;
+};
+// The declarations `<name> = process.env.<env>` on the global process; when
+// there is exactly one, it is const and nothing writes it, its symbol — the
+// identity each later check RESOLVES an identifier against, so a same-named
+// variable in an inner block is not taken for it.
+const envConstTs = (u, name, env) => {
+  const decls = [];
+  walkTs(u.sf, (n) => {
+    if (!ts.isVariableDeclaration(n) || !ts.isIdentifier(n.name) || n.name.text !== name || !n.initializer) return;
+    const e = unwrapTs(n.initializer);
+    const envObj = ts.isPropertyAccessExpression(e) && e.name.text === env ? unwrapTs(e.expression) : null;
+    const proc =
+      envObj && ts.isPropertyAccessExpression(envObj) && envObj.name.text === "env" ? unwrapTs(envObj.expression) : null;
+    if (proc && ts.isIdentifier(proc) && proc.text === "process" && !symTs(u, proc)) decls.push(n);
+  });
+  const d = decls.length === 1 && (ts.getCombinedNodeFlags(decls[0]) & ts.NodeFlags.Const) !== 0 ? decls[0] : null;
+  const found = d ? symTs(u, d.name) : undefined;
+  const writes = refsTs(u, found).filter(writtenTs);
+  return { name, env, decls, writes, sym: found && writes.length === 0 ? found : undefined };
+};
+// What an identifier refers to, for a FAIL line: "line N: <declaration>".
+const refersTs = (u, id) => {
+  const d = symTs(u, id)?.declarations?.[0];
+  return d ? `line ${lineOfTs(u.sf, d)}: ${d.getText(u.sf).replace(/\s+/g, " ").slice(0, 70)}` : "no declaration in this file";
+};
+// Whether identifier `id` refers to `name` from `module`, with nothing else able
+// to stand behind it (importOfTs, strict): `import { name as id } from module`,
+// or `const { name: id } = await import(module)` or `= require(module)`.
+const boundFromTs = (u, id, name, module) => {
+  const i = importOfTs(u, id);
+  return !!i && i.strict && i.name === name && i.module === module;
+};
 // The body of the first `{…}` block after `head`, found by brace balance. A
 // check that must find something INSIDE a branch cannot use `[\s\S]{0,N}?`:
 // that span runs past the branch's closing brace into whatever follows.
@@ -1088,6 +1150,10 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
   // trap migrateStalled exists to close, and an operator cannot check what the
   // script does not print.
   const dl = stripComments(read("scripts/evm/deploy-launchpad.ts"));
+  const dlU = checkedTs("scripts/evm/deploy-launchpad.ts", read("scripts/evm/deploy-launchpad.ts"));
+  const dlTree = dlU.sf;
+  const poolEnv = envConstTs(dlU, "poolFactoryEnv", "NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM");
+  const bigRedEnv = envConstTs(dlU, "bigRedFactoryEnv", "NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM");
   // ⚠️ ECHOING IT IS NOT ENOUGH. poolFactory is IMMUTABLE with no setter: a zero
   // re-opens the fund trap migrateStalled exists to close, and a non-zero but
   // WRONG address (an EOA, or the factory on another chain) rendered as
@@ -1144,10 +1210,76 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
       "and that probe runs BEFORE the dry-run return"
     );
   }
-  check(
-    !/process\.env\.NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM \?\?/.test(dl),
-    "and the constructor is handed the VERIFIED binding, not a second read of the env"
-  );
+  // ⚠️ ONE BANNED SPELLING, FOR ONE FACTORY OF TWO. This was a ban on the text
+  // `process.env.NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM ??` and nothing more. No
+  // check read deployContract's args, so either factory argument could become a
+  // zero literal, or another env var's read, with every probe above green and
+  // this line printing OK — and the POOL factory argument really was a second
+  // read of its env, the shape the ban named for Big Red. Bound positively now,
+  // on the bound syntax tree, at the positions SigmaBondingCurve.sol's
+  // constructor declares: in every deployContract call the script makes, each
+  // factory argument is exactly `(<binding> ?? <zero>)` — <zero> the zero-address
+  // literal or viem's own zeroAddress, resolved — and that binding RESOLVES to
+  // the one const read of its env that nothing writes — the declaration the
+  // probes above are keyed on, not a variable spelled alike.
+  // ⚠️ AND THE ARGS THE CALL IS REALLY HANDED. A first rebuild read `args` past
+  // a later `["ar" + "gs"]: […]` in the same literal — the array that wins at
+  // runtime, with poolFactory_ = 0 in it — and printed OK; it also refused
+  // `(poolFactoryEnv ?? zeroAddress)`, which is correct code. The args are read
+  // through propOfTs, which answers null for a literal with a computed name.
+  {
+    const ZERO_ADDRESS = `0x${"0".repeat(40)}`;
+    const ctorParams = (
+      stripComments(read("contracts/evm/SigmaBondingCurve.sol")).match(/constructor\(([\s\S]*?)\)\s*\{/)?.[1] ?? ""
+    )
+      .split(",")
+      .map((x) => x.trim().split(/\s+/).pop())
+      .filter(Boolean);
+    const deploys = memberCallsTs(dlTree, "deployContract");
+    for (const [param, bind] of [
+      ["bigRedFactory_", bigRedEnv],
+      ["poolFactory_", poolEnv],
+    ]) {
+      check(
+        !!bind.sym,
+        `and ${bind.name} is ONE const read of process.env.${bind.env}, on the global process, never written`,
+        bind.decls.length !== 1
+          ? `${bind.decls.length} declaration(s) of ${bind.name} read from that env var`
+          : bind.writes.map((w) => `line ${lineOfTs(dlTree, w)}: written`).join(" · ") || "not const"
+      );
+      const idx = ctorParams.indexOf(param);
+      const handed = deploys.map((c) => {
+        const arr = propOfTs(c.arguments[0], "args");
+        return arr && ts.isArrayLiteralExpression(arr) && !arr.elements.some((e) => ts.isSpreadElement(e)) && idx >= 0
+          ? unwrapTs(arr.elements[idx])
+          : null;
+      });
+      const verified = (e) => {
+        if (!e || !ts.isBinaryExpression(e) || e.operatorToken.kind !== ts.SyntaxKind.QuestionQuestionToken) return false;
+        const l = unwrapTs(e.left);
+        const r = unwrapTs(e.right);
+        return (
+          ts.isIdentifier(l) &&
+          !!bind.sym &&
+          symTs(dlU, l) === bind.sym &&
+          (((ts.isStringLiteral(r) || ts.isNoSubstitutionTemplateLiteral(r)) && r.text === ZERO_ADDRESS) ||
+            boundFromTs(dlU, r, "zeroAddress", "viem"))
+        );
+      };
+      check(
+        idx >= 0 && deploys.length > 0 && handed.every(verified),
+        `and the constructor is handed the VERIFIED binding at ${param} (index ${idx}): exactly (${bind.name} ?? the zero address, as a literal or viem's zeroAddress), resolved to that const, in all ${deploys.length} deployContract call(s)`,
+        handed
+          .map((e) => {
+            if (!e) return "(no plain args array reaching that index, in one object literal with no spread or computed name)";
+            const l = ts.isBinaryExpression(e) ? unwrapTs(e.left) : null;
+            const text = e.getText(dlTree).replace(/\s+/g, " ");
+            return l && ts.isIdentifier(l) ? `${text} — ${l.text} refers to ${refersTs(dlU, l)}` : text;
+          })
+          .join(" | ")
+      );
+    }
+  }
   // ⚠️ AND A FAILED READ IS REPORTED AS A FAILED READ. The probe used to be
   // `.catch(() => undefined)` feeding straight into `if (!code || code ===
   // "0x")`, so an unreachable RPC produced the definite on-chain claim "has NO
