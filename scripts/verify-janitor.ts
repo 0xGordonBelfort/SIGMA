@@ -143,14 +143,17 @@ function fakePrisma(rows: FakeRow[]) {
     matched: string[];
   }[] = [];
   const selected: string[][] = [];
+  const wheres: Record<string, unknown>[] = [];
   const table = rows.map((r) => ({ ...r }));
   return {
     writes,
     selected,
+    wheres,
     table,
     client: {
       tokenLaunch: {
         findMany: async ({ where, take }: { where: Record<string, unknown>; take?: number }) => {
+          wheres.push(where ?? {});
           const hit = table.filter((r) => matchesWhere(r, where ?? {}));
           const out = (take ? hit.slice(0, take) : hit).map((r) => ({ id: r.id, mint: r.mint }));
           selected.push(out.map((r) => r.id));
@@ -218,7 +221,14 @@ async function main() {
     const p = fakePrisma(rows);
     const conn = { getMultipleAccountsInfo: async () => [null] } as never;
     const failed = await flipStalePending(p.client, conn);
-    check(failed === 1, "the row is flipped to FAILED", `got ${failed}`);
+    // ⚠️ THIS MESSAGE CLAIMED A ROW OBSERVATION AND CHECKED THE RETURN VALUE.
+    // `failed === 1` is what the janitor REPORTED — and until this stretch it
+    // reported the count it had DECIDED on, not what the write applied. So a
+    // FAILED compare-and-set keyed to the wrong chain matched nothing, flipped
+    // no row, still returned 1, and this printed "the row is flipped to
+    // FAILED". Proven on the original janitor and the original gate: exit 0.
+    check(failed === 1, "the janitor REPORTS one row flipped to FAILED", `got ${failed}`);
+    check(p.table[0].status === "FAILED", "and the ROW itself is now FAILED", `ended as ${p.table[0].status}`);
     check(
       p.writes.some((w) => w.status === "FAILED" && w.ids.includes("r0")),
       "because the create demonstrably never landed"
@@ -248,6 +258,15 @@ async function main() {
     const dead = p.writes.find((w) => w.status === "FAILED");
     check(live?.ids.join() === "r0", "the live one promoted", JSON.stringify(live));
     check(dead?.ids.join() === "r1", "the absent one failed", JSON.stringify(dead));
+    // ⚠️ AND THE ROW, NOT ONLY THE WRITE'S ARGUMENTS. FAILED is the only
+    // unrecoverable transition, and it was asserted solely from what the
+    // janitor ASKED for — `where.id.in` and its own return value. Adding
+    // `chain: "ethereum"` to that WHERE (or `status: "FAILED"`) made it match
+    // nothing, so no row was ever flipped, and every check here stayed green.
+    const rowState = (id: string) => p.table.find((r) => r.id === id)?.status;
+    check(rowState("r1") === "FAILED", "and the absent one's ROW actually ends FAILED", `ended as ${rowState("r1")}`);
+    check(rowState("r0") === "LIVE", "and the live one's row ends LIVE", `ended as ${rowState("r0")}`);
+    check(rowState("r2") === "PENDING", "and the ambiguous one's row is still PENDING", `ended as ${rowState("r2")}`);
     check(
       !p.writes.some((w) => w.ids.includes("r2")),
       "the ambiguous one untouched — one bad row does not sweep its neighbours"
@@ -337,7 +356,16 @@ async function main() {
       /owners\.delete\(pda\.toBuffer\(\)\.toString\("hex"\)\)/.test(janitorSrc),
       "the count excludes them"
     );
-    for (const d of ["deriveSigmaVaultAuthority", "deriveSigmaVault", "deriveDexPool"]) {
+    // ⚠️ ONLY OWNERS THAT CAN APPEAR IN THE SET. This required
+    // `deriveSigmaVault` too — but that PDA is the vault TOKEN ACCOUNT itself.
+    // programs/sigma-launchpad/src/lib.rs initialises it at seeds
+    // [VAULT_SEED, mint] with `token::authority = vault`, and `vault` is the
+    // [VAULT_SEED, mint, b"auth"] PDA — so the OWNER field of that account is
+    // the authority, and the account's own address is never an owner. Requiring
+    // its exclusion pinned dead code: removing that no-op line from the janitor
+    // is behaviour-identical and failed this gate. The two owners that DO appear
+    // are required; the dead one is not.
+    for (const d of ["deriveSigmaVaultAuthority", "deriveDexPool"]) {
       check(
         new RegExp(`${d}\\(mintPubkey\\)`).test(janitorSrc),
         `  and ${d} is DERIVED from the mint, not a hardcoded address`
@@ -351,6 +379,19 @@ async function main() {
     // built by `owners.add(...)` and pruned by `owners.delete(...)`; the prune
     // has to come after the fill, and the return after both.
     const fn = janitorSrc.slice(janitorSrc.indexOf("async function countHolders"));
+    // ⚠️ AND THE SAME KEY ENCODING ON BOTH SIDES. The prune was pinned to
+    // `.toString("hex")`; the FILL was pinned to nothing. Changing the add to
+    // `new PublicKey(data.subarray(32, 64)).toBase58()` made every member
+    // base58, so every hex delete removed nothing — the inflation back, with all
+    // of this section green. A Set prune only works if both sides spell the key
+    // identically.
+    const addKey = /owners\.add\(([^;]*?)\);/.exec(fn)?.[1] ?? "";
+    const delKey = /owners\.delete\(([^;]*?)\);/.exec(fn)?.[1] ?? "";
+    check(
+      /\.toString\("hex"\)$/.test(addKey.trim()) && /\.toString\("hex"\)$/.test(delKey.trim()),
+      "the set is filled and pruned with the SAME key encoding (hex on both sides)",
+      `add: ${addKey.trim()} | delete: ${delKey.trim()}`
+    );
     const iAdd = fn.indexOf("owners.add(");
     const iDel = fn.indexOf("owners.delete(");
     const iRet = fn.indexOf("return owners.size;");
@@ -383,12 +424,11 @@ async function main() {
     ];
     const p = fakePrisma(rows);
     const conn = { getMultipleAccountsInfo: async () => [goodMarket()] } as never;
-    // ⚠️ THE RETURN VALUE WAS DISCARDED. flipStalePending reports how many rows
-    // it FAILED, and this section is precisely the case where the intended
-    // count and the applied count can differ: exactly one row is a candidate
-    // and it decodes fine, so nothing should be reaped. Throwing the number
-    // away meant a janitor that reported intended flips rather than applied
-    // ones was invisible here.
+    // The return value, pinned. ⚠️ THIS COMMENT USED TO CLAIM this was "precisely
+    // the case where the intended count and the applied count can differ". It
+    // is not: the one candidate decodes fine, so the janitor decides to fail
+    // nothing and applies nothing — both are provably zero. The case where they
+    // DO differ is §4c, which is now where that assertion lives.
     const failedHere = await flipStalePending(p.client, conn);
     check(failedHere === 0, "and reports zero — nothing was actually flipped", `got ${failedHere}`);
     const picked = p.selected[0] ?? [];
@@ -418,7 +458,15 @@ async function main() {
         return [null]; // no Market account -> our stale decision says FAILED
       },
     } as never;
-    await flipStalePending(p.client, conn);
+    // ⚠️ AND WHAT IT REPORTS. This is the ONE section where the janitor's
+    // intended count (1: it decided to fail the row) and its applied count (0:
+    // the compare-and-set matched nothing) differ — and it discarded the return.
+    const reported = await flipStalePending(p.client, conn);
+    check(
+      reported === 0,
+      "and REPORTS zero — nothing was flipped, whatever it had decided",
+      `got ${reported}`
+    );
     check(
       p.table[0].status === "LIVE",
       "a row another writer moved to LIVE is NOT overwritten with FAILED",
@@ -455,6 +503,23 @@ async function main() {
     check(
       !/Number\(process\.env\.STALE_PENDING_MS/.test(janitorSrc),
       "and never parses that variable itself"
+    );
+    // ⚠️ AND THE CUTOFF IS ACTUALLY BUILT FROM IT. The two checks above prove a
+    // declaration exists and one alternative spelling is absent; neither proves
+    // the SELECTION uses the resolved window. `const cutoff = new Date(Date.now()
+    // - 1000)` passed both while reaping every PENDING row a second old.
+    // Observed on the query the janitor issues.
+    const pw = fakePrisma([stale("window", MINTS[0])]);
+    const t0 = Date.now();
+    await flipStalePending(pw.client, { getMultipleAccountsInfo: async () => [goodMarket()] } as never);
+    const t1 = Date.now();
+    const lt = (pw.wheres[0]?.updatedAt as { lt?: unknown } | undefined)?.lt;
+    const windowMs = resolveStalePendingMs(process.env.STALE_PENDING_MS);
+    check(lt instanceof Date, "the selection's updatedAt cutoff was observed", JSON.stringify(pw.wheres[0] ?? null));
+    check(
+      lt instanceof Date && lt.getTime() >= t0 - windowMs - 5 && lt.getTime() <= t1 - windowMs + 5,
+      `and it is NOW minus the resolved window (${windowMs} ms), not some other figure`,
+      lt instanceof Date ? `cutoff ${lt.getTime()} vs [${t0 - windowMs}, ${t1 - windowMs}]` : ""
     );
   }
   for (const [raw, want, why] of [

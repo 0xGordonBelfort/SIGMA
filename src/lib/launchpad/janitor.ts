@@ -205,19 +205,29 @@ export async function flipStalePending(
       `[janitor] ${toRevive.length} PENDING row(s) have a LIVE Market on chain — promoted, not reaped`
     );
   }
+  // ⚠️ THE COUNT RETURNED — AND LOGGED — IS WHAT THE WRITE APPLIED.
+  // This returned `toFail.length`, the number of rows the janitor DECIDED to
+  // fail, and logged "flipped N" from the same figure. The write is a
+  // compare-and-set precisely because another writer can move a row during the
+  // RPC round trip; when it does, the WHERE matches nothing, no row is flipped,
+  // and the janitor still reported N. The docstring above says "Returns the
+  // number of rows flipped" — it now does.
+  let flipped = 0;
   if (toFail.length > 0) {
     // Same compare-and-set, and it matters more on this side: FAILED is
     // unrecoverable, so overwriting a status the indexer set to LIVE during the
     // RPC round trip destroys a real launch on the strength of a stale read.
-    await prisma.tokenLaunch.updateMany({
+    const res = await prisma.tokenLaunch.updateMany({
       where: { id: { in: toFail }, status: "PENDING" },
       data: { status: "FAILED" },
     });
+    flipped = res.count;
     console.log(
-      `[janitor] flipped ${toFail.length} stale PENDING → FAILED (no Market account on chain after ${STALE_PENDING_MS / 1000}s)`
+      `[janitor] flipped ${flipped} stale PENDING → FAILED (no Market account on chain after ${STALE_PENDING_MS / 1000}s)` +
+        (flipped < toFail.length ? ` — ${toFail.length - flipped} had already been moved by another writer and were left alone` : "")
     );
   }
-  return toFail.length;
+  return flipped;
 }
 
 /** For every LIVE + GRADUATED launch, count distinct non-zero ATAs
