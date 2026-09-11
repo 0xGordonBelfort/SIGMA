@@ -46,7 +46,8 @@ const defaultPidAlive = (pid) => {
  * @returns {{ok: true, release: () => void} | {ok: false, reason: string, holderPid: number|null}}
  *   `reason` is one of: "held-live" (someone is running), "held-acquiring"
  *   (a young lock with no readable pid — fail closed), "lost-race" (another
- *   run won between our two attempts).
+ *   run won the lock, or is mid-steal), "steal-abandoned" (a steal mutex whose
+ *   owner is dead — fail closed; `stealPath` names the file to remove).
  */
 export function acquireLock({
   lockPath,
@@ -78,15 +79,16 @@ export function acquireLock({
     return true;
   };
 
-  const readPid = () => {
+  const readPidFrom = (file) => {
     try {
-      const raw = fs.readFileSync(lockPath, "utf8").trim();
+      const raw = fs.readFileSync(file, "utf8").trim();
       const n = Number(raw);
       return Number.isInteger(n) && n > 0 ? n : null;
     } catch {
       return null; // vanished between existsSync and read — treat as unknown
     }
   };
+  const readPid = () => readPidFrom(lockPath);
 
   const release = () => {
     try {
@@ -118,12 +120,87 @@ export function acquireLock({
     return { ok: false, reason: "held-live", holderPid };
   }
 
-  // The owner is demonstrably gone, or the lock is ancient and unreadable.
-  try {
-    fs.unlinkSync(lockPath);
-  } catch {
-    /* someone else cleared it first — fine, we retry below */
+  // ── THE STEAL, SERIALISED AND RE-JUDGED ──
+  //
+  // ⚠️ THE STEAL USED TO BE AN UNCONDITIONAL `unlink` THEN `create`, AND IT
+  // BROKE EXCLUSION IN THE ONE CASE THIS MODULE MOST NEEDS TO GET RIGHT.
+  // Every contender facing a DEAD holder took this path at once: each judged
+  // the holder dead, and each then unlinked whatever was at the path — including
+  // a lock another contender had created a moment earlier, AFTER that judgement.
+  // MEASURED, 8 processes against a lock holding a dead pid, 20 trials: more
+  // than one process came away holding the lock in 19 of them, up to five at
+  // once. The absent-lock control stayed at exactly one winner in 20 of 20.
+  // A stale lock is not an edge case here — verify-attestation §6 plants one on
+  // purpose, and every killed run leaves one.
+  //
+  // `release()` above already states the invariant ("only ever remove OUR
+  // lock"); this path was the one place it was dropped.
+  //
+  // Now: only the holder of a separate, exclusively-created steal mutex may
+  // unlink, and it RE-JUDGES the lock under that mutex before doing so. Nobody
+  // else ever unlinks a lock they did not create, so a lock created after
+  // somebody's first judgement can no longer be removed by them. `tryCreate`'s
+  // `wx` still settles the final create against any fast-path contender.
+  const stealPath = `${lockPath}.steal`;
+  const tryMutex = () => {
+    let fd;
+    try {
+      fd = fs.openSync(stealPath, "wx");
+    } catch (e) {
+      if (e.code === "EEXIST") return false;
+      throw e;
+    }
+    try {
+      fs.writeSync(fd, `${pid}\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return true;
+  };
+
+  if (!tryMutex()) {
+    const stealer = readPidFrom(stealPath);
+    // ⚠️ AN ABANDONED STEAL MUTEX FAILS CLOSED, BY DESIGN, AND SAYS SO.
+    // It is only left behind by a process killed inside the few syscalls
+    // between taking the mutex and releasing it. Self-healing it would re-open
+    // exactly the race above one level down (two processes both judging the
+    // mutex abandoned, both removing it). A run that refuses with the file to
+    // delete is recoverable; two runs breaking contracts/evm is not.
+    if (stealer !== null && !pidAlive(stealer)) {
+      return { ok: false, reason: "steal-abandoned", holderPid: stealer, stealPath };
+    }
+    return { ok: false, reason: "lost-race", holderPid: readPid() };
   }
-  if (tryCreate()) return { ok: true, release };
-  return { ok: false, reason: "lost-race", holderPid: readPid() };
+
+  try {
+    // RE-JUDGE. Between the first look above and now, another contender may
+    // already have stolen and created a fresh, live lock.
+    if (fs.existsSync(lockPath)) {
+      const again = readPid();
+      let againAge = Infinity;
+      try {
+        againAge = now() - fs.statSync(lockPath).mtimeMs;
+      } catch {
+        /* removed in between — nothing to unlink; the create below decides */
+      }
+      if (again === null) {
+        if (againAge < staleMs) return { ok: false, reason: "held-acquiring", holderPid: null };
+      } else if (pidAlive(again)) {
+        return { ok: false, reason: "held-live", holderPid: again };
+      }
+      try {
+        fs.unlinkSync(lockPath);
+      } catch {
+        /* gone already — the create below decides */
+      }
+    }
+    if (tryCreate()) return { ok: true, release };
+    return { ok: false, reason: "lost-race", holderPid: readPid() };
+  } finally {
+    try {
+      if (readPidFrom(stealPath) === pid) fs.unlinkSync(stealPath);
+    } catch {
+      /* best effort; an abandoned mutex fails closed above */
+    }
+  }
 }

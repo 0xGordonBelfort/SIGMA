@@ -18,6 +18,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { acquireLock } from "./lib/exclusive-lock.mjs";
+import { stripComments } from "./lib/strip-comments.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "sigma-lock-"));
@@ -32,10 +33,12 @@ const check = (ok, msg, detail) => {
   console.log(`  ${ok ? "OK  " : "FAIL"}  ${msg}${!ok && detail ? `\n        ${detail}` : ""}`);
 };
 const reset = () => {
-  try {
-    fs.unlinkSync(LOCK);
-  } catch {
-    /* absent is the state we want */
+  for (const f of [LOCK, `${LOCK}.steal`]) {
+    try {
+      fs.unlinkSync(f);
+    } catch {
+      /* absent is the state we want */
+    }
   }
 };
 
@@ -73,6 +76,118 @@ const main = async () => {
     check(bad.length === 0, "and every loser refused for a stated lock reason", bad.join(" | "));
   }
 
+  console.log("\n── 1b. Runs racing a DEAD holder's lock: exactly one holds it — BY EXECUTION ──");
+  {
+    // ⚠️ §1 RACES AN ABSENT LOCK, SO IT NEVER ENTERED THE STEAL PATH AT ALL.
+    // Its `reset()` guaranteed every loser exited on the fast path, and the
+    // steal was only ever driven single-threaded (§3, §5). The one state this
+    // module most needs to get right — a killed run's lock, which
+    // verify-attestation §6 plants on purpose — had no concurrent coverage.
+    // The steal was an unconditional unlink-then-create, and every contender
+    // facing a dead holder removed whatever was at the path, including a lock
+    // another contender had just created.
+    //
+    // WINNERS STAY ALIVE, holding the lock, until every contender is done. If a
+    // winner exited at once, a late contender would CORRECTLY see a dead holder
+    // and steal — a second "WON" that is not a simultaneous hold, and a test
+    // that could not tell the bug from correct behaviour.
+    const DEAD = 999999;
+    let deadIsDead = true;
+    try {
+      process.kill(DEAD, 0);
+      deadIsDead = false;
+    } catch {
+      /* ESRCH — the planted pid really is no process */
+    }
+    check(deadIsDead, `the planted holder pid ${DEAD} is genuinely not running`);
+    const N = 8;
+    const TRIALS = 10;
+    const HOLD_MS = 1200;
+    const dist = {};
+    let bad = null;
+    for (let t = 0; t < TRIALS && !bad; t++) {
+      reset();
+      fs.writeFileSync(LOCK, `${DEAD}\n`);
+      const startAt = Date.now() + 500;
+      const outs = await Promise.all(
+        Array.from({ length: N }, () =>
+          new Promise((resolve) => {
+            const code = `
+              const startAt = ${startAt};
+              import(${JSON.stringify(MODULE)}).then(({ acquireLock }) => {
+                while (Date.now() < startAt) {}
+                const r = acquireLock({ lockPath: ${JSON.stringify(LOCK)}, pid: process.pid });
+                console.log(r.ok ? "WON" : "LOST:" + r.reason);
+                if (r.ok) setTimeout(() => {}, ${HOLD_MS});
+              });
+            `;
+            const p = spawn(process.execPath, ["-e", code], { encoding: "utf8" });
+            let out = "";
+            p.stdout.on("data", (d) => (out += d));
+            p.stderr.on("data", (d) => (out += d));
+            p.on("close", () => resolve(out.trim()));
+          })
+        )
+      );
+      const won = outs.filter((o) => o === "WON").length;
+      dist[won] = (dist[won] ?? 0) + 1;
+      bad = outs.find(
+        (o) => o !== "WON" && !/^LOST:(held-live|held-acquiring|lost-race)$/.test(o)
+      ) ?? null;
+    }
+    check(bad === null, "every loser refused for a stated lock reason", bad ?? "");
+    check(
+      (dist[1] ?? 0) === TRIALS,
+      `${TRIALS} trials × ${N} processes against a dead holder: exactly ONE simultaneous holder in every trial`,
+      JSON.stringify(dist)
+    );
+    reset();
+  }
+
+  console.log("\n── 1c. A steal mutex: a dead one fails CLOSED, a live one loses — BY EXECUTION ──");
+  {
+    // An abandoned steal mutex is only left by a process killed inside the few
+    // syscalls it is held. Self-healing it would re-open the §1b race one level
+    // down, so it refuses and names the file — recoverable, where two runs
+    // breaking contracts/evm is not.
+    reset();
+    let bothDead = true;
+    for (const q of [999999, 999998]) {
+      try {
+        process.kill(q, 0);
+        bothDead = false;
+      } catch {
+        /* not running */
+      }
+    }
+    check(bothDead, "the planted holder and stealer pids are genuinely not running");
+    fs.writeFileSync(LOCK, "999999\n");
+    fs.writeFileSync(`${LOCK}.steal`, "999998\n");
+    const x = acquireLock({ lockPath: LOCK, pid: 6161 });
+    check(
+      x.ok === false && x.reason === "steal-abandoned",
+      "a dead run's steal mutex is REFUSED, not cleared",
+      `got ok=${x.ok} reason=${x.reason}`
+    );
+    check(x.stealPath === `${LOCK}.steal`, "and the refusal names the exact file to remove");
+    check(
+      fs.readFileSync(LOCK, "utf8").trim() === "999999" && fs.existsSync(`${LOCK}.steal`),
+      "and neither the lock nor the mutex was touched"
+    );
+    fs.writeFileSync(`${LOCK}.steal`, `${process.pid}\n`); // a LIVE stealer, mid-steal
+    const y = acquireLock({ lockPath: LOCK, pid: 6262 });
+    check(
+      y.ok === false && y.reason === "lost-race",
+      "a LIVE stealer's mutex means lost-race — never a second, concurrent steal",
+      `got ok=${y.ok} reason=${y.reason}`
+    );
+    check(
+      fs.readFileSync(LOCK, "utf8").trim() === "999999",
+      "and the lock is still untouched while that steal is in progress"
+    );
+    reset();
+  }
+
   console.log("\n── 2. A LIVE owner is never robbed, at any age — BY EXECUTION ──");
   {
     // The inverted guard: `age < STALE_MS && ownerAlive()` refuses only when
@@ -82,10 +197,19 @@ const main = async () => {
     const a = acquireLock({ lockPath: LOCK, pid: 4242 });
     check(a.ok === true, "an uncontended lock is taken");
     const ancient = () => Date.now() + 365 * 24 * 3_600_000;
+    // ⚠️ RECORD THE ARGUMENT. Every section injected pidAlive as a constant, so
+    // `pidAlive(holderPid)` -> `pidAlive(pid)` — probing OUR OWN pid instead of
+    // the holder's — passed all of them: a constant cannot tell who it was asked
+    // about. In production that one-token change makes every run think every
+    // holder is alive (its own pid always is), and no stale lock is ever taken.
+    const askedB = [];
     const b = acquireLock({
       lockPath: LOCK,
       now: ancient,
-      pidAlive: () => true,
+      pidAlive: (q) => {
+        askedB.push(q);
+        return true;
+      },
       pid: 9999,
     });
     check(
@@ -94,6 +218,11 @@ const main = async () => {
       `got ok=${b.ok} reason=${b.reason}`
     );
     check(b.holderPid === 4242, "and the refusal names the live holder", `got ${b.holderPid}`);
+    check(
+      askedB.length > 0 && askedB.every((q) => q === 4242),
+      "and liveness was probed for the HOLDER's pid, never the caller's",
+      JSON.stringify(askedB)
+    );
   }
 
   console.log("\n── 3. A dead owner's lock IS taken — BY EXECUTION ──");
@@ -102,8 +231,21 @@ const main = async () => {
     // the full stale window. This is why the age rule existed at all.
     reset();
     acquireLock({ lockPath: LOCK, pid: 4242 });
-    const c = acquireLock({ lockPath: LOCK, pidAlive: () => false, pid: 7777 });
+    const askedC = [];
+    const c = acquireLock({
+      lockPath: LOCK,
+      pidAlive: (q) => {
+        askedC.push(q);
+        return false;
+      },
+      pid: 7777,
+    });
     check(c.ok === true, "a young lock whose owner is gone is taken immediately");
+    check(
+      askedC.length > 0 && askedC.every((q) => q === 4242),
+      "and every liveness probe — first look and re-judgement — named the dead holder",
+      JSON.stringify(askedC)
+    );
     check(
       fs.readFileSync(LOCK, "utf8").trim() === "7777",
       "and the new owner's pid replaces the dead one",
@@ -229,8 +371,14 @@ const main = async () => {
       }
     }
     check(compilers.length >= 2, `found ${compilers.length} entry point(s) that compile`, compilers.map(([n]) => n).join(", "));
+    // ⚠️ A CALL, ON STRIPPED SOURCE — NOT A MENTION. This was
+    // `/refuseIfTreeIsUnderTest/` over RAW text, which the bare `import` line
+    // satisfies on its own, as does a comment naming the function. Deleting
+    // the call from compile.mjs and keeping the import passed, restoring the
+    // exact false "two contracts are both named SigmaPool" report this
+    // section's header describes.
     const missing = compilers.filter(
-      ([, src]) => !/refuseIfTreeIsUnderTest/.test(src)
+      ([, src]) => !/^\s*refuseIfTreeIsUnderTest\(\);/m.test(stripComments(src, ".mjs"))
     );
     check(
       missing.length === 0,

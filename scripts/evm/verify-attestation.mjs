@@ -91,13 +91,15 @@ if (!lock.ok) {
       ? `another run (pid ${lock.holderPid}) holds the lock`
       : lock.reason === "held-acquiring"
         ? "another run is acquiring the lock right now"
-        : "another run won the lock first";
+        : lock.reason === "steal-abandoned"
+          ? `a run (pid ${lock.holderPid}) was killed mid-steal and left its steal mutex behind`
+          : "another run won the lock first";
   console.error(
     `\n\u2717 ATTESTATION GATE REFUSED \u2014 ${who}.\n` +
       "   This gate breaks contracts/evm on purpose and puts them back, so two\n" +
       "   concurrent runs corrupt each other's tree (measured: 12 of 28 harness\n" +
       "   runs failed under overlap). Run verify:all serially.\n" +
-      `   If nothing is running, delete ${path.relative(ROOT, LOCK)}.\n`
+      `   If nothing is running, delete ${path.relative(ROOT, lock.stealPath ?? LOCK)}.\n`
   );
   process.exit(1);
 }
