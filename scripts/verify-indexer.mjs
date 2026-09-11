@@ -911,6 +911,14 @@ console.log("\n── 6h. An admitted under-report is not a total ──");
     pc.indexOf("if (rpcFailures > 0) {") < pc.lastIndexOf("priceCache.set(key, { value, at: Date.now() })"),
     "and precedes the confident write it exists to prevent"
   );
+  // ⚠️ AND BEFORE THE TIER CACHE. The ordering above pins the refusal against
+  // the final priceCache write only. Moved below `tierCache.set`, a partial
+  // sweep's best-of-what-answered tier poisons the fast path — the harm this
+  // section's own comment names — with every check here green.
+  check(
+    pc.indexOf("if (rpcFailures > 0) {") >= 0 && pc.indexOf("if (rpcFailures > 0) {") < pc.indexOf("tierCache.set("),
+    "and the refusal also precedes the TIER cache write, so a partial sweep never seeds the fast path"
+  );
 }
 
 console.log("\n── 6f. Graduation must not erase the raise ──");
