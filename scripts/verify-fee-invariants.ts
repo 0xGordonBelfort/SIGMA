@@ -26,7 +26,7 @@
 //
 // Exit code 1 on any mismatch.
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stripComments } from "./lib/strip-comments.mjs";
 import {
@@ -555,18 +555,33 @@ function main() {
     // The fact the whole fix rests on. If a program ever DOES implement
     // cashback this check fails first, which is the right order: the display
     // may only promise what something pays.
-    const programSrc = [
-      "programs/sigma-launchpad/src/lib.rs",
-      "programs/sigma-launchpad-bigred/src/lib.rs",
-      "programs/sigma-dex/src/lib.rs",
-      "contracts/evm/SigmaBondingCurve.sol",
-      "contracts/evm/SigmaPool.sol",
-    ]
-      .map((f) => readFileSync(join(ROOT, f), "utf8"))
-      .join("\n");
+    // ⚠️ EVERY PROGRAM AND CONTRACT — THE MESSAGE CLAIMS ALL OF THEM.
+    // This read five named files while asserting a property of "every program
+    // and contract". The repo holds 37 .rs files across 6 programs and 7 .sol
+    // contracts: a cashback leg added to sigma-dex's math.rs, or to
+    // SigmaBigRed.sol, left the premise printing OK and every §4c check below
+    // went on asserting that nothing pays it.
+    const walkFiles = (dir: string, ext: RegExp): string[] => {
+      const out: string[] = [];
+      for (const e of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
+        const rel = `${dir}/${e.name}`;
+        if (e.isDirectory()) {
+          if (e.name === "target" || e.name === "node_modules") continue;
+          out.push(...walkFiles(rel, ext));
+        } else if (ext.test(e.name)) out.push(rel);
+      }
+      return out;
+    };
+    const programFiles = [...walkFiles("programs", /\.rs$/), ...walkFiles("contracts/evm", /\.sol$/)];
     check(
-      !/cashback/i.test(programSrc),
-      "no program or contract implements cashback — the premise of every check below"
+      programFiles.length >= 40,
+      `the premise reads every program and contract source (${programFiles.length} files)`
+    );
+    const paying = programFiles.filter((f) => /cashback/i.test(readFileSync(join(ROOT, f), "utf8")));
+    check(
+      paying.length === 0,
+      "no program or contract implements cashback — the premise of every check below",
+      paying.join(", ")
     );
     const feesSrc2 = stripComments(readFileSync(join(ROOT, "src/lib/launchpad/fees.ts"), "utf8"));
     check(
