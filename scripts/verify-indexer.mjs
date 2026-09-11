@@ -1275,11 +1275,33 @@ console.log("\n── 6c. No trade path uses a base58 parse as its chain gate �
       PATHS.includes("src/lib/solana/useTokenTrade.ts"),
       "and the shared trade router is among the paths — the walk is not rooted where the entry points happened to live"
     );
-    check(
-      PATHS.length >= 5,
-      `discovered ${PATHS.length} quick-buy entry point(s) by their trade calls`,
-      PATHS.join(", ")
-    );
+    // ⚠️ A FLOOR BELOW THE TRUE COUNT IS SLACK — the shape this file already
+    // removed for its prune() call sites. `PATHS.length >= 5` sat two below the
+    // seven entry points it guarded when the third sweep read it (eight since the
+    // shared router joined them, d45f9e5a), so two could leave discovery with the
+    // section green. A
+    // total cannot say WHICH path went, so the known ones are named: each must
+    // still be discovered for as long as it still makes a Solana trade call.
+    // One that stops trading directly — moved onto the guarded router — drops
+    // out legitimately; a NEW entry point needs no edit here, because discovery
+    // finds it and every check below applies. The pattern is written out again
+    // rather than reusing TRADE_CALLS, so narrowing discovery is caught, not
+    // inherited.
+    check(PATHS.length > 0, `discovered ${PATHS.length} entry point(s) by their trade calls`, PATHS.join(", "));
+    const STILL_TRADES = /\b(?:sigma|dex)\.(?:buy|sell|quoteBuy|quoteSell|swap)\s*\(/;
+    for (const known of [
+      "src/components/dock/DockSemiExpanded.tsx",
+      "src/components/dock/modules/LiveTokensModule.tsx",
+      "src/components/launchpad/DexScreener.tsx",
+      "src/components/launchpad/LaunchActionPanel.tsx",
+      "src/components/launchpad/LaunchpadPageLayout.tsx",
+      "src/components/liveroom/NewLiveRoomPreview.tsx",
+      "src/components/pump-max/PumpMaxActionModal.tsx",
+      "src/lib/solana/useTokenTrade.ts",
+    ]) {
+      const trades = fs.existsSync(path.join(ROOT, known)) && STILL_TRADES.test(strip(read(known)));
+      check(!trades || PATHS.includes(known), `${known}: still discovered while it still trades`);
+    }
   }
   const unguardedTradeSubmits = (file, text) => {
     const sf = ts.createSourceFile(
