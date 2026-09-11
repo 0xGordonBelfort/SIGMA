@@ -270,7 +270,8 @@ t(
 );
 
 console.log("\n── 5. Nothing that looks like a comment survives in the real sources ──");
-// The measure that matters: run it over every file the gates actually read.
+// The measure that matters: CODE survives in the files named here, and NO comment
+// survives in any source a gate reads — that half derived below, not listed.
 const REAL = [
   ["programs/sigma-dex/src/lib.rs", ".rs", "pub fn swap("],
   ["programs/sigma-launchpad/src/lib.rs", ".rs", "fn split_trade_fee(fee: u64)"],
@@ -286,13 +287,20 @@ const REAL = [
   ["src/app/api/launchpad/metadata/route.ts", ".ts", "imageUrl is required"],
   ["src/lib/evm/indexMarkets.ts", ".ts", "GRADUATED_POOL_UNKNOWN"],
   ["src/lib/treasury/report.ts", ".ts", "solanaHeldLamports"],
+  // The two files §3's note records a stripper mutation damaging, and the SQL
+  // migration verify-robinhood-nft reads through the SQL branch.
+  ["src/components/dock/DockSemiExpanded.tsx", ".tsx", "export function useDockFrameHeight("],
+  ["src/lib/upload/sanitizeSvg.ts", ".ts", "export function sanitizeSvg(input: string): SanitizeResult"],
+  ["prisma/sql/2026-08-30-compression-solana-only.sql", ".sql", 'ADD CONSTRAINT "Collection_compression_solana_only_ck"'],
 ];
 for (const [rel, ext, mustKeep] of REAL) {
   const raw = fs.readFileSync(path.join(ROOT, rel), "utf8");
   const out = stripComments(raw, ext);
   // `//` or `/*` at the start of a line is a comment that survived. A bare `*`
   // is NOT counted: Rust's `**account.try_borrow_mut_lamports()` starts with one.
-  const leaked = out.split("\n").filter((l) => /^\s*(\/\/|\/\*)/.test(l));
+  const leaked = out
+    .split("\n")
+    .filter((l) => (ext === ".sql" ? /^\s*(--|\/\*)/ : /^\s*(\/\/|\/\*)/).test(l));
   check(leaked.length === 0, `${rel}: no comment lines survive`, leaked.slice(0, 3).join(" | "));
   // And it must not have eaten the CODE: a stripper that returns almost nothing
   // makes every negative check pass. A ratio floor is the wrong instrument —
@@ -302,9 +310,67 @@ for (const [rel, ext, mustKeep] of REAL) {
   check(out.includes(mustKeep), `${rel}: real code survives (${mustKeep.slice(0, 44)})`);
 }
 
+// ⚠️ "EVERY FILE THE GATES ACTUALLY READ" WAS A HAND-PICKED FOURTEEN.
+// verify-indexer §6c strips every .ts/.tsx it walks under src; §3's own note
+// records a stripper mutation that ate code from DockSemiExpanded.tsx and
+// leaked comments from sanitizeSvg.ts, neither of which was listed; and no .sql
+// file was listed at all while verify-robinhood-nft reads a migration through
+// the SQL branch. The named files pin that code survives. This pins that no
+// comment does, over every source under the roots the gates read — found by
+// walking them.
+{
+  const roots = [
+    ["src", /\.(ts|tsx|mjs|js)$/],
+    ["programs", /\.rs$/],
+    ["contracts/evm", /\.sol$/],
+    ["prisma/sql", /\.sql$/],
+  ];
+  const skipDirs = new Set(["node_modules", "target", ".next", "build", "dist"]);
+  const corpus = [];
+  const perRoot = {};
+  const walk = (root, dir, re) => {
+    for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) {
+        if (!skipDirs.has(e.name)) walk(root, rel, re);
+      } else if (re.test(e.name)) {
+        corpus.push(rel);
+        perRoot[root] = (perRoot[root] ?? 0) + 1;
+      }
+    }
+  };
+  for (const [dir, re] of roots) walk(dir, dir, re);
+  const leaks = [];
+  for (const rel of corpus) {
+    const ext = path.extname(rel);
+    const out = stripComments(fs.readFileSync(path.join(ROOT, rel), "utf8"), ext);
+    const lead = ext === ".sql" ? /^\s*(--|\/\*)/ : /^\s*(\/\/|\/\*)/;
+    // A comment-shaped line INSIDE a template literal is data — a CSS block in
+    // a style string, quoted evidence in the audit corpus — and backtick parity
+    // tells the two apart. STATED LIMIT: a backtick inside a quoted string or a
+    // regex desynchronises the parity for the rest of that file.
+    const jsFamily = ![".sql", ".rs", ".sol"].includes(ext);
+    let ticks = 0;
+    for (const line of out.split("\n")) {
+      if (lead.test(line) && !(jsFamily && ticks % 2 === 1)) leaks.push(`${rel}: ${line.trim().slice(0, 70)}`);
+      if (jsFamily) ticks += (line.match(/(?<!\\)`/g) ?? []).length;
+    }
+  }
+  check(
+    roots.every(([dir]) => (perRoot[dir] ?? 0) > 0),
+    `the derived corpus spans every source root a gate reads (${corpus.length} files: ${JSON.stringify(perRoot)})`
+  );
+  check(REAL.every(([rel]) => corpus.includes(rel)), "and contains every file named above");
+  check(
+    leaks.length === 0,
+    `and no comment survives in any of them (${leaks.length} leaked line(s))`,
+    leaks.slice(0, 5).join(" | ")
+  );
+}
+
 console.log(
   failures === 0
-    ? "\nThe stripper removes every comment and no code, on every source a gate reads.\n"
+    ? "\nNo comment survives in any source a gate reads, and no code is eaten from the files named.\n"
     : `\n${failures} check(s) FAILED.\n`
 );
 process.exit(failures === 0 ? 0 : 1);
