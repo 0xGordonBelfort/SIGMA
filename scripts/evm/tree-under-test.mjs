@@ -33,7 +33,15 @@ export function refuseIfTreeIsUnderTest() {
   // caller that already cleared the tree says so explicitly rather than the
   // callee guessing at ancestry, which is not portable anyway.
   if (process.env.SIGMA_ATTESTATION_CLEARED === "1") return;
-  const lock = path.join(ROOT, "build/evm/.attestation.lock");
+  // The gate's OWN probe channel. verify-attestation §6 must prove that a
+  // harness and compile.mjs defer while a live, foreign process owns the lock,
+  // and it used to do that by overwriting its OWN real lock with a child's pid —
+  // which handed the tree to nobody for a whole harness run. Pointing the probe
+  // at a temp lock keeps the real lock owned throughout. Setting this anywhere
+  // else points that one process's deferral at a different file, which is the
+  // same power SIGMA_ATTESTATION_CLEARED above already grants, and says so.
+  const lock =
+    process.env.SIGMA_ATTESTATION_LOCK_PROBE ?? path.join(ROOT, "build/evm/.attestation.lock");
   if (!fs.existsSync(lock)) return;
   const pid = Number(fs.readFileSync(lock, "utf8").trim());
   if (!Number.isInteger(pid) || pid <= 0) return;

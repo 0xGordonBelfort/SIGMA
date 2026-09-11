@@ -18,6 +18,7 @@
 // Usage: node scripts/evm/verify-attestation.mjs
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -455,24 +456,40 @@ try {
 // Leave the tree compiled, so a later run does not inherit a refused build.
 spawnSync(process.execPath, [path.join(ROOT, "scripts/evm/compile.mjs"), "--quiet"], { cwd: ROOT });
 
-console.log("\n── 6. A harness DEFERS while this gate has the tree broken ──");
+console.log("\n── 6. A harness AND compile:evm DEFER to a live owner — probed on a temp lock ──");
 // Sections 2 and 5 make contracts/evm invalid on purpose. Any harness that
 // compiles in that window used to report "ATTESTATION REFUSED — the contracts
 // do not compile", which is true of what it read and false about the repo.
 // MEASURED before the fix: 12 of 28 harness runs failed while this gate looped.
 // After: 0 false failures in 1,718 runs, 1,717 of them deferred by name.
 //
-// The lock must be owned by a LIVE process that is neither us nor our parent,
-// or the deferral is exempted for our own children — so a real one is borrowed.
+// The owner must be a LIVE process that is neither us nor our parent, or the
+// deferral is exempted for our own children — so a real child is started, and
+// it owns a TEMP probe lock. This gate's own lock is never lent to it.
 {
+  // ⚠️ AGAINST A TEMP LOCK — THIS GATE'S REAL LOCK IS NEVER HANDED OVER.
+  // This section used to overwrite our own real lock with a child's pid for a
+  // full harness run, then stamp our pid back in a `finally` over whatever lock
+  // existed by then. Between those writes the tree belonged to nobody: once the
+  // child was killed, a second run saw a dead holder and took the lock
+  // legitimately, our `finally` overwrote it, and our exit then deleted it —
+  // two holders, both free to break contracts/evm. The probe now points at its
+  // own temp lock through SIGMA_ATTESTATION_LOCK_PROBE, and the real lock stays
+  // ours throughout.
+  const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "sigma-defer-probe-"));
+  const probeLock = path.join(probeDir, "attestation.lock");
+  const probeEnv = { ...process.env, SIGMA_ATTESTATION_LOCK_PROBE: probeLock };
+  delete probeEnv.SIGMA_ATTESTATION_CLEARED;
+  const runUnderProbe = (file, args = []) =>
+    spawnSync(process.execPath, [file, ...args], { cwd: ROOT, encoding: "utf8", env: probeEnv });
   // A live pid that is neither this process nor its parent — a real child we
   // start here and reap in the finally.
   const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},30000)"], {
     stdio: "ignore",
   });
   try {
-    fs.writeFileSync(LOCK, `${child.pid}\n`);
-    const probe = runHarness(HARNESSES[0]);
+    fs.writeFileSync(probeLock, `${child.pid}\n`);
+    const probe = runUnderProbe(HARNESSES[0].abs);
     check(probe.status === 2, `a harness DEFERS (exit 2, got ${probe.status})`);
     const out = probe.stdout + probe.stderr;
     check(/ATTESTATION DEFERRED/.test(out), "and says DEFERRED, naming the running gate");
@@ -480,15 +497,63 @@ console.log("\n── 6. A harness DEFERS while this gate has the tree broken �
       !/the contracts do not compile/.test(out),
       "and does NOT report a finding about the contracts"
     );
+    // ⚠️ AND compile.mjs, BY EXECUTION. Its deferral is the reason
+    // tree-under-test.mjs was extracted at all, and no gate ever ran it under a
+    // foreign live owner: the harness above exits inside attest.mjs before it
+    // spawns compile.mjs, and every other compile in this file is our own
+    // exempted child. verify-lock §7 reads the call from source, and source
+    // cannot see a call that is present but never reached.
+    //
+    // ⚠️ AND BEFORE IT WRITES. Exit 2 with the right words is also what a
+    // deferral moved BELOW the artifact writes prints — after overwriting
+    // build/evm from a tree that may be broken on purpose. So the deferred run
+    // must leave every artifact exactly as it found it.
+    const artifactDir = path.join(ROOT, "build/evm");
+    const stamp = () =>
+      fs.existsSync(artifactDir)
+        ? fs
+            .readdirSync(artifactDir)
+            .filter((f) => f.endsWith(".json"))
+            .sort()
+            .map((f) => `${f}@${fs.statSync(path.join(artifactDir, f)).mtimeMs}`)
+            .join("|")
+        : "";
+    const artifactsBefore = stamp();
+    check(artifactsBefore.length > 0, "build/evm holds artifacts for the next check to protect");
+    const compiled = runUnderProbe(path.join(ROOT, "scripts/evm/compile.mjs"), ["--quiet"]);
+    const compiledOut = compiled.stdout + compiled.stderr;
+    check(
+      compiled.status === 2,
+      `compile:evm DEFERS under a foreign live owner (exit 2, got ${compiled.status})`
+    );
+    check(
+      /ATTESTATION DEFERRED/.test(compiledOut) && !/COMPILE REFUSED/.test(compiledOut),
+      "and says DEFERRED — never the false duplicate-contract report"
+    );
+    check(stamp() === artifactsBefore, "and it deferred BEFORE writing a single artifact");
     // And a lock whose owner is DEAD must not block anything.
     child.kill("SIGKILL");
     await new Promise((r) => child.once("exit", r));
-    fs.writeFileSync(LOCK, `${child.pid}\n`);
-    const after = runHarness(HARNESSES[0]);
+    fs.writeFileSync(probeLock, `${child.pid}\n`);
+    const after = runUnderProbe(HARNESSES[0].abs);
     check(after.status === 0, `a DEAD owner's lock blocks nothing (exit ${after.status})`);
+    // Read, not probed for existence: an existence probe of the real lock is
+    // the check-then-take SHAPE verify-lock §6 bans in this file, and my first
+    // version of this check failed that gate on its own patch.
+    let realHolder = "(absent)";
+    try {
+      realHolder = fs.readFileSync(LOCK, "utf8").trim();
+    } catch {
+      /* absent — reported as such below */
+    }
+    check(
+      realHolder === String(process.pid),
+      "and this gate's REAL lock stayed ours for the whole section",
+      `real lock holds ${realHolder}, this run is ${process.pid}`
+    );
   } finally {
     child.kill("SIGKILL");
-    fs.writeFileSync(LOCK, `${process.pid}\n`);
+    fs.rmSync(probeDir, { recursive: true, force: true });
   }
 }
 

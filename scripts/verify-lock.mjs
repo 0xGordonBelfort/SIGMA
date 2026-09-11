@@ -313,14 +313,22 @@ const main = async () => {
       /if \(!lock\.ok\) \{/.test(src),
       "and REFUSES when the lock is held — an unchecked result is no lock at all"
     );
-    // No hand-rolled acquisition left to drift back. Deliberately NOT a ban on
-    // `writeFileSync(LOCK` outright: section 6 borrows the lock on purpose, to
-    // prove a harness defers while a live owner holds it. Banning the write
-    // would fail the gate on correct code, so the ban is on the check-then-take
-    // SHAPE that was the actual TOCTOU.
+    // No hand-rolled acquisition left to drift back.
     check(
       !/fs\.existsSync\(LOCK\)/.test(src),
       "and has no check-then-take of its own left"
+    );
+    // ⚠️ AND IT NEVER WRITES ITS OWN LOCK. This was deliberately NOT banned,
+    // because verify-attestation §6 "borrowed" the real lock to prove a harness
+    // defers: it wrote a child's pid over it for a whole harness run, then
+    // stamped its own pid back over whatever lock existed by then. A second run
+    // starting after that child was killed saw a dead holder and took the lock
+    // legitimately — and the stamp then clobbered it. Two holders. §6 now probes
+    // against a TEMP lock via SIGMA_ATTESTATION_LOCK_PROBE, so the real one is
+    // never handed over and the ban is finally correct.
+    check(
+      !/fs\.writeFileSync\(LOCK\b/.test(src),
+      "and never writes its own lock file directly — not even to 'borrow' it"
     );
     // The recovery must sit AFTER the acquisition. It mutates a tracked file,
     // and running it first is what let a starting run repair a running one's
@@ -353,7 +361,10 @@ const main = async () => {
     // `node scripts/evm/compile.mjs` exited 2 with ATTESTATION DEFERRED; with a
     // dead owner's pid it exited 0 and compiled. This half is BY SOURCE because
     // driving it here would mean writing the REAL lock path, which is the one
-    // thing a gate that must be safe to run concurrently cannot do.
+    // thing a gate that must be safe to run concurrently cannot do. The
+    // EXECUTION half is verify-attestation §6, which runs compile.mjs under a
+    // live foreign owner of a TEMP probe lock: source cannot see a call that is
+    // present but never reached.
     const evmDir = path.join(ROOT, "scripts/evm");
     const compilers = [];
     for (const name of fs.readdirSync(evmDir)) {
