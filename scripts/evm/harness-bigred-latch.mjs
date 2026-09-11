@@ -908,11 +908,11 @@ async function main() {
     const maxBpsNow = await readUint(vault, SEL.maxFireBps);
     const minBpsNow = await readUint(vault, SEL.minAutoBpsC);
     const capNow = (drained * maxBpsNow) / 10_000n;
-    const floorNow = (drained * minBpsNow) / 10_000n;
-    check(
-      floorNow <= capNow && capNow > 0n,
-      `at the drained depth the floor still fits inside the clamp (${floorNow} <= ${capNow})`
-    );
+    // ⚠️ `floorNow <= capNow` WAS `drained*5/10000 <= drained*50/10000` — TRUE
+    // FOR EVERY VALUE OF drained. It restated §2's `minBps === maxBps / 10` and
+    // measured nothing about depth. The floor is exercised below instead, BY
+    // EXECUTION, on the AUTO path — the only path that reads it.
+    check(capNow > 0n, `the clamp at the drained depth is non-zero (${capNow})`);
 
     // Fund the vault to EXACTLY the clamp. If the floor could ever exceed it,
     // this is the state where a firing satisfies one guard and violates the
@@ -920,7 +920,7 @@ async function main() {
     await setBalance(vault, capNow);
     check(
       await readBool(vault, SEL.canAutoFire) === false,
-      "the latch is spent, so canAutoFire() is false for that reason and not the floor"
+      "the latch is spent, so canAutoFire() is false (one bool cannot say which guard answered — the AUTO firings below say it for the floor)"
     );
     // ⚠️ THIS USED TO RE-ASSERT `floorNow <= capNow` — BYTE FOR BYTE THE SAME
     // JavaScript comparison made thirteen lines above, with nothing executed in
@@ -950,6 +950,47 @@ async function main() {
       spentAtDepth <= capNow,
       `and is clamped by the DRAINED depth, not the old one (${spentAtDepth} <= ${capNow})`,
       `vault held ${capNow * 4n}, cap at this depth ${capNow}`
+    );
+
+    // ⚠️ AND THE FLOOR, BY EXECUTION. The firing above is the MANUAL path, and
+    // `_autoFillIsReal` — the floor — is consulted only inside `if (auto_)`.
+    // This vault's AUTO latch was spent in §2, so nothing in this section ever
+    // evaluated the floor: replacing it with the Solana defect the section is
+    // named for — an ABSOLUTE 0.01 ETH floor against a depth-clamped pot — left
+    // every check green. Two FRESH vaults on the same pool, AUTO path, sized
+    // from the depth the pool reports to the vault itself.
+    const freshVault = async () => {
+      const v = await deploy(
+        artifact("SigmaBigRed"),
+        encAddr(CREATOR.toString()) + encAddr(token) + encAddr(curve.toString()) + encUint(5000) + encUint(1)
+      );
+      const set = await call(CREATOR, v, SEL.setPool + encAddr(pool.toString()));
+      check(!set.execResult.exceptionError, "  a fresh vault is pointed at the live pool", revertName(set));
+      return v;
+    };
+    const depthNow = await readUint(pool, SEL.reserveQuoteForSizeBound);
+    const floorAtDepth = (depthNow * minBpsNow) / 10_000n;
+    const capAtDepth = (depthNow * maxBpsNow) / 10_000n;
+    const ABSOLUTE_FLOOR = 10n ** 16n; // 0.01 ETH — the shape of the Solana defect
+    check(
+      floorAtDepth > 0n && floorAtDepth * 2n < ABSOLUTE_FLOOR && floorAtDepth * 2n <= capAtDepth,
+      `at this depth 2x the depth-scaled floor (${floorAtDepth * 2n}) is under an absolute 0.01 ETH floor and inside the clamp (${capAtDepth}) — so the next two firings can tell the two apart`
+    );
+    const vAbove = await freshVault();
+    await setBalance(vAbove, floorAtDepth * 2n);
+    const autoAbove = await call(STRANGER, vAbove, SEL.fire + encUint(1) + encUint(0));
+    check(
+      !autoAbove.execResult.exceptionError,
+      "an AUTO firing at 2x the depth-scaled floor goes through — the floor scales with depth, it is not absolute",
+      revertName(autoAbove)
+    );
+    const vBelow = await freshVault();
+    await setBalance(vBelow, floorAtDepth / 2n);
+    const autoBelow = await call(STRANGER, vBelow, SEL.fire + encUint(1) + encUint(0));
+    check(
+      revertName(autoBelow) === "FireTooSmall",
+      "and one at half the floor reverts FireTooSmall — the floor was actually evaluated",
+      `got ${revertName(autoBelow) ?? "SUCCESS"}`
     );
   }
 
