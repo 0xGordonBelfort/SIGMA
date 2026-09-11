@@ -335,9 +335,17 @@ console.log("\n── 5d. Every bound the treasury report has is REPORTED ──
   // POOL scan was bounded the same way and said nothing, so fees past the 100th
   // graduated market vanished from the total with no signal at all.
   check(/poolsTruncated: boolean;/.test(rep), "the pool leg carries a truncation flag");
+  // ⚠️ SCOPED TO THE POOL SCAN, NOT BOUND BY A COMMA. This grepped the whole
+  // file and reached the pool leg only because prettier wrapped that one return
+  // object — the held and Solana legs make the same assignment with no trailing
+  // comma. Collapsing the pool leg's return onto one line failed it on correct
+  // code, and a wrapped copy anywhere else would answer for a pool leg that had
+  // lost its own. Read the function the message is about.
+  const poolScan = rep.match(/async function evmPoolFeesWei\([\s\S]*?\n\}/)?.[0] ?? "";
+  check(poolScan.length > 0, "the pool scan function was found");
   check(
-    /truncated: rows\.length >= HELD_SCAN_LIMIT,/.test(rep),
-    "and it is set from the scan's own bound, not hardcoded"
+    /truncated:\s*rows\.length\s*>=\s*HELD_SCAN_LIMIT\b/.test(poolScan),
+    "and its truncation flag is set from the scan's own bound, not hardcoded"
   );
   // ⚠️ AND IT MUST REACH THE LEG. The flag being DECLARED and being SET says
   // nothing about the value travelling from the scan to the object the caller
