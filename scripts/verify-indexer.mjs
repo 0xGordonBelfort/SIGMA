@@ -648,9 +648,16 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
   // of hoisting it, and would have been wrong to hoist without narrowing.
   const NATIVE_SUBJECT =
     /raisedLamports|raisedRaw|raisedNative|raisedWei|rawRaise|realQuoteReserves|real_sol_reserves/;
+  // ⚠️ AND THE WALK READS WHAT THE JUDGEMENT READS — STRIPPED SOURCE.
+  // The walk tested RAW text while every divide below is judged on stripped
+  // text, so a file could be selected, or skipped, by its comments. Measured:
+  // 24 files selected over raw source, 19 over stripped — five selected only
+  // because a COMMENT names the raise (PreSaleCueCard, cuecards/seeds,
+  // cuecards/types, marketDecode, useSigma). Scope and judgement now read the
+  // same input.
   const touchers = tsFiles
     .filter((f) => !f.startsWith("src/app/audit/"))
-    .filter((f) => NATIVE_SUBJECT.test(read(f)));
+    .filter((f) => NATIVE_SUBJECT.test(strip(read(f))));
   check(
     touchers.length >= 6,
     `the walk finds the surfaces that touch the column (found ${touchers.length})`,
@@ -665,60 +672,43 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
       continue;
     }
     // The divide and the column need not be adjacent — `const raw =
-    // row.raisedLamports` on one line and `Number(raw) / 1e9` twenty lines
-    // later is the same defect. So: does this file scale SOMETHING by a native
-    // unit, without going through the helpers?
+    // row.raisedLamports` on one line and `Number(raw) / 1e9` a few lines later
+    // is the same defect. So: does this file scale the RAW RAISE by a native
+    // unit at all?
     //
-    // ⚠️ THE ESCAPE IS PER DIVIDE, NOT PER FILE. `viaHelper` was one whole-file
-    // boolean, so ANY file that called bondingProgressPct/raisedNativeWhole/
-    // tv2CurveFacts anywhere became blanket-exempt from the rule EVERYWHERE
-    // else in it — and those are exactly the files most likely to also divide,
-    // since they are the ones handling raises. A bare `/1e9` added beside a
-    // helper call passed. Each divide is now judged in its own neighbourhood.
-    //
-    // ⚠️ AND THE COMMENT ABOVE USED TO SAY "twenty lines". The code counts
-    // CHARACTERS, not lines: 240 of them is four to six lines of ordinary TSX,
-    // not twenty. Stating a reach the scan does not have invites exactly the
-    // separated divide it claims to cover.
+    // ⚠️ THERE IS NO HELPER ESCAPE ANY MORE, BECAUSE IT EXEMPTED NOTHING CORRECT.
+    // It began file-wide (`viaHelper`), was narrowed to a 240-character
+    // neighbourhood, then to the divide's physical line — and every version was
+    // still a PROXIMITY test: a helper's NAME on the same line exempted a divide
+    // that did not go through it (`if (bondingProgressPct(x) > 0) y = raw / 1e9`).
+    // Before tightening it a fourth time, the scan was run over every toucher in
+    // the tree: the escape exempted ZERO divides. A helper takes the raw figure
+    // and scales it internally, so a divide that genuinely sits inside a helper
+    // call is dividing TWICE — a defect, not an exemption. The escape protected
+    // no correct code; it only left a door. A file that genuinely needs a divide
+    // belongs in EXEMPT above, by name, with a reason the gate re-checks.
     const WINDOW = 240; // characters either side, ~4-6 lines of TSX
-    const HELPERS = /bondingProgressPct\(|raisedNativeWhole\(|tv2CurveFacts\(|NATIVE_RAW_PER_UNIT/;
-    // ⚠️ AND THE PLAINEST SPELLING WAS MISSING. The alternation matched `1e9`,
-    // `1_000_000_000`, `LAMPORTS_PER_SOL` and `1e18` — but not `1000000000` or
-    // `1000000000000000000`, a decimal literal with no separators, which is the
-    // most ordinary way anyone writes this and the one a hurried edit produces.
+    // ⚠️ AND BIGINT DIVISORS. The `\b` added when this alternation was widened
+    // to include `1000000000` made `1_000_000_000n` and `1000000000000000000n`
+    // INVISIBLE: `n` is a word character, so there is no boundary after the
+    // digits. The regex it replaced had no `\b` and matched them by prefix. A
+    // raise is a BigInt through most of this code, so the likeliest spelling of
+    // the defect was exactly the one the widening removed.
     for (const m of src.matchAll(
-      /\/\s*(1e9|1_000_000_000|1000000000|LAMPORTS_PER_SOL|1e18|1_000_000_000_000_000_000|1000000000000000000)\b/g
+      /\/\s*(1e9|1_000_000_000|1000000000|LAMPORTS_PER_SOL|1e18|1_000_000_000_000_000_000|1000000000000000000)(?:n\b|\b)/g
     )) {
       const at = m.index ?? 0;
       const near = src.slice(Math.max(0, at - WINDOW), at + WINDOW);
-      // And the divide must actually be scaling a RAW NATIVE amount. `1e9` is
-      // also "one billion" in a compact USD formatter (`$1.23B`), which is not
-      // what this rule is about — the tightened scan found exactly that in
-      // tokenContext and it is correct code. The rule is "no surface scales the
-      // RAW RAISE", so the hit has to involve the raise.
+      // And the divide must actually be scaling the RAISE. `1e9` is also "one
+      // billion" in a compact USD formatter, which is not what this rule is
+      // about; the rule is "no surface scales the RAW RAISE".
       if (!NATIVE_SUBJECT.test(near)) continue;
-      // ⚠️ THE ESCAPE IS THE DIVIDE'S OWN STATEMENT, NOT ITS NEIGHBOURHOOD.
-      // `HELPERS.test(near)` exempted any divide within 240 characters of a
-      // mere MENTION of a helper name — including one in a comment, an import
-      // line, or an unrelated call four lines up. That is the same
-      // blanket-exemption defect the note above says it fixed, shrunk from
-      // file-wide to paragraph-wide rather than removed. A divide is exempt
-      // only if the expression it belongs to actually goes through a helper.
-      const stmtStart = Math.max(
-        src.lastIndexOf(";", at),
-        src.lastIndexOf("\n", at),
-        src.lastIndexOf("{", at)
-      );
-      const stmtEnd = (() => {
-        const semi = src.indexOf(";", at);
-        const nl = src.indexOf("\n", at);
-        const ends = [semi, nl].filter((x) => x >= 0);
-        return ends.length ? Math.min(...ends) : src.length;
-      })();
-      const statement = src.slice(stmtStart + 1, stmtEnd);
-      if (!HELPERS.test(statement)) {
-        dividers.push(`${f} :: ${near.slice(Math.max(0, WINDOW - 60), WINDOW + 40).replace(/\s+/g, " ").trim()}`);
-      }
+      // The excerpt must show the divide. Slicing `near` at a fixed WINDOW offset
+      // assumed the divide sat 240 characters in — false within the first 240
+      // characters of a file, where it printed an EMPTY excerpt: an operator told
+      // a file is wrong and not shown where (seen on this fix's first mutation).
+      const rel = at - Math.max(0, at - WINDOW);
+      dividers.push(`${f} :: ${near.slice(Math.max(0, rel - 60), rel + 40).replace(/\s+/g, " ").trim()}`);
     }
   }
   check(
@@ -745,8 +735,17 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
     // graduation figure. Third check in this loop that held only because the
     // walk was narrow; a gate that fails on a struct offset teaches the next
     // author to move the offset.
+    //
+    // ⚠️ AND THE NARROWING MADE IT BLIND TO THE REAL DEFECT. The alternatives
+    // required `116` followed by SOL, or an `=` before it. The stale figure's
+    // only historical spelling in this repo was a PROPERTY: commit e5380953
+    // removed `graduationSol: 116,` from demoLaunches.ts. A colon. The check
+    // narrowed to avoid a byte offset could no longer match the one thing it
+    // exists to catch. `[:=]` covers both; `readBigUInt64LE(116)` still does
+    // not match, and nothing in the tree spells a graduation figure as 116
+    // today (the live spellings are `graduationSol: 85` and `: 1000`).
     check(
-      !/\b116\b\s*(SOL|sol\b)|(?:GRADUATION|graduation)\w*\s*=\s*116\b/.test(src),
+      !/\b116\b\s*(SOL|sol\b)|(?:GRADUATION|graduation)\w*\s*[:=]\s*116\b/.test(src),
       `${f}: no trace of the stale 116 SOL figure`
     );
   }
