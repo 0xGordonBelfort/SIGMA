@@ -720,16 +720,27 @@ console.log("\n6c. THE VOCABULARY BLOCK STATES BOTH POINTS, NOT ONE");
     /graduation POINT is not/i.test(vocab),
     "and states outright that the graduation POINT is not shared"
   );
+  // One alternative, not two: the second was identical to the first once the
+  // whitespace above is collapsed, so it could never matter.
   ok(
-    /neither is derived from the\s+other or from a dollar figure|neither is derived from the other or from a dollar figure/i.test(
-      vocab
-    ),
+    /neither is derived from the other or from a dollar figure/i.test(vocab),
     "and that neither point is derived from the other or from a dollar figure"
   );
+  // ⚠️ PER USE, NOT PER BLOCK. The exemption was "the repudiation appears
+  // somewhere in the block", so one sentence could ASSERT the old phrase while
+  // another, anywhere, carried "…was wrong" — the conflation this section exists
+  // to catch, excused by proximity. Each OCCURRENCE of the phrase must itself be
+  // the thing repudiated: followed, directly, by "was wrong" (or "a mistake", or
+  // "incorrect"). Per occurrence, not per sentence — a sentence can both quote
+  // the old wording and assert it.
+  const oldPhraseUses = [...vocab.matchAll(/same point on the\s*same curve/gi)];
+  const unrepudiated = oldPhraseUses.filter(
+    (m) => !/^same point on the\s*same curve"?\s*was (?:wrong|a mistake|incorrect)/i.test(vocab.slice(m.index))
+  );
   ok(
-    !/same point on the same curve/i.test(vocab) ||
-      /"?The same point on the\s*same curve"? was wrong/i.test(vocab),
-    "and where it quotes the old wording it repudiates it, rather than asserting it"
+    unrepudiated.length === 0,
+    `and every quotation of the old wording is its repudiation (${oldPhraseUses.length} use(s))`,
+    unrepudiated.map((m) => vocab.slice(Math.max(0, m.index - 40), m.index + 60)).join(" | ")
   );
   ok(
     /Pump\.fun/.test(vocab) && /Pons/.test(vocab),
