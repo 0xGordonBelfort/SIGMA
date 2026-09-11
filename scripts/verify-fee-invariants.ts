@@ -669,20 +669,47 @@ function main() {
     { upTo: 190_000_000n, flat: 950_000n, bps: undefined },
     { upTo: null, flat: undefined, bps: 50 },
   ];
-  check(
-    CROSS_CHAIN_BANDS.length === EXPECTED_BANDS.length,
-    `cross-chain: ${CROSS_CHAIN_BANDS.length} bands == ${EXPECTED_BANDS.length}`
-  );
-  EXPECTED_BANDS.forEach((e, i) => {
-    const b = CROSS_CHAIN_BANDS[i];
-    if (!b) return;
+  // ⚠️ PIN THE BANDS THE PRICE IS COMPUTED FROM. This pinned the module
+  // constant CROSS_CHAIN_BANDS, and so did §6's BOUNDARIES — while
+  // computeCrossChainFeeMicroUsd reads FEE_TIERS.cross_chain.bands, and nothing
+  // bound the two. Replacing the tier's `bands` with one flat 3% band left
+  // every check in §5, §6 and §7 green while a $500 order was charged $15.00
+  // instead of $2.50. Both arrays are now held to the negotiated schedule, and
+  // the function itself is priced against it.
+  const PRICED_BANDS = FEE_TIERS.cross_chain.bands ?? [];
+  for (const [name, bands] of [
+    ["CROSS_CHAIN_BANDS", CROSS_CHAIN_BANDS],
+    ["FEE_TIERS.cross_chain.bands", PRICED_BANDS],
+  ] as const) {
     check(
-      b.upToMicroUsd === e.upTo &&
-        b.flatMicroUsd === e.flat &&
-        b.bps === e.bps,
-      `cross-chain band ${i}: upTo=${b.upToMicroUsd} flat=${b.flatMicroUsd} bps=${b.bps}`
+      bands.length === EXPECTED_BANDS.length,
+      `${name}: ${bands.length} bands == ${EXPECTED_BANDS.length}`
     );
-  });
+    EXPECTED_BANDS.forEach((e, i) => {
+      const b = bands[i];
+      check(
+        !!b && b.upToMicroUsd === e.upTo && b.flatMicroUsd === e.flat && b.bps === e.bps,
+        `${name} band ${i}: upTo=${b?.upToMicroUsd} flat=${b?.flatMicroUsd} bps=${b?.bps}`
+      );
+    });
+  }
+  // And the arithmetic, EXECUTED: one order inside every band, priced by the
+  // real function, against a fee computed from EXPECTED_BANDS alone.
+  const negotiatedFee = (n: bigint): bigint => {
+    for (const e of EXPECTED_BANDS) {
+      if (e.upTo === null || n < e.upTo) {
+        return e.flat !== undefined ? e.flat : (n * BigInt(e.bps ?? 0)) / 10_000n;
+      }
+    }
+    return -1n;
+  };
+  for (const n of [2_000_000n, 10_000_000n, 100_000_000n, 500_000_000n]) {
+    const charged = computeCrossChainFeeMicroUsd(n);
+    check(
+      charged === negotiatedFee(n),
+      `a $${(Number(n) / 1e6).toFixed(2)} order is charged the negotiated $${(Number(negotiatedFee(n)) / 1e6).toFixed(4)} (got $${(Number(charged) / 1e6).toFixed(4)})`
+    );
+  }
   // ⚠️ AND THE FIELDS THE BANDS DO NOT CARRY. EXPECTED_BANDS pins three
   // properties; the referral discount lives on the TIER and was pinned nowhere,
   // so 10% -> 40% changed what every referred cross-chain trade is charged with
@@ -749,12 +776,13 @@ function main() {
   // function "either side of every breakpoint", and that stopped being true the
   // moment a band was added or moved: the probes kept testing the OLD
   // boundaries while the new one went unexamined, every check green.
-  const BOUNDARIES = CROSS_CHAIN_BANDS.map((b) => b.upToMicroUsd).filter(
+  // And from the bands the price READS (see §5), not the constant beside them.
+  const BOUNDARIES = PRICED_BANDS.map((b) => b.upToMicroUsd).filter(
     (x): x is bigint => x !== null && x !== undefined
   );
   check(
-    BOUNDARIES.length === CROSS_CHAIN_BANDS.length - 1,
-    `every bounded band contributes a breakpoint (${BOUNDARIES.length} of ${CROSS_CHAIN_BANDS.length - 1})`
+    BOUNDARIES.length === PRICED_BANDS.length - 1,
+    `every bounded band contributes a breakpoint (${BOUNDARIES.length} of ${PRICED_BANDS.length - 1})`
   );
   for (const at of BOUNDARIES) {
     const below = computeCrossChainFeeMicroUsd(at - 10_000n); // a cent under
