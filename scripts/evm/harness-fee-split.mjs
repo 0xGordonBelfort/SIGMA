@@ -543,6 +543,33 @@ async function main() {
     pc("CREATOR_FEE_BPS") + pc("LP_FEE_BPS") + pc("HOUSE_FEE_BPS") === pc("SWAP_FEE_BPS"),
     "and its legs sum to that total"
   );
+  // ⚠️ AND THE CHARGE ITSELF, PINNED. The sum above pins the declared legs to
+  // the declared total, and a second schedule declared BESIDE them leaves both
+  // untouched — so the backstop the comment below named could not catch the
+  // schedule it was named for. Every statement that computes a swap fee must
+  // compute it from SWAP_FEE_BPS over BPS_DENOMINATOR, and nothing else.
+  const feeStatements = [...evmPool.matchAll(/\bfee = ([^;]*);/g)].map((m) => m[1].trim());
+  check(
+    feeStatements.length >= 2 &&
+      feeStatements.every((rhs) => /^\(\w+(?:\.\w+)? \* SWAP_FEE_BPS\) \/ BPS_DENOMINATOR$/.test(rhs)),
+    `every swap fee is computed from SWAP_FEE_BPS alone (${feeStatements.length} fee statement(s))`,
+    JSON.stringify(feeStatements)
+  );
+  // ⚠️ ANY VISIBILITY, OR NONE, AND ANY WIDTH. Both declaration nets below
+  // required an EXPLICIT keyword and a sized integer, so `uint16 constant
+  // DEEP_FEE_RATE = 300;` — Solidity's default, internal — was counted by
+  // neither. Declarations are now read at CONTRACT scope (brace depth one, so a
+  // function's locals are not mistaken for state), whatever their visibility,
+  // mutability or width.
+  const scopeDecls = [];
+  {
+    let depth = 0;
+    for (const line of evmPool.split("\n")) {
+      const m = depth === 1 && /^\s*u?int\d*\s+((?:(?:public|internal|private|constant|immutable)\s+)*)(\w+)\s*(?:=|;)/.exec(line);
+      if (m) scopeDecls.push({ name: m[2], text: line.trim() });
+      depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
+    }
+  }
   // ⚠️ "UNDER ANY NAME" IS A CLAIM A NAME-BASED NET CANNOT KEEP.
   // This counted `uint16 public constant \w*FEE_BPS` and required 4, then was
   // widened to any type and mutability — but still only to identifiers
@@ -556,11 +583,10 @@ async function main() {
   // whose name reads like a rate, of any type and mutability. A constant named
   // nothing like a rate is not covered here — the sum check above, which pins
   // the legs to the total, is what catches a schedule that actually charges.
-  const feeDecls = (
-    evmPool.match(
-      /(?:uint\d+|int\d+)\s+public\s+(?:constant\s+|immutable\s+)?\w*(?:FEE|Fee|fee|BPS|Bps|bps|RATE|Rate|rate|CUT|Cut|cut)\w*/g
-    ) ?? []
-  ).filter((d) => !/DENOMINATOR|Denominator|denominator/.test(d));
+  const feeDecls = scopeDecls
+    .filter((d) => /FEE|Fee|fee|BPS|Bps|bps|RATE|Rate|rate|CUT|Cut|cut/.test(d.name))
+    .filter((d) => !/DENOMINATOR|Denominator|denominator/.test(d.name))
+    .map((d) => d.text);
   // ⚠️ THE DENOMINATOR IS THE SCALE, NOT A RATE. Widening the name vocabulary
   // to catch `…_BPS` immediately caught BPS_DENOMINATOR — 10,000, the divisor
   // every leg is measured against — and reported five schedules where there is
@@ -593,9 +619,7 @@ async function main() {
   // than the 120 characters the line above allows. Two independent nets:
   //   • every bps-valued constant is enumerated, whatever it is called;
   //   • no bps identifier may be read behind ANY conditional.
-  const bpsDecls =
-    evmPool.match(/(?:uint\d+|int\d+)\s+(?:public|internal|private)\s+(?:constant\s+|immutable\s+)?\w*(?:BPS|Bps|bps)\w*/g) ??
-    [];
+  const bpsDecls = scopeDecls.filter((d) => /BPS|Bps|bps/.test(d.name)).map((d) => d.text);
   check(
     bpsDecls.length === 5,
     `every bps-valued constant is accounted for — ${bpsDecls.length} declaration(s)`,
