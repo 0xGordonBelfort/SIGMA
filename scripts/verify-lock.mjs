@@ -43,6 +43,53 @@ const reset = () => {
 };
 
 const main = async () => {
+  // ⚠️ A WINNER IS HELD UNTIL EVERY CONTENDER HAS ANSWERED — IN EVERY RACE.
+  // §1 let each winner exit the moment it printed WON. Under load, a contender
+  // that reached acquireLock after that winner had exited CORRECTLY found a
+  // dead holder and took the lock, and §1 reported "exactly 2 won": a red gate
+  // over correct code, in 2 of 5 runs during this stretch's attestation proof.
+  // §1b's own comment names that failure mode, and §1b's fixed 1.2-second hold
+  // only narrowed it — a contender later than the hold steals the same way.
+  // So a winner now holds until the parent has every answer and releases it,
+  // and a second WON can only be a genuinely simultaneous hold.
+  const race = async (n, lockPath, lateMs = () => 0) => {
+    const release = path.join(TMP, `release-${process.hrtime.bigint()}`);
+    const startAt = Date.now() + 600;
+    const kids = Array.from({ length: n }, (_, i) => {
+      const code = `
+        const fs = require("node:fs");
+        const startAt = ${startAt} + ${lateMs(i)};
+        import(${JSON.stringify(MODULE)}).then(({ acquireLock }) => {
+          while (Date.now() < startAt) {}
+          const r = acquireLock({ lockPath: ${JSON.stringify(lockPath)}, pid: process.pid });
+          console.log(r.ok ? "WON" : "LOST:" + r.reason);
+          if (r.ok) {
+            const until = Date.now() + 60000;
+            const t = setInterval(() => {
+              if (fs.existsSync(${JSON.stringify(release)}) || Date.now() > until) clearInterval(t);
+            }, 20);
+          }
+        });
+      `;
+      const p = spawn(process.execPath, ["-e", code]);
+      let out = "";
+      const closed = new Promise((r) => p.on("close", r));
+      const answered = new Promise((resolve) => {
+        p.stdout.on("data", (d) => {
+          out += d;
+          if (out.includes("\n")) resolve(out.trim());
+        });
+        p.stderr.on("data", (d) => (out += d));
+        closed.then(() => resolve(out.trim()));
+      });
+      return { answered, closed };
+    });
+    const outs = await Promise.all(kids.map((k) => k.answered));
+    fs.writeFileSync(release, "");
+    await Promise.all(kids.map((k) => k.closed));
+    return outs;
+  };
+
   console.log("\n── 1. Two runs starting together: exactly one wins — BY EXECUTION ──");
   {
     // The TOCTOU this replaces was not theoretical: `existsSync` then
@@ -50,24 +97,7 @@ const main = async () => {
     // against a shared wall-clock barrier so they collide for real.
     reset();
     const N = 8;
-    const startAt = Date.now() + 700;
-    const child = (i) =>
-      new Promise((resolve) => {
-        const code = `
-          const startAt = ${startAt};
-          import(${JSON.stringify(MODULE)}).then(({ acquireLock }) => {
-            while (Date.now() < startAt) {}
-            const r = acquireLock({ lockPath: ${JSON.stringify(LOCK)}, pid: process.pid });
-            console.log(r.ok ? "WON" : "LOST:" + r.reason);
-          });
-        `;
-        const p = spawn(process.execPath, ["-e", code], { encoding: "utf8" });
-        let out = "";
-        p.stdout.on("data", (d) => (out += d));
-        p.stderr.on("data", (d) => (out += d));
-        p.on("close", () => resolve(out.trim()));
-      });
-    const outs = await Promise.all(Array.from({ length: N }, (_, i) => child(i)));
+    const outs = await race(N, LOCK);
     const won = outs.filter((o) => o === "WON").length;
     check(won === 1, `${N} processes raced for the lock and exactly ${won} won`, outs.join(" | "));
     // The losers must lose for the RIGHT reason. "held-live" or "held-acquiring"
@@ -90,7 +120,9 @@ const main = async () => {
     // WINNERS STAY ALIVE, holding the lock, until every contender is done. If a
     // winner exited at once, a late contender would CORRECTLY see a dead holder
     // and steal — a second "WON" that is not a simultaneous hold, and a test
-    // that could not tell the bug from correct behaviour.
+    // that could not tell the bug from correct behaviour. (This said "until
+    // every contender is done" over a fixed 1.2-second hold, which is not the
+    // same thing; race() above now makes it true, and for §1 as well.)
     const DEAD = 999999;
     let deadIsDead = true;
     try {
@@ -102,33 +134,12 @@ const main = async () => {
     check(deadIsDead, `the planted holder pid ${DEAD} is genuinely not running`);
     const N = 8;
     const TRIALS = 10;
-    const HOLD_MS = 1200;
     const dist = {};
     let bad = null;
     for (let t = 0; t < TRIALS && !bad; t++) {
       reset();
       fs.writeFileSync(LOCK, `${DEAD}\n`);
-      const startAt = Date.now() + 500;
-      const outs = await Promise.all(
-        Array.from({ length: N }, () =>
-          new Promise((resolve) => {
-            const code = `
-              const startAt = ${startAt};
-              import(${JSON.stringify(MODULE)}).then(({ acquireLock }) => {
-                while (Date.now() < startAt) {}
-                const r = acquireLock({ lockPath: ${JSON.stringify(LOCK)}, pid: process.pid });
-                console.log(r.ok ? "WON" : "LOST:" + r.reason);
-                if (r.ok) setTimeout(() => {}, ${HOLD_MS});
-              });
-            `;
-            const p = spawn(process.execPath, ["-e", code], { encoding: "utf8" });
-            let out = "";
-            p.stdout.on("data", (d) => (out += d));
-            p.stderr.on("data", (d) => (out += d));
-            p.on("close", () => resolve(out.trim()));
-          })
-        )
-      );
+      const outs = await race(N, LOCK);
       const won = outs.filter((o) => o === "WON").length;
       dist[won] = (dist[won] ?? 0) + 1;
       bad = outs.find(
