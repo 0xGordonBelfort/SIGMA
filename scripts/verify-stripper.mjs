@@ -234,8 +234,9 @@ t(
   "gone",
   ".sql"
 );
-// ⚠️ AND NOWHERE ELSE. `--` is the DECREMENT OPERATOR in JS, Rust and
-// Solidity; treating it as a comment there would silently eat live code.
+// ⚠️ AND NOWHERE ELSE. `--` is the DECREMENT OPERATOR in JS and Solidity, and
+// in Rust — which has no decrement — two adjacent minus signs are a subtraction
+// of a negation. Treating `--` as a comment in any of them eats live code.
 t(
   "a JS decrement is NOT a comment",
   "let i = 2;\nwhile (i-- > 0) { KEEP(); }\n// gone",
@@ -244,14 +245,19 @@ t(
 );
 // ⚠️ THIS CASE CONTAINED NO `--` AT ALL. It was named "a Rust range with a
 // negative bound", tested `a - -b` (two tokens, a space between them), and so
-// exercised nothing about `--`-as-decrement in a non-SQL language — the very
-// property the section header above it claims. It also named the wrong
-// language for the syntax. Both a Rust decrement-shaped expression and a
-// Solidity `i--` now carry an ADJACENT `--`, which is the input that binds it.
+// exercised nothing about `--` in a non-SQL language — the very property the
+// section header above it claims.
+//
+// ⚠️ AND THE FIX FOR THAT CLAIMED A CHANGE IT NEVER MADE. This comment then
+// said the Rust case "now" carried an adjacent `--`, while its input was still
+// `a - -b`. With a `--`-as-comment rule added to the non-SQL scanner, the JS
+// and Solidity cases failed and this one stayed green. The adjacent Rust form
+// is `a--b` — rustc accepts it (a = 5, b = 3 prints 8) — and it is exactly
+// the input such a rule eats.
 t(
-  "a Rust `- -b` is untouched, and the // comment beside it still goes",
-  "let x = a - -b; // gone\nlet KEEP = 1;",
-  "a - -b",
+  "a Rust `a--b` is untouched, and the // comment beside it still goes",
+  "let x = a--b; // gone\nlet KEEP = 1;",
+  "let x = a--b;",
   "gone",
   ".rs"
 );
