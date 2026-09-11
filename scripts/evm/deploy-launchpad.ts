@@ -200,11 +200,45 @@ async function main() {
       );
     }
   }
+  // ⚠️ THE OTHER IMMUTABLE FACTORY, CHECKED THE SAME WAY. bigRedFactory is as
+  // immutable as poolFactory and the treasury and got none of their validation:
+  // no shape test, no code probe, echoed below as configured. The factory's
+  // address on another chain — the exact case the poolFactory block names —
+  // made every Big Red launch revert, permanently. Unset stays allowed (Big Red
+  // is optional, not a fund trap); set-but-wrong does not.
+  const bigRedFactoryEnv = process.env.NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM;
+  if (bigRedFactoryEnv && !/^0x[0-9a-fA-F]{40}$/.test(bigRedFactoryEnv)) {
+    die(`NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM must be a 0x address, got "${bigRedFactoryEnv}"`);
+  }
+  if (bigRedFactoryEnv) {
+    const { createPublicClient: mkBigRedClient, http: bigRedHttp } = await import("viem");
+    const bigRedProbe = mkBigRedClient({ chain: robinhoodChain, transport: bigRedHttp() });
+    let bigRedCode: string | undefined;
+    let bigRedReadFailed: unknown = null;
+    try {
+      bigRedCode = await bigRedProbe.getCode({ address: bigRedFactoryEnv as `0x${string}` });
+    } catch (e) {
+      bigRedReadFailed = e;
+    }
+    if (bigRedReadFailed) {
+      die(
+        `Could not READ the Big Red factory's code on chain ${robinhoodChain.id}.\n` +
+          `  ${bigRedReadFailed instanceof Error ? bigRedReadFailed.message : String(bigRedReadFailed)}\n` +
+          "  bigRedFactory is immutable, so the deploy stops rather than proceed on an unverified address."
+      );
+    }
+    if (!bigRedCode || bigRedCode === "0x") {
+      die(
+        `NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM (${bigRedFactoryEnv}) has NO CODE on chain ${robinhoodChain.id}.\n` +
+          "  A wrong-chain or EOA address makes every Big Red launch revert, and bigRedFactory is immutable."
+      );
+    }
+  }
   console.log(
     `  Pool factory       ${poolFactoryEnv ?? "⚠️  UNSET (--no-pool-factory) — migrateStalled disabled, the raise would have ONE authority-gated exit"}`
   );
   console.log(
-    `  Big Red factory    ${process.env.NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM ?? "(unset — Big Red unavailable)"}`
+    `  Big Red factory    ${bigRedFactoryEnv ?? "(unset — Big Red unavailable)"}`
   );
 
   if (!EXECUTE) {
@@ -239,8 +273,7 @@ async function main() {
       // Deploy SigmaBigRedFactory first and set this, or Big Red is
       // unavailable and a creator asking for it gets a clean revert rather than
       // a market that silently has no vault.
-      (process.env.NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM ??
-        "0x0000000000000000000000000000000000000000") as `0x${string}`,
+      (bigRedFactoryEnv ?? "0x0000000000000000000000000000000000000000") as `0x${string}`,
       // ⚠️ SET THIS. Deploy SigmaPoolFactory first. Without it `migrateStalled`
       // reverts, and migrate() — which is authority-only by design — is once
       // again the ONLY way the raise can ever leave this contract. A zero here

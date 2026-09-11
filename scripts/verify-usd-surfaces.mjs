@@ -710,6 +710,30 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
     /\bdie\(/.test(noCodeBranch) && /has NO CODE on chain/.test(noCodeBranch),
     "and an empty result DIES inside that branch, naming the missing code — it does not merely warn"
   );
+  // ⚠️ AND THE OTHER IMMUTABLE FACTORY. bigRedFactory got none of poolFactory's
+  // validation — no shape test, no code probe — and was echoed as configured; a
+  // wrong-chain address made every Big Red launch revert for good.
+  check(
+    /if \(bigRedFactoryEnv && !\/\^0x\[0-9a-fA-F\]\{40\}\$\/\.test\(bigRedFactoryEnv\)\) \{\s*die\(/.test(dl),
+    "and the Big Red factory address is shape-checked before signing"
+  );
+  const bigRedCodeVar = /(\w+) = await \w+\.getCode\(\{\s*address: bigRedFactoryEnv\b/.exec(dl)?.[1];
+  const bigRedNoCode = bigRedCodeVar ? blockAfter(dl, `if (!${bigRedCodeVar} || ${bigRedCodeVar} === "0x") {`) : "";
+  check(
+    !!bigRedCodeVar && /\bdie\(/.test(bigRedNoCode),
+    "and verified to HAVE CODE, dying inside the empty-code branch"
+  );
+  {
+    const probeAt = dl.indexOf("getCode({ address: bigRedFactoryEnv");
+    check(
+      probeAt >= 0 && probeAt < dl.indexOf("DRY RUN — nothing was sent"),
+      "and that probe runs BEFORE the dry-run return"
+    );
+  }
+  check(
+    !/process\.env\.NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM \?\?/.test(dl),
+    "and the constructor is handed the VERIFIED binding, not a second read of the env"
+  );
   // ⚠️ AND A FAILED READ IS REPORTED AS A FAILED READ. The probe used to be
   // `.catch(() => undefined)` feeding straight into `if (!code || code ===
   // "0x")`, so an unreachable RPC produced the definite on-chain claim "has NO
