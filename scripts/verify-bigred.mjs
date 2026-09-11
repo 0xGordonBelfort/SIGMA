@@ -826,9 +826,13 @@ console.log("\n── C4c. A render job can be claimed by ONE worker ──");
   // cron loop breaks on CLAIMED_ELSEWHERE, so each tick did ONE page and the
   // next ten minutes of ticks did nothing.
   //
-  // MODELLED AGAINST THE REAL PREDICATE, 1440 cron ticks, 10,000 pieces at
-  // pageSize 100: never released -> complete in 1090 minutes; released at page
-  // end -> 10 minutes. A 109x throttle, not a subtlety.
+  // MODELLED AGAINST THE REAL PREDICATE AND THE REAL CONSTANT — the route's
+  // MAX_PAGES_PER_RUN = 4 and the strict `startedAt < now - RENDER_LEASE_MS`
+  // claim — over 1440 one-minute ticks, 10,000 pieces at pageSize 100: never
+  // released -> complete in 991 to 1,090 minutes (a ten- or eleven-minute cycle
+  // per page, on sub-second tick timing); released at page end -> 25 minutes.
+  // A ~40x throttle, not a subtlety. (This said "1090 versus 10, a 109x
+  // throttle": that model ran ten pages a tick, a value the route never had.)
   check(
     /status: giveUp \? "FAILED" : "RUNNING",[\s\S]{0,1400}?startedAt: null,/.test(worker),
     "and the page-end write RELEASES it, so the job's own next page is not refused"

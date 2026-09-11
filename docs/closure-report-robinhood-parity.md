@@ -498,8 +498,15 @@ summary had dismissed:
 
 - **The render lease was taken and never given back** (`792bbefa`), a regression
   introduced by this session's own CF-10 fix and certified by a gate that proved
-  the lease was *taken* and never that it was *released*. Modelled against the
-  real predicate and the real cron schedule: **1090 minutes versus 10.**
+  the lease was *taken* and never that it was *released*. ~~Modelled against the
+  real predicate and the real cron schedule: 1090 minutes versus 10.~~
+  **Corrected by the third sweep (R#83):** that model ran `MAX_PAGES_PER_RUN =
+  10`, a value `src/app/api/collections/cron/render/route.ts` has never had —
+  it is `4`. Re-modelled with 4 and the strict `startedAt < now −
+  RENDER_LEASE_MS` claim: never released → **991 to 1,090 minutes** (a ten- or
+  eleven-minute cycle per page, on sub-second tick timing); released at page
+  end → **25 minutes**. A ~40× throttle, not 109×. The commit body of
+  `792bbefa` carries the wrong pair and cannot be edited.
 - **Cashback was promised on four surfaces and paid by none** (`55f3f1c1`).
   `git grep -i cashback -- programs/ contracts/` returns nothing on either
   chain. The popover showed **creator 0 bps, cashback 50 bps** — a rebate that
