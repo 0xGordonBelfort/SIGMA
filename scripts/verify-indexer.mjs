@@ -1190,17 +1190,16 @@ console.log("\n── 6b. A chain with no tape reports UNKNOWN, never zero ─�
 console.log("\n── 6c. No trade path uses a base58 parse as its chain gate ──");
 {
   // `new PublicKey(mint)` is a base58 PARSER, not a chain check. It happens to
-  // throw on an 0x address, and five quick-buy entry points leaned on that —
-  // each doing something different with the throw, four of them wrong:
+  // throw on an 0x address, and trade paths leaned on that, each doing something
+  // different with the throw. What each one did is recorded once, in
+  // lib/launchpad/tradeChainGuard.ts's header.
   //
-  //   DexScreener        fell into the FIXTURE branch and called fireReward(),
-  //                      animating a purchase that never happened.
-  //   DockSemiExpanded   same branch: "$TICKER is a demo token — SAMPLE fill
-  //                      only", said about a live Robinhood market.
-  //   LiveTokensModule   threw past its own "Buying $50 of $TICKER…" toast and
-  //                      surfaced "Fast Buy failed — Non-base58 character".
-  //   LaunchpadPageLayout  the same.
-  //   TokenTradingView   disabled the button — the only correct one.
+  // ⚠️ NO COUNT HERE. This preamble said "five quick-buy entry points … four of
+  // them wrong" and listed five — twenty-odd lines above the banner retiring
+  // hand-typed lists, while the walk below found seven, and its list named
+  // TokenTradingView (which trades through the router, never `sigma.`) and
+  // omitted LaunchActionPanel and PumpMaxActionModal. How many paths there are
+  // is what the walk prints at run time; this comment no longer competes with it.
   //
   // The question is now asked out loud, once, in lib/launchpad/tradeChainGuard.
   const guard = strip(read("src/lib/launchpad/tradeChainGuard.ts"));
