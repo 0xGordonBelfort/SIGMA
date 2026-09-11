@@ -348,8 +348,15 @@ async function main() {
   // pool — deliberately, since it tests the `seeded()` rail — so
   // `token() != token` and `launchpad() != curve` are both FALSE for it and
   // neither can ever fire. Deleting both lines from SigmaBigRed left every
-  // check in this section green. Two more decoys, each wrong in exactly one
-  // way, so each guard is driven on its own.
+  // check in this section green. Two more decoys, to drive those two guards.
+  //
+  // ⚠️ NOT "EACH WRONG IN EXACTLY ONE WAY", as this said. Both are also UNSEEDED
+  // — only the launchpad can seed, and its migrate is one-shot per market — so
+  // each is wrong in two ways, and each check names its error only because
+  // setPool tests token() and launchpad() BEFORE seeded(). A truly one-way decoy
+  // cannot be built here. Reordering those guards would change no behaviour and
+  // fail both checks with PoolNotSeeded: if that happens, the ORDER moved, not a
+  // guard.
   {
     const OTHER = Address.fromString("0x" + "cd".repeat(20));
     const wrongToken = await deploy(
