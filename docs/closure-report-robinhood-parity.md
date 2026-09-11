@@ -658,7 +658,9 @@ unguarded.
 - `docs/dual-chain-curve.md` and `docs/market-layout-migration.md` are current;
   `DEPLOY_DEVNET.md` reflects Option A (the sibling `["bigred_state", mint]`
   PDA, both `Market` structs at 190 bytes, enforced by `verify-fork-parity`
-  §4e).
+  §4e — the section titled "The Market layout cannot move without saying so",
+  `scripts/verify-fork-parity.mjs:744`. A second, unrelated section is also
+  labelled 4e: the full-balance sell clamp at :938 (R#92)).
 - The stale *"Creator payout held until graduation"* line is gone. ~~The only
   matches remaining are the LP reserve (correct) and this report's own record of
   the deletion.~~ The remaining matches are the LP reserve and the treasury and
