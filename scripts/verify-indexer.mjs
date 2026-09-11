@@ -1150,7 +1150,8 @@ console.log("\n── 6c. No trade path uses a base58 parse as its chain gate �
   // A hand-typed list of "every place that does X" is a claim that ages the
   // moment someone adds a seventh. Find them by what they DO: any component
   // that calls a Solana trade entry point is a path this section must cover.
-  const TRADE_CALLS = /\b(sigma|dex)\.(buy|quoteBuy|swap)\s*\(/;
+  // Sells too: a path that only sells is a path that trades.
+  const TRADE_CALLS = /\b(sigma|dex)\.(buy|sell|quoteBuy|quoteSell|swap)\s*\(/;
   const PATHS = [];
   {
     const walk = (dir) => {
@@ -1161,11 +1162,29 @@ console.log("\n── 6c. No trade path uses a base58 parse as its chain gate �
           const src = strip(read(rel));
           // The guard module itself and the fixture helpers are not entry points.
           if (rel.includes("tradeChainGuard")) continue;
+          // The audit corpus QUOTES trade calls as evidence inside strings; it
+          // is checked below to import nothing that can trade.
+          if (rel === "src/app/audit/findings.ts") continue;
           if (TRADE_CALLS.test(src)) PATHS.push(rel);
         }
       }
     };
+    // ⚠️ NOT ONLY src/components. Rooted there, this could not see
+    // src/lib/solana/useTokenTrade.ts — the shared router the swap panels trade
+    // through — which still used `new PublicKey` as its chain gate and surfaced
+    // "Invalid token mint" for a live Robinhood market. The walk is by what a
+    // file DOES; which directory it sits in was never the property.
     walk("src/components");
+    walk("src/lib");
+    walk("src/app");
+    check(
+      !/from "@\/lib\/solana\/|useSigma|useSigmaDex|useTokenTrade/.test(strip(read("src/app/audit/findings.ts")).replace(/`[^`]*`/g, "")),
+      "the skipped audit corpus imports and calls no trade hook outside its quoted evidence"
+    );
+    check(
+      PATHS.includes("src/lib/solana/useTokenTrade.ts"),
+      "and the shared trade router is among the paths — the walk is not rooted where the entry points happened to live"
+    );
     check(
       PATHS.length >= 5,
       `discovered ${PATHS.length} quick-buy entry point(s) by their trade calls`,
@@ -1182,7 +1201,7 @@ console.log("\n── 6c. No trade path uses a base58 parse as its chain gate �
     // initiated for a mint the guard would block, so this orders against the
     // submit calls themselves.
     const g = src.indexOf("solanaTradeBlock(");
-    const submits = [...src.matchAll(/\b(?:sigma|dex|venue)\.(?:buy|swap|quoteBuy)\(/g)].map(
+    const submits = [...src.matchAll(/\b(?:sigma|dex|venue)\.(?:buy|sell|swap|quoteBuy|quoteSell)\(/g)].map(
       (m) => m.index
     );
     check(
@@ -1208,11 +1227,26 @@ console.log("\n── 6c. No trade path uses a base58 parse as its chain gate �
       /const (\w+) = solanaTradeBlock\([^)]*\);[\s\S]{0,200}?if \(\1[^)]*\) \{[\s\S]{0,200}?return;/,
       // the ternary form used where a fixture check comes first
       /const (\w+) = [^;]*solanaTradeBlock\([^)]*\);[\s\S]{0,200}?if \(\1\) \{[\s\S]{0,200}?return;/,
+      // the router form: the result gates the PublicKey parse ITSELF, so no
+      // submit below can be handed a mint the guard blocked
+      /const (\w+) = useMemo\(\(\) => solanaTradeBlock\([^)]*\),[\s\S]{0,120}?if \(\1\) return null;[\s\S]{0,120}?new PublicKey\(/,
     ];
     check(
       guardUses.some((re) => re.test(src)),
-      `${f}: and its RESULT is tested and returns — the call is a guard, not a statement`
+      `${f}: and its RESULT is tested and refuses — the call is a guard, not a statement`
     );
+    // Where the guard gates the parse, the refusal must be the guard's sentence:
+    // every `if (!mint) throw` names the block's message, or the user reads the
+    // parser's verdict again.
+    const routerBinding = /const (\w+) = useMemo\(\(\) => solanaTradeBlock\(/.exec(src)?.[1];
+    if (routerBinding) {
+      const refusals = [...src.matchAll(/if \(!mint\) throw new Error\(([^;]*)\);/g)].map((m) => m[1]);
+      check(
+        refusals.length > 0 && refusals.every((r) => r.startsWith(`${routerBinding}?.message`)),
+        `${f}: and every refusal of a blocked mint says the guard's sentence (${refusals.length} site(s))`,
+        refusals.join(" | ")
+      );
+    }
   }
   // The reward animation must be unreachable for anything but a fixture.
   //

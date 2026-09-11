@@ -8,7 +8,7 @@
 // Robinhood market a demo token. A count written into a comment is a claim like
 // any other; scripts/verify-indexer.mjs §6c now DERIVES the list instead of
 // carrying a hand-typed copy of it. It is not one: it is a base58 parser that happens to throw on `0x…`, and
-// each of the five did something different with the throw —
+// each of the six did something different with the throw —
 //
 //   • DexScreener      fell into the FIXTURE branch and called fireReward(),
 //                      animating a purchase that never happened.
@@ -26,6 +26,12 @@
 //                      fill. Nothing was charged there and the copy said so —
 //                      the defect is the classification and the sentence, not
 //                      a lost fill.
+//
+// And one that was never a quick-buy entry point, so never on this list:
+//   • useTokenTrade    the shared router the swap panels trade through threw
+//                      "Invalid token mint" for a live Robinhood market — the
+//                      parser's verdict again. Found by the third sweep, and
+//                      invisible to §6c while its walk stopped at src/components.
 //
 // Four different wrong answers to one question, because the question was never
 // asked out loud. Ask it here, once, and the answer is a sentence a user can
@@ -57,16 +63,18 @@ export interface TradeBlock {
  * keep its sample-fill copy — this only knows that the string is not a mint on
  * either chain, which is true of a fixture and of a typo alike.
  */
-export function solanaTradeBlock(mint: string, ticker: string): TradeBlock | null {
+export function solanaTradeBlock(mint: string, ticker?: string | null): TradeBlock | null {
   if (BASE58_MINT.test(mint)) return null;
+  // A caller holding only a mint — the shared useTokenTrade router — still gets
+  // a sentence that names the token as well as it can, never "$undefined".
   if (isEvmMintParam(mint)) {
     return {
       reason: "evm",
-      message: `Trading $${ticker} on Robinhood isn’t wired up here yet — nothing was charged.`,
+      message: `Trading ${ticker ? `$${ticker}` : "this token"} on Robinhood isn’t wired up here yet — nothing was charged.`,
     };
   }
   return {
     reason: "not-an-address",
-    message: `$${ticker} has no tradable mint address — nothing was charged.`,
+    message: `${ticker ? `$${ticker}` : "This token"} has no tradable mint address — nothing was charged.`,
   };
 }
