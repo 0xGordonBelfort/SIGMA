@@ -700,8 +700,13 @@ one claim this session has spent itself learning not to make.
    *that* is the leg-sum check, which pins the parts to the total.
 5. **CF-06's immutable half.** Two commit messages state 9 pre-fix failures
    where the true figure is 8 — `grep -c FAIL` also counts the trailing
-   `N check(s) FAILED.` line. Commit messages cannot be edited. The fixable half
+   `N check(s) FAILED.` line. Commit messages cannot be edited. ~~The fixable half
    is done: the miscount is recorded here, and the counting method that produced
-   it is named in §7.3.
+   it is named in §7.3.~~ **Corrected by the third sweep (R#89):** §7.3 never
+   names it, and CF-06's fixable half — a total the counter can key on — is NOT
+   done: only `verify-lock` prints `GATE-SUMMARY checks=N failed=M`; every other
+   gate prints only `N check(s) FAILED.`. The honest count is the number of lines
+   matching `^\s*FAIL\b`, never `grep -c FAIL`, which also matches that trailing
+   line. Still open.
 6. **Declined, unchanged:** all deploys, live attestation, and on-chain treasury
    confirmation via RPC.
