@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 
 import { stripComments } from "./lib/strip-comments.mjs";
 
@@ -26,6 +27,9 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
  *  some carried the `https://` guard, some did not, one gate stripped its
  *  Robinhood source and not its Solana one. */
 const strip = stripComments;
+// The TypeScript parser, for what a regex cannot see: whether one statement
+// DOMINATES another is a property of the syntax tree, not of character offsets.
+const ts = createRequire(import.meta.url)("typescript");
 
 let failures = 0;
 const check = (ok, msg, detail) => {
@@ -1277,49 +1281,111 @@ console.log("\n── 6c. No trade path uses a base58 parse as its chain gate �
       PATHS.join(", ")
     );
   }
+  const unguardedTradeSubmits = (file, text) => {
+    const sf = ts.createSourceFile(
+      file,
+      text,
+      ts.ScriptTarget.Latest,
+      true,
+      file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+    );
+    const walk = (node, fn) => {
+      fn(node);
+      ts.forEachChild(node, (c) => walk(c, fn));
+    };
+    const has = (node, pred) => {
+      let hit = false;
+      walk(node, (n) => {
+        if (!hit && pred(n)) hit = true;
+      });
+      return hit;
+    };
+    const guards = new Set();
+    walk(sf, (n) => {
+      if (
+        ts.isVariableDeclaration(n) &&
+        ts.isIdentifier(n.name) &&
+        n.initializer &&
+        has(n.initializer, (m) => ts.isCallExpression(m) && ts.isIdentifier(m.expression) && m.expression.text === "solanaTradeBlock")
+      )
+        guards.add(n.name.text);
+    });
+    const reads = (node, names) => has(node, (n) => ts.isIdentifier(n) && names.has(n.text));
+    const refuses = (stmt) =>
+      (ts.isBlock(stmt) ? [...stmt.statements] : [stmt]).some((x) => ts.isReturnStatement(x) || ts.isThrowStatement(x));
+    // The router form: a binding that is null whenever a guard is set, and a
+    // PublicKey otherwise.
+    const gated = new Set();
+    walk(sf, (n) => {
+      if (
+        ts.isVariableDeclaration(n) &&
+        ts.isIdentifier(n.name) &&
+        n.initializer &&
+        has(
+          n.initializer,
+          (m) =>
+            ts.isIfStatement(m) &&
+            reads(m.expression, guards) &&
+            has(m.thenStatement, (r) => ts.isReturnStatement(r) && r.expression?.kind === ts.SyntaxKind.NullKeyword)
+        ) &&
+        has(n.initializer, (m) => ts.isNewExpression(m) && ts.isIdentifier(m.expression) && m.expression.text === "PublicKey")
+      )
+        gated.add(n.name.text);
+    });
+    const isGuardIf = (stmt) =>
+      ts.isIfStatement(stmt) &&
+      refuses(stmt.thenStatement) &&
+      (reads(stmt.expression, guards) ||
+        (ts.isPrefixUnaryExpression(stmt.expression) &&
+          stmt.expression.operator === ts.SyntaxKind.ExclamationToken &&
+          ts.isIdentifier(stmt.expression.operand) &&
+          gated.has(stmt.expression.operand.text)));
+    const dominated = (node) => {
+      for (let child = node, p = node.parent; p; child = p, p = p.parent) {
+        const list = ts.isBlock(p) || ts.isSourceFile(p) || ts.isCaseClause(p) || ts.isDefaultClause(p) ? p.statements : null;
+        if (!list) continue;
+        const at = list.indexOf(child);
+        for (let i = 0; i < at; i++) if (isGuardIf(list[i])) return true;
+      }
+      return false;
+    };
+    const submits = [];
+    walk(sf, (n) => {
+      if (
+        ts.isCallExpression(n) &&
+        ts.isPropertyAccessExpression(n.expression) &&
+        /^(buy|sell|swap|quoteBuy|quoteSell)$/.test(n.expression.name.text) &&
+        /(^|\.)(sigma|dex|venue)$/.test(n.expression.expression.getText(sf))
+      )
+        submits.push(n);
+    });
+    return {
+      count: submits.length,
+      unguarded: submits
+        .filter((n) => !dominated(n))
+        .map((n) => `line ${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1} ${n.expression.getText(sf)}`),
+    };
+  };
   for (const f of PATHS) {
     const src = strip(read(f));
     check(/solanaTradeBlock\(/.test(src), `${f}: asks the chain question explicitly`);
-    // And asks it BEFORE anything is submitted. Ordering against
-    // `new PublicKey(` was the wrong proxy — DockSemiExpanded parses one for
-    // an unrelated diamonds listing 2,000 lines earlier, so that check failed
-    // on correct code. The property that actually matters is that no TRADE is
-    // initiated for a mint the guard would block, so this orders against the
-    // submit calls themselves.
-    const g = src.indexOf("solanaTradeBlock(");
-    const submits = [...src.matchAll(/\b(?:sigma|dex|venue)\.(?:buy|sell|swap|quoteBuy|quoteSell)\(/g)].map(
-      (m) => m.index
-    );
+    // ⚠️ DOMINANCE, NOT POSITION — READ FROM THE SYNTAX TREE.
+    // This bound ONE offset — the file's first `solanaTradeBlock(` — against
+    // every submit in the file, so a second handler with no guard at all,
+    // anywhere after the first, passed all four checks; and the regexes that
+    // proved the result "tested and refuses" used [\s\S]{0,200} spans that ran
+    // past the guard block's closing brace, so a `return;` belonging to another
+    // statement answered them. Now each submit is checked in the parse tree:
+    // some block enclosing it must hold, EARLIER, an `if` whose condition reads
+    // a binding of solanaTradeBlock(...) and whose own then-branch returns or
+    // throws — or, in the router form, `if (!mint) throw` on a mint binding that
+    // the guard nulls.
+    const { count, unguarded } = unguardedTradeSubmits(f, read(f));
+    check(count > 0, `${f}: has a trade submit for the dominance rule to bind to`, "no submit found");
     check(
-      submits.length > 0,
-      `${f}: has a trade submit for the ordering rule to bind to`,
-      "no submit found — the ordering check below would pass vacuously"
-    );
-    check(
-      g >= 0 && submits.every((i) => g < i),
-      `${f}: and does so before every trade submit`,
-      submits.filter((i) => i < g).length
-        ? `${submits.filter((i) => i < g).length} submit(s) precede the guard`
-        : undefined
-    );
-    // ⚠️ POSITION IS NOT EFFECT. The two checks above prove the CALL appears
-    // before every submit — not that its RESULT gates anything. Deleting the
-    // `if (...) { toast; return; }` around it while keeping the call left all of
-    // §6c green, and the blocked mint went straight through to the trade. So:
-    // the result must be bound to a name, and that name must be tested and
-    // return.
-    const guardUses = [
-      // `const x = solanaTradeBlock(...); if (x) { ... return; }`
-      /const (\w+) = solanaTradeBlock\([^)]*\);[\s\S]{0,200}?if \(\1[^)]*\) \{[\s\S]{0,200}?return;/,
-      // the ternary form used where a fixture check comes first
-      /const (\w+) = [^;]*solanaTradeBlock\([^)]*\);[\s\S]{0,200}?if \(\1\) \{[\s\S]{0,200}?return;/,
-      // the router form: the result gates the PublicKey parse ITSELF, so no
-      // submit below can be handed a mint the guard blocked
-      /const (\w+) = useMemo\(\(\) => solanaTradeBlock\([^)]*\),[\s\S]{0,120}?if \(\1\) return null;[\s\S]{0,120}?new PublicKey\(/,
-    ];
-    check(
-      guardUses.some((re) => re.test(src)),
-      `${f}: and its RESULT is tested and refuses — the call is a guard, not a statement`
+      unguarded.length === 0,
+      `${f}: and every one of its ${count} trade submit(s) is DOMINATED by an if that tests the guard's result and refuses`,
+      unguarded.join(" · ")
     );
     // Where the guard gates the parse, the refusal must be the guard's sentence:
     // every `if (!mint) throw` names the block's message, or the user reads the
