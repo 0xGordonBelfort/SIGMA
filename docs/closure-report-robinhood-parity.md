@@ -696,8 +696,13 @@ one claim this session has spent itself learning not to make.
    disclosure sits inside the success branch, so a failing run prints none.
 4. **A name-based net cannot deliver "under any name".** The pool's fee-schedule
    check now covers FEE/BPS/RATE/CUT vocabulary of any type and mutability, but
-   a second schedule named nothing like a rate would still pass it. What catches
-   *that* is the leg-sum check, which pins the parts to the total.
+   a second schedule named nothing like a rate would still pass it. ~~What
+   catches *that* is the leg-sum check, which pins the parts to the total.~~
+   **Corrected by the third sweep (R#88):** the leg-sum reads four named
+   constants and cannot see a second schedule declared beside them, nor
+   `_routeFee` returning a different cut behind a depth test. What catches those
+   now is the fee-statement pin (R#6) and an exact pin of `_routeFee`'s three
+   legs (R#88).
 5. **CF-06's immutable half.** Two commit messages state 9 pre-fix failures
    where the true figure is 8 — `grep -c FAIL` also counts the trailing
    `N check(s) FAILED.` line. Commit messages cannot be edited. ~~The fixable half

@@ -555,6 +555,32 @@ async function main() {
     `every swap fee is computed from SWAP_FEE_BPS alone (${feeStatements.length} fee statement(s))`,
     JSON.stringify(feeStatements)
   );
+  // ⚠️ AND THE SPLIT. The charge is pinned above; how it is ROUTED was not, and
+  // the closure report named the leg-sum as the backstop for a second schedule.
+  // It cannot be one: it reads four constant names and is arithmetically blind
+  // to `_routeFee` returning a different LP cut behind a depth test. The legs are
+  // pinned statement by statement — no branch, no other rate. Exact on purpose:
+  // a reformat fails loudly here, which is cheaper than a second schedule passing.
+  const routeBody = (
+    evmPool.match(/function _routeFee\(uint256 fee\) private returns \(uint256 lpCut\) \{([\s\S]*?)\n    \}/)?.[1] ?? ""
+  )
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  check(
+    JSON.stringify(routeBody) ===
+      JSON.stringify([
+        "if (fee == 0) return 0;",
+        "uint256 creatorCut = (fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS;",
+        "lpCut = (fee * LP_FEE_BPS) / SWAP_FEE_BPS;",
+        "uint256 houseCut = fee - creatorCut - lpCut;",
+        "claimable[creatorLegRecipient] += creatorCut;",
+        "claimable[treasury] += houseCut;",
+        "totalClaimable += creatorCut + houseCut;",
+      ]),
+    "and _routeFee splits the fee into exactly the three declared legs — no branch, no other rate",
+    JSON.stringify(routeBody)
+  );
   // ⚠️ ANY VISIBILITY, OR NONE, AND ANY WIDTH. Both declaration nets below
   // required an EXPLICIT keyword and a sized integer, so `uint16 constant
   // DEEP_FEE_RATE = 300;` — Solidity's default, internal — was counted by
