@@ -363,14 +363,34 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       poolsTruncated: pools.truncated,
       // A pool we could not reach is revenue this figure cannot see, so it has
       // to carry a reason like any other partial read.
-      ...(unclaimed && unclaimed.ok && heldUsd && heldUsd.ok && pools.unaccounted === 0
-        ? {}
-        : {
-            reason:
-              pools.unaccounted > 0
-                ? `${pools.unaccounted} graduated market(s) have no readable pool — post-graduation fees are missing from this total.`
-                : "Could not read or price part of the Robinhood treasury.",
-          }),
+      //
+      // ⚠️ AND SO DOES A SCAN THAT STOPPED AT ITS BOUND. poolsTruncated and
+      // heldTruncated both degrade the total (see `degraded` below), and this
+      // reason considered neither: a report short ONLY because a scan hit
+      // HELD_SCAN_LIMIT published `total: null`, `degraded: true` and no reason
+      // at all — withholding a number for a cause the code knew and never said.
+      ...(() => {
+        const reasons: string[] = [];
+        if (pools.unaccounted > 0) {
+          reasons.push(
+            `${pools.unaccounted} graduated market(s) have no readable pool — post-graduation fees are missing from this total.`
+          );
+        }
+        if (pools.truncated) {
+          reasons.push(
+            `The pool scan stopped at its limit of ${HELD_SCAN_LIMIT} graduated markets — fees in any beyond it are missing from this total.`
+          );
+        }
+        if (held.truncated) {
+          reasons.push(
+            `The held-fee scan stopped at its limit of ${HELD_SCAN_LIMIT} live markets — fees held in any beyond it are missing from this total.`
+          );
+        }
+        if (!(unclaimed && unclaimed.ok && heldUsd && heldUsd.ok)) {
+          reasons.push("Could not read or price part of the Robinhood treasury.");
+        }
+        return reasons.length > 0 ? { reason: reasons.join(" ") } : {};
+      })(),
     });
   } else {
     legs.push({

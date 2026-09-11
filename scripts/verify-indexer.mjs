@@ -348,6 +348,23 @@ console.log("\n── 5d. Every bound the treasury report has is REPORTED ──
     /l\.poolsTruncated/.test(rep.slice(rep.indexOf("const degraded = legs.some("), rep.indexOf("const degraded = legs.some(") + 400)),
     "and it DEGRADES the total — a bounded scan is not a complete one"
   );
+  // ⚠️ AND IT MUST REACH THE CALLER, WITH A REASON. The chain above stopped one
+  // hop short of the object anyone reads: /api/treasury/summary, the report's
+  // only consumer, mapped each leg to {chain, unclaimed, held,
+  // heldMarketsScanned, heldTruncated, reason} and dropped every pool field,
+  // while the leg's reason ignored truncation. A report degraded only by a
+  // truncated pool scan returned `total: null, degraded: true, reason: null`.
+  const summaryRoute = strip(read("src/app/api/treasury/summary/route.ts"));
+  for (const field of ["poolsScanned", "poolsUnaccounted", "poolsTruncated", "heldTruncated"]) {
+    check(
+      new RegExp(`\\b${field}: l\\.${field},`).test(summaryRoute),
+      `the summary route carries ${field} to the caller`
+    );
+  }
+  check(
+    /if \(pools\.truncated\) \{\s*reasons\.push\(/.test(rep) && /if \(held\.truncated\) \{\s*reasons\.push\(/.test(rep),
+    "and a scan truncated at its bound gives the leg a REASON, pool and held alike"
+  );
   // ⚠️ AND THE ABI'S FIELD NAMES MUST MATCH THE CONTRACT. This decode is
   // positional, so a mislabelled slot is latent rather than broken — until
   // somebody reads the field by the name it was given. `lastActivityAt` sat

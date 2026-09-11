@@ -48,6 +48,12 @@ export async function GET() {
         heldMarketsScanned: l.heldMarketsScanned,
         // Surfaced so a dashboard can say "at least $X" rather than "$X".
         heldTruncated: l.heldTruncated,
+        // ⚠️ THE POOL LEG, TOO. These were dropped here, so a total withheld
+        // because the pool scan was truncated or a pool was unreadable reached
+        // the caller as `degraded: true` with nothing to say which.
+        poolsScanned: l.poolsScanned,
+        poolsUnaccounted: l.poolsUnaccounted,
+        poolsTruncated: l.poolsTruncated,
         reason: l.reason ?? null,
       })),
     },
