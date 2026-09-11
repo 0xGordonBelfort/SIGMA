@@ -59,9 +59,11 @@ const RENDER_CONCURRENCY = 8;
  * constant exists so the guard is one thing to get right instead of six, and
  * so a NEW status write that forgets it is visible as the odd one out.
  *
- * Progress columns (nextIndex, renderedPieces) are NOT gated by this — they
- * record work that genuinely happened, and are true regardless of whether the
- * job is still wanted.
+ * ⚠️ PROGRESS COLUMNS ARE GATED BY THIS TOO. This said nextIndex and
+ * renderedPieces were not — and every write of them sits inside the same
+ * status-guarded updateMany, so a page that finishes after a cancel records
+ * neither its cursor nor its count. What survives a cancel is the pieces' own
+ * imageUrl writes, which is what the GET route counts.
  */
 const ACTIVE_STATUSES = ["QUEUED", "RUNNING", "FAILED"] as const;
 
@@ -410,10 +412,10 @@ export async function renderPage(jobId: string): Promise<PageResult> {
   //
   // A cancel landing while this page was mid-render would otherwise be
   // overwritten right here: the page finishes, writes status RUNNING, and the
-  // job the creator just stopped comes back to life on the next tick. Progress
-  // (the cursor, the count) is still recorded either way — those are facts
-  // about work that really happened — but the STATUS only moves for a job that
-  // is still active.
+  // job the creator just stopped comes back to life on the next tick. The
+  // cursor and the count ride in this same guarded call, so a cancelled job
+  // records neither (this used to claim they were "recorded either way"); the
+  // pieces' imageUrl writes are what persist.
   await prisma.renderJob.updateMany({
     where: { id: jobId, status: { in: [...ACTIVE_STATUSES] } },
     data: {
