@@ -21,10 +21,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync, spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
 import { acquireLock } from "../lib/exclusive-lock.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+// The TypeScript parser, to tell a check() CALL from the text `check(` in a
+// comment or a string.
+const ts = createRequire(import.meta.url)("typescript");
 // EVERY harness that makes an execution claim, not just the first one. They
 // share one attestation root (scripts/evm/attest.mjs), and "the root is
 // imported everywhere" is a claim that has to be tested per importer — a
@@ -175,6 +179,19 @@ const check = (ok, msg, detail) => {
 const runHarness = (h) =>
   spawnSync(process.execPath, [h.abs], { cwd: ROOT, encoding: "utf8" });
 
+// The source offset of every check(...) CALL in a harness, read from its syntax
+// tree: a comment or a string that spells `check(` is not a call.
+const checkCallSites = (file, text) => {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const at = [];
+  const walk = (n) => {
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "check") at.push(n.getStart(sf));
+    ts.forEachChild(n, walk);
+  };
+  walk(sf);
+  return at;
+};
+
 const original = fs.readFileSync(VICTIM, "utf8");
 
 try {
@@ -192,7 +209,27 @@ try {
     );
   }
   for (const h of HARNESSES) {
-    const before = runHarness(h);
+    // Run under V8 block coverage, so the evidence bar below can count the call
+    // sites that EXECUTED rather than the lines that were printed.
+    const covDir = fs.mkdtempSync(path.join(os.tmpdir(), "sigma-harness-cov-"));
+    let before;
+    const ranges = [];
+    try {
+      before = spawnSync(process.execPath, [h.abs], {
+        cwd: ROOT,
+        encoding: "utf8",
+        env: { ...process.env, NODE_V8_COVERAGE: covDir },
+      });
+      const scriptUrl = pathToFileURL(fs.realpathSync(h.abs)).href;
+      for (const name of fs.readdirSync(covDir).filter((n) => n.endsWith(".json"))) {
+        const cov = JSON.parse(fs.readFileSync(path.join(covDir, name), "utf8"));
+        for (const script of cov.result ?? []) {
+          if (script.url === scriptUrl) for (const fn of script.functions ?? []) ranges.push(...fn.ranges);
+        }
+      }
+    } finally {
+      fs.rmSync(covDir, { recursive: true, force: true });
+    }
     check(before.status === 0, `${h.rel} exits 0`);
     check(/BY EXECUTION/.test(before.stdout), "  and only then claims an execution attestation");
     check(
@@ -203,7 +240,26 @@ try {
     // regex over stdout, so a harness whose entire main() body was deleted —
     // leaving the imports and the footer — still exits 0 and still prints
     // "BY EXECUTION". The footer is the CLAIM; the OK lines are the evidence.
-    const okLines = (before.stdout.match(/^ {2}OK {4}/gm) ?? []).length;
+    // ⚠️ TWO POPULATIONS NOBODY MEASURED (third sweep, S3#7). The bar compared
+    // `declared` — the TEXT `check(` in the file, comments and strings included —
+    // with `okLines`, PRINTED lines, where one call site inside a loop prints once
+    // per iteration. So a harness gutted to a couple of dozen real assertions,
+    // with `check(` written into comments until the ratchet below was met and one
+    // check() looped until the floor was, passed every evidence check here. Both
+    // sides are CALL SITES now: check() calls in the harness's syntax tree, run
+    // counted only where V8's block coverage for this very run says the code at
+    // that call executed. STATED LIMIT: a call V8 gives no block of its own is
+    // judged by the smallest block around it.
+    const sites = checkCallSites(h.abs, fs.readFileSync(h.abs, "utf8"));
+    const executed = (at) => {
+      let best = null;
+      for (const r of ranges) {
+        if (r.startOffset <= at && at < r.endOffset && (!best || r.endOffset - r.startOffset < best.endOffset - best.startOffset)) best = r;
+      }
+      return best !== null && best.count > 0;
+    };
+    const ran = sites.filter(executed).length;
+    check(ranges.length > 0, `  and V8 block coverage was collected for its run`);
     // ⚠️ THE BAR IS PER-HARNESS, DERIVED FROM WHAT THE HARNESS DECLARES.
     // It was a single global `okLines >= 20` applied to harnesses containing 83
     // and 67 `check()` calls, so either could silently lose roughly three
@@ -212,11 +268,11 @@ try {
     // harness's own source and require most of them to have actually run. 80%
     // leaves room for checks inside conditional branches without leaving room
     // for a gutted section.
-    const declared = (fs.readFileSync(h.abs, "utf8").match(/\bcheck\(/g) ?? []).length;
+    const declared = sites.length;
     const floor = Math.floor(declared * 0.8);
     check(
       declared >= 20,
-      `  ${h.rel} declares ${declared} checks in its source`
+      `  ${h.rel} has ${declared} check() call sites in its code`
     );
     // ⚠️ A FLOOR READ FROM THE FILE UNDER TEST MOVES WITH THE GUTTING. `declared`
     // is re-read from the harness on every run, so deleting 65 of
@@ -226,19 +282,21 @@ try {
     // So the counts are RECORDED here, as a ratchet: a harness may grow freely,
     // and shrinking one below its figure fails until that figure is lowered on
     // purpose, in a reviewed diff. A new harness has to be given one.
+    // Counted in CALL SITES since S3#7, which a comment cannot inflate; the text
+    // counts these replaced were 102 and 68.
     const RECORDED_MIN_CHECKS = {
       "scripts/evm/harness-bigred-latch.mjs": 102,
       "scripts/evm/harness-fee-split.mjs": 68,
     };
     const recorded = RECORDED_MIN_CHECKS[h.rel];
-    check(recorded !== undefined, `  ${h.rel} has a recorded minimum check count`);
+    check(recorded !== undefined, `  ${h.rel} has a recorded minimum call-site count`);
     check(
       recorded !== undefined && declared >= recorded,
-      `  and still declares at least its recorded ${recorded} (${declared})`
+      `  and still has at least its recorded ${recorded} call sites (${declared})`
     );
     check(
-      okLines >= floor,
-      `  and ran ${okLines} of them — at least ${floor} (80% of ${declared}) must actually execute`
+      ran >= floor,
+      `  and ${ran} of those call sites EXECUTED in this run — at least ${floor} (80% of ${declared})`
     );
     // It must also have driven the VM, not merely read source.
     // ⚠️ THE OLD REGEX WAS ANSWERED BY THE FOOTER IT EXISTS TO REFUSE.
