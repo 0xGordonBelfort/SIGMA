@@ -432,7 +432,10 @@ The lesson is narrower than "check your tooling": *an aggregate that treats
 
 ### 7.2 What was fixed — 90 of 90
 
-Fourteen commits, `32ed756e` … `dd853189` and after. Each finding was verified
+~~Fourteen commits, `32ed756e` … `dd853189` and after.~~ **Corrected by the third
+sweep (R#91):** fifteen fix commits, `32ed756e` … `bcf83eea`, then the report
+commit `e31e92ad` — sixteen in `git log 32ed756e~1..e31e92ad`. Items 3.12–3.15
+landed after `dd853189`. Each finding was verified
 against source before being fixed, each fix was mutation-tested with the **real
 exit code** of the command, and each mutation was restored and the baseline
 re-run before the next.
