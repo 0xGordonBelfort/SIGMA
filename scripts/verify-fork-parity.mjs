@@ -935,7 +935,10 @@ console.log("\n── 4c. The fork's PROSE must not describe a dead fee model �
   }
 }
 
-console.log("\n── 4e. A full-balance sell must CLAMP, never revert ──");
+// Labelled 4e until item 6.76 — the same label as the Market-layout section at
+// 744, so every "§4e" citation named two sections. The layout keeps 4e: five
+// citations mean it, one meant this.
+console.log("\n── 4g. A full-balance sell must CLAMP, never revert ──");
 {
   // ⚠️ THE STANDING FUND-TRAP RULE, ON ALL THREE IMPLEMENTATIONS.
   // buy_tokens_out FLOORS in the buyer's favour, so k = virtual_sol *

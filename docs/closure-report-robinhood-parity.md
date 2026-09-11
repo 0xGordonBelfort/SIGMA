@@ -194,8 +194,9 @@ the sole or final holder, permanently, with an error naming arithmetic and not
 the cause. `SigmaBondingCurve.sol:579-585` already clamped, with this exact
 reasoning in a comment — the port was right and the original was not. Both
 programs now clamp and re-derive the fee on the clamped gross, with
-`min_sol_out` checked after. Gate `verify-fork-parity §4e`, on all three
-implementations.
+`min_sol_out` checked after. Gate `verify-fork-parity §4g`, on all three
+implementations. (Labelled §4e when this was written — a label the Market-layout
+section also carried; relabelled by item 6.76.)
 
 **The in-place V2 upgrade bricked every pre-existing market.** `Buy`/`Sell`
 require the `["bigred_state", mint]` PDA — correctly, since reading its absence
@@ -659,8 +660,9 @@ unguarded.
   `DEPLOY_DEVNET.md` reflects Option A (the sibling `["bigred_state", mint]`
   PDA, both `Market` structs at 190 bytes, enforced by `verify-fork-parity`
   §4e — the section titled "The Market layout cannot move without saying so",
-  `scripts/verify-fork-parity.mjs:744`. A second, unrelated section is also
-  labelled 4e: the full-balance sell clamp at :938 (R#92)).
+  `scripts/verify-fork-parity.mjs:744`. A second, unrelated section was also
+  labelled 4e — the full-balance sell clamp — until item 6.76 relabelled it §4g
+  (R#92)).
 - The stale *"Creator payout held until graduation"* line is gone. ~~The only
   matches remaining are the LP reserve (correct) and this report's own record of
   the deletion.~~ The remaining matches are the LP reserve and the treasury and
