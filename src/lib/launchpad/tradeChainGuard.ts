@@ -1,41 +1,41 @@
 // Is this mint tradable through Sigma's SOLANA trade paths, and if not, why?
 //
 // ── WHY THIS EXISTS ──
-// SIX quick-buy entry points used `new PublicKey(mint)` as an accidental chain
-// gate. This header said five, and listed five, for as long as the sixth went
-// unfixed — NewLiveRoomPreview, which is mounted in production through
-// LiveRoomController and fell into its SIMULATED FILL branch, calling a live
-// Robinhood market a demo token. A count written into a comment is a claim like
-// any other; scripts/verify-indexer.mjs §6c now DERIVES the list instead of
-// carrying a hand-typed copy of it. It is not one: it is a base58 parser that happens to throw on `0x…`, and
-// each of the six did something different with the throw —
+// Trade paths used `new PublicKey(mint)` as an accidental chain gate. It is not
+// one: it is a base58 parser that happens to throw on `0x…`, and each path did
+// something different with the throw.
 //
-//   • DexScreener      fell into the FIXTURE branch and called fireReward(),
-//                      animating a purchase that never happened.
-//   • DockSemiExpanded fell into the same fixture branch and told the user
-//                      "$TICKER is a demo token — SAMPLE fill only" about a
-//                      real, live Robinhood market.
-//   • LiveTokensModule let the throw reach its catch, after already toasting
-//                      "Buying $50 of $TICKER…", and surfaced
-//                      "Fast Buy failed — Non-base58 character".
+// ⚠️ NO COUNT IN THIS HEADER. It said "five", then "SIX" beside "each of the
+// five" and "Four different wrong answers" — three numbers for three different
+// sets, none of them the set scripts/verify-indexer.mjs §6c derives and
+// enforces. That walk is the authority on how many paths there are. This is
+// only the record of what they did:
+//
+//   • DexScreener        fell into the FIXTURE branch and called fireReward(),
+//                        animating a purchase that never happened.
+//   • DockSemiExpanded   fell into the same fixture branch and told the user
+//                        "$TICKER is a demo token — SAMPLE fill only" about a
+//                        real, live Robinhood market.
+//   • LiveTokensModule   let the throw reach its catch, after already toasting
+//                        "Buying $50 of $TICKER…", and surfaced
+//                        "Fast Buy failed — Non-base58 character".
 //   • LaunchpadPageLayout — the same.
-//   • TokenTradingView   disabled the button, which is correct, and was the
-//                      only one of the six that was.
-//   • NewLiveRoomPreview fell into the SIMULATED FILL branch and told the user
-//                      a live Robinhood market was a demo token with a sample
-//                      fill. Nothing was charged there and the copy said so —
-//                      the defect is the classification and the sentence, not
-//                      a lost fill.
+//   • LaunchActionPanel  parsed inside its submit try/catch, so the catch
+//                        surfaced the parser's "Non-base58 character" as if it
+//                        were a trading error.
+//   • PumpMaxActionModal — the same.
+//   • NewLiveRoomPreview fell into its SIMULATED FILL branch and told the user a
+//                        live Robinhood market was a demo token with a sample
+//                        fill. Nothing was charged and the copy said so — the
+//                        defect is the classification and the sentence.
+//   • useTokenTrade      the shared router the swap panels trade through threw
+//                        "Invalid token mint" — the parser's verdict again —
+//                        invisible to §6c while its walk stopped at src/components.
+//   • TokenTradingView   trades through that router, and disabled its button on
+//                        a failed parse: the one path that was already right.
 //
-// And one that was never a quick-buy entry point, so never on this list:
-//   • useTokenTrade    the shared router the swap panels trade through threw
-//                      "Invalid token mint" for a live Robinhood market — the
-//                      parser's verdict again. Found by the third sweep, and
-//                      invisible to §6c while its walk stopped at src/components.
-//
-// Four different wrong answers to one question, because the question was never
-// asked out loud. Ask it here, once, and the answer is a sentence a user can
-// act on rather than a parser's error text.
+// The question is asked here, once, so the answer is a sentence a user can act
+// on rather than a parser's error text.
 //
 // This says nothing about whether EVM trading is possible in principle — only
 // that THESE paths (sigma.buy, dex.swap, quoteBuy, all PublicKey-typed) are
