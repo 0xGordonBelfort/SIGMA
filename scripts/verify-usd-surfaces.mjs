@@ -335,9 +335,24 @@ for (const f of ["scripts/evm/deploy-nft-collection.ts", "scripts/evm/deploy-lau
     /(arg|required)\(\s*["']eth-usd["']\s*\)/.test(stripped),
     `${f}: actually READS an explicit USD rate, not just documents one`
   );
+  // ⚠️ THE REFUSAL MUST SIT ON THE MISSING-FLAG PATH. This was `die(` anywhere
+  // && `eth-usd` anywhere: the helper's own DECLARATION satisfied the first and
+  // the flag's read the second, so deleting `if (!ethUsdRaw) { die(…) }` and
+  // writing `Number(ethUsdRaw ?? 2500)` left it green — an immutable minimum
+  // buy derived from a rate nobody typed.
+  const viaRequired =
+    /\brequired\(\s*["']eth-usd["']\s*\)/.test(stripped) &&
+    /function required\([^)]*\)[^{]*\{[^}]*\bif \(!\w+\) die\(/.test(stripped);
+  const rawVar = /const (\w+) = arg\(\s*["']eth-usd["']\s*\)/.exec(stripped)?.[1];
+  const missingBranch = rawVar ? blockAfter(stripped, `if (!${rawVar}) {`) : "";
   check(
-    /die\(|process\.exit\(1\)/.test(stripped) && /eth-usd/.test(stripped),
-    `${f}: and refuses without it`
+    viaRequired || /\bdie\(|process\.exit\(1\)/.test(missingBranch),
+    `${f}: and refuses without it — the refusal is INSIDE the missing-flag branch`,
+    rawVar ? `branch: ${missingBranch.replace(/\s+/g, " ").slice(0, 100) || "(not found)"}` : "neither an arg() binding nor a required() path"
+  );
+  check(
+    !rawVar || !new RegExp(`\\b${rawVar}\\s*(?:\\?\\?|\\|\\|)`).test(stripped),
+    `${f}: and never falls back to a default for the rate it read`
   );
   // Comments stripped for the same reason as above: the NFT script's header
   // says "`--price-eth` does not exist", which is documentation of the rule,
