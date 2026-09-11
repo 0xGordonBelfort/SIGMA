@@ -492,10 +492,71 @@ console.log("\n6b. GRADUATION POINTS — Pump.fun on Solana, Pons on Robinhood")
   // local and every check here green — which is the exact scenario the comment
   // above says it closed. The args list uses ES shorthand, so bind the
   // identifier at its position in that list.
+  // ⚠️ AND AT ITS POSITION — WHICH THE REGEX HERE NEVER ENCODED. It matched
+  // the name on its own line anywhere within 400 characters of `args: [`, so
+  // swapping initVirtualQuote with minBuyQuote — the constructor's very next
+  // parameter — passed while the curve received ~0.033 ETH as its quote scale:
+  // graduation near 0.095 ETH instead of 4.2, and a ~1.48 ETH minimum buy. ABI
+  // encoding is positional, so compare POSITIONS: the args array split at its
+  // top-level commas, against the constructor's own parameter list.
+  const deployArgs = (() => {
+    const at = deploySrc.indexOf("args: [");
+    if (at < 0) return null;
+    const parts = [];
+    let depth = 0;
+    let quote = null;
+    let cur = "";
+    for (let i = at + "args: ".length; i < deploySrc.length; i += 1) {
+      const ch = deploySrc[i];
+      if (quote) {
+        cur += ch;
+        if (ch === "\\") {
+          cur += deploySrc[i + 1] ?? "";
+          i += 1;
+        } else if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+        cur += ch;
+        continue;
+      }
+      if (ch === "[" || ch === "(" || ch === "{") {
+        depth += 1;
+        if (depth === 1) continue;
+      } else if (ch === "]" || ch === ")" || ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          if (cur.trim()) parts.push(cur.trim());
+          return parts;
+        }
+      } else if (ch === "," && depth === 1) {
+        parts.push(cur.trim());
+        cur = "";
+        continue;
+      }
+      cur += ch;
+    }
+    return null;
+  })();
+  const ctorParams = (solidityCurveSrc.match(/constructor\(([\s\S]*?)\)\s*\{/)?.[1] ?? "")
+    .split(",")
+    .map((p) => p.trim().split(/\s+/).pop())
+    .filter(Boolean);
   ok(
-    /args: \[[\s\S]{0,400}?^\s*initVirtualQuote,$/m.test(deploySrc),
-    "and THAT binding is what the constructor is handed, not a second value"
+    deployArgs !== null && ctorParams.length > 0 && deployArgs.length === ctorParams.length,
+    `the deploy passes one argument per constructor parameter (${deployArgs?.length ?? "no args array"} for ${ctorParams.length})`
   );
+  for (const [param, local] of [
+    ["initVirtualQuote_", "initVirtualQuote"],
+    ["minBuyQuote_", "minBuyQuote"],
+  ]) {
+    const idx = ctorParams.indexOf(param);
+    ok(
+      idx >= 0 && deployArgs?.[idx] === local,
+      `and THAT binding is what the constructor is handed: ${local} at ${param}'s position (index ${idx}, got ${deployArgs?.[idx] ?? "nothing"})`
+    );
+  }
   // ⚠️ AND NOT REASSIGNED BETWEEN THE TWO. My first version of this check
   // demanded the name appear exactly TWICE and failed on correct source: it
   // legitimately appears five times — the derivation, the round-trip
