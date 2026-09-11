@@ -635,8 +635,9 @@ export interface ComputeTradeFeesOptions {
    *  goes to them instead of folding into the House. Defaults to true so the
    *  canonical published split is shown. */
   hasReferrer?: boolean;
-  /** Bonding curve ONLY: whether the coin's per-coin Cashback toggle is on
-   *  (redirects the creator's share to traders). Ignored on the DEX.
+  /** Bonding curve ONLY: whether the coin's per-coin Cashback toggle is on.
+   *  It moves NO money — no program pays cashback, so the creator's share stays
+   *  the creator's (see computeTradeFeesForTier). Ignored on the DEX.
    *  Default false. */
   cashbackEnabled?: boolean;
   /** Graduated tokens: market cap (USD) used to pick the DEX tier. Ignored
@@ -645,8 +646,9 @@ export interface ComputeTradeFeesOptions {
 }
 
 /** Compute the full fee split for a trade at a given tier. Applies the
- *  referral carve-out (referral → house when unreferred) and the bonding-
- *  curve cashback toggle (creator → cashback when on). */
+ *  referral carve-out (referral → house when unreferred). The cashback toggle
+ *  moves nothing: no program pays cashback, so the creator leg is always the
+ *  creator's. */
 export function computeTradeFeesForTier(
   tier: FeeTier,
   { hasReferrer = true, cashbackEnabled = false }: ComputeTradeFeesOptions = {}

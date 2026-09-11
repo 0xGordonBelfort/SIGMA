@@ -717,6 +717,20 @@ function main() {
       "and makes no present-tense claim that the creator's leg is redirected",
       (cashPara.match(/.{0,70}is redirected to traders.{0,30}/i) ?? [""])[0].trim()
     );
+    // ⚠️ THE WHOLE FILE, NOT A 1000-CHARACTER WINDOW. The window closed around
+    // line 100, and the two sentences the next author of a fee surface reads —
+    // computeTradeFeesForTier's own docblock and its option's docstring — still
+    // said "creator → cashback when on" and "redirects the creator's share to
+    // traders", present tense, three lines above code that does neither.
+    const redirectClaims =
+      feesRawSrc.match(
+        /creator → cashback when on|redirects the creator'?s share to traders|creator'?s (?:share|leg) (?:is |goes )?(?:redirected )?to traders/gi
+      ) ?? [];
+    check(
+      redirectClaims.length === 0,
+      "and no docblock anywhere in fees.ts still describes the redirect as live",
+      redirectClaims.join(" | ")
+    );
   }
 
   // ── 5. The cross-chain schedule is pinned too ──
