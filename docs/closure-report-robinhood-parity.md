@@ -502,7 +502,14 @@ re-run before the next.
 - **A hand-typed list of "every place that does X" was hiding three of them**
   (`dd853189`). `tradeChainGuard.ts`'s header said "five quick-buy entry points"
   and listed five; `verify-indexer` §6c checked four by literal path. Deriving
-  the list from what the files *do* found **seven**.
+  the list from what the files *do* found **seven**. **Corrected by the third
+  sweep (R#90): not closed by that commit.** The header was re-typed with a new
+  wrong count — "SIX" beside "each of the five" and "Four different wrong
+  answers" — and listed a different six from the seven the walk found; the walk
+  was rooted at `src/components` and missed the shared router; and its floor,
+  `PATHS.length >= 5`, let two of the seven go unnoticed. The walk and router
+  were fixed in `d45f9e5a` (S3#12); the header's counts (R#45) and the floor
+  (S3#18) are their own findings — see §8.
 
 **And the source surfaces were not clean either** — these are the 29 the first
 summary had dismissed:
