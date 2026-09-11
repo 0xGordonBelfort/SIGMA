@@ -419,8 +419,35 @@ ok(
 );
 ok(SNIPE_OPENING === 9_900n, `the opening tax is 99% as documented (${SNIPE_OPENING} bps)`);
 ok(SNIPE_WINDOW === 3n, `and the window is 3 seconds (${SNIPE_WINDOW}s after unit conversion)`);
+// ⚠️ AND THE THIRD CONSTANT. "Halving per second" was the hard-coded
+// `>> elapsed` in this lambda: SNIPE_TAX_HALF_LIFE was read nowhere in scripts/
+// or src/, so `SNIPE_TAX_HALF_LIFE = 3 seconds` made the contract charge 99% at
+// t=1s and t=2s while this printed 4950 and 2475 and passed. Two of three
+// constants bound, and the third regenerated the claim.
+const SNIPE_HALF_LIFE_MATCH = stripComments(evmCurveSrc, ".sol").match(
+  /uint(?:32|64) public constant SNIPE_TAX_HALF_LIFE = (\d+)\s*(seconds|minutes|hours|days)?;/
+);
+const SNIPE_HALF_LIFE = SNIPE_HALF_LIFE_MATCH
+  ? BigInt(SNIPE_HALF_LIFE_MATCH[1]) * (SNIPE_UNIT_SECONDS[SNIPE_HALF_LIFE_MATCH[2] ?? "seconds"] ?? 1n)
+  : -1n;
+ok(!!SNIPE_HALF_LIFE_MATCH, "SNIPE_TAX_HALF_LIFE was found with its time unit");
+ok(SNIPE_HALF_LIFE === 1n, `and the tax halves every 1 second as documented (${SNIPE_HALF_LIFE}s)`);
+// The constants are only half the formula: the contract must USE them the way
+// this model does. BY SOURCE — the harnesses execute it.
+const snipeFn =
+  stripComments(evmCurveSrc, ".sol").match(/function snipeTaxBps\([\s\S]*?\n    \}/)?.[0] ?? "";
+ok(
+  /if \(elapsed >= SNIPE_TAX_WINDOW\) return 0;/.test(snipeFn) &&
+    /uint256 halvings = elapsed \/ SNIPE_TAX_HALF_LIFE;/.test(snipeFn) &&
+    /SNIPE_TAX_OPENING_BPS\) >> halvings\)/.test(snipeFn),
+  "and snipeTaxBps computes OPENING >> (elapsed / HALF_LIFE), zero from the window on"
+);
 const snipeTaxBps = (elapsed) =>
-  elapsed >= SNIPE_WINDOW ? 0n : SNIPE_OPENING >> elapsed;
+  elapsed >= SNIPE_WINDOW
+    ? 0n
+    : SNIPE_HALF_LIFE > 0n
+      ? SNIPE_OPENING >> (elapsed / SNIPE_HALF_LIFE)
+      : -1n;
 check("t=0s -> 9900 bps", snipeTaxBps(0n), 9_900n);
 check("t=1s -> 4950 bps", snipeTaxBps(1n), 4_950n);
 check("t=2s -> 2475 bps", snipeTaxBps(2n), 2_475n);
