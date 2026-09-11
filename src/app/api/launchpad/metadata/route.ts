@@ -395,6 +395,19 @@ export async function POST(req: Request) {
   });
 
   if (existing && existing.status !== "PENDING") {
+    // ⚠️ A RETRY OF A WRITE THAT ALREADY LANDED IS NOT A CONFLICT.
+    // launchPipeline retries a lost metadata POST, and the commonest lost POST
+    // is a network failure AFTER this route committed. The retry found the row
+    // LIVE and got 409 LAUNCH_LIVE — terminal to the pipeline — so the creator
+    // was told to contact support about a launch recorded perfectly. The EVM
+    // record route answers the same situation with an idempotent 200. So does
+    // this one, for the SAME creator re-sending the SAME signature; a different
+    // user, or a different signature, is still the conflict the message names.
+    const retrySig =
+      typeof body.createTxSig === "string" && body.createTxSig.trim() ? body.createTxSig.trim() : null;
+    if (existing.createdById === user.id && (!retrySig || existing.createTxHash === retrySig)) {
+      return NextResponse.json({ ok: true, launch: serializeLaunch(existing), alreadyRecorded: true });
+    }
     return NextResponse.json(
       {
         error: "LAUNCH_LIVE",

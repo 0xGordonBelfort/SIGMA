@@ -289,6 +289,20 @@ check(
   ),
   "and a non-empty issues list RETURNS 400 — the message is not the refusal"
 );
+// ⚠️ A RETRY THAT ALREADY LANDED IS IDEMPOTENT FOR ITS OWN CREATOR. The pipeline
+// retries a lost POST and treats 409 LAUNCH_LIVE as terminal, so a network
+// failure after the write told the creator their recorded launch had failed.
+{
+  const liveBranch = /if \(existing && existing\.status !== "PENDING"\) \{([\s\S]*?)\n  \}/.exec(metaSrc)?.[1] ?? "";
+  const idemAt = liveBranch.indexOf("alreadyRecorded: true");
+  check(
+    /existing\.createdById === user\.id/.test(liveBranch) &&
+      /existing\.createTxHash === retrySig/.test(liveBranch) &&
+      idemAt >= 0 &&
+      idemAt < liveBranch.indexOf('error: "LAUNCH_LIVE"'),
+    "a retried POST for a launch its own creator already recorded answers 200 alreadyRecorded — before the 409"
+  );
+}
 // Comments stripped: a note ABOUT an ownership check is not an ownership check,
 // and §7's assertions previously matched either.
 const evmRecord = stripComments(read("src/app/api/launchpad/evm/record/route.ts"));
