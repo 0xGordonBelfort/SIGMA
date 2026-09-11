@@ -42,7 +42,7 @@ export async function GET(req: Request) {
   // outage — an alert that fires every run is one nobody looks at.
   const totalFailure = result.scanned > 0 && result.updated === 0;
   // ⚠️ A MISCONFIGURATION IS NOT A RUNTIME FAILURE, AND IT IS NOT A SUCCESS.
-  // With no launchpad address configured, indexEvmMarkets returns
+  // With no launchpad address configured, indexRobinhoodMarkets returns
   // `scanned: 0` and one LAUNCHPAD_NOT_CONFIGURED skip — so `scanned > 0` is
   // false and the route answered 200 OK. An environment where the indexer
   // cannot run at all reported healthy on all 288 daily invocations, which is

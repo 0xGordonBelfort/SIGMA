@@ -1510,7 +1510,7 @@ check(
   "the sync route computes total failure as scanned-but-updated-nothing"
 );
 // ⚠️ AND A MISCONFIGURATION IS ITS OWN STATUS. With no launchpad address,
-// indexEvmMarkets returns scanned: 0 and one LAUNCHPAD_NOT_CONFIGURED skip — so
+// indexRobinhoodMarkets returns scanned: 0 and one LAUNCHPAD_NOT_CONFIGURED skip — so
 // `scanned > 0` is false and the route answered 200 OK. An environment where the
 // indexer cannot run AT ALL reported healthy on all 288 daily invocations, which
 // is the same silence the totalFailure check exists to break. 503 says "nothing
