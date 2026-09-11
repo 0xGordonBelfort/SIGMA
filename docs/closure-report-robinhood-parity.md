@@ -458,8 +458,14 @@ re-run before the next.
 
 - **The OK-count evidence bar was a global 20** for harnesses declaring 83 and
   67 checks. A harness could lose three quarters of its assertions and still be
-  certified "BY EXECUTION". Gutting one to 25 checks passes the old bar and
-  fails the new per-harness floor of 53.
+  certified "BY EXECUTION". ~~Gutting one to 25 checks passes the old bar and
+  fails the new per-harness floor of 53.~~ **Corrected by the third sweep
+  (R#81):** there was no fixed floor of 53. The floor was `declared * 0.8`,
+  re-read on every run from the harness under test, so a gutting that deleted
+  checks lowered its own bar — 20 left of 85 were certified. The counts quoted
+  were stale too (85 and 67 at `e31e92ad`). The hole is now closed by a
+  recorded per-harness minimum in `verify-attestation` §1, a ratchet a
+  shrinking harness cannot move.
 
 - **The "evidence of a real run, not a bare footer" check was answered by the
   footer.** `/deploy/i` over stdout matched the success footer's own

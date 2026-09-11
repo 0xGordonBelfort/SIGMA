@@ -218,6 +218,24 @@ try {
       declared >= 20,
       `  ${h.rel} declares ${declared} checks in its source`
     );
+    // ⚠️ A FLOOR READ FROM THE FILE UNDER TEST MOVES WITH THE GUTTING. `declared`
+    // is re-read from the harness on every run, so deleting 65 of
+    // harness-bigred-latch's 85 checks lowered the bar to 16 and certified it
+    // "BY EXECUTION" on 20. The closure report called this hole closed; it was
+    // not, and "nothing anywhere recorded what the count HAD been" stayed true.
+    // So the counts are RECORDED here, as a ratchet: a harness may grow freely,
+    // and shrinking one below its figure fails until that figure is lowered on
+    // purpose, in a reviewed diff. A new harness has to be given one.
+    const RECORDED_MIN_CHECKS = {
+      "scripts/evm/harness-bigred-latch.mjs": 102,
+      "scripts/evm/harness-fee-split.mjs": 68,
+    };
+    const recorded = RECORDED_MIN_CHECKS[h.rel];
+    check(recorded !== undefined, `  ${h.rel} has a recorded minimum check count`);
+    check(
+      recorded !== undefined && declared >= recorded,
+      `  and still declares at least its recorded ${recorded} (${declared})`
+    );
     check(
       okLines >= floor,
       `  and ran ${okLines} of them — at least ${floor} (80% of ${declared}) must actually execute`
