@@ -40,6 +40,10 @@ export function refuseIfTreeIsUnderTest() {
   // at a temp lock keeps the real lock owned throughout. Setting this anywhere
   // else points that one process's deferral at a different file, which is the
   // same power SIGMA_ATTESTATION_CLEARED above already grants, and says so.
+  // The right-hand path must be the LOCK verify-attestation.mjs holds. Its §6
+  // runs a harness and compile.mjs with no override, as grandchildren that gate
+  // is a live foreign owner to, and requires both to defer naming its pid — so
+  // a wrong or missing path here, or a moved LOCK there, fails that gate.
   const lock =
     process.env.SIGMA_ATTESTATION_LOCK_PROBE ?? path.join(ROOT, "build/evm/.attestation.lock");
   if (!fs.existsSync(lock)) return;

@@ -373,9 +373,11 @@ const main = async () => {
     // dead owner's pid it exited 0 and compiled. This half is BY SOURCE because
     // driving it here would mean writing the REAL lock path, which is the one
     // thing a gate that must be safe to run concurrently cannot do. The
-    // EXECUTION half is verify-attestation §6, which runs compile.mjs under a
-    // live foreign owner of a TEMP probe lock: source cannot see a call that is
-    // present but never reached.
+    // EXECUTION half is verify-attestation §6, which runs a harness and
+    // compile.mjs under a live foreign owner twice: on the REAL lock path with
+    // no override (that gate itself is the owner, and they are its
+    // grandchildren), and on a TEMP probe lock. Source cannot see a call that
+    // is present but never reached.
     const evmDir = path.join(ROOT, "scripts/evm");
     const compilers = [];
     for (const name of fs.readdirSync(evmDir)) {

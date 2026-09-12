@@ -532,7 +532,7 @@ try {
 // Leave the tree compiled, so a later run does not inherit a refused build.
 spawnSync(process.execPath, [path.join(ROOT, "scripts/evm/compile.mjs"), "--quiet"], { cwd: ROOT });
 
-console.log("\n── 6. A harness AND compile:evm DEFER to a live owner — probed on a temp lock ──");
+console.log("\n── 6. A harness AND compile:evm DEFER to a live owner — on the REAL lock path, then on a temp lock ──");
 // Sections 2 and 5 make contracts/evm invalid on purpose. Any harness that
 // compiles in that window used to report "ATTESTATION REFUSED — the contracts
 // do not compile", which is true of what it read and false about the repo.
@@ -558,6 +558,66 @@ console.log("\n── 6. A harness AND compile:evm DEFER to a live owner — pro
   delete probeEnv.SIGMA_ATTESTATION_CLEARED;
   const runUnderProbe = (file, args = []) =>
     spawnSync(process.execPath, [file, ...args], { cwd: ROOT, encoding: "utf8", env: probeEnv });
+  // ⚠️ AND ON THE REAL LOCK PATH, WITH NO OVERRIDE (round-1 R1-0 / R1-9).
+  // Every probe further down sets SIGMA_ATTESTATION_LOCK_PROBE, so each one is
+  // decided by the LEFT side of tree-under-test.mjs's
+  //   process.env.SIGMA_ATTESTATION_LOCK_PROBE ?? path.join(ROOT, "build/evm/.attestation.lock")
+  // and the right side — the path every real harness run and every
+  // `npm run compile:evm` reads — ran in no gate in a way that could fail.
+  // Sections 1-5 start their harnesses and compiles as this gate's DIRECT
+  // children, and a direct child returns at the ppid exemption when that path
+  // is right and at "no lock file" when it is wrong: the same result. So
+  // dropping the dot from it, deleting it, or moving this file's LOCK elsewhere
+  // left every gate green while nothing deferred to a running gate. Before
+  // Item 6.13 this section wrote a child's pid into the REAL lock, which did
+  // run that path; moving the probe to a temp lock removed the only run of it.
+  //
+  // No lock is written for this. The live owner is THIS gate, which holds LOCK
+  // under its own pid. The entry point is started through one intermediary
+  // node process, so its parent is the intermediary, the ppid exemption does
+  // not apply, and this gate is a foreign owner to it — which is what a run
+  // from another shell sees. The deferral must also name THIS gate's pid, which
+  // only the real lock holds. STATED LIMIT: this runs in section 6, not inside
+  // sections 2 and 5 where a run from another shell would meet the deferral;
+  // the lock, its path and this gate's pid are the same for the whole run.
+  const realEnv = { ...process.env };
+  delete realEnv.SIGMA_ATTESTATION_LOCK_PROBE;
+  delete realEnv.SIGMA_ATTESTATION_CLEARED;
+  const runAsGrandchild = (file, args = []) =>
+    spawnSync(
+      process.execPath,
+      [
+        "-e",
+        'const r = require("node:child_process").spawnSync(process.execPath, process.argv.slice(1), { stdio: "inherit" }); process.exit(r.status ?? 1);',
+        file,
+        ...args,
+      ],
+      { cwd: ROOT, encoding: "utf8", env: realEnv }
+    );
+  const namesThisGate = (out) =>
+    new RegExp(`ATTESTATION DEFERRED[\\s\\S]*\\(pid ${process.pid}\\)`).test(out);
+  {
+    const viaHarness = runAsGrandchild(HARNESSES[0].abs);
+    const out = viaHarness.stdout + viaHarness.stderr;
+    check(
+      viaHarness.status === 2,
+      `on the REAL lock path, no override: a harness DEFERS to this live gate (exit 2, got ${viaHarness.status})`,
+      out.slice(0, 300)
+    );
+    check(namesThisGate(out), `and names THIS gate (pid ${process.pid}) as the owner it read from that lock`);
+    check(!/the contracts do not compile/.test(out), "and does NOT report a finding about the contracts");
+    const viaCompile = runAsGrandchild(path.join(ROOT, "scripts/evm/compile.mjs"), ["--quiet"]);
+    const compiledOut = viaCompile.stdout + viaCompile.stderr;
+    check(
+      viaCompile.status === 2,
+      `on the REAL lock path, no override: compile:evm DEFERS to this live gate (exit 2, got ${viaCompile.status})`,
+      compiledOut.slice(0, 300)
+    );
+    check(
+      namesThisGate(compiledOut) && !/COMPILE REFUSED/.test(compiledOut),
+      "and names THIS gate as the owner — never the false duplicate-contract report"
+    );
+  }
   // A live pid that is neither this process nor its parent — a real child we
   // start here and reap in the finally.
   const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},30000)"], {
@@ -576,7 +636,8 @@ console.log("\n── 6. A harness AND compile:evm DEFER to a live owner — pro
     // ⚠️ AND compile.mjs, BY EXECUTION. Its deferral is the reason
     // tree-under-test.mjs was extracted at all, and no gate ever ran it under a
     // foreign live owner: the harness above exits inside attest.mjs before it
-    // spawns compile.mjs, and every other compile in this file is our own
+    // spawns compile.mjs, and every other compile in this file — apart from the
+    // real-lock grandchild run at the top of this section — is our own
     // exempted child. verify-lock §7 reads the call from source, and source
     // cannot see a call that is present but never reached.
     //
