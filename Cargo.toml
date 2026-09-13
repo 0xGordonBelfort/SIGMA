@@ -5,6 +5,11 @@
 resolver = "2"
 members = ["programs/*"]
 
+# platform-tools for `cargo build-sbf` / `anchor build` (read by cargo-build-sbf
+# 4.x). Without it Agave 4.0.0 falls back to its bundled default, v1.53.
+[workspace.metadata.solana]
+tools-version = "v1.57"
+
 [profile.release]
 overflow-checks = true
 lto = "fat"

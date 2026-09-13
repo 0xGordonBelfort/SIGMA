@@ -20,10 +20,10 @@ pub const LP_MINT_SEED: &[u8] = b"lp_mint";
 /// for. Hardcoded (not a Config field) so a compromised Config.authority cannot
 /// repoint it. MUST match the launchpad's declare_id for the target cluster
 /// (devnet id below — update for mainnet, exactly like `declare_id`).
-// TEST-ONLY: repointed from the original launchpad (3oh7iNom…) to the
+// TEST-ONLY: repointed from the original launchpad (Fzxqunrg…) to the
 // sigma-launchpad-bigred fork so its market PDA can authorize `seed_pool` here.
 pub const LAUNCHPAD_PROGRAM_ID: Pubkey =
-    pubkey!("61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW");
+    pubkey!("Ax1eYH4pVkvv27wVWJd3UWvHZ1Bazd35QoGmrd7UDxYC");
 /// Mirror of the launchpad's `MARKET_SEED` — used to re-derive its market PDA
 /// when authenticating the `seed_pool` caller. Keep in lockstep with
 /// sigma-launchpad/src/constants.rs (`MARKET_SEED = b"market"`).

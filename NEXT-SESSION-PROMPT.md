@@ -5,7 +5,34 @@ Copy everything below the line into a new session. It assumes no prior context.
 ---
 
 You are working on the **Sigma app**, a Next.js 15 crypto social launchpad at
-`~/Documents/Claude/Projects/sigma app 1`. Current commit: **`0718037`**.
+`~/SIGMA`. Branch `feat/robinhood-parity`, HEAD **`488531b2`** plus uncommitted
+key-migration work.
+
+> ## ⚠️ READ FIRST — key migration completed 2026-09-13
+>
+> The 2026-09-12 wipe destroyed the upgrade-authority keypair, all six program
+> deploy keypairs, the diamonds treasury/dispenser keys and every `.env`. None
+> were recoverable. **All six Solana programs were redeployed to devnet under
+> NEW program IDs**, and ~40 files were updated to match.
+>
+> **Read [`docs/KEY-MIGRATION.md`](docs/KEY-MIGRATION.md) before touching
+> anything on-chain or in the database.** It carries the old→new ID map, deploy
+> signatures, verified bytecode hashes, and the recovery procedure.
+>
+> Four things that will bite you if you skip it:
+>
+> 1. **`prisma db push` is RETIRED on this database.** It wants to drop four
+>    hand-managed objects Prisma cannot express. Schema changes go through new
+>    files in `prisma/sql/` applied with `prisma db execute`.
+> 2. **Every `anchor build` clobbers `target/idl/sigma_dex.json`** with the
+>    test-only twin's IDL. Regenerate with `anchor idl build -p sigma_dex`.
+> 3. **`~/.sigma-keys/` is the only copy** of the upgrade authority for all six
+>    live programs. It is not backed up off-machine yet.
+> 4. **Vercel still points at the OLD program IDs.** Production is stale.
+>
+> The old project path in this document's history
+> (`~/Documents/Claude/Projects/sigma app 1`) **no longer exists** — only a stale
+> June-era copy in iCloud.
 
 Start the dev server with the preview tool (`sigma-3050` in
 `.claude/launch.json`) — **never `npm run dev` via Bash**. It serves
@@ -16,10 +43,11 @@ http://localhost:3050. Verify against that, not a cached browser preview.
 1. **NO DATABASE WRITES without asking the founder first.** Show the exact
    command and wait. A previous session destroyed the dev database by passing
    the real `DIRECT_URL` as `--shadow-database-url` to `prisma migrate diff`
-   (Prisma wipes whatever it's given as a shadow). Never do that. The DB now
-   has 63 correct tables and **almost no rows** — one user
-   (`maxgainsai@icloud.com`) plus the founder (`blockchainrebels`). Zero orgs,
-   zero subscriptions, zero live spaces.
+   (Prisma wipes whatever it's given as a shadow). Never do that. **Also never
+   `prisma db push`** — see `docs/KEY-MIGRATION.md` §7. As of 2026-09-13 the DB
+   has **96 base tables + 3 views** and very few rows: 3 users, 5 posts, 4
+   streams, 6 prediction markets, 6 ledger accounts, 70 ledger entries, 0 token
+   launches, 0 bounties.
 2. **No ungated fixtures.** Anything on a real surface must sit behind
    `DEMO_MODE` (`NEXT_PUBLIC_DEMO_MODE`, currently `0`) with an honest empty
    state. 68 audit findings were closed removing fake data — do not

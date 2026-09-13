@@ -8,6 +8,17 @@ to run it in. Steps 1–6 are the spine; step 7 is the acceptance test.
 Prereqs: `solana` CLI, `anchor`, node/npm, a funded devnet wallet, and the
 deploy keypairs (backed up at `~/Documents/sigma-deploy-keypairs-backup-*`).
 
+> **⚠️ SUPERSEDED IN PART — key migration 2026-09-13.** Every program id and
+> deploy signature in this document belongs to the ORIGINAL programs. The
+> upgrade authority (`Hmvhvx…`) and all six deploy keypairs were lost in the
+> 2026-09-12 local-state wipe and could not be recovered, so the programs were
+> redeployed under NEW ids. This file is deliberately left unedited: it is the
+> record of what actually happened on 2026-08-30, and rewriting its ids would
+> falsify it. For the current ids, the new key locations and the full old→new
+> mapping, see [KEY-MIGRATION.md](docs/KEY-MIGRATION.md). Note also that the
+> keypair backup path named above is gone — it synced to iCloud as an empty
+> folder.
+
 ---
 
 ## Market layout — shared between the two launchpads

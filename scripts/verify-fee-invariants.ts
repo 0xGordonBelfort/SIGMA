@@ -45,7 +45,7 @@ import {
 const ROOT = join(__dirname, "..");
 // ⚠️ WAS POINTED AT THE FORK. programs/sigma-launchpad-bigred is not deployed
 // and is not what the app targets (.env NEXT_PUBLIC_SIGMA_PROGRAM_ID resolves to
-// the ORIGINAL, 3oh7iNom…). Verifying the mirror against the fork meant this
+// the ORIGINAL, Fzxqunrg…). Verifying the mirror against the fork meant this
 // guard certified a split the deployed program did not implement — the exact
 // failure its own section header warns about ("the program decides, and a UI
 // quoting a different number is lying about the price").

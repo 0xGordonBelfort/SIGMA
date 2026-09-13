@@ -9,13 +9,16 @@ import { dasApi } from "@metaplex-foundation/digital-asset-standard-api";
 import { getAssetWithProof, transferV2 } from "@metaplex-foundation/mpl-bubblegum";
 import { Keypair } from "@solana/web3.js";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 const RPC = process.env.SOLANA_RPC_URL;
 if (!RPC) throw new Error("set SOLANA_RPC_URL");
 const WINNER = process.argv[2] || "HmvhvxnusrwAuFUu3CDL2cZfbFedsVWC8v5Y3ta8prbp";
 const TIER = (process.argv[3] || "gold").toLowerCase();
 const COLL = "AAceUBrayQMx4TiVUBQNyrHfgXvMcJusJ3UYt5PZNqWd";
-const TREASURY_KP_PATH = "/Users/maxgains/Documents/Claude/Projects/sigma app 1/.secrets/diamonds-treasury-devnet.json";
+const TREASURY_KP_PATH =
+  process.env.DIAMONDS_KEYPAIR ?? join(homedir(), ".sigma-keys/diamonds-treasury-devnet.json");
 
 const treasuryKp = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(TREASURY_KP_PATH, "utf8"))));
 const umi = createUmi(RPC).use(dasApi());

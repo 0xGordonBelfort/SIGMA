@@ -2,7 +2,7 @@
 
 Status: **FIRST DRAFT BUILT (2026-07-11)** — `programs/bounty-escrow` compiles
 clean (Anchor 0.31.1 / Agave 4.0.3, program id
-`Darz1GtwmhviyFZ1d6iDn97Yj3QhdFmdC4jBu1GtEyK2`), one adversarial audit done +
+`4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD`), one adversarial audit done +
 fixes applied. NOT deployed; the app still gates on
 `NEXT_PUBLIC_BAGWORK_ESCROW_PROGRAM_ID` (unset). Approval model **(b) on-chain
 `approve_claim`** was chosen (redeem is claimer-initiated in the app, so the

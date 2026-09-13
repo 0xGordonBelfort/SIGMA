@@ -15,7 +15,7 @@ pub const LP_MINT_SEED: &[u8] = b"lp_mint";
 /// repoint it. MUST match the launchpad's declare_id for the target cluster
 /// (devnet id below — update for mainnet, exactly like `declare_id`).
 pub const LAUNCHPAD_PROGRAM_ID: Pubkey =
-    pubkey!("3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN");
+    pubkey!("FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE");
 /// Mirror of the launchpad's `MARKET_SEED` — used to re-derive its market PDA
 /// when authenticating the `seed_pool` caller. Keep in lockstep with
 /// sigma-launchpad/src/constants.rs (`MARKET_SEED = b"market"`).

@@ -34,7 +34,7 @@ import {
 const RPC = process.env.SOLANA_RPC_URL ?? "http://127.0.0.1:8899";
 process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID =
   process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID ??
-  "3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN";
+  "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE";
 
 let failures = 0;
 function ok(label: string, cond: boolean, detail = "") {

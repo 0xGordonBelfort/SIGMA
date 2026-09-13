@@ -16,9 +16,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 const RPC = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
-const PROGRAM_ID = new PublicKey("6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT");
+const PROGRAM_ID = new PublicKey("7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J");
 const CANONICAL_TREASURY = new PublicKey(
-  "62A2G4cXpUvoTPaxSyPNnNouMGuR3T7mDVz5tu1uGPEf"
+  "3ZjdGtXAhygDtqgkK21bbbScjV7QRGsEGJifM298ukDa"
 );
 // A real, known throwaway address for the temp rotation (the drained old treasury).
 const TEMP_TREASURY = new PublicKey(

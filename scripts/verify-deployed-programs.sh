@@ -34,10 +34,10 @@ sha() { # sha256 of stdin → hex
 # 3oh7… is listed against BOTH launchpad builds so the report tells you which
 # bytecode is actually live there (original vs in-place fork upgrade).
 PROGRAMS=(
-  "3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN|launchpad (original id)|sigma_launchpad.so sigma_launchpad_bigred.so"
-  "61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW|launchpad bigred (own keypair id)|sigma_launchpad_bigred.so"
-  "yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb|sigma_dex|sigma_dex.so"
-  "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1|prediction_escrow|prediction_escrow.so"
+  "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE|launchpad (original id)|sigma_launchpad.so sigma_launchpad_bigred.so"
+  "Ax1eYH4pVkvv27wVWJd3UWvHZ1Bazd35QoGmrd7UDxYC|launchpad bigred (own keypair id)|sigma_launchpad_bigred.so"
+  "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg|sigma_dex|sigma_dex.so"
+  "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz|prediction_escrow|prediction_escrow.so"
 )
 
 echo "dump-and-hash · cluster: $RPC"

@@ -19,11 +19,12 @@ const RPC = process.env.SOLANA_RPC_URL;
 if (!RPC) throw new Error("set SOLANA_RPC_URL");
 const PER_TIER = Number(process.argv[2] || 2);
 const COLL = "AAceUBrayQMx4TiVUBQNyrHfgXvMcJusJ3UYt5PZNqWd";
-const SECRETS = "/Users/maxgains/Documents/Claude/Projects/sigma app 1/.secrets";
-const DISPENSER_PATH = join(SECRETS, "diamonds-dispenser-devnet.json");
+const SECRETS = join(homedir(), ".sigma-keys");
+const DISPENSER_PATH =
+  process.env.DIAMONDS_DISPENSER_SECRET_KEY ?? join(SECRETS, "diamonds-dispenser-devnet.json");
 
 const kp = (p) => Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(p, "utf8"))));
-const treasuryKp = kp(join(SECRETS, "diamonds-treasury-devnet.json"));
+const treasuryKp = kp(process.env.DIAMONDS_KEYPAIR ?? join(SECRETS, "diamonds-treasury-devnet.json"));
 const deployKp = kp(join(homedir(), ".config/solana/id.json"));
 const conn = new Connection(RPC, "confirmed");
 

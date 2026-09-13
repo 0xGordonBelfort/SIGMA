@@ -66,8 +66,11 @@ export const PANEL_CHIPS: Record<
   //     DexScreener sweep, so every row in it is by construction a token
   //     trading on an EXTERNAL venue.
   //   • sigma-dex is not deployed to mainnet — a live getAccountInfo for
-  //     yF5dQ4Jh…Lfb on mainnet-beta returns null. It exists on devnet with
-  //     exactly ONE pool. TokenLaunch has 0 rows.
+  //     3bEepHPc…aMg on mainnet-beta returns null. It IS deployed on devnet
+  //     (redeployed 2026-09-13 at slot 497855189 under a new id — see
+  //     docs/KEY-MIGRATION.md), but with NO pools: the single pool it used to
+  //     have belongs to the stranded old id and did not migrate.
+  //     TokenLaunch has 0 rows.
   //   • So the set "tokens native to our own DEX" is presently empty, and the
   //     intersection of that set with this board is empty twice over.
   //

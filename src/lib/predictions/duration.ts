@@ -29,13 +29,15 @@ export const POLICY_MAX_DURATION_SEC = 7 * 24 * 3600; // 604_800
 
 /** What the deployed program enforces TODAY.
  *
- *  FLIPPED TO 7 DAYS 2026-08-30 — the redeploy this constant was waiting for
- *  has happened, and it was verified rather than assumed:
+ *  FLIPPED TO 7 DAYS 2026-08-30, then carried through the 2026-09-13 key
+ *  migration (docs/KEY-MIGRATION.md). The original on-chain evidence — a devnet
+ *  redeploy at slot 490287432 with ProgramData sha256 588952df16de6274 —
+ *  belongs to the OLD prediction-escrow id, which is now stranded. The new id
+ *  5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz was DEPLOYED to devnet
+ *  2026-09-13 at slot 497857450 from this same HEAD build, so the ceiling below
+ *  again matches what the chain enforces. What holds independently of any
+ *  deploy is the source itself:
  *
- *    • prediction-escrow HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1 was
- *      redeployed on devnet at slot 490287432 (DEPLOY_DEVNET.md section 0).
- *    • Its ProgramData bytecode was hashed over RPC and matches the HEAD
- *      build exactly (sha256 588952df16de6274).
  *    • That HEAD build's constants.rs:15 carries
  *      `MAX_DURATION_SECS: i64 = 604_800`.
  *

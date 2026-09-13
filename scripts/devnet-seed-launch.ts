@@ -33,8 +33,8 @@ const RPC = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
 const repo = path.resolve(__dirname, "..");
 const connection = new Connection(RPC, "confirmed");
 const prisma = new PrismaClient();
-const TREASURY = new PublicKey("62A2G4cXpUvoTPaxSyPNnNouMGuR3T7mDVz5tu1uGPEf");
-const LAUNCHPAD_ID = new PublicKey("3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN");
+const TREASURY = new PublicKey("3ZjdGtXAhygDtqgkK21bbbScjV7QRGsEGJifM298ukDa");
+const LAUNCHPAD_ID = new PublicKey("FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE");
 const sol = (n: number) => Math.round(n * LAMPORTS_PER_SOL);
 
 // The launch to seed.

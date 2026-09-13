@@ -5,7 +5,7 @@
 // discriminators, mirroring the house pattern (src/lib/solana/programs.ts) in
 // STYLE only. No Anchor runtime in the bundle.
 //
-// Program: src/lib/diamonds/onchain/program (id 6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT).
+// Program: src/lib/diamonds/onchain/program (id 7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J).
 // Account orders below MATCH the #[derive(Accounts)] contexts in that program's
 // lib.rs exactly. Settlement design: ./SETTLEMENT.md.
 import {
@@ -21,7 +21,7 @@ import { pickProgramId } from "@/lib/solana/programIds";
 
 /** Deployed (devnet) program id — matches declare_id! + the deploy keypair. */
 const DEFAULT_SETTLEMENT_PROGRAM_ID =
-  "6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT";
+  "7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J";
 
 function parseProgramId(): { id: PublicKey; fromEnv: boolean } {
   const raw = pickProgramId("NEXT_PUBLIC_DIAMONDS_SETTLEMENT_PROGRAM_ID", process.env.NEXT_PUBLIC_DIAMONDS_SETTLEMENT_PROGRAM_ID, process.env.NEXT_PUBLIC_DIAMONDS_SETTLEMENT_PROGRAM_ID_MAINNET) ?? undefined;

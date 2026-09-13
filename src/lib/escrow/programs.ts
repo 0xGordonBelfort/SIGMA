@@ -20,7 +20,7 @@ import { pickProgramId } from "@/lib/solana/programIds";
 /* ── Program id + well-known accounts ───────────────────────────────────── */
 
 /** Devnet deploy keypair — devnet is the ONLY cluster this program lives on. */
-const DEVNET_PROGRAM_ID = "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1";
+const DEVNET_PROGRAM_ID = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz";
 
 const ENV_PROGRAM_ID =
   pickProgramId("NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID", process.env.NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID, process.env.NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID_MAINNET) ?? undefined; // pickProgramId already trims

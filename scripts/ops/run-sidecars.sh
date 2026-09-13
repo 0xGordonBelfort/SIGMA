@@ -79,8 +79,8 @@ KEEPER_LOG="$LOG_DIR/graduation-keeper.log"
 
 # Program ids required at import time by the indexer (belt-and-suspenders even
 # if .env already defines them — these are PUBLIC ids, not secrets).
-SIGMA_PROGRAM_ID_DEFAULT="3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN"
-SIGMA_DEX_PROGRAM_ID_DEFAULT="yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb"
+SIGMA_PROGRAM_ID_DEFAULT="FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE"
+SIGMA_DEX_PROGRAM_ID_DEFAULT="3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
 
 # NOTE: this reads PORT from the INVOKING shell only — it is evaluated before
 # the root .env is sourced below, and the root .env has no PORT anyway. The

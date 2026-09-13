@@ -7,7 +7,7 @@
 > audit, and the checklist we re-run before any mainnet move.
 
 Program: `programs/diamonds-settlement` · Anchor 0.31 · program id
-`6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT` · **devnet, mainnet-bound, real funds.**
+`7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J` · **devnet, mainnet-bound, real funds.**
 
 Companion docs: [`SETTLEMENT.md`](./SETTLEMENT.md) (architecture + the S1–S5 model),
 [`README.md`](./README.md) (build/deploy), [`DESIGN.md`](./DESIGN.md) (collection/mint design).

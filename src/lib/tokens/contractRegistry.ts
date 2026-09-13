@@ -43,14 +43,21 @@ export const TOKEN_CONTRACTS: readonly TokenContract[] = [
     chain: "solana",
     // programs/sigma-launchpad-bigred/src/lib.rs:52 — its own keypair, NOT the
     // main launchpad's id.
-    programId: "61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW",
+    programId: "Ax1eYH4pVkvv27wVWJd3UWvHZ1Bazd35QoGmrd7UDxYC",
     cluster: "devnet",
-    deployed: false,
-    deployTx: null,
+    deployed: true,
+    deployTx:
+      "3xhR8N2FKQKzJK4h64nqdqikRB3tPiSsxeqMP4nByCnrnMYt7B1btF225nW5csvbvF49FxfZm6ggLQC76C3aKuLE",
     note:
-      "NOT DEPLOYED. DEPLOY_DEVNET.md records that this id 'matches none of " +
-      "the HEAD builds — it is a separate program and a separate decision', " +
-      "and it was explicitly out of scope for the 2026-08-30 deploy. Two " +
+      "DEPLOYED on devnet 2026-09-13 at slot 497860224 by the key migration " +
+      "(docs/KEY-MIGRATION.md), which regenerated this id after the " +
+      "upgrade-authority keypair was lost. Upgrade authority is now " +
+      "2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp. ⚠️ programdata was sized to " +
+      "the exact 644376-byte payload, so the first upgrade that grows the binary " +
+      "needs `solana program extend`. Of its predecessor id, DEPLOY_DEVNET.md " +
+      "records that it 'matches none of the HEAD builds — it is a separate " +
+      "program and a separate decision', and it was out of scope for the " +
+      "2026-08-30 deploy. DEPLOYED IS NOT CALLABLE: two " +
       "further blockers sit above the deploy itself: bigRedSeams.executeBuyback " +
       "(src/lib/launchpad/bigRed.ts:42) is a non-executing stub with no caller " +
       "in any route, cron or indexer, and it is blocked on a prerequisite that " +
@@ -63,30 +70,40 @@ export const TOKEN_CONTRACTS: readonly TokenContract[] = [
     label: "Sigma Launchpad (bonding curve)",
     kind: "LAUNCHPAD",
     chain: "solana",
-    programId: "3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN",
+    programId: "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE",
     cluster: "devnet",
     deployed: true,
     deployTx:
-      "2wGyb5GxwDQCto19qSQ7SaNu8hLK7QRovwFUDCpKG8bpjJMxpcXjuoFFVVXxqZ9YFShYZivCB9Mo3KbGFgAPqz8g",
+      "2JwtQWybN3RRi3tdxt6NcNq88gQf4TJdG2ChmUnvo136V8ZSw9bvyEDwPtr6Xsm2UMj366iKAXhpM8dcmfDh3Kxy",
     note:
-      "Deployed on devnet 2026-08-30 at slot 490288123. Bytecode verified " +
-      "independently over RPC: the ProgramData hashes to 0e1028c3f3d2c9f8, " +
-      "matching the HEAD build recorded in DEPLOY_DEVNET.md. Mainnet: never " +
-      "deployed.",
+      "DEPLOYED on devnet 2026-09-13 at slot 497858572. The key migration " +
+      "regenerated this id after the upgrade-authority keypair was lost " +
+      "(docs/KEY-MIGRATION.md); upgrade authority is now " +
+      "2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp. ⚠️ programdata was sized to " +
+      "the exact 472096-byte payload, so the first upgrade that grows the binary " +
+      "needs `solana program extend`. The prior devnet deploy " +
+      "(2026-08-30, slot 490288123, ProgramData 0e1028c3f3d2c9f8) belongs to the " +
+      "OLD id, which is now stranded. Mainnet: never deployed.",
   },
   {
     key: "sigma-dex",
     label: "Sigma DEX",
     kind: "DEX",
     chain: "solana",
-    programId: "yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb",
+    programId: "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg",
     cluster: "devnet",
     deployed: true,
     deployTx:
-      "3tNagVk3frQLos1mqNXt9bmUg1ssR3U7gWcbR9JPJ9WrugGmefs8pQgPhqfdhsd3nGLA5yXwTB3iLgbTsAnFbKqQ",
+      "4DUZkkfNUhCGCWiEiA82SGi2XcPExB76qHbCmRZuE2etzYrA8m7t4oJZ18pq2Tk6Z6uo1e6bQmS32YUZwdjU8NJv",
     note:
-      "Deployed on devnet 2026-08-30 at slot 490287796; bytecode verified over " +
-      "RPC (6d17273eefe81921). Mainnet: never deployed.",
+      "DEPLOYED on devnet 2026-09-13 at slot 497855189. The key migration " +
+      "regenerated this id after the upgrade-authority keypair was lost " +
+      "(docs/KEY-MIGRATION.md); upgrade authority is now " +
+      "2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp. ⚠️ programdata was sized to " +
+      "the exact 417024-byte payload, so the first upgrade that grows the binary " +
+      "needs `solana program extend`. The prior devnet deploy " +
+      "(2026-08-30, slot 490287796, ProgramData 6d17273eefe81921) belongs to the " +
+      "OLD id, which is now stranded. Mainnet: never deployed.",
   },
 ];
 

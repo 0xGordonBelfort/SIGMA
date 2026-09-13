@@ -20,10 +20,10 @@ compressed-NFT to the buyer **atomically** in one instruction. Design rationale:
 
 | | |
 |---|---|
-| Program id | `6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT` |
+| Program id | `7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J` |
 | Upgrade authority | `HmvhvxnusrwAuFUu3CDL2cZfbFedsVWC8v5Y3ta8prbp` (deploy wallet) |
 | Config PDA | `AksbHvdUJwFge1pyHNEoG37EhXoo3fxt9RYrVqaAtfHu` |
-| Treasury (fee recipient) | `62A2G4cXpUvoTPaxSyPNnNouMGuR3T7mDVz5tu1uGPEf` |
+| Treasury (fee recipient) | `3ZjdGtXAhygDtqgkK21bbbScjV7QRGsEGJifM298ukDa` |
 | Fee | 1000 bps (10%) |
 | Deploy tx | `4TstVpWG9zHh3t462Xz2B69GTCgzBpaMwJTWtvy3qsdzDvCwCaWdhQZ8ACzC3nsKyrp1eEJMbJHAsm4x4dN3TecJ` |
 | `initialize_config` tx | `59ykNMmrQiLJttackaRVcuRFuCL1ycev9eyp4CxTEBEXJsWJR4gM8fNiw5EQahtNwWkYANkxbN86AtKc1A31sqJb` |
@@ -205,7 +205,7 @@ hardcodes the `sha256("global:<ix>")[..8]` discriminators. To regenerate it:
 `anchor idl build` (host-only) or recompute as in this README.
 
 The program keypair lives at `target/deploy/diamonds_settlement-keypair.json`
-(gitignored). Program id: `6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT`.
+(gitignored). Program id: `7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J`.
 
 ## Not deployed to mainnet by tooling here
 

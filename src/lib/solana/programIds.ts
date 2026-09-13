@@ -12,13 +12,17 @@ import { IS_MAINNET, SOLANA_NETWORK } from "@/lib/solanaConfig";
 // NEXT_PUBLIC_SOLANA_NETWORK to mainnet-beta keeps every devnet program id
 // exactly as it was.
 //
-// Verified against both clusters on 2026-08-22 — all four Sigma programs are
-// DEPLOYED on devnet and ABSENT on mainnet:
+// KEY MIGRATION 2026-09-13 — all four ids below were REGENERATED after the
+// upgrade-authority keypair was lost (docs/KEY-MIGRATION.md), then redeployed
+// to devnet the same day. Verified on-chain after deploy: each is executable,
+// owned by BPFLoaderUpgradeab1e…, under upgrade authority
+// 2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp. The OLD ids are stranded — the
+// upgrade key for them no longer exists, so they can never be upgraded again:
 //
-//   SIGMA (launchpad)  3oh7iNomCCoD…   devnet=DEPLOYED  mainnet=ABSENT
-//   DEX                yF5dQ4Jh6zYZ…   devnet=DEPLOYED  mainnet=ABSENT
-//   BAGWORK escrow     Darz1Gtwmhvi…   devnet=DEPLOYED  mainnet=ABSENT
-//   PREDICTION escrow  HFdqwhtv6f4w…   devnet=DEPLOYED  mainnet=ABSENT
+//   SIGMA (launchpad)  FzxqunrgotJx…   devnet=DEPLOYED (slot 497858572)  mainnet=ABSENT
+//   DEX                3bEepHPctbuJ…   devnet=DEPLOYED (slot 497855189)  mainnet=ABSENT
+//   BAGWORK escrow     4vfxMzoTuaAD…   devnet=DEPLOYED (slot 497856274)  mainnet=ABSENT
+//   PREDICTION escrow  5a18DpSiLiHc…   devnet=DEPLOYED (slot 497857450)  mainnet=ABSENT
 //
 // So the migration everyone wants — point the app at mainnet — would today
 // leave the app addressing accounts that do not exist. The failures would be

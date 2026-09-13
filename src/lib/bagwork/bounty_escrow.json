@@ -1,5 +1,5 @@
 {
-  "address": "Darz1GtwmhviyFZ1d6iDn97Yj3QhdFmdC4jBu1GtEyK2",
+  "address": "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD",
   "metadata": {
     "name": "bounty_escrow",
     "version": "0.1.0",
@@ -419,7 +419,7 @@
             "Anti-front-run: only the program's upgrade authority can claim the",
             "config singleton on a fresh deploy."
           ],
-          "address": "Darz1GtwmhviyFZ1d6iDn97Yj3QhdFmdC4jBu1GtEyK2"
+          "address": "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"
         },
         {
           "name": "program_data"

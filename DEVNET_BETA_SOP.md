@@ -15,10 +15,10 @@ acting on it.
 - **Stack:** Next.js 15 App Router · Prisma + Supabase Postgres · Solana devnet
   (Anchor) · Privy embedded wallets · Stripe (⚠ LIVE key) · LiveKit.
 - **Deployed devnet programs (verified, do not redeploy casually):**
-  launchpad `3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN`,
-  dex `yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb`,
-  escrow `HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1`.
-  Treasury `62A2G4cXpUvoTPaxSyPNnNouMGuR3T7mDVz5tu1uGPEf`. Deploy runbook:
+  launchpad `FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE`,
+  dex `3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg`,
+  escrow `5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz`.
+  Treasury `3ZjdGtXAhygDtqgkK21bbbScjV7QRGsEGJifM298ukDa`. Deploy runbook:
   `DEPLOY_DEVNET.md`. Solana CLI is off-PATH at
   `~/.local/share/solana/install/active_release/bin`.
 - **Ground truth for "what's left":** the 210-finding recheck JSON at
@@ -45,7 +45,7 @@ acting on it.
 | Service | Check | Revive |
 |---|---|---|
 | Dev server :3000 | `curl -s localhost:3000` → 200 | `npm run dev` (repo root) |
-| Indexer (launchpad + DEX legs) | `ps aux \| grep sigma-indexer` | `NEXT_PUBLIC_SIGMA_PROGRAM_ID=3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID=yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb SOLANA_RPC_URL="https://devnet.helius-rpc.com/?api-key=23f9c709-abb5-4377-a6c6-fb4bd92ea9af" SOLANA_WS_URL="wss://devnet.helius-rpc.com/?api-key=23f9c709-abb5-4377-a6c6-fb4bd92ea9af" npm run indexer` — env MUST be passed explicitly (read at import, before .env loads) |
+| Indexer (launchpad + DEX legs) | `ps aux \| grep sigma-indexer` | `NEXT_PUBLIC_SIGMA_PROGRAM_ID=FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID=3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg SOLANA_RPC_URL="https://devnet.helius-rpc.com/?api-key=23f9c709-abb5-4377-a6c6-fb4bd92ea9af" SOLANA_WS_URL="wss://devnet.helius-rpc.com/?api-key=23f9c709-abb5-4377-a6c6-fb4bd92ea9af" npm run indexer` — env MUST be passed explicitly (read at import, before .env loads) |
 | Grinded-mint pool | `GrindedMint` unclaimed count ≥ ~5 | `npx tsx --env-file=.env scripts/grind-sigma-mints.ts --target=10` (run several in parallel; case-insensitive match ≈ minutes per hit) |
 
 ---

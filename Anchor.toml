@@ -2,23 +2,32 @@
 # anchor auto-install its default Solana (2.1.0, cargo 1.79) which can't parse
 # the edition2024 crates in the modern dep tree. We instead use the active
 # toolchain on PATH: avm's Anchor 0.31.1 + the installed Agave 4.0 (cargo ≥1.85).
+#
+# solana_version IS pinned: `anchor` on PATH is avm's proxy, and with no project
+# pin avm maps anchor-lang 0.31.1 → Solana 2.1.0 and switches the global active
+# release to it mid-build (the "reverts to 2.1.0" failure). The pin makes avm
+# resolve 4.0.0 instead. platform-tools is pinned in Cargo.toml
+# [workspace.metadata.solana].
+
+[toolchain]
+solana_version = "4.0.0"
 
 [features]
 resolution = true
 skip-lint = false
 
 [programs.localnet]
-prediction_escrow = "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1"
+prediction_escrow = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
 # Big Red V2 tests. The real `sigma_dex` is intentionally NOT listed here so it is
 # never deployed — the firing tests use the test-only duplicate `sigma_dex_testonly`,
 # which loads at the real DEX's address (reusing its keypair) and trusts the fork.
-sigma_launchpad_bigred = "61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW"
-sigma_dex_testonly = "yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb"
-bounty_escrow = "Darz1GtwmhviyFZ1d6iDn97Yj3QhdFmdC4jBu1GtEyK2"
+sigma_launchpad_bigred = "Ax1eYH4pVkvv27wVWJd3UWvHZ1Bazd35QoGmrd7UDxYC"
+sigma_dex_testonly = "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
+bounty_escrow = "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"
 
 [programs.devnet]
-prediction_escrow = "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1"
-bounty_escrow = "Darz1GtwmhviyFZ1d6iDn97Yj3QhdFmdC4jBu1GtEyK2"
+prediction_escrow = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
+bounty_escrow = "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"
 
 [registry]
 url = "https://api.apr.dev"

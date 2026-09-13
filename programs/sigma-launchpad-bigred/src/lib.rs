@@ -49,7 +49,7 @@ use errors::LaunchpadError;
 use events::*;
 use state::*;
 
-declare_id!("61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW"); // bigred fork — distinct devnet keypair
+declare_id!("Ax1eYH4pVkvv27wVWJd3UWvHZ1Bazd35QoGmrd7UDxYC"); // bigred fork — distinct devnet keypair
 
 /// The trade fee, split into its four legs.
 ///

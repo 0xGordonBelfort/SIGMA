@@ -36,7 +36,7 @@ use errors::EscrowError;
 use events::*;
 use state::*;
 
-declare_id!("HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1"); // devnet deploy keypair
+declare_id!("5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"); // devnet deploy keypair
 
 const VAULT_SEED: &[u8] = b"vault";
 

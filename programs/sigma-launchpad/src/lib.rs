@@ -54,7 +54,7 @@ use errors::LaunchpadError;
 use events::*;
 use state::*;
 
-declare_id!("3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN"); // devnet deploy keypair
+declare_id!("FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE"); // devnet deploy keypair
 
 #[program]
 pub mod sigma_launchpad {

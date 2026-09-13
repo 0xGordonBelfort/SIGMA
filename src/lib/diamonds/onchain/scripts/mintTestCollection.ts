@@ -15,6 +15,8 @@ import { keypairIdentity, generateSigner, publicKey, some } from "@metaplex-foun
 import { createTreeV2, mintV2 } from "@metaplex-foundation/mpl-bubblegum";
 import { createCollection } from "@metaplex-foundation/mpl-core";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 // TEST tree — tiny + cheap (~0.05 SOL) so the verification mint fits a small devnet
 // airdrop. The PRODUCTION mint uses the config values (depth 15 / buffer 64 / canopy 11,
@@ -25,7 +27,8 @@ const TEST_TREE_MAX_BUFFER_SIZE = 8; // valid (depth,buffer) pair
 const TEST_TREE_CANOPY_DEPTH = 0;
 
 const RPC = process.env.DIAMONDS_DEVNET_RPC;
-const KP_PATH = process.env.DIAMONDS_KEYPAIR ?? ".secrets/diamonds-treasury-devnet.json";
+const KP_PATH =
+  process.env.DIAMONDS_KEYPAIR ?? join(homedir(), ".sigma-keys/diamonds-treasury-devnet.json");
 const METADATA_BASE = process.env.DIAMONDS_METADATA_BASE ?? "";
 
 // A tiny verification batch — NOT the full 20k (that's a later step).

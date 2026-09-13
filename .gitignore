@@ -43,3 +43,5 @@ ops/launchd/*.plist
 
 # EVM compile output (regenerate with `npm run compile:evm`)
 build/evm/
+.vercel
+.env*

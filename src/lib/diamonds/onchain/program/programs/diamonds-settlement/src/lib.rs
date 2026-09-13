@@ -32,7 +32,7 @@ use errors::DiamondSettlementError;
 use events::*;
 use state::*;
 
-declare_id!("6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT");
+declare_id!("7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J");
 
 #[program]
 pub mod diamonds_settlement {

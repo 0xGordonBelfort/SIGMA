@@ -4,7 +4,7 @@
 // (programs/bounty-escrow → target/idl/bounty_escrow.json, copied alongside
 // this file as ./bounty_escrow.json). Discriminators, account orders and
 // argument layouts below are AUTHORITATIVE for program id
-// Darz1GtwmhviyFZ1d6iDn97Yj3QhdFmdC4jBu1GtEyK2 — if the program changes,
+// 4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD — if the program changes,
 // `anchor build` and regenerate. 27/27 localnet tests pass against these
 // exact shapes (tests/bounty-escrow.test.ts).
 //

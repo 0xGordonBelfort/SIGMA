@@ -66,8 +66,8 @@ SOLANA_WS_URL="$(envval SOLANA_WS_URL)"
 DATABASE_URL="$(envval DATABASE_URL)"
 DIRECT_URL="$(envval DIRECT_URL)"
 
-: "${SIGMA_PROGRAM_ID:=3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN}"
-: "${SIGMA_DEX_PROGRAM_ID:=yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb}"
+: "${SIGMA_PROGRAM_ID:=FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE}"
+: "${SIGMA_DEX_PROGRAM_ID:=3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg}"
 
 # ---- money-path values ------------------------------------------------------
 # ⚠️ THE WATCHERS NEED A **MAINNET** SOLANA RPC, AND SOLANA_RPC_URL ABOVE IS

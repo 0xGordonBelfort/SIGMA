@@ -2049,6 +2049,13 @@ enum PredictionStatus {
   REJECTED // moderation declined; kept for audit
   OPEN // approved, trading is live
   CLOSED // past closesAt, no new bets, awaiting resolution
+  // ⚠️ PROPOSED + DISPUTED are LIVE in the database but were recorded in no
+  // migration and no prisma/sql file — 0_init created this enum with six
+  // values, production carries eight. Declared here 2026-09-13 so the file
+  // matches reality; ordered to mirror the live pg_enum sort order exactly
+  // (a different order is a different type to Postgres).
+  PROPOSED // resolution proposed, dispute window running
+  DISPUTED // challenged inside the window, awaiting arbitration
   RESOLVED // outcome decided, payouts settled
   CANCELLED // pulled (resolution criteria broke, etc.) → refunds
 }
@@ -2337,6 +2344,15 @@ model PredictionMarket {
   // The raw value the resolver read, kept for audit.
   proposedEvidence String?
 
+  // ── Optimistic-oracle fields that PREDATE the block above ──
+  // Live in production and absent from this file until 2026-09-13.
+  // prisma/sql/004-multichain-tables.sql:10-18 identified exactly this drift
+  // ("production's schema is AHEAD of this branch") and deferred it. Declaring
+  // them is what stops `migrate diff` from proposing to DROP live columns.
+  challengeEndsAt DateTime?
+  proposerAddress String?
+  disputerAddress String?
+
   // ── The window ──
   // Length actually applied, snapshotted at propose time so a later config
   // change cannot retroactively move a running window.
@@ -2374,6 +2390,10 @@ model PredictionMarket {
   // The finalize cron scans for windows that have elapsed: state PROPOSED with
   // disputeWindowEndsAt in the past. Without this it is a full scan every run.
   @@index([resolutionState, disputeWindowEndsAt])
+  // Live in the database, expressible in Prisma (plain btree, no NULLS
+  // placement and no INCLUDE), and NOT one of the four hand-managed objects in
+  // prisma/sql/. Declared 2026-09-13 so it stops showing up as a DROP.
+  @@index([engine, status, challengeEndsAt])
 }
 
 // A bonded challenge against a market's proposed outcome.
@@ -2424,7 +2444,9 @@ model MarketDispute {
   payoutRaw      BigInt?
 
   createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  // @default(now()) matches the DB's DEFAULT CURRENT_TIMESTAMP, set by
+  // prisma/sql/2026-08-30-oracle-dispute.sql:58. Declared 2026-09-13.
+  updatedAt DateTime @default(now()) @updatedAt
 
   // The gate reads "does this market have an OPEN dispute" on every claim.
   @@index([marketId, status])
@@ -3648,7 +3670,8 @@ model RenderJob {
   startedAt  DateTime?
   finishedAt DateTime?
   createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
+  // @default(now()) matches the DB's DEFAULT CURRENT_TIMESTAMP. 2026-09-13.
+  updatedAt  DateTime  @default(now()) @updatedAt
 
   /// The worker claims the oldest unfinished job.
   @@index([status, createdAt])
@@ -3769,7 +3792,8 @@ model Collection {
   createdBy   User   @relation("CollectionCreator", fields: [createdById], references: [id], onDelete: Cascade)
 
   createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  // @default(now()) matches the DB's DEFAULT CURRENT_TIMESTAMP. 2026-09-13.
+  updatedAt DateTime @default(now()) @updatedAt
 
   collectionHearts CollectionHeart[]
   mints            Mint[]
@@ -3935,7 +3959,8 @@ model Mint {
   txHash String?    @unique
 
   createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  // @default(now()) matches the DB's DEFAULT CURRENT_TIMESTAMP. 2026-09-13.
+  updatedAt DateTime @default(now()) @updatedAt
 
   @@index([collectionId, status])
   @@index([chain, mintAddress])
@@ -4860,7 +4885,8 @@ model Frat {
   members FratMember[]
 
   createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  // @default(now()) matches the DB's DEFAULT CURRENT_TIMESTAMP. 2026-09-13.
+  updatedAt DateTime @default(now()) @updatedAt
 
   @@index([creatorId])
 }
