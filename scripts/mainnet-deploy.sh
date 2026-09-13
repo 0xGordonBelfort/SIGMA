@@ -180,6 +180,52 @@ grep -q "$LP_OLD" "$REPO/programs/sigma-dex/src/constants.rs" || die "sigma-dex 
 run sed -i '' "s|$LP_OLD|$LP_NEW|g" "$REPO/programs/sigma-dex/src/constants.rs"
 say "   CROSS-PIN: sigma-dex constants.rs LAUNCHPAD_PROGRAM_ID → $LP_NEW"
 
+step "6b · Anchor.toml [programs.mainnet]"
+# Anchor tooling and the localnet test suite read program ids from Anchor.toml
+# (tests/big-red.ts uses anchor.workspace.*, which resolves through it). After
+# the swap above, declare_id! says mainnet while [programs.localnet] and
+# [programs.devnet] still say devnet — precisely the mismatch `anchor keys sync`
+# exists to catch. Without a [programs.mainnet] section the two disagree and
+# anchor has nothing to resolve a mainnet build against.
+#
+# Idempotent: an existing [programs.mainnet] block is REPLACED, never appended
+# to, so a resumed run cannot accumulate duplicate sections.
+write_mainnet_section() { # $1 = Anchor.toml, $2.. = "name = \"id\"" lines
+  local toml="$1"; shift
+  [ -f "$toml" ] || die "Anchor.toml not found: $toml"
+  local tmp="$toml.tmp.$$"
+  awk '
+    /^\[programs\.mainnet\]/ { skip=1; next }
+    /^\[/ && skip            { skip=0 }
+    !skip                    { print }
+  ' "$toml" >"$tmp" || die "failed to rewrite $toml"
+  { echo; echo "[programs.mainnet]"; printf '%s\n' "$@"; } >>"$tmp"
+  mv "$tmp" "$toml" || die "failed to move $tmp into place"
+}
+ROOT_ENTRIES=(); DIA_ENTRIES=()
+for e in "${WHITELIST[@]}"; do
+  IFS='|' read -r NAME DIR SO IDFILE OLDID <<<"$e"
+  NEWID=$([ "$LIVE" = "1" ] && solana-keygen pubkey "$KEYS_DIR/${NAME}-mainnet.json" || echo "<mainnet-id>")
+  if [ "$NAME" = "diamonds_settlement" ]; then
+    DIA_ENTRIES+=("$NAME = \"$NEWID\"")
+  else
+    ROOT_ENTRIES+=("$NAME = \"$NEWID\"")
+  fi
+done
+say "   $REPO/Anchor.toml"
+printf '     %s\n' "${ROOT_ENTRIES[@]}"
+say "   $DIAMONDS_WS/Anchor.toml"
+printf '     %s\n' "${DIA_ENTRIES[@]}"
+say "   sigma_dex_testonly and sigma_launchpad_bigred are deliberately ABSENT —"
+say "   neither is deployed to a real cluster, and testonly shares the DEX id."
+if [ "$LIVE" = "1" ]; then
+  write_mainnet_section "$REPO/Anchor.toml" "${ROOT_ENTRIES[@]}"
+  write_mainnet_section "$DIAMONDS_WS/Anchor.toml" "${DIA_ENTRIES[@]}"
+  say "   ✓ both written"
+else
+  say "   [dry-run] not written"
+fi
+
 step "7 · anchor build (both workspaces)"
 run bash -c "cd '$REPO' && anchor build"
 run bash -c "cd '$DIAMONDS_WS' && anchor build"

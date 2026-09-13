@@ -14,6 +14,7 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 import { pickProgramId } from "@/lib/solana/programIds";
+import { DIAMONDS_NETWORK } from "./config";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Program ids
@@ -38,10 +39,30 @@ function parseProgramId(): { id: PublicKey; fromEnv: boolean } {
 const _parsed = parseProgramId();
 export const DIAMONDS_SETTLEMENT_PROGRAM_ID: PublicKey = _parsed.id;
 
-/** True once a real (parseable) program id is available. The default ships a
- *  valid devnet id, so this is true unless someone sets a malformed env value. */
+/** True only where this program is actually reachable: either the id came from
+ *  env (so it names the active cluster explicitly), or we are on devnet, where
+ *  DEFAULT_SETTLEMENT_PROGRAM_ID is a REAL deploy.
+ *
+ *  ⚠️ DO NOT reduce this back to a byte-length check. It used to read
+ *  `DIAMONDS_SETTLEMENT_PROGRAM_ID.toBytes().length === 32`, which is true for
+ *  ANY valid pubkey — including the devnet default this file ships. On a
+ *  MAINNET build with NEXT_PUBLIC_DIAMONDS_SETTLEMENT_PROGRAM_ID_MAINNET unset,
+ *  pickProgramId returns null (on mainnet it reads ONLY *_MAINNET, deliberately,
+ *  so a devnet id is never addressed on the wrong cluster), the devnet default
+ *  takes over, and the old check reported CONFIGURED while every instruction
+ *  addressed an account that does not exist there. Being visibly switched off is
+ *  strictly better than being pointed at a dead address.
+ *
+ *  This mirrors isEscrowConfigured() in src/lib/escrow/programs.ts, which has
+ *  carried the same guard — and the same warning — from the start.
+ *
+ *  DIAMONDS_NETWORK is used rather than solanaConfig's SOLANA_NETWORK so the
+ *  diamonds tree stays self-contained per this file's header rule. Both read
+ *  NEXT_PUBLIC_SOLANA_NETWORK and default to devnet, so the behaviour is
+ *  identical. */
 export function isDiamondsSettlementConfigured(): boolean {
-  return DIAMONDS_SETTLEMENT_PROGRAM_ID.toBytes().length === 32;
+  if (DIAMONDS_SETTLEMENT_PROGRAM_ID.equals(PublicKey.default)) return false;
+  return _parsed.fromEnv || DIAMONDS_NETWORK === "devnet";
 }
 
 // Bubblegum v2 stack (mirrors program/src/cnft.rs — keep in lockstep).
