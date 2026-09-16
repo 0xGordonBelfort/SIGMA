@@ -385,13 +385,23 @@ and no uncommitted work shipped.
 > database server at aws-1-us-east-1.pooler.supabase.com, the provided database
 > credentials for postgres are not valid`, across `/api/auctions/cron/close`,
 > `/api/alerts/cron/evaluate`, `/api/feed/cron/score` and
-> `/api/market-tokens/cron/sync`. Two days of retries have since tripped
-> Supabase's breaker: `FATAL: (ECIRCUITBREAKER) too many authentication
-> failures, new connections are temporarily blocked`.
+> `/api/market-tokens/cron/sync`. Supabase's breaker is also open:
+> `FATAL: (ECIRCUITBREAKER) too many authentication failures, new connections
+> are temporarily blocked`. It tripped on RATE, not duration — first auth
+> failure 07:41:09Z, first ECIRCUITBREAKER 07:45:35Z, four minutes later on day
+> one — and has been opening and closing ever since. There is NO accumulated
+> multi-day penalty to wait out.
 >
 > **Scope, precisely:** public pages still render (`/` and `/login` 200,
 > `/leaderboard` 307 to login). The outage is API routes and DB-backed crons —
 > auction close, renewals, alerts, feed scoring, market-token sync.
+>
+> **Some of those crons report SUCCESS while failing.** `/api/creator-subs/cron/renewals`
+> logs at level `info` in windows where every sibling route logs `error`; it
+> swallows the DB failure and returns 200. Any monitoring keyed on status codes
+> has called that route healthy throughout the outage. The routes that return
+> 5xx are the honest ones. Worth fixing separately — a cron that cannot reach
+> the database must not report success.
 >
 > **Cause is NOT the program-id cutover.** `DATABASE_URL` was changed at 07:34Z
 > on 2026-09-13; every sampled request before 07:33Z returned 200 and failures
@@ -406,11 +416,21 @@ and no uncommitted work shipped.
 > verified by proving the right bytes shipped; it is verified by proving the
 > thing still works.
 >
-> **Fix is the founder's:** re-enter `DATABASE_URL` from the Supabase dashboard
-> and redeploy. Expect a cool-down — while the breaker is open a *correct*
-> credential can still be refused, so an immediate failure does not mean the new
-> value is also wrong. Consider pausing the crons first; they are retrying on a
-> schedule and holding the breaker open.
+> **ROOT CAUSE — the username SHAPE, not the password.** The stored credential
+> uses the BARE `postgres` username against the POOLER host. Supabase's pooler
+> requires `postgres.<project-ref>`; bare `postgres` is the direct-connection
+> form. Re-pasting a same-shaped value will NOT fix it. §8 above already
+> documents this exact trap for `DIRECT_URL` — the same rule binds
+> `DATABASE_URL`. Correct shape: user `postgres.<ref>`, host
+> `aws-1-us-east-1.pooler.supabase.com`, port **6543** for `DATABASE_URL` and
+> **5432** for `DIRECT_URL`. The `.env` on the founder's machine is already in
+> that shape and works, so it is the reference.
+>
+> **Fix is the founder's** — it is a production credential write, and the correct
+> value exists only in the Supabase dashboard. After fixing, retry rather than
+> concluding: while the breaker is open a *correct* credential can still be
+> refused, so an immediate failure is not proof the new value is also wrong.
+> Pausing the crons first is worth it to stop the hammering.
 
 Confirmed in the shipped bundle: the launchpad id inlines as the devnet argument
 to `pickProgramId`, the old `3oh7…` is gone, and the network constant folds to
