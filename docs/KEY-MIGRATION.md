@@ -388,20 +388,50 @@ and no uncommitted work shipped.
 > `/api/market-tokens/cron/sync`. Supabase's breaker is also open:
 > `FATAL: (ECIRCUITBREAKER) too many authentication failures, new connections
 > are temporarily blocked`. It tripped on RATE, not duration — first auth
-> failure 07:41:09Z, first ECIRCUITBREAKER 07:45:35Z, four minutes later on day
-> one — and has been opening and closing ever since. There is NO accumulated
-> multi-day penalty to wait out.
+> failure 07:41:09.363Z, first ECIRCUITBREAKER 07:45:35.229Z — 266s later, on
+> day one — and it has been opening and closing ever since. There is NO
+> accumulated multi-day penalty to wait out.
+>
+> Reproduce it yourself; `vercel logs` reaches back days, and `--follow` is what
+> pins you to a live tail:
+>
+> ```
+> npx vercel logs --project sigma-beta --scope sigmasocial \
+>   --since 2026-09-13T07:38:00Z --until 2026-09-13T07:48:00Z --limit 3000 --json
+> ```
+>
+> Sort the records by timestamp before reading them — the stream is not
+> chronological, and taking the first record in the file rather than the
+> earliest by time yields a breaker that precedes its own cause.
 >
 > **Scope, precisely:** public pages still render (`/` and `/login` 200,
-> `/leaderboard` 307 to login). The outage is API routes and DB-backed crons —
-> auction close, renewals, alerts, feed scoring, market-token sync.
+> `/leaderboard` 307 to login). The outage is API routes and DB-backed crons.
+> Eleven distinct cron routes are failing, not the handful first recorded here:
+> `alerts/evaluate`, `auctions/close`, `bagwork/reopen`, `callouts/resolve`,
+> `diamonds/reconcile-vault`, `feed/score`, `launchpad/degen`,
+> `market-tokens/sync`, `streams/capture-peaks`,
+> `subscriptions/freeze-overdue`, and `creator-subs/renewals`.
 >
-> **Some of those crons report SUCCESS while failing.** `/api/creator-subs/cron/renewals`
-> logs at level `info` in windows where every sibling route logs `error`; it
-> swallows the DB failure and returns 200. Any monitoring keyed on status codes
-> has called that route healthy throughout the outage. The routes that return
-> 5xx are the honest ones. Worth fixing separately — a cron that cannot reach
-> the database must not report success.
+> **Some of those crons report SUCCESS while failing — and HTTP status is
+> decoupled from log level, so no single alerting strategy catches them all.**
+> Three distinct shapes, measured:
+>
+> | route | HTTP | level | caught by |
+> |---|---|---|---|
+> | `market-tokens/cron/sync` | **200** | `error` | log-level alerting only |
+> | `creator-subs/cron/renewals` | (not observed) | **`info`** | neither, if its status is also 2xx |
+> | the other nine | 500 | `error` | both — these are the honest ones |
+>
+> `market-tokens/cron/sync` is fully verified: 235 records at HTTP 200 with a DB
+> auth failure in the payload. `creator-subs/cron/renewals` was observed logging
+> at `info` with a DB failure 60 times in a separate window where it did not
+> also expose a status code, so its 2xx is reported by a peer session and not
+> reproduced here.
+>
+> This is why a two-day outage produced no alert. Worth fixing independently of
+> the credential: a cron that cannot reach the database must not return 2xx, and
+> must not log at `info`. Do not read anything into the occasional `status 0`
+> records — those are incomplete request rows, not a fourth failure mode.
 >
 > **Cause is NOT the program-id cutover.** `DATABASE_URL` was changed at 07:34Z
 > on 2026-09-13; every sampled request before 07:33Z returned 200 and failures
