@@ -433,11 +433,15 @@ and no uncommitted work shipped.
 > must not log at `info`. Do not read anything into the occasional `status 0`
 > records — those are incomplete request rows, not a fourth failure mode.
 >
-> **Cause is NOT the program-id cutover.** `DATABASE_URL` was changed at 07:34Z
-> on 2026-09-13; every sampled request before 07:33Z returned 200 and failures
-> begin with the 07:35 redeploy that picked up the new value. The program-id
-> swap happened later the same day and is unrelated — it only inherited the
-> broken credential.
+> **Cause is NOT the program-id cutover.** Failures begin 2026-09-13T07:41:09Z;
+> sampled requests before that returned 200. The program-id swap happened later
+> the same day and is unrelated — it only inherited an already-broken credential.
+>
+> An earlier revision asserted `DATABASE_URL` "was changed at 07:34Z" and that
+> the 07:35 redeploy picked up the new value. That was inference from the failure
+> onset, not evidence of a write, and it is not supported: no reachable source
+> records when the value actually changed. What IS established is the onset time
+> and the fact that the credential in Vercel stopped matching the database.
 >
 > **Why this section did not say so.** The cutover was verified by scanning the
 > shipped bundle for inlined program ids and confirming the network constant.
@@ -446,21 +450,48 @@ and no uncommitted work shipped.
 > verified by proving the right bytes shipped; it is verified by proving the
 > thing still works.
 >
-> **ROOT CAUSE — the username SHAPE, not the password.** The stored credential
-> uses the BARE `postgres` username against the POOLER host. Supabase's pooler
-> requires `postgres.<project-ref>`; bare `postgres` is the direct-connection
-> form. Re-pasting a same-shaped value will NOT fix it. §8 above already
-> documents this exact trap for `DIRECT_URL` — the same rule binds
-> `DATABASE_URL`. Correct shape: user `postgres.<ref>`, host
-> `aws-1-us-east-1.pooler.supabase.com`, port **6543** for `DATABASE_URL` and
-> **5432** for `DIRECT_URL`. The `.env` on the founder's machine is already in
-> that shape and works, so it is the reference.
+> **ROOT CAUSE: the PASSWORD, not the username.** An earlier revision of this
+> section claimed the stored credential used a bare `postgres` username against
+> the pooler host. **That was wrong, and the reasoning behind it was wrong.** It
+> was inferred from the error text `credentials for \`postgres\` are not valid`.
 >
-> **Fix is the founder's** — it is a production credential write, and the correct
-> value exists only in the Supabase dashboard. After fixing, retry rather than
-> concluding: while the breaker is open a *correct* credential can still be
-> refused, so an immediate failure is not proof the new value is also wrong.
-> Pausing the crons first is worth it to stop the hammering.
+> That inference does not hold. Supabase pooler usernames are
+> `postgres.<project-ref>`, but the underlying Postgres ROLE is plain `postgres`
+> — the `.<ref>` suffix is routing metadata the pooler consumes. Postgres
+> reports the ROLE in the error. Disproved by direct experiment: connecting with
+> a KNOWN-CORRECT `postgres.<ref>` username and a deliberately wrong password
+> returns that identical message. So the error text says NOTHING about the
+> username, and every "bare postgres" count taken from it was an artifact.
+>
+> What the error does mean, once the username is excluded, is that the password
+> did not match. The `.env` on the founder's machine authenticates and executes
+> against the same host; the copy in Vercel did not.
+>
+> A second wrong turn worth recording: `vercel env ls`'s age column is
+> **created**, not **updated**. It read "38d" for `DATABASE_URL` while the
+> dashboard correctly showed "Updated Sep 13". The column was calibrated against
+> five variables that had been `rm`+`add`-ed — which creates a new record and
+> resets `created` — and that calibration was then wrongly generalised to
+> in-place dashboard edits, which do not. Trust the dashboard's Updated column,
+> or `rm`+`add` if you need the CLI to reflect a write.
+>
+> **The fix, applied 2026-09-16.** The working value was not hiding in the
+> Supabase dashboard — it was already on the founder's machine in `~/SIGMA/.env`,
+> proven live by a read-only `SELECT 1` through `DIRECT_URL` that connected and
+> executed. `DATABASE_URL` and `DIRECT_URL` in **sigma-beta → Production** were
+> re-synced from that file with the founder's explicit go-ahead (`rm` + `add`,
+> piped, never displayed), then production was redeployed — Vercel bakes env
+> vars at BUILD time, so a value change is inert until a new build.
+>
+> Four earlier redeploys failed because each faithfully rebuilt with the same
+> non-matching password. A redeploy fixes nothing until the value itself changes.
+>
+> ⚠️ **A passing probe can mislead.** Testing `DATABASE_URL` (port 6543) with
+> Prisma returns `prepared statement "s0" already exists`. That is NOT an auth
+> failure — it means the connection AUTHENTICATED and reached the database, and
+> is the normal PgBouncer transaction-pooler behaviour without `pgbouncer=true`.
+> Test credentials through `DIRECT_URL` (5432) instead, where a clean
+> `SELECT 1` is unambiguous.
 
 Confirmed in the shipped bundle: the launchpad id inlines as the devnet argument
 to `pickProgramId`, the old `3oh7…` is gone, and the network constant folds to
