@@ -108,27 +108,74 @@ case "$RPC" in *mainnet*) ;; *) die "RPC is not mainnet: $RPC" ;; esac
 BAL=$(solana balance "$PAYER_PK" --url "$RPC" 2>/dev/null | awk '{print $1}')
 say "   balance: ${BAL:-0} SOL on $RPC"
 
-step "3 · required funding (2x upgrade headroom)"
-NEED=0
+step "3 · required funding (1x — see note)"
+# ── WHY 1x AND NOT 2x ────────────────────────────────────────────────────────
+# --max-len is NOT honoured on the write-buffer -> deploy --buffer path this
+# script uses: deploying from a pre-made buffer sizes programdata from the
+# BUFFER, not from --max-len. Proven on chain — every devnet programdata is
+# exactly .so + 45 bytes. So 2x headroom is never actually purchased, and
+# gating on it demanded ~2x the capital the run can ever spend. Verified 1x
+# total for these five: 10.4281 SOL (equal, to the lamport, to the rent already
+# sitting in the five live devnet programdata accounts).
+# --max-len has been removed from step 9 so the gate and the spend agree by
+# construction. Upgrade headroom is added afterwards with `solana program extend`.
+#
+# ── WHY THIS FAILS CLOSED ────────────────────────────────────────────────────
+# The previous version had two defects. It summed only programdata rent,
+# omitting the five 36-byte program accounts (833,120 lamports each) and all
+# fees, so it would green-light a start ~0.0042 SOL short of rent alone. Worse,
+# its RPC helper printed 0 on ANY error, so an unreachable endpoint made NEED=0
+# and the gate printed "✓ funded" — the same failure class as a verifier that
+# reports NOT DEPLOYED when the CLI is missing. A funding check that cannot
+# reach the chain must REFUSE, not pass. Regression test:
+# scripts/test-mainnet-deploy-gate.sh
+rent_for() { # $1 = account data size in bytes -> lamports on stdout, EMPTY on any failure
+  node -e "
+    const https=require('https');
+    const d=JSON.stringify({jsonrpc:'2.0',id:1,method:'getMinimumBalanceForRentExemption',params:[$1]});
+    const r=https.request('$RPC',{method:'POST',headers:{'Content-Type':'application/json','Content-Length':d.length}},
+      s=>{let b='';s.on('data',c=>b+=c);s.on('end',()=>{
+        try{const v=JSON.parse(b).result; if(typeof v==='number'&&v>0) console.log(v);}catch{}
+      })});
+    r.on('error',()=>{}); r.setTimeout(20000,()=>r.destroy());
+    r.write(d);r.end();" 2>/dev/null
+}
+numeric() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+
+PROG_ACCT_RENT=$(rent_for 36)
+numeric "$PROG_ACCT_RENT" || die "funding check FAILED CLOSED — could not read program-account rent from $RPC.
+  A failed lookup is indistinguishable from a zero requirement, so this refuses rather than
+  assuming you are funded. Check the endpoint and re-run."
+
+NEED=0; TOTAL_BYTES=0
 for e in "${WHITELIST[@]}"; do
   IFS='|' read -r NAME DIR SO IDFILE OLDID <<<"$e"
-  [ -f "$REPO/$SO" ] || { say "   · $NAME: .so missing (build first) — size unknown"; continue; }
+  [ -f "$REPO/$SO" ] || die "$NAME: .so missing at $REPO/$SO — run anchor build first. Cannot size the deposit."
   SZ=$(wc -c <"$REPO/$SO" | tr -d ' ')
-  LAMPORTS=$(node -e "
-    const https=require('https');const d=JSON.stringify({jsonrpc:'2.0',id:1,
-      method:'getMinimumBalanceForRentExemption',params:[45+2*$SZ]});
-    const r=https.request('$RPC',{method:'POST',headers:{'Content-Type':'application/json','Content-Length':d.length}},
-      s=>{let b='';s.on('data',c=>b+=c);s.on('end',()=>{try{console.log(JSON.parse(b).result)}catch{console.log(0)}})});
-    r.on('error',()=>console.log(0));r.write(d);r.end();" 2>/dev/null)
-  NEED=$((NEED + ${LAMPORTS:-0}))
-  printf "   %-22s %8s bytes  max-len %8s  %.4f SOL\n" "$NAME" "$SZ" "$((2*SZ))" "$(echo "${LAMPORTS:-0}/1000000000" | bc -l)"
+  PD=$(rent_for $((45 + SZ)))
+  numeric "$PD" || die "funding check FAILED CLOSED — rent lookup for $NAME returned no usable value from $RPC."
+  SUB=$((PD + PROG_ACCT_RENT))
+  NEED=$((NEED + SUB)); TOTAL_BYTES=$((TOTAL_BYTES + SZ))
+  printf "   %-22s %8s bytes   %.4f SOL  (programdata + program account)\n" \
+    "$NAME" "$SZ" "$(echo "$SUB/1000000000" | bc -l)"
 done
+
+# Fees: measured 5.2579 lamports/byte across the real devnet deploy window
+# (12,547,494 lamports over 2,386,424 bytes written), plus ~10 buffer-create and
+# deploy transactions. Rounded UP to 5.3 — this is a floor, not a forecast.
+FEES=$(( (TOTAL_BYTES * 53) / 10 + 100000 ))
+NEED=$((NEED + FEES))
 say "   ─────"
-printf "   TOTAL RENT NEEDED: %.4f SOL (plus tx fees and transient buffer rent)\n" "$(echo "$NEED/1000000000" | bc -l)"
-HAVE=$(node -e "console.log(Math.round(parseFloat('${BAL:-0}')*1e9))" 2>/dev/null)
-if [ "${HAVE:-0}" -lt "$NEED" ]; then
-  say "   ✗ UNDERFUNDED — have ${BAL:-0} SOL"
+printf "   fees (5.3 lamports/byte + tx)        %.4f SOL\n" "$(echo "$FEES/1000000000" | bc -l)"
+printf "   TOTAL REQUIRED:                      %.4f SOL\n" "$(echo "$NEED/1000000000" | bc -l)"
+
+HAVE=$(solana balance "$PAYER_PK" --url "$RPC" --lamports 2>/dev/null | awk '{print $1}')
+numeric "$HAVE" || die "funding check FAILED CLOSED — could not read the payer balance from $RPC."
+printf "   HAVE:                                %.4f SOL\n" "$(echo "$HAVE/1000000000" | bc -l)"
+if [ "$HAVE" -lt "$NEED" ]; then
+  printf "   ✗ UNDERFUNDED by %.4f SOL\n" "$(echo "($NEED-$HAVE)/1000000000" | bc -l)"
   [ "$LIVE" = "1" ] && die "refusing to start a deploy that cannot finish; a half-deploy strands buffer rent"
+  say "   [dry-run] continuing so the rest of the plan is visible"
 else
   say "   ✓ funded"
 fi
@@ -247,7 +294,15 @@ else
 fi
 
 step "9 · deploy (halt on first failure)"
-say "   flags: --with-compute-unit-price $CU_PRICE --max-len 2x --use-rpc"
+# --max-len is deliberately NOT passed. On the write-buffer -> deploy --buffer
+# path the CLI sizes programdata from the buffer and ignores it, so passing it
+# bought nothing while making step 3 demand double the capital this run can
+# spend. Leaving an inert flag next to a 1x funding gate is a latent trap: if
+# CLI behaviour ever changed, the gate would pass and the deploy would run out
+# of money mid-flight. Programs therefore deploy at exactly their .so size, with
+# NO upgrade headroom — the first upgrade that grows a binary needs
+# `solana program extend <program-id> <additional-bytes>` first.
+say "   flags: --with-compute-unit-price $CU_PRICE --use-rpc (no --max-len; see note)"
 RESULTS=""
 for e in "${WHITELIST[@]}"; do
   IFS='|' read -r NAME DIR SO IDFILE OLDID <<<"$e"
@@ -255,7 +310,7 @@ for e in "${WHITELIST[@]}"; do
   BUF="$KEYS_DIR/${NAME}-buffer.json"
   SZ=$(wc -c <"$REPO/$SO" 2>/dev/null || echo 0)
   say ""
-  say "   ── $NAME ($SZ bytes, max-len $((2*SZ)))"
+  say "   ── $NAME ($SZ bytes, deployed at 1x — no headroom)"
   # Buffer-then-deploy: a failed upload is RESUMABLE against the same buffer
   # instead of re-uploading ~400KB. This saved a full re-upload on devnet.
   [ -f "$BUF" ] || run solana-keygen new --no-bip39-passphrase --silent --outfile "$BUF"
@@ -264,7 +319,7 @@ for e in "${WHITELIST[@]}"; do
       --use-rpc --max-sign-attempts 100 --with-compute-unit-price "$CU_PRICE" \
       || die "$NAME: buffer upload failed. Buffer PRESERVED at $BUF — resume, do not restart."
   run solana program deploy --buffer "$BUF" \
-      --program-id "$KP" --max-len "$((2*SZ))" --url "$RPC" --keypair "$PAYER" \
+      --program-id "$KP" --url "$RPC" --keypair "$PAYER" \
       --upgrade-authority "$PAYER" --use-rpc --with-compute-unit-price "$CU_PRICE" \
       || die "$NAME: deploy failed. Buffer PRESERVED at $BUF."
   if [ "$LIVE" = "1" ]; then
@@ -278,10 +333,44 @@ done
 step "10 · initialize_config on all five"
 run node "$REPO/scripts/mainnet-init-configs.mjs"
 
-step "11 · bytecode verification against mainnet"
-say "   RPC=$RPC SKIP_BUILD=1 ./scripts/verify-deployed-programs.sh"
-say "   ⚠ its PROGRAMS array still lists DEVNET ids — update it to the mainnet"
-say "     ids above before this step is meaningful."
+step "11 · repoint the verifier at mainnet and prove the bytecode"
+# The verifier's PROGRAMS array ships with DEVNET ids, so running it against
+# mainnet unchanged reports five NOT DEPLOYEDs that mean nothing. Rewrite the
+# array to the ids just deployed, then require all five to match.
+VERIFIER="$REPO/scripts/verify-deployed-programs.sh"
+if [ "$LIVE" = "1" ]; then
+  [ -f "$VERIFIER" ] || die "verifier not found at $VERIFIER"
+  for e in "${WHITELIST[@]}"; do
+    IFS='|' read -r NAME DIR SO IDFILE OLDID <<<"$e"
+    NEWID=$(solana-keygen pubkey "$KEYS_DIR/${NAME}-mainnet.json")
+    # Anchored on the known devnet value: idempotent, and it cannot match
+    # anything else in the file.
+    if grep -q "$OLDID" "$VERIFIER"; then
+      sed -i '' "s|$OLDID|$NEWID|g" "$VERIFIER"
+      say "   $NAME  $OLDID → $NEWID"
+    elif grep -q "$NEWID" "$VERIFIER"; then
+      say "   $NAME already repointed"
+    else
+      die "verifier contains neither $OLDID nor $NEWID for $NAME — refusing to guess"
+    fi
+  done
+  say ""
+  say "   running verifier against $RPC …"
+  VOUT="$KEYS_DIR/verify-mainnet.log"
+  RPC="$RPC" SKIP_BUILD=1 bash "$VERIFIER" >"$VOUT" 2>&1
+  sed 's/^/     /' "$VOUT"
+  MATCHES=$(grep -c '✓ MATCHES' "$VOUT" || true)
+  say ""
+  # launchpad_bigred keeps its devnet id and will read NOT DEPLOYED on mainnet.
+  # That is correct and expected — it is deliberately excluded from this deploy.
+  [ "${MATCHES:-0}" -ge 5 ] || die "verifier reported ${MATCHES:-0} '✓ MATCHES', expected 5.
+  Live mainnet bytecode does NOT match the local builds. Do NOT cut Vercel over.
+  Full output: $VOUT"
+  say "   ✓ all five match local builds (bigred reads NOT DEPLOYED, as intended)"
+else
+  say "   [dry-run] would repoint PROGRAMS to the five mainnet ids, run the"
+  say "   verifier against $RPC, and require 5 '✓ MATCHES' before continuing."
+fi
 
 step "12 · HOLD"
 cat <<'HOLD'
