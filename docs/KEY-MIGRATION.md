@@ -377,6 +377,41 @@ removed. Redeployed as `sigma-beta-k4djvp4c9`, now holding the
 `vercel --prod` so the existing source snapshot was rebuilt against the new env
 and no uncommitted work shipped.
 
+> ## ⛔ THAT DEPLOYMENT IS BROKEN — and this section used to imply otherwise
+>
+> **`sigma-beta-k4djvp4c9` has been unable to authenticate to its database since
+> the moment it was created, and is still the live production deployment.**
+> Verified from Vercel runtime logs 2026-09-15: `Authentication failed against
+> database server at aws-1-us-east-1.pooler.supabase.com, the provided database
+> credentials for postgres are not valid`, across `/api/auctions/cron/close`,
+> `/api/alerts/cron/evaluate`, `/api/feed/cron/score` and
+> `/api/market-tokens/cron/sync`. Two days of retries have since tripped
+> Supabase's breaker: `FATAL: (ECIRCUITBREAKER) too many authentication
+> failures, new connections are temporarily blocked`.
+>
+> **Scope, precisely:** public pages still render (`/` and `/login` 200,
+> `/leaderboard` 307 to login). The outage is API routes and DB-backed crons —
+> auction close, renewals, alerts, feed scoring, market-token sync.
+>
+> **Cause is NOT the program-id cutover.** `DATABASE_URL` was changed at 07:34Z
+> on 2026-09-13; every sampled request before 07:33Z returned 200 and failures
+> begin with the 07:35 redeploy that picked up the new value. The program-id
+> swap happened later the same day and is unrelated — it only inherited the
+> broken credential.
+>
+> **Why this section did not say so.** The cutover was verified by scanning the
+> shipped bundle for inlined program ids and confirming the network constant.
+> That check passed and is still accurate. It simply never asked whether the
+> resulting deployment was HEALTHY. Bundle green, runtime down. A cutover is not
+> verified by proving the right bytes shipped; it is verified by proving the
+> thing still works.
+>
+> **Fix is the founder's:** re-enter `DATABASE_URL` from the Supabase dashboard
+> and redeploy. Expect a cool-down — while the breaker is open a *correct*
+> credential can still be refused, so an immediate failure does not mean the new
+> value is also wrong. Consider pausing the crons first; they are retrying on a
+> schedule and holding the breaker open.
+
 Confirmed in the shipped bundle: the launchpad id inlines as the devnet argument
 to `pickProgramId`, the old `3oh7…` is gone, and the network constant folds to
 `let s="devnet",r="mainnet-beta"===s`. That last one matters — `pickProgramId`
