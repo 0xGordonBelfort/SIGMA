@@ -83,10 +83,18 @@ Holders updated in the same pass — local `.env`, plus all four Vercel entries
 (`sigma` and `sigma-beta`, each Production + Preview), then both projects
 redeployed so the running instances picked it up.
 
-**Why this rotation could not strand a caller.** Vercel bakes env at build
-time, so a running deployment keeps the old value until it is redeployed —
-updating the variable is therefore inert, not a cutover, and the cutover is the
-redeploy. On top of that, every cron route accepts `SIGMA_INTERNAL_TOKEN` **or**
+**Why this rotation could not strand a caller.** ⚠️ The original reasoning here
+was WRONG and is corrected in place: it claimed "Vercel bakes env at build time,
+so a running deployment keeps the old value until it is redeployed — updating
+the variable is therefore inert, not a cutover, and the cutover is the redeploy."
+That does not hold for SERVER-SIDE variables. Observed 2026-09-16: deployment
+`6j0il769w`, never redeployed after `DATABASE_URL` was corrected, recovered on
+its own (see docs/KEY-MIGRATION.md §9). Only `NEXT_PUBLIC_*` is build-time, being
+inlined into the client bundle. So updating a server-side secret IS the cutover,
+it takes effect without a redeploy, and it may land a few minutes later as warm
+instances cycle — which means a rotation CAN strand a caller mid-flight and the
+overlap window matters. On top of that, every cron route accepts
+`SIGMA_INTERNAL_TOKEN` **or**
 `CRON_SECRET` (`src/lib/cronAuth.ts:63`), and `CRON_SECRET` was deliberately
 left untouched, so those routes stayed authenticated throughout. The one route
 that accepts the internal token alone —

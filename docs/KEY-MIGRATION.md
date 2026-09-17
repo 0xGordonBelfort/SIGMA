@@ -480,11 +480,29 @@ and no uncommitted work shipped.
 > proven live by a read-only `SELECT 1` through `DIRECT_URL` that connected and
 > executed. `DATABASE_URL` and `DIRECT_URL` in **sigma-beta → Production** were
 > re-synced from that file with the founder's explicit go-ahead (`rm` + `add`,
-> piped, never displayed), then production was redeployed — Vercel bakes env
-> vars at BUILD time, so a value change is inert until a new build.
+> piped, never displayed). Production was then redeployed — **which turned out
+> to be unnecessary.**
 >
-> Four earlier redeploys failed because each faithfully rebuilt with the same
-> non-matching password. A redeploy fixes nothing until the value itself changes.
+> ⚠️ **A SERVER-SIDE ENV CHANGE DOES NOT REQUIRE A REDEPLOY.** An earlier
+> revision of this section claimed Vercel bakes env vars at BUILD time and a
+> value change is "inert until a new build". That is wrong for server-side
+> variables, and it cost four pointless redeploys during this outage.
+>
+> Observed directly: deployment `6j0il769w`, which was NEVER redeployed after the
+> credential was corrected, went from DB-auth failures to clean 200s on its own
+> at 21:05:35Z. A build that is never rebuilt cannot pick up a new value if
+> values are baked at build time.
+>
+> What IS build-time is `NEXT_PUBLIC_*`, which Next.js inlines into the client
+> bundle — that is why the program-id cutover genuinely did need a redeploy.
+> `DATABASE_URL` is server-side and does not. The exact mechanism (runtime
+> injection vs. propagation to lambdas on cold start) is NOT verified here; what
+> is established is that no redeploy was required, and that a change can take a
+> few minutes to appear as warm instances cycle.
+>
+> Four earlier redeploys failed for a different reason: each faithfully rebuilt
+> with the same non-matching password. A redeploy fixes nothing until the value
+> itself changes — and once it changes, no redeploy is needed.
 >
 > ⚠️ **A passing probe can mislead.** Testing `DATABASE_URL` (port 6543) with
 > Prisma returns `prepared statement "s0" already exists`. That is NOT an auth
