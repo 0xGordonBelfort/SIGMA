@@ -85,10 +85,13 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
 import {
-  creatorSubsMigrated,
   runCreatorSubLifecycle,
   sendCreatorSubRenewalPrompts,
 } from "@/lib/creatorSubs";
+// NOT creatorSubsMigrated() — it wraps pgTableExists(), which returns false on
+// ANY error, so "database unreachable" was indistinguishable from "not
+// migrated" and this cron answered 200 through a two-day outage.
+import { pgTableExistsStrict } from "@/lib/pgProbe";
 
 function bearerTokenMatches(authHeader: string, token: string): boolean {
   const provided = Buffer.from(authHeader);
@@ -110,9 +113,31 @@ async function isCronAuthorized(req: Request): Promise<boolean> {
 }
 
 async function runCreatorSubRenewals() {
-  // Fresh-environment protection, same contract the write routes use:
-  // an un-pushed DB degrades honestly instead of 500ing a scheduler.
-  if (!(await creatorSubsMigrated())) {
+  // ⚠️ A CRON THAT CANNOT REACH THE DATABASE MUST NOT ANSWER 2xx.
+  // This previously called creatorSubsMigrated() -> pgTableExists(), which
+  // returns false on ANY error. During the 2026-09-13..16 outage that made an
+  // unreachable database look identical to an un-pushed one, so this route
+  // returned 200 {skipped:"NOT_MIGRATED"} ~60x/hour for two days while every
+  // sibling cron returned 500. Status-code monitoring called it healthy
+  // throughout, which is why nobody was paged. The strict probe throws instead.
+  let migrated: boolean;
+  try {
+    migrated = await pgTableExistsStrict("CreatorSubSettings");
+  } catch (err) {
+    console.error("[creator-subs/cron] database unreachable:", err);
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "DB_UNREACHABLE",
+        detail: String((err as Error)?.message ?? err).slice(0, 300),
+      },
+      { status: 500 }
+    );
+  }
+
+  // Genuinely un-pushed schema on a fresh environment: nothing to do, and the
+  // database ANSWERED. That is a real 200 — it is not a failure being hidden.
+  if (!migrated) {
     return NextResponse.json({
       ok: true,
       skipped: "NOT_MIGRATED",
@@ -124,19 +149,33 @@ async function runCreatorSubRenewals() {
     });
   }
 
-  // PASS A — the monthly charge trigger (T-24h nudge, no debit).
-  const prompts = await sendCreatorSubRenewalPrompts();
-  // PASS B + C — grace rollover and lapse, both conditional updates.
-  const lifecycle = await runCreatorSubLifecycle();
+  try {
+    // PASS A — the monthly charge trigger (T-24h nudge, no debit).
+    const prompts = await sendCreatorSubRenewalPrompts();
+    // PASS B + C — grace rollover and lapse, both conditional updates.
+    const lifecycle = await runCreatorSubLifecycle();
 
-  return NextResponse.json({
-    ok: true,
-    promptScanned: prompts.scanned,
-    prompted: prompts.prompted,
-    alreadyPrompted: prompts.alreadyPrompted,
-    graced: lifecycle.graced,
-    lapsed: lifecycle.lapsed,
-  });
+    return NextResponse.json({
+      ok: true,
+      promptScanned: prompts.scanned,
+      prompted: prompts.prompted,
+      alreadyPrompted: prompts.alreadyPrompted,
+      graced: lifecycle.graced,
+      lapsed: lifecycle.lapsed,
+    });
+  } catch (err) {
+    // The passes are conditional updates, so a partial run is safe to retry;
+    // surfacing 500 is what makes the next run happen and the alert fire.
+    console.error("[creator-subs/cron] renewal passes failed:", err);
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "RENEWALS_FAILED",
+        detail: String((err as Error)?.message ?? err).slice(0, 300),
+      },
+      { status: 500 }
+    );
+  }
 }
 
 // Vercel Cron (GET) + external scheduler / manual admin (POST).
