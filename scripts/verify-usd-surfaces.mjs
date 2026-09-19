@@ -907,6 +907,18 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
   );
 }
 
+// ⚠️ THE DEPLOY SCRIPTS ARE FEE SURFACES TOO — AND THE MOST CONSEQUENTIAL ONES.
+// §8's corpus was src/ only, so deploy-pool.ts spent the whole creator-pays
+// migration telling the operator a superseded creator leg, in a die() message,
+// on the one screen whose action cannot be undone. GLOBBED rather than listed:
+// the next deploy-*.ts is covered the day it lands, rather than the day someone
+// remembers to add it here. Shared by §8a and §8c.
+const DEPLOY_SCRIPTS = fs
+  .readdirSync(path.join(ROOT, "scripts/evm"))
+  .filter((f) => /^deploy-.*\.ts$/.test(f))
+  .sort()
+  .map((f) => `scripts/evm/${f}`);
+
 console.log("\n── 8. A rendered fee rate is DERIVED, never typed ──");
 {
   // A rate typed into a surface is wrong the moment the model moves, and it is
@@ -924,6 +936,7 @@ console.log("\n── 8. A rendered fee rate is DERIVED, never typed ──");
     "src/components/dashboard/DashboardPanels.tsx",
     "src/components/wallet/PanelReferralsTab.tsx",
     "src/app/(app)/dashboard/CreatorRevenueSections.tsx",
+    ...DEPLOY_SCRIPTS,
   ];
   // Stripped here on purpose: a rate DOCUMENTED in a comment is §8b's subject,
   // not this one's. What §8a forbids is a typed rate that reaches a screen.
@@ -951,13 +964,28 @@ console.log("\n── 8. A rendered fee rate is DERIVED, never typed ──");
       text: "each fire is capped at 0.5% of pool depth",
       why: "Big Red depth cap — pinned by verify-bigred against MAX_FIRE_BPS_OF_DEPTH",
     },
+    {
+      // deploy-nft-collection.ts prints the platform's share of MINT proceeds.
+      // fees.ts has no NFT tier at all, so demanding this one derive from the
+      // tier table would be a false positive — and a false positive is how the
+      // next person justifies weakening the check. Its real source is
+      // PLATFORM_MINT_FEE_BPS in contracts/evm/SigmaNFTCollection.sol. An
+      // allowlisted rate that is gated NOWHERE is just a hole with a comment on
+      // it, so the pin below holds this printed figure to that constant.
+      text: "(5.00% of mint proceeds)",
+      why: "NFT mint fee — pinned below against SigmaNFTCollection.PLATFORM_MINT_FEE_BPS",
+    },
   ];
   const typed = [];
+  let excusedInDeploy = 0;
   for (const f of FEE_SURFACES) {
     const src = stripComments(read(f));
     for (const m of src.matchAll(RATE_RE)) {
       const near = src.slice(Math.max(0, m.index - 90), m.index + 90).replace(/\s+/g, " ");
-      if (ALLOWED.some((a) => near.includes(a.text))) continue;
+      if (ALLOWED.some((a) => near.includes(a.text))) {
+        if (DEPLOY_SCRIPTS.includes(f)) excusedInDeploy += 1;
+        continue;
+      }
       typed.push(`${f} → ${m[0]} (…${near.trim().slice(0, 80)}…)`);
     }
   }
@@ -981,6 +1009,26 @@ console.log("\n── 8. A rendered fee rate is DERIVED, never typed ──");
   check(
     derived >= 4,
     `and the check is alive — ${derived} derived feeLabel() render site(s) found, floor 4`
+  );
+
+  // ⚠️ THE GLOB NEEDS ITS OWN FLOOR, FOR EXACTLY THE SAME REASON. A readdir
+  // that returns nothing — a moved directory, a renamed convention, a filter
+  // that stops matching — contributes zero violations and prints OK. That is
+  // not a clean corpus, it is no corpus, and the two are indistinguishable from
+  // the count alone.
+  check(
+    DEPLOY_SCRIPTS.length >= 3,
+    `and the deploy-script glob is alive — ${DEPLOY_SCRIPTS.length} deploy-*.ts found under scripts/evm, floor 3`,
+    DEPLOY_SCRIPTS.join(", ") || "(none — scripts/evm has no deploy-*.ts)"
+  );
+  // ⚠️ AND THE SCAN REALLY REACHES THEM. Listing the files proves nothing on
+  // its own: a read returning empty would yield zero violations AND zero
+  // excuses, and still print OK above. The NFT mint rate is the one rate known
+  // to be in that half of the corpus, so its excusal is the observation that
+  // the half is being read at all.
+  check(
+    excusedInDeploy >= 1,
+    `and the percent scan reaches the deploy scripts — ${excusedInDeploy} allowlisted rate(s) matched there`
   );
 
   // ⚠️ AN ALLOWLIST ENTRY THAT MATCHES NOTHING IS A PERMANENT HOLE. It stopped
@@ -1014,6 +1062,11 @@ console.log("\n── 8. A rendered fee rate is DERIVED, never typed ──");
     `you earn 0.15% of referred DEX volume`,
     `sub="the only slice that pays 0.15%"`,
     `sub="0.15% of the slice above"`,
+    // The deploy-script literal this pass removed, verbatim as it shipped at
+    // c49fd04d. A paraphrase would prove less than it appears to: what has to
+    // be demonstrated is that THIS text — a rate inside a die() message, in a
+    // file the old corpus never opened — is seen now.
+    `      "--creator must be the creator's 0x address. PROVENANCE ONLY: the 0.35% " +`,
   ];
   const missed = MUST_CATCH.filter((s) => !firesOn(s));
   check(
@@ -1024,6 +1077,30 @@ console.log("\n── 8. A rendered fee rate is DERIVED, never typed ──");
   check(
     ALLOWED.every((a) => firesOn(a.text)),
     "and each allowlisted rate is excused BY THE ALLOWLIST, not by a blind spot in the pattern"
+  );
+
+  // ── THE ALLOWLISTED NFT RATE IS PINNED, NOT MERELY EXCUSED ──
+  // An allowlist entry with no gate behind it is a hole with a comment on it.
+  // fees.ts cannot hold this one — there is no NFT tier — so it is held to the
+  // contract constant that actually charges it. Re-price the contract and this
+  // fails until the script is updated; the allowlist entry above goes dead in
+  // the same moment, which the dead-entry check turns into a second failure.
+  const nftBps = Number(
+    stripComments(read("contracts/evm/SigmaNFTCollection.sol")).match(
+      /PLATFORM_MINT_FEE_BPS\s*=\s*(\d+)/
+    )?.[1]
+  );
+  const nftPrinted = stripComments(read("scripts/evm/deploy-nft-collection.ts")).match(
+    /\((\d+\.\d+)% of mint proceeds\)/
+  )?.[1];
+  check(
+    Number.isFinite(nftBps) && nftPrinted !== undefined && nftPrinted === (nftBps / 100).toFixed(2),
+    `  and the allowlisted NFT mint rate is pinned to SigmaNFTCollection.PLATFORM_MINT_FEE_BPS (${
+      Number.isFinite(nftBps) ? `${nftBps} bps` : "constant not found"
+    } → prints ${nftPrinted ?? "nothing"})`,
+    `the deploy script prints ${nftPrinted ?? "no rate"} where the contract charges ${
+      Number.isFinite(nftBps) ? (nftBps / 100).toFixed(2) : "?"
+    }`
   );
 
   // ── EXEMPT, BY NAME AND WITH A REASON ──
@@ -1088,6 +1165,160 @@ console.log("\n── 8b. The fee enumeration is kept in LOCKSTEP with fees.ts �
   check(
     !/0\.70 creator|0\.30 house|0\.50 creator · 0\.10 referral ·\s*\n?\s*\/\/\s*0\.50 house/.test(rowRaw),
     "and no superseded creator/house figure survives anywhere in the block"
+  );
+}
+
+console.log("\n── 8c. A rendered fee SPLIT in bare bps is DERIVED too ──");
+{
+  // ⚠️ THE AXIS §8a IS STRUCTURALLY BLIND TO. RATE_RE is /\d+\.\d+\s*%/ — it
+  // needs a decimal point AND a percent sign. deploy-launchpad printed its
+  // entire split as bare integers, in bps, with neither: "creator 60 / lp 20 /
+  // referral 10 / treasury 40 bps = 130". Every figure in it sat in the corpus
+  // §8a reads, on the operator's screen, and could not be seen. That is not a
+  // gap in the allowlist, it is a gap in the SHAPE, and no amount of tuning
+  // §8a's list would have closed it.
+  //
+  // ── SAME POLARITY AS §8a, AND FOR THE REASON §8a RECORDS LEARNING ──
+  // The temptation is to flag a bare integer only where fee vocabulary sits
+  // nearby, because bare integers are everywhere and fee splits are not. That
+  // is precisely the bet §8a's comment describes losing: a vocabulary list is a
+  // standing guess at the copywriter's phrasing, and it PASSED while catching
+  // one literal in four. So: flag every bare integer that reaches string text,
+  // and pay one allowlist line per legitimate case, each naming what really
+  // gates it. Six lines today, and each one is proven below to still be doing
+  // work.
+  //
+  // What counts as a "bare integer" is decided by the NUMBER's own shape, never
+  // by the prose around it — that distinction is the whole point. A run of
+  // digits that is not part of an identifier, a hex literal or a decimal:
+  // `0x…`, the letters in `ERC-20`, `4.2` and `5.00%` all fall out of the
+  // pattern by that rule alone, the last two because a decimal is §8a's axis
+  // rather than this one.
+  //
+  // ⚠️ AND IT IS READ FROM THE SYNTAX TREE, NOT BY A REGEX OVER TEXT. Only
+  // string and template-literal TEXT is scanned, and never the inside of a
+  // `${…}` — which is the entire distinction this axis has to draw. An
+  // interpolated figure is the FIX and must not be flagged; the identical
+  // digits typed one character to its left are the defect and must be. A regex
+  // over source cannot tell those two apart, and it would also have to guess at
+  // regex literals like /^0x[0-9a-fA-F]{40}$/, whose {40} is not a rendered
+  // number at all. The parser already knows every one of these things.
+  const BARE_INT_RE = /(?<![\w.$])\d+(?![\w.$])/g;
+  const bareIntsOf = (s) => [...s.matchAll(BARE_INT_RE)].map((m) => m[0]);
+  const isLiteralText = (n) =>
+    ts.isStringLiteral(n) ||
+    ts.isNoSubstitutionTemplateLiteral(n) ||
+    ts.isTemplateHead(n) ||
+    ts.isTemplateMiddle(n) ||
+    ts.isTemplateTail(n);
+  // Every bare integer in a file's string text, each carrying the SOURCE line it
+  // was written on — which is what an allowlist entry anchors to, and what a
+  // failure has to name before an operator can go and find it.
+  const bareIntHits = (file, raw) => {
+    const sf = parseTs(file, raw);
+    const lines = raw.split("\n");
+    const hits = [];
+    walkTs(sf, (n) => {
+      if (!isLiteralText(n)) return;
+      const from = lineOfTs(sf, n);
+      const to = sf.getLineAndCharacterOfPosition(n.end).line + 1;
+      const ctx = lines.slice(from - 1, to).join("\n");
+      for (const v of bareIntsOf(n.text)) hits.push({ file, line: from, value: v, ctx });
+    });
+    return hits;
+  };
+
+  const ALLOWED_BPS = [
+    {
+      text: "0x-prefixed 32-byte hex key",
+      why: "a KEY LENGTH, not a fee — and gated on its own line by the /^0x[0-9a-fA-F]{64}$/ shape test, which rejects a key of any other length",
+    },
+    {
+      text: "ERC-20's 0x address",
+      why: "the token STANDARD's name. Not a quantity at all, so there is nothing numeric it could be derived from",
+    },
+    {
+      text: "[1/2] deploying pool",
+      why: "a step counter over the two irreversible steps below it; gated by the script's own structure, which stops if the first fails",
+    },
+    {
+      text: "[2/2] migrating the raise",
+      why: "the other half of that same counter",
+    },
+    {
+      text: "--eth-usd 2487",
+      why: "an EXAMPLE of operator input in a usage line — this script asserts nothing about the rate, which is exactly why the flag is mandatory and never defaulted (pinned by §6)",
+    },
+    {
+      text: 'arg("max-per-wallet") ?? "0"',
+      why: "a CLI default meaning 'unlimited', and never rendered — the line that prints it prints the word, not the digit",
+    },
+  ];
+  // An entry excuses a hit only when it sits on that hit's OWN source line AND
+  // itself contains that digit run. The second half is what keeps an entry from
+  // widening into its neighbourhood: a fee figure appended to the key-length
+  // line is still a violation, because "32-byte hex key" does not contain it.
+  const excusedBy = (hit) =>
+    ALLOWED_BPS.find((a) => hit.ctx.includes(a.text) && bareIntsOf(a.text).includes(hit.value));
+
+  const splits = [];
+  const excusing = new Set();
+  for (const f of DEPLOY_SCRIPTS) {
+    for (const hit of bareIntHits(f, read(f))) {
+      const a = excusedBy(hit);
+      if (a) {
+        excusing.add(a.text);
+        continue;
+      }
+      splits.push(`${f}:${hit.line} → ${hit.value} (…${hit.ctx.trim().replace(/\s+/g, " ").slice(0, 80)}…)`);
+    }
+  }
+  check(
+    splits.length === 0,
+    `no deploy script prints a typed bare-integer split (${DEPLOY_SCRIPTS.length} file(s), ${ALLOWED_BPS.length} allowlisted)`,
+    splits.join(" | ")
+  );
+
+  // ⚠️ NON-VACUITY — AND THIS FORM IS STRONGER THAN A COUNT FLOOR. Every
+  // allowlist entry must have EXCUSED something on this run. If the walk
+  // stopped finding string text at all — a parser upgrade, a moved directory, a
+  // predicate that no longer matches the node kinds — nothing would be excused
+  // and this fails, in the same breath as proving no entry has gone stale. A
+  // dead entry is not clutter: it is a permanent hole, sitting open for a
+  // future literal to drift underneath it.
+  const deadBps = ALLOWED_BPS.filter((a) => !excusing.has(a.text));
+  check(
+    deadBps.length === 0,
+    `and all ${ALLOWED_BPS.length} allowlist entries are LOAD-BEARING — each excused a real bare integer on this run`,
+    deadBps.map((a) => `${a.text} — ${a.why}`).join(" | ")
+  );
+  check(
+    ALLOWED_BPS.every((a) => bareIntsOf(a.text).length > 0),
+    "and each allowlisted case is excused BY THE ALLOWLIST, not by a blind spot in the pattern"
+  );
+
+  // ⚠️ DETECTION POWER, PROVEN AGAINST THE GENUINE LITERAL — the safeguard that
+  // caught §8a being wrong before it shipped. A violation count of zero cannot
+  // distinguish a clean corpus from a pattern that has stopped matching; only
+  // firing it at known-bad input can. This is deploy-launchpad's real fee-split
+  // line as it shipped at c49fd04d, verbatim. Double-quoted because the line
+  // itself is a template literal.
+  const MUST_CATCH_BPS =
+    "  console.log(`  fee split          creator 60 / lp 20 / referral 10 / treasury 40 bps = 130 (enforced in the contract)`);";
+  const caughtBps = bareIntHits("must-catch.ts", MUST_CATCH_BPS).map((h) => h.value);
+  check(
+    caughtBps.length >= 5 && caughtBps.length === bareIntsOf(MUST_CATCH_BPS).length,
+    `and it fires on every figure in the production literal this pass removed (${caughtBps.length} found: ${caughtBps.join(", ")})`,
+    `tree walk found ${caughtBps.length}, a flat scan of the same line finds ${bareIntsOf(MUST_CATCH_BPS).length}`
+  );
+  // ⚠️ AND IT MUST NOT FIRE ON THE FIX. A gate that flagged the derived form
+  // too would be noise, and noise is what gets an allowlist widened until it
+  // excuses the real thing. Same line, figures read from the tier: zero hits.
+  const DERIVED_SHAPE =
+    "  console.log(`  fee split          creator ${SPLIT.creator} / lp ${SPLIT.lp} / referral ${SPLIT.referral} / treasury ${SPLIT.house} bps = ${CURVE_TIER.totalBps} (enforced in the contract)`);";
+  check(
+    bareIntHits("derived-shape.ts", DERIVED_SHAPE).length === 0,
+    "and does NOT fire on the derived form of that same line — an interpolated figure is the fix, not a violation"
   );
 }
 

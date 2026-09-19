@@ -27,6 +27,22 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { robinhoodChain } from "../../src/lib/wallets/robinhoodChain";
+import { FEE_TIERS, feeLabel } from "../../src/lib/launchpad/fees";
+
+/* ── EVERY RATE THIS SCRIPT PRINTS COMES FROM THE MASTER MODEL ──
+ * The creator leg in the --creator refusal below was TYPED, and it went stale
+ * at the creator-pays migration: the operator holding the private key was told
+ * the superseded figure, at the one step that cannot be undone, with no gate
+ * covering it (§8's corpus was src/ only). Read the tier instead — dex_evm is
+ * the schedule SigmaPool.sol enforces on a graduated market — and the screen
+ * cannot drift from the model again.
+ */
+const POOL_TIER = FEE_TIERS.dex_evm;
+const SPLIT = POOL_TIER.split;
+/** One leg as a BARE 2-decimal figure, which is how the split line below has
+ *  always rendered them — the total carries the % sign, the legs do not.
+ *  Derived from feeLabel so a single function decides how a rate is spelled. */
+const leg = (bps: number) => feeLabel(bps).replace("%", "");
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -57,7 +73,7 @@ async function main() {
   if (!/^0x[0-9a-fA-F]{40}$/.test(token)) die("--token must be the launched ERC-20's 0x address.");
   if (!/^0x[0-9a-fA-F]{40}$/.test(creator)) {
     die(
-      "--creator must be the creator's 0x address. PROVENANCE ONLY: the 0.35% " +
+      `--creator must be the creator's 0x address. PROVENANCE ONLY: the ${feeLabel(SPLIT.creator)} ` +
         "swap leg is routed to whoever the MARKET names (Market.bigRed, else the " +
         "creator), passed to the pool by migrate() — so a typo here cannot " +
         "misroute fees, which it could when this flag was the fee recipient."
@@ -85,9 +101,13 @@ async function main() {
   console.log(`  launchpad          ${launchpad}`);
   console.log(`  creator            ${creator}  (provenance; the fee recipient comes from the market)`);
   console.log(`  treasury           ${treasury}`);
-  console.log(`  swap fee           1.30%  (0.60 creator · 0.20 LP · 0.10 referral · 0.40 house)`);
+  console.log(
+    `  swap fee           ${feeLabel(POOL_TIER.totalBps)}  (${leg(SPLIT.creator)} creator · ${leg(SPLIT.lp)} LP · ${leg(SPLIT.referral)} referral · ${leg(SPLIT.house)} house)`
+  );
   console.log(`                     referral is carved from the CREATOR's leg, not Sigma's`);
-  console.log(`                     no referrer → folds to house (0.50) · self-referral → back to creator (0.70)`);
+  console.log(
+    `                     no referrer → folds to house (${leg(SPLIT.house + SPLIT.referral)}) · self-referral → back to creator (${leg(SPLIT.creator + SPLIT.referral)})`
+  );
   console.log(`  seed liquidity     LOCKED forever — no path burns the seed shares`);
   console.log(`  LP rewards         swap fee only; no protocol-margin subsidy exists`);
 

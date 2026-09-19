@@ -37,6 +37,17 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { robinhoodChain } from "../../src/lib/wallets/robinhoodChain";
+import { FEE_TIERS } from "../../src/lib/launchpad/fees";
+
+/* ── THE SPLIT THIS DEPLOY PRINTS IS READ, NEVER TYPED ──
+ * bonding_evm, not dex_evm: this script deploys the BONDING stage, and the two
+ * tiers are conceptually distinct even while their numbers agree. The figures
+ * below are printed in BPS — bare integers, no % sign — which is exactly why
+ * every percentage-shaped gate was blind to them; §8c of
+ * scripts/verify-usd-surfaces.mjs is the axis that now covers this shape.
+ */
+const CURVE_TIER = FEE_TIERS.bonding_evm;
+const SPLIT = CURVE_TIER.split;
 
 /* ── The curve's shape, shared by both chains ── */
 // programs/sigma-launchpad/src/constants.rs:17 and :26. The 85/30 RATIO is the
@@ -128,12 +139,23 @@ async function main() {
   console.log(`  treasury           ${treasury}`);
   console.log(`  ETH reference      $${ethUsd.toLocaleString()}`);
   console.log(`  graduates at       ${formatEther(derivedGraduationWei)} ETH   (target ${formatEther(GRADUATION_TARGET_WEI)}, mirrors Pons)`);
-  console.log(`  initVirtualQuote   ${formatEther(initVirtualQuote)} ETH   (85/30 curve shape preserved)`);
+  // The ratio is DERIVED rather than allowlisted. Both constants are declared
+  // at the top of this file and are precisely what this line describes, so an
+  // interpolation is shorter than an allowlist entry and maintains itself; an
+  // allowlist entry would have to be re-proven in another file every time
+  // either constant moved, which is the drift this whole pass exists to stop.
+  console.log(
+    `  initVirtualQuote   ${formatEther(initVirtualQuote)} ETH   (${CURVE_GRADUATION_NUM}/${CURVE_VIRTUAL_NUM} curve shape preserved)`
+  );
   console.log(`  minimum buy        $${minBuyUsd}  (${formatEther(minBuyQuote)} ETH)`);
   console.log(`  graduation fee     ${graduationFeeBps} bps`);
   console.log(`  snipe tax goes to  ${snipeTaxToLp ? "LP reserve" : "treasury"}`);
-  console.log(`  fee split          creator 60 / lp 20 / referral 10 / treasury 40 bps = 130 (enforced in the contract)`);
-  console.log(`                     referral is carved from the CREATOR's leg; no referrer → it folds to treasury (50)`);
+  console.log(
+    `  fee split          creator ${SPLIT.creator} / lp ${SPLIT.lp} / referral ${SPLIT.referral} / treasury ${SPLIT.house} bps = ${CURVE_TIER.totalBps} (enforced in the contract)`
+  );
+  console.log(
+    `                     referral is carved from the CREATOR's leg; no referrer → it folds to treasury (${SPLIT.house + SPLIT.referral})`
+  );
   // ⚠️ A ZERO HERE IS NOT A DEGRADED FEATURE — IT RE-OPENS A FUND TRAP.
   // `poolFactory` is immutable with no setter. Without it migrateStalled
   // reverts and the authority-only migrate() is once again the ONLY way the
