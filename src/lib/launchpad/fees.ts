@@ -24,7 +24,7 @@
 // ║                                                                          ║
 // ║   THE CLIFF   a $15M MARKET CAP threshold, reached (if ever) long AFTER ║
 // ║               graduation, on the AMM. It only changes the fee SCHEDULE: ║
-// ║               1.25% -> 0.30%. Nothing migrates and nothing is released. ║
+// ║               1.30% -> 0.30%. Nothing migrates and nothing is released. ║
 // ║                                                                          ║
 // ║  A token graduates once and may never reach the cliff. Calling the      ║
 // ║  cliff "graduation" makes a fee-schedule change sound like a migration, ║
@@ -46,20 +46,22 @@
 // ║     FLAT FOREVER, NO CLIFF. The $15M tier below is post-graduation only. ║
 // ║                                                                          ║
 // ║  1b) BONDING CURVE (ROBINHOOD / EVM)   Total 1.30%  (130 bps)           ║
-// ║       ├─ Creator     0.70%  ( 70 bps)  paid in ETH, never the token     ║
+// ║       ├─ Creator     0.60%  ( 60 bps)  paid in ETH, never the token     ║
 // ║       ├─ Liquidity   0.20%  ( 20 bps)                                   ║
-// ║       └─ House/Sigma  0.40%  ( 40 bps)                                  ║
+// ║       ├─ Referral    0.10%  ( 10 bps)  carved from the CREATOR's leg    ║
+// ║       └─ House/Sigma  0.40%  ( 40 bps)  whole — it funds no referral    ║
 // ║     Enforced in contracts/evm/SigmaBondingCurve.sol, NOT from this file. ║
-// ║     The chains split differently on purpose (founder 2026-09-06); this   ║
-// ║     table's FEE_TIERS models the SOLANA side only, so do not read a      ║
-// ║     Robinhood disclosure off CREATOR_FEE_LABEL.                          ║
+// ║     The chains split differently on purpose (founder 2026-09-06), but    ║
+// ║     FEE_TIERS models BOTH sides — bonding_evm, dex_evm and               ║
+// ║     nonplatform_evm all live here. Still never read a Robinhood          ║
+// ║     disclosure off CREATOR_FEE_LABEL: that one is the SOLANA leg.        ║
 // ║                                                                          ║
 // ║  2) DEX (POST-GRADUATION)                                               ║
-// ║     a) $69K – $15M market cap        Total 1.25%  (125 bps)            ║
-// ║       ├─ Creator     0.35%  ( 35 bps)                                   ║
-// ║       ├─ Referral    0.15%  ( 15 bps)                                   ║
-// ║       ├─ House/Sigma  0.50%  ( 50 bps)                                  ║
-// ║       └─ Liquidity   0.25%  ( 25 bps)                                   ║
+// ║     a) $69K – $15M market cap        Total 1.30%  (130 bps)            ║
+// ║       ├─ Creator     0.40%  ( 40 bps)  funds the referral below         ║
+// ║       ├─ Referral    0.10%  ( 10 bps)  carved from the creator's leg    ║
+// ║       ├─ House/Sigma  0.60%  ( 60 bps)  whole                           ║
+// ║       └─ Liquidity   0.20%  ( 20 bps)                                   ║
 // ║     b) $15M+ market cap              Total 0.30%  ( 30 bps)            ║
 // ║       ├─ Creator     0.05%  (  5 bps)                                   ║
 // ║       ├─ Referral    0.00%  (  0 bps)                                   ║
@@ -68,9 +70,10 @@
 // ╠═══════════════════════════════════════════════════════════════════════╣
 // ║  Referral: the referral share is part of the headline total. When a    ║
 // ║  trade has no attributed referrer, that share stays with the House     ║
-// ║  (it never increases the total). Referral attribution + payout wiring   ║
-// ║  is a future task; these helpers compute the canonical split today so   ║
-// ║  the UI/disclosures/analytics are correct.                             ║
+// ║  (it never increases the total). ON EVM THE PAYOUT IS LIVE: both       ║
+// ║  SigmaBondingCurve and SigmaPool credit the referrer per trade, so     ║
+// ║  "attribution is a future task" is true of SOLANA only, which still    ║
+// ║  holds its 0.10% leg in treasury until that ships.                     ║
 // ║                                                                          ║
 // ║  Cashback: NOT IMPLEMENTED, AND NOT SHOWN AS A SPLIT.                   ║
 // ║  This block used to say the toggle redirects "the creator's 0.45%" to  ║
@@ -233,7 +236,7 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
     split: { creator: 50, referral: 10, house: 50, lp: 20 },
   },
   // ── BONDING CURVE, ROBINHOOD / EVM — founder-locked 2026-09-06 ──
-  // 0.70 creator / 0.20 LP / 0.40 house = 1.30%. Same total as Solana, a
+  // 0.60 creator / 0.20 LP / 0.10 referral / 0.40 house = 1.30%. Same total as Solana, a
   // DIFFERENT split, and that is deliberate rather than drift.
   //
   // ⚠️ WHY THIS TIER HAD TO EXIST. Without it every Robinhood disclosure read
@@ -242,29 +245,37 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
   // chains that pay differently, so the tier is the fix and the chain-aware
   // helpers below are how surfaces reach it.
   //
-  // NO REFERRAL LEG. Solana holds 0.10% in treasury against a future referral
-  // programme; the EVM split has no such carve-out, so `referral: 0` here is a
-  // real zero, not an unfilled placeholder.
+  // A REAL REFERRAL LEG, CARVED OUT OF TREASURY. This block used to say the EVM
+  // split had no such carve-out and that `referral: 0` was "a real zero, not an
+  // unfilled placeholder". That is no longer true: SigmaBondingCurve declares
+  // REFERRAL_FEE_BPS = 10 and credits claimable[referrer] on every trade. The
+  // 10 bps came OUT of treasury (40 -> 30), so the trader's total never moved;
+  // with no referrer, or a self-referral, it folds straight back to treasury.
   //
   // Enforced on chain by contracts/evm/SigmaBondingCurve.sol, whose constructor
-  // asserts the same three numbers sum to 130. This table mirrors that contract;
+  // asserts the same four numbers sum to 130. This table mirrors that contract;
   // it does not drive it.
   bonding_evm: {
     id: "bonding_evm",
     stage: "bonding",
     label: "Bonding curve · Robinhood",
     totalBps: 130, // 1.30%
-    split: { creator: 70, referral: 0, house: 40, lp: 20 },
+    split: { creator: 60, referral: 10, house: 40, lp: 20 },
   },
   // ── POST-GRADUATION AMM, ROBINHOOD / EVM ──
-  // 0.35 creator / 0.25 lp / 0.65 house = 1.25%. Total and LP share are
-  // IDENTICAL to dex_standard, which is what a trader and an LP actually
-  // compare; Solana's 15 bps referral leg is folded into house here because
-  // there is no referral programme on EVM to pay it to. Leaving a leg that
-  // nothing pays would be the same fiction this branch spent its time removing.
+  // 0.60 creator / 0.20 lp / 0.10 referral / 0.40 house = 1.30%. Total, LP share
+  // AND referral leg are now IDENTICAL to dex_standard — which is what a trader
+  // and an LP actually compare; only the creator/house division differs.
+  //
+  // This block used to say Solana's referral leg was "folded into house here
+  // because there is no referral programme on EVM to pay it to", and that
+  // leaving a leg nothing pays would be a fiction. Both claims have inverted:
+  // SigmaPool pays the referrer on chain, and the fiction would now be the
+  // claim that it does not. The leg is carved OUT of house, and folds back into
+  // house only when a trade names no referrer or the trader refers themselves.
   //
   // Enforced by contracts/evm/SigmaPool.sol, whose constructor asserts the same
-  // three numbers sum to 125. This table mirrors the contract, not vice versa.
+  // four numbers sum to 130. This table mirrors the contract, not vice versa.
   //
   // NO LARGE-CAP CLIFF ENTRY. The $15M tier is Solana-only today: the EVM pool
   // has no large_cap flag and charges one rate at every size. When that
@@ -273,16 +284,16 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
     id: "dex_evm",
     stage: "dex",
     label: "AMM · Robinhood",
-    totalBps: 125, // 1.25%
-    split: { creator: 35, referral: 0, house: 65, lp: 25 },
+    totalBps: 130, // 1.30%
+    split: { creator: 60, referral: 10, house: 40, lp: 20 },
     minMarketCapUsd: GRADUATION_MARKET_CAP_USD,
   },
   dex_standard: {
     id: "dex_standard",
     stage: "dex",
     label: "DEX · $69K–$15M",
-    totalBps: 125, // 1.25%
-    split: { creator: 35, referral: 15, house: 50, lp: 25 },
+    totalBps: 130, // 1.30%
+    split: { creator: 40, referral: 10, house: 60, lp: 20 },
     minMarketCapUsd: GRADUATION_MARKET_CAP_USD,
     maxMarketCapUsd: DEX_LARGE_TIER_MARKET_CAP_USD,
   },
@@ -318,7 +329,7 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
     stage: "nonplatform",
     label: "Non-platform token",
     totalBps: 50, // 0.50%
-    split: { creator: 0, referral: 5, house: 45, lp: 0 },
+    split: { creator: 0, referral: 10, house: 40, lp: 0 },
   },
   // ── CROSS-CHAIN: A SEPARATE BUSINESS WITH SEPARATE COSTS ──
   // Buying a token on another chain is not a Sigma launch. There is no creator
@@ -368,16 +379,16 @@ export const PLATFORM_FEE_BPS = HOUSE_FEE_BPS + REFERRAL_FEE_BPS; // 60 · 0.60%
 export const PLATFORM_NET_FEE_BPS = HOUSE_FEE_BPS; // 50 · 0.50%
 
 /** DEX · $69K–$15M (standard tier) */
-export const DEX_TRADE_FEE_BPS = FEE_TIERS.dex_standard.totalBps; // 125 · 1.25%
-export const DEX_CREATOR_FEE_BPS = FEE_TIERS.dex_standard.split.creator; // 35 · 0.35%
-export const DEX_REFERRAL_FEE_BPS = FEE_TIERS.dex_standard.split.referral; // 15 · 0.15%
-export const DEX_HOUSE_FEE_BPS = FEE_TIERS.dex_standard.split.house; // 50 · 0.50%
-export const DEX_LP_FEE_BPS = FEE_TIERS.dex_standard.split.lp; // 25 · 0.25%
+export const DEX_TRADE_FEE_BPS = FEE_TIERS.dex_standard.totalBps; // 130 · 1.30%
+export const DEX_CREATOR_FEE_BPS = FEE_TIERS.dex_standard.split.creator; // 40 · 0.40%
+export const DEX_REFERRAL_FEE_BPS = FEE_TIERS.dex_standard.split.referral; // 10 · 0.10%
+export const DEX_HOUSE_FEE_BPS = FEE_TIERS.dex_standard.split.house; // 60 · 0.60%
+export const DEX_LP_FEE_BPS = FEE_TIERS.dex_standard.split.lp; // 20 · 0.20%
 /** @deprecated DEX no longer pays trader cashback in the master model. */
 export const DEX_CASHBACK_FEE_BPS = 0;
 /** @deprecated use DEX_REFERRAL_FEE_BPS. */
-export const DEX_AFFILIATE_FEE_BPS = DEX_REFERRAL_FEE_BPS; // 15
-export const DEX_PLATFORM_NET_FEE_BPS = DEX_HOUSE_FEE_BPS; // 50 · 0.50%
+export const DEX_AFFILIATE_FEE_BPS = DEX_REFERRAL_FEE_BPS; // 10
+export const DEX_PLATFORM_NET_FEE_BPS = DEX_HOUSE_FEE_BPS; // 60 · 0.60%
 
 /** DEX · $15M+ (large-cap tier) */
 export const DEX_LARGE_TRADE_FEE_BPS = FEE_TIERS.dex_large.totalBps; // 30 · 0.30%
@@ -406,15 +417,15 @@ export const PLATFORM_NET_FEE_LABEL = feeLabel(PLATFORM_NET_FEE_BPS); // "0.50%"
 export const LP_FEE_LABEL = feeLabel(LP_FEE_BPS); // "0.20%"
 
 /** DEX labels. `DEX_TRADE_FEE_LABEL` is the standard (first) DEX tier. */
-export const DEX_TRADE_FEE_LABEL = feeLabel(DEX_TRADE_FEE_BPS); // "1.25%"
+export const DEX_TRADE_FEE_LABEL = feeLabel(DEX_TRADE_FEE_BPS); // "1.30%"
 export const DEX_PLATFORM_NET_FEE_LABEL = feeLabel(DEX_HOUSE_FEE_BPS); // "0.50%"
-export const DEX_LP_FEE_LABEL = feeLabel(DEX_LP_FEE_BPS); // "0.25%"
+export const DEX_LP_FEE_LABEL = feeLabel(DEX_LP_FEE_BPS); // "0.20%"
 /** Creator's share of a POST-GRADUATION swap. Distinct from
  *  CREATOR_FEE_LABEL, which is the bonding-curve share — conflating the two
  *  is why a dashboard line about locked graduation liquidity quoted the
  *  bonding number. */
-export const DEX_CREATOR_FEE_LABEL = feeLabel(DEX_CREATOR_FEE_BPS); // "0.35%"
-export const DEX_AFFILIATE_FEE_LABEL = feeLabel(DEX_REFERRAL_FEE_BPS); // "0.15%"
+export const DEX_CREATOR_FEE_LABEL = feeLabel(DEX_CREATOR_FEE_BPS); // "0.40%"
+export const DEX_AFFILIATE_FEE_LABEL = feeLabel(DEX_REFERRAL_FEE_BPS); // "0.10%"
 export const DEX_LARGE_TRADE_FEE_LABEL = feeLabel(DEX_LARGE_TRADE_FEE_BPS); // "0.30%"
 
 /* ── Legacy per-toggle helpers (bonding curve cashback) ──────────────── */
@@ -440,8 +451,10 @@ export function traderCashbackBps(cashback: boolean): number {
  *  the Sigma Terminal board. `marketCapUsd` selects the DEX tier once
  *  graduated. If both `graduated` and `bucket` are present, an explicit
  *  `graduated === true` wins. */
-/** Which chain's economics apply. Only the BONDING tier differs by chain —
- *  post-graduation the AMM is Solana-only today, so the DEX tiers are shared. */
+/** Which chain's economics apply. BOTH stages differ by chain: bonding_evm vs
+ *  bonding, and dex_evm vs dex_standard/dex_large. The claim that the AMM was
+ *  "Solana-only today, so the DEX tiers are shared" was already false when it
+ *  was written — dex_evm exists and resolveFeeTier returns it for robinhood. */
 export type FeeChain = "solana" | "robinhood";
 
 export interface FeeStageInput {
@@ -488,11 +501,17 @@ export function resolveFeeStage(token: FeeStageInput): FeeStage {
  * false by init_pool and can only be changed by the authority-gated
  * set_pool_tier, whose only callers today are test files.
  *
- * So a token ABOVE $15M is charged the STANDARD 1.25% on chain while this
+ * So a token ABOVE $15M is charged the STANDARD 1.30% on chain while this
  * function returns the 0.30% large tier — a fee shown to the user that is
- * 4.17x lower than the one they pay. The quote path is already correct
- * (quoteDexBuy uses dexTotalBps(pool.largeCap), the real flag); it is the
- * DISPLAY that can diverge.
+ * 4.33x lower than the one they pay.
+ *
+ * ⚠️ "The quote path is already correct" USED TO FOLLOW HERE, AND IT WAS THE
+ * SENTENCE THAT KEPT A REAL BUG ALIVE. quoteDexBuy does read the real flag via
+ * dexTotalBps — but dexPoolDecode.ts hardcoded its STANDARD total at 125 after
+ * the program moved to 130, so the quote path was mispricing every standard
+ * trade while this comment vouched for it. It is 130 there now. Say only what
+ * is pinned: the display can diverge from the tier, and the quote path is
+ * correct exactly as long as dexPoolDecode's constants track the program.
  *
  * Pass `onChainLargeCap` wherever a pool snapshot is in hand — it is
  * authoritative and market cap is ignored. Callers that cannot supply it are
@@ -574,15 +593,36 @@ export function bondingTierFor(chain?: FeeChain | null): FeeTier {
  * CREATOR_FEE_LABEL / HOUSE_FEE_LABEL constants below are the SOLANA numbers
  * and are correct only for a Solana launch. */
 
-/** "0.50%" on Solana, "0.70%" on Robinhood. */
+/** "0.50%" on Solana, "0.60%" on Robinhood — the EVM creator leg funds that
+ *  chain's referral (70 -> 60), which is why the two differ by 10 rather than
+ *  the 20 they did before creator-pays. */
 export function creatorFeeLabelFor(chain?: FeeChain | null): string {
   return feeLabel(bondingTierFor(chain).split.creator);
 }
-/** Sigma's take: house + referral, since the referral leg is held in treasury
- *  on Solana and does not exist on EVM. "0.60%" vs "0.40%". */
+/** Sigma's take at the BONDING stage: "0.60%" on Solana, "0.40%" on Robinhood.
+ *
+ *  ⚠️ THE OLD RATIONALE WAS FALSE ON BOTH HALVES. It read "house + referral,
+ *  since the referral leg is held in treasury on Solana and does not exist on
+ *  EVM" and added the referral unconditionally. EVM has a referral leg now, and
+ *  under creator-pays that leg is carved out of the CREATOR's share on both
+ *  chains — so adding it everywhere presented 10 bps of the creator's money as
+ *  Sigma revenue.
+ *
+ *  The leg counts here only while it is DORMANT. On the Solana curve
+ *  `split_trade_fee` routes it to the treasury because no curve-side referral
+ *  payout exists yet, so those 10 bps really are Sigma's today and belong in
+ *  this number. On the EVM curve SigmaBondingCurve credits claimable[referrer]
+ *  per trade, so they are not.
+ *
+ *  Scope is the bonding stage by construction: every caller passes a chain and
+ *  nothing else (chains/route.ts, LaunchCreateInline), and all of them describe
+ *  what a creator will pay on a launch they are about to make. A graduated DEX
+ *  pool reaches its numbers through resolveFeeTier, not through here. */
 export function platformFeeLabelFor(chain?: FeeChain | null): string {
   const t = bondingTierFor(chain);
-  return feeLabel(t.split.house + t.split.referral);
+  // Matches bondingTierFor's own default: absent/unknown chain means Solana.
+  const referralIsDormant = chain !== "robinhood";
+  return feeLabel(t.split.house + (referralIsDormant ? t.split.referral : 0));
 }
 /** "0.20%" on both today, but read it from the tier rather than assuming. */
 export function lpFeeLabelFor(chain?: FeeChain | null): string {
@@ -742,8 +782,10 @@ export function applyBps(amount: number, bps: number): number {
  *  This is THE single formula for LP yield across the app — pool rows, the
  *  Add-Liquidity modal, and positions all route through it so APR is always
  *  consistent with the fee config. `lpFeeBps` MUST come from the market-cap
- *  DEX tier (resolveDexTier(...).split.lp) — 25 under $15M, 20 above — so the
- *  yield reflects the real fee the pool earns. Concentrated positions scale
+ *  DEX tier (resolveDexTier(...).split.lp) — 20 bps at BOTH tiers now, where it
+ *  used to be 25 under $15M and 20 above — so the yield reflects the real fee
+ *  the pool earns. Keep reading it from the tier rather than inlining 20: the
+ *  two tiers agreeing today is a coincidence of values, not a guarantee. Concentrated positions scale
  *  this base by a capital-efficiency multiplier at the call site. */
 export function lpAprPct(
   volumeUsd: number,

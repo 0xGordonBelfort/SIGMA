@@ -145,12 +145,12 @@ for (const v of volumes) {
     )} ${padL(usd(referralVolumeCut(v, UNDER)), 14)}`
   );
 }
-ok("0.15% of $100 = $0.15", referralVolumeCut(100, UNDER) === 0.15);
-ok("0.15% of $1,000 = $1.50", referralVolumeCut(1_000, UNDER) === 1.5);
-ok("0.15% of $10,000 = $15.00", referralVolumeCut(10_000, UNDER) === 15);
-ok("0.15% of $250,000 = $375.00", referralVolumeCut(250_000, UNDER) === 375);
-ok("0.15% of $1,000,000 = $1,500.00", referralVolumeCut(1_000_000, UNDER) === 1500);
-ok("rate is 15 bps", REFERRAL_VOLUME_BPS === 15);
+ok("0.10% of $100 = $0.10", referralVolumeCut(100, UNDER) === 0.1);
+ok("0.10% of $1,000 = $1.00", referralVolumeCut(1_000, UNDER) === 1);
+ok("0.10% of $10,000 = $10.00", referralVolumeCut(10_000, UNDER) === 10);
+ok("0.10% of $250,000 = $250.00", referralVolumeCut(250_000, UNDER) === 250);
+ok("0.10% of $1,000,000 = $1,000.00", referralVolumeCut(1_000_000, UNDER) === 1000);
+ok("rate is 10 bps", REFERRAL_VOLUME_BPS === 10);
 
 /* ── 3. THE $15M CEILING — at / just under / just over ──────────────── */
 console.log("\n[$15M market-cap ceiling · evaluated PER-TRADE at trade time]");
@@ -181,10 +181,10 @@ for (const c of capCases) {
     )}`
   );
 }
-ok("just UNDER $15M → 15 bps", referralVolumeBpsAtMarketCap(CEIL - 1) === 15);
+ok("just UNDER $15M → 10 bps", referralVolumeBpsAtMarketCap(CEIL - 1) === 10);
 ok("EXACTLY $15M → 0 bps (boundary is inclusive-above)", referralVolumeBpsAtMarketCap(CEIL) === 0);
 ok("just OVER $15M → 0 bps", referralVolumeBpsAtMarketCap(CEIL + 1) === 0);
-ok("null market cap → 15 bps (treated as below)", referralVolumeBpsAtMarketCap(null) === 15);
+ok("null market cap → 10 bps (treated as below)", referralVolumeBpsAtMarketCap(null) === 10);
 
 /* ── 4. Above the ceiling the slice does NOT fold to House ──────────── */
 console.log("\n[what happens to the slice above the ceiling]");
@@ -220,10 +220,15 @@ for (const [label, b] of [
     )}`
   );
 }
-ok("under, referred: referral 15 bps", belowRef.recipients.referral === 15);
+ok("under, referred: referral 10 bps", belowRef.recipients.referral === 10);
+// ⚠️ BOTH NUMBERS MOVED, AND NOT BY THE SAME AMOUNT. This read "15 bps folds
+// into house (50→65)". Under creator-pays the DEX referral is 10 bps and
+// dex_standard's house is 60, so an unreferred trade folds 60 → 70. The house
+// figure changed because the CREATOR's leg funds the referral now (50 → 40),
+// not because the fold itself changed.
 ok(
-  "under, UNREFERRED: 15 bps folds into house (50→65)",
-  belowNoRef.recipients.referral === 0 && belowNoRef.recipients.house === 65
+  "under, UNREFERRED: 10 bps folds into house (60→70)",
+  belowNoRef.recipients.referral === 0 && belowNoRef.recipients.house === 70
 );
 ok("above ceiling: referral 0 bps", above.recipients.referral === 0);
 ok(
@@ -246,25 +251,28 @@ console.log(
     bondingAmts.recipients.creator
   )}`
 );
-// ⚠️ THIS SECTION WAS FAILING, IN THE REPO, ASSERTING A RATE THAT IS NOT THE
-// SHIPPED ONE. It read "bonding referral is the same 15 bps" against
-// REFERRAL_VOLUME_BPS (15) — the DEX/volume rate. The bonding tier's referral
-// leg is 10 bps (fees.ts: bonding split 50/10/50/20, and verify-fee-invariants
-// pins it in EXPECTED). Both assertions failed on correct code and this script
-// exited 1: `npx tsx scripts/referral-program-check.ts` -> "2 FAILURE(S)".
+// ⚠️ THE TWO RATES HAVE CONVERGED, AND THIS SECTION NO LONGER ASSERTS THEY
+// DIFFER. It used to, and the reasoning was sound at the time: the bonding
+// referral leg (10 bps, part of a 130 bps bonding schedule) and the DEX volume
+// rate (then 15 bps) were independent numbers, and an earlier version of this
+// file asserted they were EQUAL — which failed on correct code, because the
+// fee tables had never had that relationship.
 //
-// The two rates differ on purpose. REFERRAL_VOLUME_BPS is what a referrer earns
-// on DEX volume; the bonding curve's referral leg is part of a different
-// schedule with a different total. Asserting they are equal encoded a
-// relationship the fee tables have never had.
+// The creator-pays migration moved the DEX referral leg to 10 bps, so both now
+// read 10. That does NOT restore the equality this section once wrongly
+// asserted: they are still independent constants that happen to coincide, and
+// re-adding `BONDING_REFERRAL_BPS === REFERRAL_VOLUME_BPS` would re-encode the
+// same false relationship — it would simply pass today by accident.
+//
+// So this checks each against its OWN source and says nothing about the pair.
 const BONDING_REFERRAL_BPS = FEE_TIERS.bonding.split.referral;
 ok(
-  `bonding referral is ${BONDING_REFERRAL_BPS} bps — its own rate, NOT the ${REFERRAL_VOLUME_BPS} bps volume rate`,
+  `bonding referral is ${BONDING_REFERRAL_BPS} bps, read from its own tier`,
   bonding.recipients.referral === BONDING_REFERRAL_BPS
 );
 ok(
-  "and the two schedules are deliberately different",
-  BONDING_REFERRAL_BPS !== REFERRAL_VOLUME_BPS
+  `DEX volume rate is ${REFERRAL_VOLUME_BPS} bps, read from dex_standard — independently of the above`,
+  REFERRAL_VOLUME_BPS === FEE_TIERS.dex_standard.split.referral
 );
 ok(
   `bonding referral on $10k = ${usd((10_000 * BONDING_REFERRAL_BPS) / 10_000)}`,

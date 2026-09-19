@@ -114,11 +114,22 @@ function main() {
     // table. Editing fees.ts and this line together, in one commit, moved the
     // published EVM split away from what the contract charges and the gate
     // exited 0. The anchor is section 2b below; the comment is now true.
-    bonding_evm: { total: 130, creator: 70, referral: 0, house: 40, lp: 20 },
-    // Robinhood AMM. Same total and same LP share as dex_standard; Solana's
-    // referral leg folded into house because EVM has no referral programme.
-    dex_evm: { total: 125, creator: 35, referral: 0, house: 65, lp: 25 },
-    dex_standard: { total: 125, creator: 35, referral: 15, house: 50, lp: 25 },
+    bonding_evm: { total: 130, creator: 60, referral: 10, house: 40, lp: 20 },
+    // Robinhood AMM. Same total, same LP share AND the same referral leg as
+    // dex_standard — the EVM referral is real on chain (SigmaPool.sol credits
+    // claimable[referrer] per swap). It is carved out of the CREATOR's leg,
+    // not house: the creator funds it (70 -> 60) and Sigma stays whole at 40.
+    //
+    // ⚠️ THE CREATOR/HOUSE SPLIT DIFFERS FROM dex_standard ON PURPOSE, AND THE
+    // ASYMMETRY IS NOT DRIFT. EVM house was already 40 and never funded a
+    // referral, so it stays; Solana house HAD been funding one, so it returns
+    // to 60 as its creator drops to 40. Same rule, two starting points. Do not
+    // reconcile these to a single pair of numbers.
+    //
+    // On an absent referrer the leg folds to house; on a SELF-REFERRAL it
+    // returns to the creator it was carved from, so the trader gains nothing.
+    dex_evm: { total: 130, creator: 60, referral: 10, house: 40, lp: 20 },
+    dex_standard: { total: 130, creator: 40, referral: 10, house: 60, lp: 20 },
     dex_large: { total: 30, creator: 5, referral: 0, house: 5, lp: 20 },
   } as const;
 
@@ -215,6 +226,7 @@ function main() {
         total: solConst(CURVE_SOL, "TRADE_FEE_BPS"),
         creator: solConst(CURVE_SOL, "CREATOR_FEE_BPS"),
         lp: solConst(CURVE_SOL, "LP_FEE_BPS"),
+        referral: solConst(CURVE_SOL, "REFERRAL_FEE_BPS"),
         house: solConst(CURVE_SOL, "TREASURY_FEE_BPS"),
       };
       for (const [leg, onChain] of Object.entries(evmChain)) {
@@ -234,11 +246,16 @@ function main() {
         t.split.house === evmChain.house,
         `bonding_evm house ${t.split.house} == TREASURY_FEE_BPS ${evmChain.house}`
       );
-      // The EVM curve has no referral leg at all — the deliberate difference
-      // from Solana, so it is pinned as an ABSENCE rather than skipped.
+      // ⚠️ THIS WAS PINNED AS AN ABSENCE AND IS NOW PINNED AS A VALUE.
+      // It used to assert `solConst(CURVE_SOL, "REFERRAL_FEE_BPS") === null` —
+      // that the contract declared no such constant at all. SigmaBondingCurve
+      // now declares REFERRAL_FEE_BPS = 10 and pays claimable[referrer] per
+      // trade, so the old check asserted the opposite of the truth. An absence
+      // pin cannot simply be renumbered; it has to be inverted, or it goes on
+      // defending a design that no longer exists.
       check(
-        t.split.referral === 0 && solConst(CURVE_SOL, "REFERRAL_FEE_BPS") === null,
-        "bonding_evm has NO referral leg, and the contract declares none either"
+        t.split.referral === evmChain.referral,
+        `bonding_evm referral ${t.split.referral} == REFERRAL_FEE_BPS ${evmChain.referral}`
       );
     }
 
@@ -257,11 +274,19 @@ function main() {
       // pinned explicitly above; nonplatform_evm had NEITHER leg pinned
       // anywhere, so the whole 50 bps could move between referral and house
       // with only the SUM check below to satisfy — and it sums either way.
-      // The values are read off fees.ts:308-321, not guessed: my first version
-      // asserted 0/50 for the EVM tier and the gate refused it. It is 5/45.
+      // The values are read off fees.ts, not guessed: my first version asserted
+      // 0/50 for the EVM tier and the gate refused it. It is 10/40.
+      //
+      // ⚠️ AND THIS PAIR IS THE ONLY ANCHOR nonplatform_evm HAS. There is no
+      // EVM Tier 2 contract — a grep of contracts/evm for TIER2/nonplatform
+      // returns nothing, and sigma-dex's TIER2_* constants are the SOLANA tier.
+      // So this literal and fees.ts are pinned to each other and to nothing on
+      // chain, and the sum check below passes at 5/45 or 10/40 alike. Moving
+      // one without the other is undetectable here; moving BOTH to a number the
+      // founder did not set is undetectable anywhere.
       const legs = {
         nonplatform_solana: { referral: 20, house: 50 },
-        nonplatform_evm: { referral: 5, house: 45 },
+        nonplatform_evm: { referral: 10, house: 40 },
       }[id];
       check(
         t.split.referral === legs.referral,
@@ -441,6 +466,7 @@ function main() {
       total: solConst(POOL_SOL, "SWAP_FEE_BPS"),
       creator: solConst(POOL_SOL, "CREATOR_FEE_BPS"),
       lp: solConst(POOL_SOL, "LP_FEE_BPS"),
+      referral: solConst(POOL_SOL, "REFERRAL_FEE_BPS"),
       house: solConst(POOL_SOL, "HOUSE_FEE_BPS"),
     };
     for (const [k, v] of Object.entries(onChain)) {
@@ -453,15 +479,22 @@ function main() {
     check(onChain.lp === t.split.lp, `  lp ${t.split.lp} == LP_FEE_BPS ${onChain.lp}`);
     check(
       onChain.house === t.split.house,
-      `  house ${t.split.house} == HOUSE_FEE_BPS ${onChain.house} (EVM has no referral leg)`
+      `  house ${t.split.house} == HOUSE_FEE_BPS ${onChain.house} (net of the referral carve-out)`
+    );
+    // ⚠️ INVERTED, like its sibling in 2b. This asserted the EVM pool had NO
+    // referral leg. SigmaPool declares REFERRAL_FEE_BPS and credits the
+    // referrer in _routeFee, so the absence is now the falsehood.
+    check(
+      t.split.referral === onChain.referral,
+      `  and dex_evm referral ${t.split.referral} == REFERRAL_FEE_BPS ${onChain.referral}`
     );
     check(
-      t.split.referral === 0,
-      "  and dex_evm carries NO referral leg, matching a contract that has none"
-    );
-    check(
-      (onChain.creator ?? -1) + (onChain.lp ?? -1) + (onChain.house ?? -1) === (onChain.total ?? -2),
-      "  and the contract's own three legs sum to its total"
+      (onChain.creator ?? -1) +
+        (onChain.lp ?? -1) +
+        (onChain.referral ?? -1) +
+        (onChain.house ?? -1) ===
+        (onChain.total ?? -2),
+      "  and the contract's own four legs sum to its total"
     );
   }
 
@@ -486,11 +519,12 @@ function main() {
     // ⚠️ BOTH CONFIGS. This section's header says "the e2e initialises the
     // config at the PROGRAM's fee" and it inspected only the launchpad's call.
     // The DEX's, four lines below in the same file, still passed a bare literal
-    // 100 — while sigma-dex DEFAULT_FEE_BPS is 125 and pools inherit it verbatim
+    // 100 — while sigma-dex DEFAULT_FEE_BPS is 130 and pools inherit it verbatim
     // (`p.fee_bps = cfg.default_fee_bps`, sigma-dex/lib.rs:83). Every DEX
     // assertion in that run was measured against a pool charging 1.00% using
-    // numbers computed at 1.25%. The identical defect this section already
-    // fixed for the launchpad, left standing for its sibling.
+    // numbers computed at the standard rate. The identical defect this section
+    // already fixed for the launchpad, left standing for its sibling — and this
+    // pin is what caught the e2e's own literal when that rate moved to 130.
     const dexDefault = rustConst(DEX_RS, "DEFAULT_FEE_BPS");
     const dexDeclared = /const DEX_DEFAULT_FEE_BPS = (\d+);/.exec(e2e)?.[1];
     check(!!dexDeclared, "the e2e names a DEX default fee");
@@ -544,7 +578,7 @@ function main() {
     "resolveFeeTier: a $50M robinhood token still gets dex_evm, not the Solana cliff"
   );
   check(
-    creatorFeeLabelFor("robinhood") === "0.70%" && creatorFeeLabelFor("solana") === "0.50%",
+    creatorFeeLabelFor("robinhood") === "0.60%" && creatorFeeLabelFor("solana") === "0.50%",
     `creatorFeeLabelFor: solana ${creatorFeeLabelFor("solana")} / robinhood ${creatorFeeLabelFor("robinhood")}`
   );
   check(

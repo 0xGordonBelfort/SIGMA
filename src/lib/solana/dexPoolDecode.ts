@@ -21,8 +21,17 @@ const CONFIG_DISCRIMINATOR = accountDiscriminator("Config");
 
 /* ── Fee tiers (mirror programs/sigma-dex/src/constants.rs) ───── */
 
-/** STANDARD-tier total ($69K–$15M MC): 1.25%. */
-export const DEX_STANDARD_TOTAL_BPS = 125;
+/** STANDARD-tier total ($69K–$15M MC): 1.30%.
+ *
+ *  ⚠️ THIS IS NOT A DISPLAY STRING — IT PRICES REAL TRADES. dexTotalBps() below
+ *  feeds quoteDexBuy/quoteDexSell/quoteDexSellTokensForSol, which compute the
+ *  client's MIN-OUT. It sat at 125 after the program moved to 130, so every
+ *  quote promised more output than sigma-dex would deliver: the trade either
+ *  reverted on slippage or filled worse than the number the user agreed to.
+ *  Nothing caught it — this file imports nothing from fees.ts and no gate in
+ *  verify:all reads it. Mirror programs/sigma-dex/src/constants.rs
+ *  DEFAULT_FEE_BPS, and move both in the same commit. */
+export const DEX_STANDARD_TOTAL_BPS = 130;
 /** LARGE-tier total ($15M+ MC): 0.30%. */
 export const DEX_LARGE_TOTAL_BPS = 30;
 
@@ -50,7 +59,7 @@ export interface DexPoolSnapshot {
   /** Token creator (SOL recipient of the creator fee); all-zero for
    *  permissionless pools (creator share folds to House). */
   creator: string;
-  /** Fee tier: false = STANDARD (125 bps), true = LARGE (30 bps). */
+  /** Fee tier: false = STANDARD (130 bps), true = LARGE (30 bps). */
   largeCap: boolean;
 }
 

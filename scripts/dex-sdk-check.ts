@@ -47,12 +47,12 @@ function refSell(tokenIn: bigint, total: number) {
   return gross - fee;
 }
 const solIn = 1_000_000_000n; // 1 SOL
-ok("STANDARD total = 125 bps", dexTotalBps(false) === 125);
+ok("STANDARD total = 130 bps", dexTotalBps(false) === 130);
 ok("LARGE total = 30 bps", dexTotalBps(true) === 30);
-ok("quoteDexBuy matches reference (STD)", eqBig(quoteDexBuy(pool, solIn), refBuy(solIn, 125)),
+ok("quoteDexBuy matches reference (STD)", eqBig(quoteDexBuy(pool, solIn), refBuy(solIn, 130)),
   `${quoteDexBuy(pool, solIn)}`);
 const tokIn = 5_000_000_000n; // 5,000 tokens
-ok("quoteDexSell matches reference (STD)", eqBig(quoteDexSell(pool, tokIn), refSell(tokIn, 125)),
+ok("quoteDexSell matches reference (STD)", eqBig(quoteDexSell(pool, tokIn), refSell(tokIn, 130)),
   `${quoteDexSell(pool, tokIn)}`);
 const largePool = { ...pool, largeCap: true };
 ok("quoteDexBuy matches reference (LARGE)", eqBig(quoteDexBuy(largePool, solIn), refBuy(solIn, 30)));

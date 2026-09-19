@@ -18,12 +18,13 @@ import fs from "node:fs";
 const TRADE_FEE_BPS = 130;
 // programs/sigma-dex/src/constants.rs DEFAULT_FEE_BPS. The DEX config was
 // initialised with a bare literal 100 here while the program's default — and
-// this script's own STD expectation twelve lines below — are both 125. Pools
+// this script's own STD expectation twelve lines below — are both 130. Pools
 // inherit it verbatim (`p.fee_bps = cfg.default_fee_bps`, sigma-dex/lib.rs:83),
 // so every DEX assertion in this run was made against a pool charging 1.00%
-// while the numbers it checked were computed at 1.25%. Named, and matched to
-// the program, so verify-fee-invariants §3c can hold BOTH configs to it.
-const DEX_DEFAULT_FEE_BPS = 125;
+// while the numbers it checked were computed at the standard rate. Named, and
+// matched to the program, so verify-fee-invariants §3c can hold BOTH configs
+// to it — which is what caught this when the standard tier moved 125 -> 130.
+const DEX_DEFAULT_FEE_BPS = 130;
 import os from "node:os";
 import path from "node:path";
 import * as anchor from "@coral-xyz/anchor";
@@ -120,7 +121,7 @@ async function main() {
   // on-chain — tracked separately as a robustness item.)
   // Expected fee for `amount` lamports at `bps` (floor — mirrors on-chain).
   const feeOf = (amount: number, bps: number) => Math.floor((amount * bps) / 10000);
-  const STD = { total: 125, creator: 35, referral: 15, house: 50, lp: 25 };
+  const STD = { total: 130, creator: 50, referral: 10, house: 50, lp: 20 };
   const LARGE = { total: 30, creator: 5, referral: 0, house: 5, lp: 20 };
   const balOf = (k: PublicKey) => connection.getBalance(k, "confirmed");
   await fund(treasury.publicKey, 10_000_000); // 0.01 SOL — make rent-exempt

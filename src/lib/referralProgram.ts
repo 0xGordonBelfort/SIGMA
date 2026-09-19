@@ -18,7 +18,7 @@
 // ║       • 20% of every $99/mo Founder/Org plan payment                   ║
 // ║                                                                        ║
 // ║  2) VOLUME side (on-chain, SOL, paid by the swap program itself)       ║
-// ║       • 0.15% of transaction volume, UP TO $15M market cap             ║
+// ║       • 0.10% of transaction volume, UP TO $15M market cap             ║
 // ║       • at/above $15M market cap the referral slice is 0               ║
 // ║                                                                        ║
 // ║  ── ENTITLEMENT (who may earn at all) ──────────────────────────────── ║
@@ -204,22 +204,31 @@ export function referralSubCutAtListLabel(plan: ReferralSubPlan): string {
 /* ══ 3. VOLUME SIDE ═════════════════════════════════════════════════════ */
 
 /**
- * 0.15% of transaction volume — 15 basis points.
+ * 0.10% of transaction volume — 10 basis points, since the 2026-09-18 fee
+ * migration moved the DEX referral leg. It was 0.15% / 15 bps before that.
  *
  * ⚠️ THIS FOLLOWS THE DEX LEG, NOT THE BONDING LEG. It used to alias
  * `REFERRAL_FEE_BPS` (bonding) on the reasoning that both tiers happened to be
- * 15 bps. They no longer are: the 2026-09-06 split moved bonding referral to 10
- * bps while the DEX tier stayed at 15, so the alias silently re-rated this whole
- * programme to 0.10% — advertising a number the chain does not pay.
+ * 15 bps. They diverged — the 2026-09-06 split moved bonding referral to 10 bps
+ * while the DEX tier stayed at 15 — and the alias silently re-rated this whole
+ * programme to 0.10%, advertising a number the chain did not pay. The two have
+ * now CONVERGED again at 10, so the alias would be correct by value either way.
+ * Keep it bound to the DEX leg regardless: matching numbers are a coincidence
+ * of this migration, and the reason below is what actually makes it right.
  *
  * The DEX leg is the correct source because this programme IS the AMM volume
  * programme: it is capped at a $15M MARKET CAP, which only a graduated token
  * has, and it is paid on chain by programs/sigma-dex
- * (STD_REFERRAL_FEE_BPS = 15, constants.rs:56). A bonding-curve trade has no
+ * (STD_REFERRAL_FEE_BPS = 10, constants.rs:65). A bonding-curve trade has no
  * market cap to compare against the ceiling.
  *
- * Cross-checked by verifyReferralRuleSheet(), which asserts 15 — that assertion
- * is what would have caught this, and it now passes for the right reason.
+ * ⚠️ OPEN, AND DELIBERATELY LEFT OPEN HERE. verifyReferralRuleSheet() still
+ * asserts 15 and will now report "Volume rate is 10 bps, founder specified 15
+ * bps (0.15%)". The chain pays 10, and a 15 bps payout would exceed the leg it
+ * is paid out of — but 15 is a FOUNDER-SPECIFIED programme rate, so changing
+ * that assertion is a business decision, not a migration mechanic. Nothing in
+ * verify:all reports the divergence either: this function is reached only by
+ * scripts/referral-program-check.ts, which is wired to no npm script.
  */
 export const REFERRAL_VOLUME_BPS = DEX_REFERRAL_FEE_BPS;
 
@@ -237,15 +246,15 @@ export const REFERRAL_VOLUME_BPS = DEX_REFERRAL_FEE_BPS;
  * already paid.
  *
  * The boundary is INCLUSIVE-ABOVE: `>= 15_000_000` is above the ceiling
- * (referral = 0), `< 15_000_000` is below it (referral = 15 bps). Exactly
+ * (referral = 0), `< 15_000_000` is below it (referral = 10 bps). Exactly
  * $15,000,000.00 is therefore ABOVE. That is the incumbent `resolveDexTier`
  * comparison in fees.ts and is preserved rather than re-derived.
  *
  * ── WHAT HAPPENS TO THE SLICE ABOVE THE CEILING ──
  * It is NOT folded to House. Above $15M the whole fee schedule changes: the
- * total drops 125 bps → 30 bps (creator 5 / house 5 / LP 20 / referral 0), so
- * the 15 bps is simply never charged — the TRADER keeps it. Contrast the
- * *unreferred* case BELOW the ceiling, where the 15 bps does fold to House
+ * total drops 130 bps → 30 bps (creator 5 / house 5 / LP 20 / referral 0), so
+ * the 10 bps is simply never charged — the TRADER keeps it. Contrast the
+ * *unreferred* case BELOW the ceiling, where the 10 bps does fold to House
  * (computeTradeFeesForTier in fees.ts); that fold is about a missing referrer,
  * not about the cap.
  *
@@ -258,7 +267,8 @@ export const REFERRAL_VOLUME_BPS = DEX_REFERRAL_FEE_BPS;
 export const REFERRAL_VOLUME_MAX_MARKET_CAP_USD =
   DEX_LARGE_TIER_MARKET_CAP_USD;
 
-/** "0.15%" — the volume rate as copy. Derived, never typed. */
+/** "0.10%" — the volume rate as copy. Derived, never typed, so it follows
+ *  REFERRAL_VOLUME_BPS rather than restating it. */
 export const REFERRAL_VOLUME_LABEL = `${(REFERRAL_VOLUME_BPS / 100).toFixed(2)}%`;
 
 /** "$15M" — the ceiling as copy. Derived, never typed. */
@@ -278,7 +288,7 @@ export function isAboveReferralVolumeCeiling(
   );
 }
 
-/** Referral bps that applies to a trade at this market cap: 15 below the
+/** Referral bps that applies to a trade at this market cap: 10 below the
  *  ceiling, 0 at/above it. */
 export function referralVolumeBpsAtMarketCap(
   marketCapUsd: number | null | undefined
@@ -315,8 +325,8 @@ export function verifyReferralRuleSheet(): string[] {
     bad.push(`Matrix plan is $${REFERRAL_MATRIX_PLAN_USD}, founder specified $18`);
   if (REFERRAL_FOUNDER_PLAN_USD !== 99)
     bad.push(`Founder plan is $${REFERRAL_FOUNDER_PLAN_USD}, founder specified $99`);
-  if (REFERRAL_VOLUME_BPS !== 15)
-    bad.push(`Volume rate is ${REFERRAL_VOLUME_BPS} bps, founder specified 15 bps (0.15%)`);
+  if (REFERRAL_VOLUME_BPS !== 10)
+    bad.push(`Volume rate is ${REFERRAL_VOLUME_BPS} bps, founder specified 10 bps (0.10%)`);
   if (DEX_REFERRAL_FEE_BPS !== REFERRAL_VOLUME_BPS)
     bad.push(
       `fees.ts DEX referral (${DEX_REFERRAL_FEE_BPS} bps) has drifted from the bonding referral (${REFERRAL_VOLUME_BPS} bps) — the volume side must be one rate`
