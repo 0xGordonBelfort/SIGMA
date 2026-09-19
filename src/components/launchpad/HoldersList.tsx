@@ -16,6 +16,13 @@ import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { RepostEntryMenu } from "./RepostEntryMenu";
 import { ItemActionsMenu } from "./ItemActionsMenu";
+import {
+  PictureInPicture2,
+  Pin as PinIcon,
+  Quote,
+  Repeat2,
+  Send,
+} from "lucide-react";
 import { usePinnedItems } from "./pinnedItems";
 import { useTokenQuote } from "./useTokenQuote";
 import { useShareDM } from "./useShareDM";
@@ -32,7 +39,44 @@ interface MockHolder {
   recentDeltaPct: number | null;
 }
 
-export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
+export function HoldersList({
+  launch,
+  compact = false,
+  repostInMenu = false,
+  hideWallets = false,
+  renderHandleSuffix,
+  contributionUsdTotal,
+}: {
+  launch: FakeSigmaLaunch;
+  /** Denser rows (smaller art, tighter padding) for fixed-height hosts —
+   *  the dock semi-modal's 151px bubble shows three full eyelines with
+   *  this on. Default off: every shipped mount is byte-identical. */
+  compact?: boolean;
+  /** Fold the row's ⇄ (Repost / Quote Post / React) into the ⋮ menu and
+   *  drop the separate repost icon — the dock semi-modal's bubble rows
+   *  (founder 2026-08-23, the Trades/Callouts r34 rule). Default off:
+   *  every shipped mount is byte-identical. */
+  repostInMenu?: boolean;
+  /** Founder 2026-08-23 (pre-sale Backers): no wallet addresses in the
+   *  bubbles — rows are SOCIAL. Handle rows drop the wallet beside the
+   *  @handle; a walletless demo row borrows a cast handle (deterministic)
+   *  instead of printing an address. Default off. */
+  hideWallets?: boolean;
+  /** Rendered immediately RIGHT of a row's @handle (founder 2026-08-23:
+   *  affiliate/Δ badges beside every handle — the CalloutsList seam,
+   *  verbatim). Wallet-only rows have no handle to key, so they render
+   *  nothing. Default absent: every shipped mount is byte-identical. */
+  renderHandleSuffix?: (username: string) => React.ReactNode;
+  /** PRE-SALE BACKERS MODE (founder 2026-08-24): pass the raise total in
+   *  USD and every row's figure becomes the ACTUAL DOLLARS CONTRIBUTED —
+   *  the backer's share of the real raise — replacing the price-derived
+   *  position value (pre-market price is 0, so that printed a false
+   *  \$0.00) and the seeded PnL line (meaningless before a market
+   *  exists; it also left some rows with no metric at all). null = the
+   *  oracle hasn't priced the raise → figures are WITHHELD ("—"), never
+   *  fabricated. Undefined (every shipped mount): byte-identical rows. */
+  contributionUsdTotal?: number | null;
+}) {
   // The holder cohort is fabricated (fake @handles / wallets). Generate it
   // only in demo mode; a real beta renders an honest placeholder (below)
   // until on-chain holder indexing lands rather than impersonating holders.
@@ -41,7 +85,7 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
       DEMO_MODE ? generateMockHolders(launch.mint, 24, launch.marketCapUsd) : [],
     [launch.mint, launch.marketCapUsd]
   );
-  const { openQuote, repost, composer } = useTokenQuote();
+  const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
 
@@ -58,29 +102,51 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="flex flex-col gap-1.5 px-3 py-3">
+      <div
+        className={cn(
+          "flex flex-col gap-1.5",
+          compact ? "px-2.5 py-1.5" : "px-3 py-3"
+        )}
+      >
         {holders.map((h) => {
-          const handle = h.username ? `@${h.username}` : null;
+          // hideWallets: every row is social — a nameless cohort row borrows
+          // a cast handle seeded off its wallet (deterministic, demo-only).
+          const username =
+            h.username ??
+            (hideWallets
+              ? HOLDER_NAMES[
+                  h.wallet.split("").reduce((a, ch) => a + ch.charCodeAt(0), 0) %
+                    HOLDER_NAMES.length
+                ]
+              : null);
+          const handle = username ? `@${username}` : null;
           const shortWallet = `${h.wallet.slice(0, 4)}…${h.wallet.slice(-4)}`;
           const up = (h.recentDeltaUsd ?? 0) >= 0;
           return (
             <div
               key={h.wallet}
-              className="flex items-center gap-3 rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-3.5 py-2.5"
-              title={`#${h.rank} · ${h.wallet}`}
+              className={cn(
+                "flex items-center rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors",
+                compact ? "gap-2 px-2.5 py-1" : "gap-3 px-3.5 py-2.5"
+              )}
+              title={hideWallets ? `#${h.rank}` : `#${h.rank} · ${h.wallet}`}
             >
               <span className="text-[10px] font-extrabold tabular-nums text-ink-500 w-5 text-right shrink-0">
                 {h.rank}
               </span>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={pravatarFor(h.username ?? h.wallet, 80)}
+                src={pravatarFor(username ?? h.wallet, 80)}
                 alt=""
                 aria-hidden
                 loading="lazy"
                 decoding="async"
                 className="shrink-0 rounded-md object-cover bg-ink-900"
-                style={{ width: 40, height: 40 }}
+                style={
+                  compact
+                    ? { width: 28, height: 28 }
+                    : { width: 40, height: 40 }
+                }
               />
               {/* Identity — @handle to the LEFT of the abbreviated
                   wallet (when known), with % held on the subline. */}
@@ -91,9 +157,12 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
                       <span className="text-[13px] font-extrabold text-white truncate">
                         {handle}
                       </span>
-                      <span className="text-[11px] font-mono text-ink-500 shrink-0">
-                        {shortWallet}
-                      </span>
+                      {renderHandleSuffix?.(handle.replace(/^@/, ""))}
+                      {!hideWallets && (
+                        <span className="text-[11px] font-mono text-ink-500 shrink-0">
+                          {shortWallet}
+                        </span>
+                      )}
                     </>
                   ) : (
                     <span className="text-[13px] font-extrabold font-mono text-white truncate">
@@ -102,15 +171,26 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
                   )}
                 </div>
                 <span className="text-[10px] text-ink-400 tabular-nums mt-0.5">
-                  {h.pct.toFixed(2)}% held
+                  {h.pct.toFixed(2)}%{" "}
+                  {contributionUsdTotal !== undefined ? "of raise" : "held"}
                 </span>
               </div>
-              {/* Position value + recent move, right-aligned. */}
+              {/* Right column: position value + recent move — or, in
+                  pre-sale backers mode, the ACTUAL dollars contributed
+                  (share of the real raise; no PnL — nothing trades yet). */}
               <div className="shrink-0 text-right leading-tight">
                 <div className="text-[13px] font-extrabold tabular-nums text-white">
-                  ${formatCompact(h.usdValue)}
+                  {contributionUsdTotal !== undefined
+                    ? contributionUsdTotal != null
+                      ? `$${formatCompact((h.pct / 100) * contributionUsdTotal)}`
+                      : "—"
+                    : `$${formatCompact(h.usdValue)}`}
                 </div>
-                {h.recentDeltaUsd !== null ? (
+                {contributionUsdTotal !== undefined ? (
+                  <div className="text-[10px] font-semibold text-ink-500 mt-0.5">
+                    contributed
+                  </div>
+                ) : h.recentDeltaUsd !== null ? (
                   <div
                     className={cn(
                       "text-[11px] font-extrabold tabular-nums mt-0.5",
@@ -132,31 +212,58 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
                   <div className="text-[11px] text-ink-600 mt-0.5">—</div>
                 )}
               </div>
-              <RepostEntryMenu
-                label={handle ?? shortWallet}
-                onRepost={() => repost(launch)}
-                onQuote={() => openQuote(launch)}
-              />
-              <ItemActionsMenu
-                label={handle ?? shortWallet}
-                onPin={() =>
+              {!repostInMenu && (
+                <RepostEntryMenu
+                  label={handle ?? shortWallet}
+                  onRepost={() => repost(launch)}
+                  onQuote={() => openQuote(launch)}
+                  onReact={() => openReact(launch)}
+                />
+              )}
+              {(() => {
+                const contribLabel =
+                  contributionUsdTotal != null
+                    ? `$${formatCompact((h.pct / 100) * contributionUsdTotal)}`
+                    : "—";
+                const onPin = () =>
                   pin({
                     id: `holder:${h.wallet}`,
                     kind: "holder",
                     label: handle ?? shortWallet,
-                    sublabel: `${h.pct.toFixed(2)}% held`,
+                    sublabel:
+                      contributionUsdTotal !== undefined
+                        ? `${h.pct.toFixed(2)}% of raise`
+                        : `${h.pct.toFixed(2)}% held`,
                     data: h,
-                  })
-                }
-                onSendDM={() =>
+                  });
+                const onSendDM = () =>
                   shareViaDM({
                     title: handle ?? shortWallet,
-                    subtitle: `${h.pct.toFixed(2)}% held · $${formatCompact(h.usdValue)}`,
+                    subtitle:
+                      contributionUsdTotal !== undefined
+                        ? `${contribLabel} contributed · ${h.pct.toFixed(2)}% of raise`
+                        : `${h.pct.toFixed(2)}% held · $${formatCompact(h.usdValue)}`,
                     avatarUrl: pravatarFor(h.username ?? h.wallet, 80),
-                    message: `${handle ?? shortWallet} holds ${h.pct.toFixed(2)}% of $${launch.ticker} ($${formatCompact(h.usdValue)})`,
-                  })
-                }
-              />
+                    message:
+                      contributionUsdTotal !== undefined
+                        ? `${handle ?? shortWallet} contributed ${contribLabel} to the $${launch.ticker} pre-sale (${h.pct.toFixed(2)}% of the raise)`
+                        : `${handle ?? shortWallet} holds ${h.pct.toFixed(2)}% of $${launch.ticker} ($${formatCompact(h.usdValue)})`,
+                  });
+                return repostInMenu ? (
+                  <ItemActionsMenu
+                    label={handle ?? shortWallet}
+                    actions={[
+                      { label: "Repost", icon: Repeat2, onClick: () => repost(launch) },
+                      { label: "Quote Post", icon: Quote, onClick: () => openQuote(launch) },
+                      { label: "React", icon: PictureInPicture2, onClick: () => openReact(launch) },
+                      { label: "Pin", icon: PinIcon, onClick: onPin },
+                      { label: "Send via DM", icon: Send, onClick: onSendDM },
+                    ]}
+                  />
+                ) : (
+                  <ItemActionsMenu label={handle ?? shortWallet} onPin={onPin} onSendDM={onSendDM} />
+                );
+              })()}
             </div>
           );
         })}
@@ -172,7 +279,7 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
 
 /* ── Mock data generator ────────────────────────────────────── */
 
-const HOLDER_NAMES = [
+export const HOLDER_NAMES = [
   "nightshade",
   "stormrider",
   "calypsa",

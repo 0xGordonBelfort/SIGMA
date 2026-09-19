@@ -1,15 +1,15 @@
-// /clips — Sigma's short-form video surface. The page splits into two
-// regions: a header explainer that sells the format and walks the
-// creator through the current Create Clip flow + a teaser for the
-// Atlas (AI Timeline Live Assistant System) auto-clipper, followed by
-// the actual Clips feed below. The feed is empty for now — there's no
-// schema or backend yet — but rendering the empty state in place
-// reserves the slot so the layout doesn't shift when production
-// content lands.
-import { Film, Scissors, Sparkles } from "lucide-react";
-import { Card } from "@/components/ui/Card";
-import { ClipsFeed } from "@/components/clips/ClipsFeed";
-import { MOCK_CLIPS, type MockClip } from "@/lib/mock-content";
+// /clips — Sigma's short-form video surface, rebuilt 2026-07-16 per
+// product direction: the route now renders the SAME TikTok-style
+// vertical reel the Clips nav modal opens, hosted in a centered
+// 520×910 Live-Room-parity frame, with the app chrome intact around
+// it (left nav from the (app) layout, Docking Station + right rail —
+// /clips is in DOCK_PAGE_PREFIXES so both render automatically).
+// The old explainer sections (how-to, Atlas teaser) and the inline
+// ClipsFeed were retired with this layout; deep links and the mobile
+// drawer land here and get the reel directly.
+import { ClipReel } from "@/components/post/ClipViewerModal";
+import { demoReelClips } from "@/lib/clips/demoClips";
+import type { MockClip } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { prisma } from "@/lib/prisma";
 
@@ -27,17 +27,48 @@ function relTime(d: Date): string {
   return days < 7 ? `${days}d` : `${Math.floor(days / 7)}w`;
 }
 
-/** Read real clips for the feed and shape them into the feed's MockClip VM. */
+/** Read real clips for the reel and shape them into the MockClip VM. */
 async function realClips(): Promise<MockClip[]> {
   const rows = await prisma.clip.findMany({
-    include: { author: { select: { username: true, displayName: true, avatarUrl: true } } },
+    // Same protected-account rule as GET /api/clips. This page renders the
+    // SAME ClipReel the API feeds, so without it the two disagreed: the dock
+    // and nav reel hid a protected account's clip while /clips rendered it,
+    // video URL and author identity included. Direct predicate because a
+    // clip's postId is nullable, so the post-side filter cannot reach it.
+    where: { author: { isPrivate: false } },
+    // Explicit select (mirrors GET /api/clips): a bare findMany selects
+    // every column the generated client knows, which both drags the
+    // editPayload render jobs (up to 64KB per clip) into the RSC payload
+    // and hard-couples this page to schema/DB column parity — the page
+    // 500'd when a sibling branch's `db push` dropped the render columns
+    // out from under a client that still selected them (2026-07-16).
+    select: {
+      id: true,
+      title: true,
+      videoUrl: true,
+      thumbnailUrl: true,
+      durationSec: true,
+      views: true,
+      createdAt: true,
+      // Render lifecycle (mirrors GET /api/clips) — until READY the
+      // videoUrl is still the un-encoded master, so the reel badges the
+      // clip as still rendering.
+      renderStatus: true,
+      author: { select: { username: true, displayName: true, avatarUrl: true } },
+    },
     orderBy: [{ views: "desc" }, { createdAt: "desc" }],
     take: 30,
   });
   return rows.map((c) => ({
     id: c.id,
     title: c.title,
-    thumbnailUrl: c.thumbnailUrl ?? `https://picsum.photos/seed/clip-${c.id}/640/360`,
+    // A real clip with no thumbnail used to fall back to a RANDOM Lorem
+    // Picsum stock photo, presented as that clip's own poster frame. Demo
+    // seam only — outside demo the player renders its own poster from the
+    // video instead of showing unrelated stock imagery.
+    thumbnailUrl:
+      c.thumbnailUrl ??
+      (DEMO_MODE ? `https://picsum.photos/seed/clip-${c.id}/640/360` : null),
     videoUrl: c.videoUrl,
     durationSec: c.durationSec ?? 0,
     views: c.views,
@@ -46,6 +77,7 @@ async function realClips(): Promise<MockClip[]> {
     authorDisplayName: c.author.displayName ?? c.author.username,
     authorAvatarUrl: c.author.avatarUrl ?? "",
     postedRel: relTime(c.createdAt),
+    renderStatus: c.renderStatus,
   }));
 }
 
@@ -54,108 +86,57 @@ export const metadata = {
 };
 
 export default async function ClipsPage() {
+  // Real-first, same precedence AND same error posture as the nav's
+  // ClipsReelModal: real clips win whenever they exist; MOCK_CLIPS only
+  // backfill an empty (or unreachable) table in demo mode so investor
+  // demos never show a dead end — a prisma failure degrades to the
+  // empty state instead of the (app) error boundary.
+  let real: MockClip[] = [];
+  try {
+    real = await realClips();
+  } catch (err) {
+    console.error("[/clips] realClips failed:", err);
+  }
+  // demoReelClips() is itself DEMO_MODE-gated (returns [] with the flag
+  // off), so this can never backfill a real empty reel.
+  const clips = real.length === 0 && DEMO_MODE ? demoReelClips() : real;
+
   return (
-    <div className="space-y-8">
-      {/* Hero — same shape as /dex / /merch teasers so the page reads
-          as part of the same family. Film icon + page title; no
-          "Coming Soon" pill since the basic Create Clip flow is
-          already shippable. */}
-      <header>
-        <div className="inline-flex items-center gap-2 mb-3">
-          <span
-            className="h-10 w-10 rounded-2xl border border-ink-500 bg-ink-900 inline-flex items-center justify-center"
-            aria-hidden
-          >
-            <Film size={18} className="text-white" />
-          </span>
-        </div>
-        <h1 className="text-3xl font-extrabold tracking-tight">Clips</h1>
-        <p className="text-sm text-ink-300 mt-2 max-w-prose">
-          Short-form video is currently the most viral content format
-          online. Clips between 7–15 seconds long get the highest
-          completion rates and are shared significantly more than longer
-          videos.
-        </p>
-      </header>
-
-      {/* What you can do today */}
-      <Card className="p-6 border border-ink-600">
-        <div className="inline-flex items-center gap-2 mb-3">
-          <Scissors size={14} className="text-white" />
-          <h2 className="text-lg font-bold">Right now you can</h2>
-        </div>
-        <ol className="space-y-2 text-sm text-ink-200 leading-relaxed max-w-prose list-decimal list-outside pl-5 marker:text-ink-400">
-          <li>Go to any recorded Space in your timeline.</li>
-          <li>
-            Tap the{" "}
-            <span className="text-white font-semibold">"Create Clip"</span>{" "}
-            button on that recording.
-          </li>
-          <li>
-            Scrub through the video, set start and end times, add a
-            title, and publish the clip instantly.
-          </li>
-        </ol>
-      </Card>
-
-      {/* Atlas — the AI auto-clipper teaser */}
-      <Card
-        className="p-6 border border-green-400/40 bg-green-500/[0.04]"
+    // --clips-chrome = vertical layout chrome around the frame: the
+    // MainColumn's mobile bottom-bar reservation (pb-[5rem+safe]) below
+    // lg, its pt-4/pb-6 plus breathing room at lg+. Keeps the frame
+    // fully visible with no page scroll at every viewport.
+    <div className="flex items-center justify-center [--clips-chrome:7rem] lg:[--clips-chrome:3rem] min-h-[calc(100dvh-var(--clips-chrome))] py-2">
+      {/* 520×910 Live-Room-parity frame (DesktopLiveRoomModal recipe:
+          rounded-3xl, ink-600 border, deep shadow + faint green ring),
+          height-clamped so the whole frame always fits the viewport.
+          The reel inside is the exact component the Clips nav modal
+          hosts — one implementation, two frames. */}
+      <div
+        className="relative w-full rounded-3xl border border-ink-600 bg-black overflow-hidden"
         style={{
-          boxShadow: "0 0 8px rgba(74, 222, 128, 0.18)",
+          maxWidth: 520,
+          height: "min(910px, calc(100dvh - var(--clips-chrome)))",
+          boxShadow:
+            "0 24px 60px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(74, 222, 128, 0.15)",
         }}
       >
-        <div className="inline-flex items-center gap-2 mb-3">
-          <span
-            className="h-7 w-7 rounded-xl border border-green-400/60 bg-green-500/10 inline-flex items-center justify-center"
-            aria-hidden
-          >
-            <Sparkles size={13} className="text-green-300" />
-          </span>
-          <span
-            className="text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full border border-green-400 text-green-400"
-            style={{
-              textShadow: "0 0 6px rgba(74, 222, 128, 0.85)",
-              boxShadow: "0 0 6px rgba(74, 222, 128, 0.45)",
-            }}
-          >
-            Coming Soon
-          </span>
-          <h2 className="text-lg font-bold ml-1">Atlas</h2>
-        </div>
-        <p className="text-sm text-ink-200 leading-relaxed max-w-prose">
-          Atlas{" "}
-          <span className="text-ink-400">
-            (AI Timeline Live Assistant System)
-          </span>{" "}
-          will automatically analyze your recorded Spaces, detect the
-          best moments, and generate ready-to-post clips for you with
-          smart titles and thumbnails.
-        </p>
-      </Card>
-
-      {/* Divider — anchors the line between explainer and feed */}
-      <div className="border-t border-ink-700" />
-
-      {/* Immersive Clips feed — full-bleed portrait video, vertical
-          snap-scroll, autoplay-on-snap. Per-item chrome (creator
-          info + engagement rail) auto-fades after 5s of inactivity
-          and reappears on mouse-move or tap. The comment sheet
-          slides up from the bottom. Timeline post rendering keeps
-          the standard always-visible action bar — this immersive
-          treatment is scoped to /clips only. */}
-      <section aria-labelledby="clips-feed-heading">
-        <h2
-          id="clips-feed-heading"
-          className="text-sm font-bold uppercase tracking-wider text-ink-300 mb-3"
-        >
-          Latest clips
-        </h2>
-        {/* Mock persona clips are demo-only — real content needs a clip
-            schema/backend (not built yet). Gated so production /clips shows
-            the honest empty state instead of fake users' videos. */}
-        <ClipsFeed clips={DEMO_MODE ? MOCK_CLIPS : await realClips()} />
-      </section>
+        {clips.length > 0 ? (
+          <ClipReel clips={clips} className="absolute inset-0 h-full" />
+        ) : (
+          <div className="absolute inset-0 flex items-center justify-center px-8 text-center">
+            <div>
+              <p className="text-sm font-semibold text-ink-200 mb-1">
+                No clips yet
+              </p>
+              <p className="text-xs text-ink-400 max-w-[18rem] mx-auto">
+                Clips land here once creators record Spaces and cut
+                highlights — or React to any post to create the first one.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

@@ -2,6 +2,7 @@
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUsers } from "@/lib/badges";
+import { resolvePostGates } from "@/lib/creatorSubs";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
 
 export const dynamic = "force-dynamic";
@@ -18,27 +19,75 @@ export default async function VideoPage() {
       },
       media: { orderBy: { position: "asc" } },
       bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
+      // Engagement was never queried here, so every card on /video rendered
+      // 0 likes / 0 replies / 0 reposts / 0 bookmarks and showed the viewer
+      // as not having liked — even on posts they had liked, with real counts
+      // visible on the same post elsewhere in the app. Tapping like then
+      // "un-liked" it from a false zero baseline.
+      _count: { select: { likes: true, replies: true, bookmarks: true, reposts: true } },
+      likes: me ? { where: { userId: me.id }, take: 1 } : false,
+      reposts: me ? { where: { userId: me.id }, take: 1 } : false,
     },
   });
 
   const badgeMap = await getBadgesForUsers(posts.map((p) => p.authorId));
 
-  const shaped: PostCardData[] = posts.map((p) => ({
-    id: p.id,
-    body: p.body,
-    type: p.type,
-    createdAt: p.createdAt.toISOString(),
-    bookmarked: me ? p.bookmarks.length > 0 : false,
-    author: { ...p.author, badges: badgeMap.get(p.authorId) ?? [] },
-    media: p.media.map((m) => ({
-      id: m.id,
-      url: m.url,
-      thumbnailUrl: m.thumbnailUrl,
-      kind: m.kind,
-      width: m.width,
-      height: m.height,
-    })),
-  }));
+  // Subscriber-only redaction (P4 security sweep) — this page shapes
+  // rows OUTSIDE shapePosts and was leaking gated bodies/media urls.
+  const { gatedIds, locked } = await resolvePostGates({
+    viewerId: me?.id ?? null,
+    posts: posts.map((p) => ({ id: p.id, authorId: p.authorId })),
+  });
+
+  const shaped: PostCardData[] = posts.map((p) => {
+    const gate = locked.get(p.id);
+    return {
+      id: p.id,
+      body: gate ? null : p.body,
+      type: p.type,
+      createdAt: p.createdAt.toISOString(),
+      bookmarked: me ? p.bookmarks.length > 0 : false,
+      author: { ...p.author, badges: badgeMap.get(p.authorId) ?? [] },
+      audience: gatedIds.has(p.id) ? "SUBSCRIBERS" : "PUBLIC",
+      gated: !!gate,
+      gate: gate
+        ? {
+            priceUsd:
+              gate.priceUsdCents != null ? gate.priceUsdCents / 100 : null,
+          }
+        : null,
+      counts: {
+        likes: p._count.likes,
+        comments: p._count.replies,
+        bookmarks: p._count.bookmarks,
+        reposts: p._count.reposts,
+      },
+      viewer: {
+        liked: me ? p.likes.length > 0 : false,
+        bookmarked: me ? p.bookmarks.length > 0 : false,
+        reposted: me ? p.reposts.length > 0 : false,
+      },
+      media: p.media.map((m) =>
+        gate
+          ? {
+              id: m.id,
+              url: "",
+              thumbnailUrl: null,
+              kind: m.kind,
+              width: m.width,
+              height: m.height,
+            }
+          : {
+              id: m.id,
+              url: m.url,
+              thumbnailUrl: m.thumbnailUrl,
+              kind: m.kind,
+              width: m.width,
+              height: m.height,
+            }
+      ),
+    };
+  });
 
   return (
     <div>

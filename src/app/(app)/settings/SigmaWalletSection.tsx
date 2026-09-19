@@ -32,7 +32,13 @@ import { Button } from "@/components/ui/Button";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { FundWalletModal } from "@/components/wallet/FundWalletModal";
+import { ChangeWalletModal } from "@/components/wallet/ChangeWalletModal";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import {
+  useLedgerBalance,
+  microUsdToDisplay,
+} from "@/lib/ledger/useLedgerBalance";
 
 /**
  * Per-asset background treatment for the SOL and USDC tiles.
@@ -109,13 +115,31 @@ export function SigmaWalletSection({
   fallbackAddress?: string | null;
   userId?: string;
 } = {}) {
+  // USD-first: balance tiles denominate in dollars at the live rate.
+  const { price: swSolUsd } = useSolUsd();
   const wallet = useSigmaWallet();
+  // ── THE USDC FIGURE IS A LEDGER BALANCE ──
+  // `wallet.usdcBalance` is an on-chain read through solanaConfig.ts, which is
+  // network-aware and DEFAULTS TO DEVNET while the USD ledger is MAINNET, so it
+  // rendered 0 for a user holding real money. It is also the wrong question:
+  // the balance is backed by stablecoins across four chains, not by one
+  // wallet's token account, so a Base deposit belongs in this figure too.
+  //
+  // null while loading, NOT 0 — these tiles render "—" for null, and a
+  // confident zero over an unread balance is how a user concludes their money
+  // is gone. SOL beside it stays a wallet read: SOL is not a ledger asset.
+  const ledger = useLedgerBalance();
+  const ledgerUsd = ledger.balance
+    ? microUsdToDisplay(ledger.balance.available)
+    : null;
+
   const [addressOpen, setAddressOpen] = useState(false);
   // Fund Wallet opens its own branded modal — distinct from the
   // plain "View Wallet Address" modal so users get a premium,
   // explicitly-Sigma funding flow with both Apple Pay/Card (when
   // Privy is wired) and a direct send-to-address fallback.
   const [fundOpen, setFundOpen] = useState(false);
+  const [changeOpen, setChangeOpen] = useState(false);
 
   // ── Address resolution ─────────────────────────────────────
   // Privy live → Prisma persisted. The synthetic demo address only
@@ -174,13 +198,21 @@ export function SigmaWalletSection({
         <BalanceTile
           label="SOL"
           gradientClass={SOL_GRADIENT}
-          value={fmtBalance(wallet.solBalance, 4)}
+          value={
+            wallet.solBalance != null && swSolUsd != null
+              ? `$${fmtBalance(wallet.solBalance * swSolUsd, 2)}`
+              : "—"
+          }
           accent="violet"
         />
         <BalanceTile
-          label="USDC"
+          label="USD Balance"
           gradientClass={USDC_GRADIENT}
-          value={fmtBalance(wallet.usdcBalance, 2)}
+          value={
+            // Ledger (multichain USD) figure, dollar-prefixed. null =
+            // still loading → "—", never a confident $0.
+            ledgerUsd != null ? `$${fmtBalance(ledgerUsd, 2)}` : "—"
+          }
           accent="emerald"
         />
       </div>
@@ -218,6 +250,29 @@ export function SigmaWalletSection({
           View Wallet Address
         </Button>
       </div>
+
+      {/* Re-pairing. An account and a wallet are 1:1 and the pairing used to
+          be write-once in practice: signup set it and no surface could ever
+          change it, stranding anyone who lost access to a wallet or wanted
+          payouts elsewhere. Kept visually quieter than Fund / View because
+          it is the rare, deliberate action — and it is a payout destination,
+          so the modal makes the user read the new address back before it
+          writes. Not gated on an existing address: an account that somehow
+          has none still needs a way to pair one. */}
+      <button
+        type="button"
+        onClick={() => setChangeOpen(true)}
+        className="mt-2 w-full rounded-lg border border-ink-700 px-3 py-2 text-[12px] font-semibold text-ink-300 transition hover:border-ink-600 hover:text-white"
+      >
+        Change wallet address
+      </button>
+
+      {changeOpen && (
+        <ChangeWalletModal
+          currentAddress={realAddress}
+          onClose={() => setChangeOpen(false)}
+        />
+      )}
 
       {addressOpen && (
         <AddressModal
@@ -328,8 +383,10 @@ function AddressModal({
   }
 
   return (
+    // z-[200]: below the z-[100] mobile BottomMobileNav this dialog was
+    // painted over — and the nav stayed tappable — at 375px.
     <div
-      className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4"
+      className="fixed inset-0 z-[200] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <div className="w-full max-w-md rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl">

@@ -14,13 +14,18 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { createNotification } from "@/lib/notifications";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
-// 9-emoji whitelist — same set the long-press picker shows on mobile.
+// 11-emoji whitelist — same set the long-press picker shows on mobile
+// (REACTION_EMOJIS in src/components/post/ReactionButton.tsx — keep the
+// two lists in sync, or a picked emoji silently reconciles to ❤️).
 // Anything outside this list falls back to ❤️ so a malformed client
 // can't poison the row with arbitrary text.
 const ALLOWED_EMOJIS = [
   "❤️",
   "😂",
+  "🔥",
+  "💯",
   "😢",
   "😡",
   "💀",
@@ -88,6 +93,46 @@ export async function POST(
   }
   const emoji = normalizeEmoji(parsed.emoji);
 
+  // Rate limit the like ACTION (not net state) — a rapid unlike/relike
+  // flip-flop shares this generous per-minute bucket with DELETE, so an
+  // honest single toggle never 429s. After auth + cheap validation,
+  // before the DB write.
+  const gate = rateLimit(`like:${me.id}`, SOCIAL_LIMITS.like);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
+  // The post must exist: Like.postId is a FK, so upserting against a
+  // missing row throws P2003 and 500s — which the client can only read as
+  // "something broke", so it silently reverts the heart. Fixture ids and
+  // posts deleted between page load and tap both land here. Answer 404 so
+  // the caller can tell "gone" from "server error".
+  const target = await prisma.post.findUnique({
+    where: { id },
+    select: { authorId: true },
+  });
+  if (!target) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+
+  if (target.authorId !== me.id) {
+    // Blocks refuse reactions in BOTH directions, same as replies / follows /
+    // DMs. createNotification only does preference-gating, so without this a
+    // blocked account could keep ringing the author's bell with LIKE
+    // notifications forever by re-toggling. DELETE stays open — clearing an
+    // existing reaction must never be trapped by a later block.
+    const blocked = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: target.authorId, blockedId: me.id },
+          { blockerId: me.id, blockedId: target.authorId },
+        ],
+      },
+      select: { id: true },
+    });
+    if (blocked) {
+      return NextResponse.json({ error: "BLOCKED" }, { status: 403 });
+    }
+  }
+
   // Detect first-time-like so we only notify once per (liker, post)
   // pair, regardless of how many times they swap emoji.
   const existing = await prisma.like.findUnique({
@@ -101,10 +146,7 @@ export async function POST(
   const count = await prisma.like.count({ where: { postId: id } });
   const breakdown = await readBreakdown(id);
   if (!existing) {
-    const post = await prisma.post.findUnique({
-      where: { id },
-      select: { authorId: true },
-    });
+    const post = target;
     if (post) {
       createNotification({
         recipientId: post.authorId,
@@ -134,6 +176,11 @@ export async function DELETE(
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   const { id } = await params;
+
+  // Same action bucket as POST — unlike is the other half of the toggle.
+  const gate = rateLimit(`like:${me.id}`, SOCIAL_LIMITS.like);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   await prisma.like
     .delete({ where: { userId_postId: { userId: me.id, postId: id } } })
     .catch(() => {});

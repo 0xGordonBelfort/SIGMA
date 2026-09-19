@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { createNotification } from "@/lib/notifications";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 export async function POST(
   _: Request,
@@ -16,6 +17,24 @@ export async function POST(
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   const { id } = await params;
+
+  // Rate limit the repost ACTION (shared with DELETE) — bounds rapid
+  // flip-flop, never 429s an honest single toggle.
+  const gate = rateLimit(`repost:${me.id}`, SOCIAL_LIMITS.repost);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
+  // Repost.postId is a required FK. The lookup below used to run AFTER this
+  // upsert (only to pick a notification recipient), so a post deleted while
+  // the viewer had the feed open raised P2003 here and 500'd — PostCard then
+  // rolled the state back and the repost silently un-did itself. Check first.
+  const target = await prisma.post.findUnique({
+    where: { id },
+    select: { authorId: true },
+  });
+  if (!target) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+
   const existing = await prisma.repost.findUnique({
     where: { userId_postId: { userId: me.id, postId: id } },
   });
@@ -26,10 +45,7 @@ export async function POST(
   });
   const count = await prisma.repost.count({ where: { postId: id } });
   if (!existing) {
-    const post = await prisma.post.findUnique({
-      where: { id },
-      select: { authorId: true },
-    });
+    const post = target; // already fetched above
     if (post) {
       createNotification({
         recipientId: post.authorId,
@@ -53,6 +69,11 @@ export async function DELETE(
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   const { id } = await params;
+
+  // Same action bucket as POST — un-repost is the other half of the toggle.
+  const gate = rateLimit(`repost:${me.id}`, SOCIAL_LIMITS.repost);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   await prisma.repost
     .delete({ where: { userId_postId: { userId: me.id, postId: id } } })
     .catch(() => {});

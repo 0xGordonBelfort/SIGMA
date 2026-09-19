@@ -1,28 +1,39 @@
 "use client";
 
-// PoolEngagementRow — the heart + repost engagement control shared by every
-// pool surface (Pools-tab table rows, Pools grid cue cards, and the For You
-// feed's LiquidityRepostCard). It mirrors the token/clip engagement model:
+// PoolEngagementRow — the engagement cluster shared by every pool surface
+// (Pools-tab table rows, Pools grid cue cards). Round 36 redesign:
 //
-//   • Heart  — rose heart + count, once-per-hour limit, flying diamond.
-//   • Repost — a Repeat2 button that opens a small menu (Repost · Quote Post),
-//     exactly like the clip RepostMenu. A pool can be reposted/quoted at most
-//     ONCE (X-style): once done the control turns green and the menu offers
-//     "Undo repost", which pulls the card back off the feed and decrements the
-//     count. Quote Post opens a lightweight composer for a comment.
+//   • ♥ — a PLAIN rose heart icon + count (the r-old bubble/chip plate is
+//     gone). Tap = once-per-hour heart, firing the app-standard reward
+//     sequence: a heart floats up, the diamond burst explodes FROM THE
+//     HEART, and one diamond FLIES to this row's ◆ counter (`diamondRect`
+//     on the DiamondRewards bus) alongside the standard footer-PTS flight.
+//   • ◆ — NEW: the pool's diamond metric, in the house borderless idiom
+//     (glowing DiamondGlyph + green count, sigma-count-pop on change).
+//     Diamonds = the pool's seed + every heart earned over the baseline
+//     (a heart mints a diamond — the cue-card economy).
+//   • Round 37 (item 4): the r36 ⇄ Post/Undo toggle is REMOVED — the
+//     strip is ♥ + ◆ only. Reposting lives exclusively in the
+//     standardized ⋮ (PoolItemMenu below, mounted to the RIGHT of the
+//     ＋ Add button); its Post action toggles to an undo when already
+//     reposted.
 //
 // Counts + the reposted flag come from usePoolEngagement (seed-by-poolId +
 // shared delta store), so the SAME pool shows the SAME state everywhere and
-// hearting/reposting on one surface instantly updates the others. Diamonds
-// fly via the global rewards bus when present (DiamondRewardsProvider in
-// AppShell); on surfaces without it the action still counts, just no anim.
+// hearting/reposting on one surface instantly updates the others.
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Heart, Quote, Repeat2, X } from "lucide-react";
+import { Heart, Quote, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
-import { seedHearts, seedShares } from "./EngagementCounters";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { makeReactionSource } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
+import { ItemActionsMenu } from "./ItemActionsMenu";
+import { flashItemToast, standardItemActions } from "./standardItemActions";
+import { seedDiamonds, seedHearts, seedShares } from "./EngagementCounters";
 import {
   clearRepost,
   heartPool,
@@ -58,77 +69,36 @@ export function PoolEngagementRow({
 }) {
   const rewards = useDiamondRewards();
   const heartRef = useRef<HTMLButtonElement>(null);
-  const repostRef = useRef<HTMLButtonElement>(null);
-  const menuWrapRef = useRef<HTMLDivElement>(null);
-
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [quoteOpen, setQuoteOpen] = useState(false);
-  const [quoteText, setQuoteText] = useState("");
+  const diamondRef = useRef<HTMLSpanElement>(null);
 
   const baseHearts = seedHearts(poolId);
   const baseShares = seedShares(poolId);
-  const { hearts, shares, hearted, reposted } = usePoolEngagement(
-    poolId,
-    baseHearts,
-    baseShares
-  );
-
-  // Close the repost menu on outside tap / Escape (matches ClipRepostMenu).
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onPointer = (e: PointerEvent) => {
-      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setMenuOpen(false);
-    document.addEventListener("pointerdown", onPointer);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [menuOpen]);
-
-  const flyDiamond = () => {
-    const rect = repostRef.current?.getBoundingClientRect() ?? null;
-    if (rect) rewards?.rewardFromHeart({ heartRect: rect });
-  };
+  const { hearts, hearted } = usePoolEngagement(poolId, baseHearts, baseShares);
+  // A heart mints a diamond (the cue-card economy): the displayed metric is
+  // the seed plus every heart earned over the baseline, so it increments in
+  // lockstep with the flight landing on the counter — on every surface.
+  const diamonds = seedDiamonds(poolId) + Math.max(0, hearts - baseHearts);
 
   const onHeart = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!heartPool(poolId)) return; // once/hour
     const rect = heartRef.current?.getBoundingClientRect() ?? null;
-    if (rect) rewards?.rewardFromHeart({ heartRect: rect });
-  };
-
-  const doRepost = () => {
-    setMenuOpen(false);
-    if (reposted) return;
-    const id = addLiquidityRepost(buildRepost("repost"));
-    if (setRepost(poolId, id)) flyDiamond();
-  };
-
-  const doUndo = () => {
-    setMenuOpen(false);
-    const id = clearRepost(poolId);
-    if (id) removeLiquidityRepost(id);
-  };
-
-  const submitQuote = () => {
-    if (reposted) {
-      setQuoteOpen(false);
-      return;
+    if (rect) {
+      // Heart floats up + burst at the heart; one diamond flies to THIS
+      // row's ◆ counter; the bus adds the standard footer-PTS flight.
+      // The ◆ counter is `diamondRect` — it used to ride in on `creatorRect`
+      // back when THAT was the bus's flight target; the point-of-action
+      // inversion made `diamondRect` the destination, so it moves here.
+      rewards?.rewardFromHeart({
+        heartRect: rect,
+        diamondRect: diamondRef.current?.getBoundingClientRect() ?? null,
+      });
     }
-    const id = addLiquidityRepost(buildRepost("quote", quoteText));
-    if (setRepost(poolId, id)) flyDiamond();
-    setQuoteOpen(false);
-    setQuoteText("");
   };
 
   return (
-    <div className={cn("flex items-center gap-1.5", className)}>
-      {/* Heart — interactive, once/hour, earns a diamond. Always red. */}
+    <div className={cn("flex items-center gap-2", className)}>
+      {/* ♥ — plain icon + count, no bubble. */}
       <button
         type="button"
         ref={heartRef}
@@ -143,14 +113,12 @@ export function PoolEngagementRow({
           hearted ? "another " : "a "
         }diamond`}
         className={cn(
-          "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-extrabold tabular-nums ring-1 ring-inset transition-all duration-150 active:scale-90",
-          hearted
-            ? "bg-rose-500/25 text-rose-200 ring-rose-400/40 shadow-[0_0_12px_-2px_rgba(244,63,94,0.75)]"
-            : "bg-rose-500/15 text-rose-300 ring-rose-400/20 hover:bg-rose-500/25 hover:text-rose-200 hover:ring-rose-400/40"
+          "inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums transition-all duration-150 active:scale-90",
+          hearted ? "text-rose-200" : "text-rose-300 hover:text-rose-200"
         )}
       >
         <Heart
-          size={11}
+          size={12}
           fill="currentColor"
           strokeWidth={0}
           className={cn("transition-transform duration-150", hearted && "scale-110")}
@@ -160,83 +128,111 @@ export function PoolEngagementRow({
         </span>
       </button>
 
-      {/* Repost — opens a Repost · Quote Post menu; green once reposted. */}
-      <div ref={menuWrapRef} className="relative">
-        <button
-          type="button"
-          ref={repostRef}
-          onClick={(e) => {
-            e.stopPropagation();
-            setMenuOpen((o) => !o);
-          }}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          aria-pressed={reposted}
-          aria-label={reposted ? "Reposted — open repost options" : "Repost this pool"}
-          title={`${shares.toLocaleString()} reposts${
-            reposted ? " · you reposted this" : ""
-          }`}
-          className={cn(
-            "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-extrabold tabular-nums ring-1 ring-inset transition-all duration-150 active:scale-90",
-            reposted
-              ? "bg-[#22c55e]/25 text-[#86efac] ring-[#4ade80]/45 shadow-[0_0_12px_-2px_rgba(74,222,128,0.7)]"
-              : "bg-[#22c55e]/15 text-[#86efac] ring-[#4ade80]/25 hover:bg-[#22c55e]/25 hover:text-white hover:ring-[#4ade80]/45"
-          )}
-        >
-          <Repeat2 size={12} strokeWidth={2.5} />
-          <span key={shares} className="sigma-count-pop">
-            {fmtCompact(shares)}
-          </span>
-        </button>
+      {/* ◆ — the pool's diamond metric + the heart flight's landing pad
+          (borderless house idiom: glowing glyph + green count). */}
+      <span
+        ref={diamondRef}
+        data-testid="pool-diamond-counter"
+        className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-green-300"
+        title={`${diamonds.toLocaleString()} diamond reward points`}
+      >
+        <DiamondGlyph size={11} glow />
+        <span key={diamonds} className="sigma-count-pop">
+          {fmtCompact(diamonds)}
+        </span>
+      </span>
 
-        {menuOpen && (
-          <div
-            role="menu"
-            aria-label="Repost options"
-            className="absolute right-0 top-full z-30 mt-1 w-40 rounded-xl border border-ink-700 bg-ink-800 p-1 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.85)] animate-sigma-fade-in"
-          >
-            {reposted ? (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  doUndo();
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-[#86efac] transition-colors hover:bg-white/[0.06]"
-              >
-                <Repeat2 size={14} /> Undo repost
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    doRepost();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
-                >
-                  <Repeat2 size={14} /> Repost
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMenuOpen(false);
-                    setQuoteOpen(true);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
-                >
-                  <Quote size={14} /> Quote Post
-                </button>
-              </>
-            )}
-          </div>
-        )}
-      </div>
+      {/* Round 37 (item 4): the r36 ⇄ Post/Undo toggle is GONE — reposting
+          lives ONLY in the standardized ⋮ now; the strip is ♥ + ◆. */}
+    </div>
+  );
+}
+
+/* ── The standardized ⋮ — mounted by hosts to the RIGHT of ＋ Add ── */
+
+/** Round 36: THE standard six-option ⋮ (standardItemActions — Post ·
+ *  Quote Post · Send via DM · Pin to Live Room · Video Overlay · React
+ *  with Video) for a pool row. Replaces the old repost mini-menu: Post =
+ *  the instant repost, Quote Post opens the composer, React with Video
+ *  opens Clip Studio in reaction mode. DM/Pin/Overlay stub with the
+ *  house toast until pools get those flows (the DexScreener precedent —
+ *  overlay stubs there too). */
+export function PoolItemMenu({
+  poolId,
+  label,
+  buildRepost,
+}: {
+  poolId: string;
+  /** Describes the pool for a11y, e.g. "$BONK-SOL pool". */
+  label: string;
+  buildRepost: (kind: "repost" | "quote", note?: string) => RepostPayload;
+}) {
+  const { reposted } = usePoolEngagement(
+    poolId,
+    seedHearts(poolId),
+    seedShares(poolId)
+  );
+  const [quoteOpen, setQuoteOpen] = useState(false);
+  const [quoteText, setQuoteText] = useState("");
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
+
+  const doPost = () => {
+    // Round 37: with the row's ⇄ toggle gone, Post is the ONLY repost
+    // affordance — so it toggles: already posted → undo.
+    if (reposted) {
+      const id = clearRepost(poolId);
+      if (id) removeLiquidityRepost(id);
+      flashItemToast("Repost removed");
+      return;
+    }
+    const id = addLiquidityRepost(buildRepost("repost"));
+    if (setRepost(poolId, id)) flashItemToast("Posted to the feed");
+  };
+
+  const submitQuote = () => {
+    if (!reposted) {
+      const id = addLiquidityRepost(buildRepost("quote", quoteText));
+      setRepost(poolId, id);
+    }
+    setQuoteOpen(false);
+    setQuoteText("");
+  };
+
+  const doReact = () => {
+    const p = buildRepost("repost");
+    setReactSource(
+      makeReactionSource({
+        id: `pool-${poolId}`,
+        title: `$${p.ticker}-SOL pool`,
+        postText: `$${p.ticker}-SOL · ${(p.feeBps / 100).toFixed(
+          2
+        )}% fee · ${p.apr.toFixed(1)}% APR · $${fmtCompact(p.tvlUsd)} TVL`,
+        author: {
+          username: p.ticker.toLowerCase(),
+          displayName: `$${p.ticker}-SOL Pool`,
+          avatarUrl: p.imageUrl,
+        },
+      })
+    );
+  };
+
+  return (
+    <>
+      <ItemActionsMenu
+        label={label}
+        actions={standardItemActions({
+          onPost: doPost,
+          onQuotePost: () => setQuoteOpen(true),
+          onSendDM: () => flashItemToast("Send via DM — coming to pools"),
+          onPinLiveRoom: () =>
+            flashItemToast("Pin to Live Room — coming to pools"),
+          onVideoOverlay: () =>
+            flashItemToast("Video Overlay — coming to Live Rooms"),
+          onReactVideo: doReact,
+        })}
+      />
 
       {quoteOpen &&
         createPortal(
@@ -293,6 +289,13 @@ export function PoolEngagementRow({
           </div>,
           document.body
         )}
-    </div>
+
+      {/* Clip Studio in reaction mode — lazy: nothing mounts until the
+          first open. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
+    </>
   );
 }

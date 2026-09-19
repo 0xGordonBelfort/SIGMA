@@ -1,5 +1,18 @@
 "use client";
 
+// ⚠️ DEPRECATED / UNREFERENCED (2026-07-25 audit).
+//
+// Every clip entry point now opens the V2 editor —
+// @/components/clips/editor/CreateClipStudio — which several call sites
+// import ALIASED as `CreateClipModal`, so a grep for that name is
+// misleading: nothing imports THIS file. Its handlePost was a placeholder
+// that never created a clip, which is why it must not be wired back up.
+//
+// Kept only as a design reference for the V2 editor. Safe to delete in a
+// cleanup pass — left in place because deleting 2.7k lines of someone
+// else's work is a call for the repo owner, not the audit.
+//
+// ── original header ──────────────────────────────────────────────────
 // Create-Clip-from-Space editor.
 //
 // Opened from the 3-dot menu on any ENDED + recorded space card
@@ -791,11 +804,14 @@ export function CreateClipModal({
           draggable elements (Soundwave, Host PFP, Auto Caption)
           active at once, and stops the per-element size sliders
           underneath from wrapping awkwardly on smaller laptops.
-          `max-h-[88vh]` leaves a breathing band of scrim above
+          `max-h-[88dvh]` leaves a breathing band of scrim above
           and below; the inner scroll handles the editor's
           vertical content while the body overflow lock keeps the
-          page beneath frozen. */}
-      <div className="relative w-full sm:max-w-[560px] max-h-[88vh] overflow-y-auto sm:rounded-3xl rounded-t-3xl bg-ink-800 border border-ink-700 shadow-2xl">
+          page beneath frozen. DYNAMIC vh, not `88vh`: on mobile
+          Safari `vh` is the LARGE viewport, so with the URL bar
+          expanded the sheet measured taller than the visible
+          area and its footer sat below the fold. */}
+      <div className="relative w-full sm:max-w-[560px] max-h-[88dvh] overflow-y-auto sm:rounded-3xl rounded-t-3xl bg-ink-800 border border-ink-700 shadow-2xl">
         {/* ─── Header ─────────────────────────────────────────────── */}
         <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-3 bg-ink-800/95 backdrop-blur border-b border-ink-700/60">
           <div className="flex items-center gap-2 min-w-0">
@@ -2318,7 +2334,16 @@ function ScrubBar({
         />
         {/* Start handle. Uses .sigma-clip-scrub-handle from
             globals.css to swap the native thumb for a 16px white
-            disc with a green ring. */}
+            disc with a green ring.
+
+            Each input's HIT AREA is clipped to its own side of the
+            midpoint between the handles: stacked full-width ranges
+            otherwise let the last input in DOM capture every press —
+            the start thumb was unreachable by mouse and native
+            jump-to-click could collapse the window. (pointer-events
+            on the thumb pseudo is NOT honored by Chromium, so
+            clip-path is the cross-engine fix — same recipe as the
+            Clip Studio timeline.) Keyboard focus is unaffected. */}
         <input
           type="range"
           min={0}
@@ -2331,6 +2356,9 @@ function ScrubBar({
           }}
           aria-label="Clip start"
           className="sigma-clip-scrub-handle absolute inset-0 w-full"
+          style={{
+            clipPath: `inset(0 ${(100 - (startPct + endPct) / 2).toFixed(2)}% 0 0)`,
+          }}
         />
         {/* End handle */}
         <input
@@ -2345,6 +2373,9 @@ function ScrubBar({
           }}
           aria-label="Clip end"
           className="sigma-clip-scrub-handle absolute inset-0 w-full"
+          style={{
+            clipPath: `inset(0 0 0 ${((startPct + endPct) / 2).toFixed(2)}%)`,
+          }}
         />
       </div>
 

@@ -55,7 +55,32 @@ pub struct PriceUpdateV2 {
 
 /// Verify ownership + feed + freshness + confidence, then return the price
 /// scaled to 1e6 USD. Any failure → Err (→ caller voids the market).
-pub fn read_price_e6(price_update: &AccountInfo, feed_id: &FeedId) -> Result<i64> {
+/// Read a Pyth price, anchored to `anchor_ts` — the moment the market is ABOUT.
+///
+/// `anchor_ts` is the market's `resolves_at`, NOT `now`. That distinction is the
+/// whole point: freshness used to be measured against the clock at call time,
+/// and `resolve()` is permissionless for PRICE_PYTH with only a
+/// `now >= resolves_at` lower bound. Between them, WHOEVER CALLS RESOLVE CHOSE
+/// WHICH PRICE THE MARKET SETTLED ON.
+///
+/// "SOL >= $200 at 15:00" with SOL at $201 at 15:00 has won for YES on the
+/// market's own terms. But nobody is obliged to resolve it: there is no cron in
+/// vercel.json for this, and the product's resolve UI is gated off for
+/// PRICE_PYTH entirely. At 17:20 SOL prints $198, a NO holder posts a fresh
+/// Pyth update and calls resolve — `now >= resolves_at` passes, the age against
+/// `now` is 0 seconds, the comparator is false, and the whole pot minus the fee
+/// pays the side that lost. The question silently became "was the price above
+/// the threshold whenever a bettor chose to submit".
+///
+/// Anchoring to `resolves_at` makes the window two-sided, as
+/// ESCROW_PROGRAM_SPEC.md:185 already specifies: the update must have been
+/// published within MAX_PRICE_AGE_SECS EITHER SIDE of the resolution time, so
+/// no later print can be substituted.
+pub fn read_price_e6(
+    price_update: &AccountInfo,
+    feed_id: &FeedId,
+    anchor_ts: i64,
+) -> Result<i64> {
     // 1. Must be a real Pyth receiver account.
     require_keys_eq!(
         *price_update.owner,
@@ -73,11 +98,25 @@ pub fn read_price_e6(price_update: &AccountInfo, feed_id: &FeedId) -> Result<i64
     // 3. Right feed.
     require!(msg.feed_id == *feed_id, EscrowError::WrongPythFeed);
 
-    // 4. Freshness — within MAX_PRICE_AGE_SECS of now (and not future-dated).
+    // 4. Freshness, measured against ANCHOR_TS — a TWO-SIDED window.
+    //
+    // Both bounds are load-bearing. The lower one rejects a price from before
+    // the market's question applies; the UPPER one is what stops a caller
+    // waiting for a later print that suits them and resolving on that. A
+    // one-sided check against `now` satisfies neither.
+    //
+    // Still rejected outright: a non-positive publish_time, and any update
+    // published after the current clock (a future-dated price is not evidence
+    // of anything).
     let now = Clock::get()?.unix_timestamp;
     require!(msg.publish_time > 0, EscrowError::StalePrice);
-    let age = now.checked_sub(msg.publish_time).ok_or(EscrowError::MathOverflow)?;
-    require!(age >= 0 && age <= MAX_PRICE_AGE_SECS as i64, EscrowError::StalePrice);
+    require!(msg.publish_time <= now, EscrowError::StalePrice);
+    let skew = msg
+        .publish_time
+        .checked_sub(anchor_ts)
+        .ok_or(EscrowError::MathOverflow)?
+        .abs();
+    require!(skew <= MAX_PRICE_AGE_SECS as i64, EscrowError::StalePrice);
 
     // 5. Sane price.
     require!(msg.price > 0, EscrowError::StalePrice);

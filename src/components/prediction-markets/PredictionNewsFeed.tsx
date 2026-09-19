@@ -5,15 +5,18 @@
 // Polymarket-style: logo + source name + relative time + headline,
 // one row per item.
 //
-// Data is mock for now — see mockNews.ts. Real-world plan: either
-// an admin-curated per-market news table OR a category-keyed RSS
-// pull. Pick on a separate slice.
+// Data is mock for now — see mockNews.ts. The headlines are fabricated
+// but attributed to real outlets (NYT/CNN/Reuters/…), so they render
+// ONLY under DEMO_MODE. With demo off (the beta/prod default) this
+// component is empty. Real-world plan: an admin-curated per-market news
+// table OR a category-keyed RSS pull. Pick on a separate slice.
 
 import {
   MOCK_NEWS_BY_CATEGORY,
   formatNewsAge,
   newspaperIconForSource,
 } from "./mockNews";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { cn } from "@/lib/utils";
 
 export interface PredictionNewsFeedProps {
@@ -23,8 +26,11 @@ export interface PredictionNewsFeedProps {
 }
 
 export function PredictionNewsFeed({ category }: PredictionNewsFeedProps) {
-  const items =
-    MOCK_NEWS_BY_CATEGORY[category] ?? MOCK_NEWS_BY_CATEGORY.GENERAL;
+  // Fabricated headlines carry real-outlet bylines — never show them as
+  // real content. Demo mode only; empty (component hides) otherwise.
+  const items = DEMO_MODE
+    ? MOCK_NEWS_BY_CATEGORY[category] ?? MOCK_NEWS_BY_CATEGORY.GENERAL
+    : [];
   if (items.length === 0) return null;
   return (
     <div className="space-y-1.5">

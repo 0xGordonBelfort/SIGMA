@@ -1,11 +1,20 @@
 node_modules/
 .next/
+# Per-port dev build dirs (NEXT_DIST_DIR — see next.config.ts)
+.next-*/
 .vercel/
 out/
 dist/
+# Env files: match EVERY variant, including backups/copies. A previous
+# `.env.bak-orgs-badges` slipped past `.env` / `.env.local` / `.env.*.local`
+# and was committed with live secrets — these two globs close that gap.
 .env
-.env.local
-.env.*.local
+.env.*
+*.env
+# ...but keep the checked-in, secret-free templates tracked.
+!.env.example
+!.env.*.example
+!**/.env.example
 .secrets/
 *.log
 .DS_Store
@@ -20,3 +29,35 @@ tsconfig.tsbuildinfo
 # Rust/Anchor build output + program keypair (never commit)
 target/
 /test-ledger
+
+# Sidecar ops artifacts (keep-alive supervisor + launchd)
+# supervisor/launchd log output (also matched by *.log above)
+# ignore the CONTENTS (not the dir itself) so .gitkeep can be re-included
+logs/*
+# but keep the dir tracked
+!logs/.gitkeep
+# RENDERED plists carry real secrets — never commit them
+ops/launchd/*.plist
+# keep the placeholder templates tracked
+!ops/launchd/*.plist.template
+
+# EVM compile output (regenerate with `npm run compile:evm`)
+build/evm/
+.vercel
+.env*
+
+# Foundry: build cache and vendored test libs (forge-std is a plain
+# clone, not a submodule — regenerate with the clone in the Layer 2 notes)
+#
+# ⚠️ ROOT-ANCHORED, AND THAT LEADING SLASH IS LOAD-BEARING. These were written
+# as `cache/` and `lib/`. A pattern with no leading slash matches a directory of
+# that name at ANY depth, so `lib/` silently covered src/lib, src/components/lib
+# and scripts/lib — the tree that holds fees.ts, referralProgram.ts,
+# parimutuel.ts and every launchpad/solana/evm module.
+#
+# Nothing broke, because an already-TRACKED file is never ignored. The damage
+# would have been to the next NEW file added under src/lib: absent from git
+# status, absent from every commit, no error and no warning. Both of these name
+# artifacts that exist only at the repo root, so both are anchored there.
+/cache/
+/lib/

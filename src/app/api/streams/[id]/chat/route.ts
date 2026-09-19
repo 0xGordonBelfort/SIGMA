@@ -21,19 +21,60 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/auth";
+import { getCurrentUser, requireUser } from "@/lib/auth";
+import { checkStreamAccess } from "@/lib/streams/access";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { detectMaxMention } from "@/lib/max/mention";
 import { respondToMaxMention } from "@/lib/max/respond";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 export async function GET(
   _: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const messages = await prisma.chatMessage.findMany({
+
+  const viewer = await getCurrentUser().catch(() => null);
+
+  // ── THE GATE ITSELF IS THE EXPENSIVE PART, AND THIS IS A POLLING ROUTE ──
+  // For a token-gated room checkStreamAccess loops the viewer's wallets calling
+  // walletHoldsSplMint, which has no cache of any kind — straight to
+  // getParsedTokenAccountsByOwner every call. Both chat clients were switched
+  // to signal-only broadcasts that re-read this route, so ONE message in a
+  // gated room makes every viewer issue an uncached Solana RPC round-trip. POST
+  // was limited; GET, the one that fans out, was not. The community gate solved
+  // the identical problem with a TTL cache and wrote down why; until the stream
+  // gate gets one, this bounds the fan-out per viewer.
+  const bucket = viewer?.id ?? "anon";
+  const gate = rateLimit(`stream:chat:read:${bucket}`, {
+    max: 240,
+    windowMs: 60_000,
+  });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
+  // The transcript is room-private content: a private / token-gated /
+  // subscriber-only space must not leak it to a caller who would be 403'd
+  // out of the join itself. checkStreamAccess is a no-op for ungated
+  // rooms, so public spaces stay readable without a session.
+  const access = await checkStreamAccess(id, viewer);
+  if (!access.ok) {
+    return NextResponse.json(access.body, { status: access.status });
+  }
+
+  // ── NEWEST 100, THEN REVERSED — NOT THE OLDEST 100 ──
+  // `asc` + take returns the FIRST hundred messages the room ever had. That
+  // was a latent hydration quirk while the realtime payload still carried the
+  // message itself; the moment receivers were switched to re-read this route
+  // (signal-only, so the broadcast no longer carries anything), it became
+  // fatal: past a hundred messages the refetch window can NEVER contain the id
+  // the signal names, so inbound chat simply stops — ChatPanel repaints the
+  // stale window, MobileLiveLayout's find() misses, useRoomChat upserts the
+  // same hundred ids forever, and Max's replies vanish with them.
+  //
+  // Same shape max/respond.ts:250 already uses for its history window.
+  const rows = await prisma.chatMessage.findMany({
     where: { streamId: id },
-    orderBy: { createdAt: "asc" },
+    orderBy: { createdAt: "desc" },
     take: 100,
     include: {
       user: {
@@ -53,6 +94,9 @@ export async function GET(
       },
     },
   });
+  // Callers render oldest-first; the query is newest-first so the WINDOW is
+  // the recent end of the transcript.
+  const messages = rows.reverse();
   return NextResponse.json({ messages });
 }
 
@@ -62,41 +106,39 @@ export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  // ── DEBUG LOGGING (TEMPORARY) ───────────────────────────────
-  // These five log lines exist so we can pinpoint exactly which
-  // stage of the POST handler the request reaches. The expected
-  // log sequence on a successful @maxai mention is:
-  //   [chat POST] route hit url=...
-  //   [chat POST] auth ok user=...
-  //   [chat POST] body parsed: {...}
-  //   [chat POST] message inserted id=...
-  //   [chat POST] max-mention form=handle stream=... msg=...
-  // The FIRST line that DOESN'T appear in the terminal identifies
-  // the stage that's failing. Remove this whole block once the
-  // mention pipeline is confirmed working end-to-end.
-  console.log("[chat POST] route hit url=", req.url);
-
   let user;
   try {
     user = await requireUser();
-  } catch (authErr) {
-    console.log("[chat POST] AUTH FAILED:", authErr);
+  } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
-  console.log(
-    `[chat POST] auth ok user=${user.id} username=${user.username}`
-  );
 
   const { id } = await params;
   let body: string;
   try {
     const parsed = PostSchema.parse(await req.json());
     body = parsed.body;
-  } catch (parseErr) {
-    console.log("[chat POST] BODY PARSE FAILED:", parseErr);
+  } catch {
     return NextResponse.json({ error: "BAD_REQUEST" }, { status: 400 });
   }
-  console.log(`[chat POST] body parsed stream=${id} body=${JSON.stringify(body)}`);
+
+  // Same gate as the join: being signed in is not membership. Without this
+  // a user who was 403'd out of a private / token-gated / subscriber-only
+  // room could still write into it — and, via the @mention pipeline below,
+  // spend LLM budget from outside the room.
+  const access = await checkStreamAccess(id, user);
+  if (!access.ok) {
+    return NextResponse.json(access.body, { status: access.status });
+  }
+
+  // ── PER-USER LIMIT, BECAUSE THIS ROUTE CAN SPEND MONEY ──
+  // Every message runs detectMaxMention below, and a match fires askMax() with
+  // the persona, the lore and 30 turns of history — billed to us. This was the
+  // only Max entry point with no per-user bucket: the orchestrator's guard is a
+  // per-STREAM cooldown, so one account could create N streams and multiply its
+  // own spend by N with no 429 ever returned. A durable write per call besides.
+  const gate = rateLimit(`stream:chat:${user.id}`, SOCIAL_LIMITS.dm);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const message = await prisma.chatMessage.create({
     data: { streamId: id, userId: user.id, body },
@@ -119,21 +161,33 @@ export async function POST(
     },
   });
 
-  console.log(
-    `[chat POST] message inserted id=${message.id} userId=${message.userId} body=${JSON.stringify(message.body)}`
-  );
-
   // Broadcast over Supabase Realtime channel — same wire format
   // for human + Max messages so connected clients have one
   // listener path. Best-effort: failure here doesn't fail the
   // POST (the DB row exists and a subsequent GET /chat will
   // surface it on next reload).
+  // ── SIGNAL ONLY — NEVER THE MESSAGE ITSELF ──
+  // This channel is default-public and the app itself broadcasts to it from
+  // the browser, so anyone holding the bundled anon key could send a crafted
+  // `message` payload on chat:<streamId> — including for a subscriber-only
+  // room they were 403'd out of. Receivers cast it straight into state, so it
+  // rendered under ANY handle the attacker chose: the creator's, or with
+  // isSystemAI:true, as Max AI with the orb and the green verified name. It
+  // persisted nowhere, so it never appeared in the moderator transcript and
+  // vanished on refresh — a phishing line under the host's identity with no
+  // audit trail.
+  //
+  // Sending only an id makes the payload worthless to forge: a receiver acts
+  // by re-reading GET /api/streams/[id]/chat, which runs checkStreamAccess.
+  // A spoofed signal costs the attacker one redundant fetch of gated,
+  // server-authored state — the same shape as the DM route's fix
+  // (conversations/[id]/messages: "SIGNAL ONLY — never the message itself").
   await supabaseAdmin
     .channel(`chat:${id}`)
     .send({
       type: "broadcast",
       event: "message",
-      payload: message,
+      payload: { messageId: message.id, createdAt: message.createdAt },
     })
     .catch(() => {});
 
@@ -156,6 +210,7 @@ export async function POST(
       streamId: id,
       userMessageBody: body,
       userMessageId: message.id,
+      askerUserId: user.id,
     }).catch((err) => {
       // Defensive — respondToMaxMention should never throw
       // (every internal step is wrapped), but if it does we

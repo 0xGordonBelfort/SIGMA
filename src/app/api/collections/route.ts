@@ -1,0 +1,280 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { requireUser, getCurrentUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import {
+  getCollections,
+  toRawUnits,
+  COLLECTIONS_PAGE_SIZE,
+} from "@/lib/collections/getCollections";
+import { COLLECTIONS_ONCHAIN } from "@/lib/collections/onchainConfig";
+import type { MintChain } from "@/lib/mint/chains";
+import { adapterFor } from "@/lib/mint/adapter";
+import type { CollectionCurrency } from "@/lib/collections/types";
+
+export const dynamic = "force-dynamic";
+
+// GET /api/collections — the Collections board, PAGED.
+//
+// `?skip=&take=` rather than the whole table. The board previously returned a
+// hardcoded first 60 with no way to ask for the rest, so a 61st collection was
+// unreachable. Paged responses carry `nextSkip` (null at the end) so a caller
+// never has to infer whether there is more.
+export async function GET(req: Request) {
+  const user = await getCurrentUser();
+  const { searchParams } = new URL(req.url);
+  const skip = Math.max(0, Number(searchParams.get("skip") ?? 0) || 0);
+  const take = Math.min(
+    200,
+    Math.max(1, Number(searchParams.get("take") ?? COLLECTIONS_PAGE_SIZE) || COLLECTIONS_PAGE_SIZE)
+  );
+
+  const [collections, total] = await Promise.all([
+    getCollections(user?.id ?? null, { skip, take }),
+    // COUNT, not the length of a list nobody loaded.
+    prisma.collection.count().catch(() => 0),
+  ]);
+  return NextResponse.json({
+    collections,
+    total,
+    skip,
+    take,
+    nextSkip: collections.length === take ? skip + take : null,
+  });
+}
+
+// Ceiling mirrors the auctions create route: JS number precision (≪ 2^53)
+// plus sanity, not an Int32 guard — mintPrice is BigInt in the column.
+const MAX_AMOUNT = 1e15;
+
+// Supply ceiling. 100k is well above the Diamonds cohort's published 20k and
+// keeps `supply` inside Int32 with room for the minted counter to chase it.
+const MAX_SUPPLY = 100_000;
+
+const CreateSchema = z.object({
+  name: z.string().trim().min(3).max(48),
+  // Uppercased before validation so a lowercase submission is corrected, not
+  // rejected — the modal already uppercases on change, but a direct API call
+  // shouldn't 400 on a cosmetic difference.
+  symbol: z
+    .string()
+    .trim()
+    .transform((s) => s.toUpperCase())
+    .pipe(z.string().regex(/^[A-Z0-9]{2,10}$/, "symbol must be 2-10 letters or digits")),
+  description: z.string().trim().max(2000).optional(),
+  // BOTH REQUIRED. A collection ships with a community + profile page, and a
+  // page with no art is not a page — "no collection without its page" is only
+  // enforceable if the art cannot be omitted. avatarUrl is the graphic that
+  // fronts the collection wherever it is browsed; bannerUrl is the page hero.
+  //
+  // Note these were optional until now, so this DOES tighten the contract for
+  // any direct API caller. That is intended: the alternative is collections
+  // that exist with no page to send anyone to.
+  bannerUrl: z.string().url().max(600),
+  avatarUrl: z.string().url().max(600),
+  // .min(1) matters: a zod .default() only fires when the key is UNDEFINED, so
+  // an explicit "" would sail through and store an empty glyph — which is the
+  // card's fallback art when there is no banner.
+  glyph: z.string().trim().min(1).max(8).default("◆"),
+  tier: z.enum(["gold", "blue", "green"]).nullable().default(null),
+  currency: z.enum(["SOL", "DIAMONDS"]),
+  mintPrice: z.number().nonnegative().finite().max(MAX_AMOUNT),
+  /** Which chain the collection's contract lives on. Optional: omitted means
+   *  a DB-only collection, which is what every collection was before
+   *  multi-chain minting and remains a valid thing to create. */
+  chain: z.enum(["ETHEREUM", "ROBINHOOD", "SOLANA"]).optional(),
+  /** THE price, in whole USD. Chain-agnostic and authoritative — stored as
+   *  micro-USD. When present, `currency`/`mintPrice` are not used for pricing.
+   *
+   *  This is the field a USD-denominated product should be sending. The
+   *  lamports pair is kept only so pre-existing callers keep working. */
+  priceUsd: z.number().nonnegative().finite().max(MAX_AMOUNT).optional(),
+  supply: z.number().int().positive().max(MAX_SUPPLY),
+  compressed: z.boolean().default(true),
+  /** Minutes from now until the mint opens. 0 = open immediately (LIVE). */
+  startsInMins: z.number().int().min(0).max(60 * 24 * 90).default(0),
+  /** Mint window length in minutes. */
+  durationMins: z.number().int().min(15).max(60 * 24 * 90).default(60 * 24 * 7),
+  // `verified` is deliberately NOT accepted — it is the platform's curation
+  // check. Accepting it from the client would let any caller mint the trust
+  // mark, which is exactly the mistake Auction.assetId documents.
+  // `minted`, `onChain`, `collectionMint`, `merkleTree` and `createTxSig` are
+  // likewise server/confirm-owned and are not part of the create contract.
+});
+
+/** URL-safe slug base. Falls back to "collection" when a name is entirely
+ *  non-latin, so the uniquifier below always has something to append to. */
+function slugify(name: string): string {
+  const base = name
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return base || "collection";
+}
+
+export async function POST(req: Request) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  let body: z.infer<typeof CreateSchema>;
+  try {
+    body = CreateSchema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+
+  const currency = body.currency as CollectionCurrency;
+
+  // A SOL mint price must be at least one lamport once converted, or the
+  // price rounds to 0 and the drop is silently free. Zero is allowed
+  // explicitly (a free mint is a real thing) — this only rejects a value
+  // that is positive on screen but zero in base units.
+  const mintPriceRaw = toRawUnits(body.mintPrice, currency);
+  if (body.mintPrice > 0 && mintPriceRaw <= 0n) {
+    return NextResponse.json(
+      { error: "PRICE_TOO_LOW", message: "That mint price rounds to zero." },
+      { status: 400 }
+    );
+  }
+
+  // ⚠️ COMPRESSION IS A SOLANA PRIMITIVE. cNFTs are state compression plus a
+  // Bubblegum merkle tree; there is no equivalent on Ethereum or on Robinhood
+  // Chain (an Arbitrum Orbit EVM L2), where the standard is ERC-721.
+  //
+  // Enforced HERE and not only in the modal: the modal hides the control and
+  // resets the flag, but a direct API caller has neither, and a persisted
+  // `compressed: true` on an EVM row would tell every downstream reader — the
+  // adapter, the catalog, the marketplace — that a compressed asset exists on
+  // a chain that cannot hold one. A matching CHECK backs this in the database.
+  if (body.compressed && body.chain && body.chain !== "SOLANA") {
+    return NextResponse.json(
+      {
+        error: "COMPRESSION_UNSUPPORTED",
+        chain: body.chain,
+        message:
+          "Compressed NFTs are Solana-only. Items on this chain mint as standard NFTs.",
+      },
+      { status: 400 }
+    );
+  }
+
+  // A chain we cannot act on is refused at CREATE rather than discovered at
+  // mint time. The create flow should not offer one either (it reads the same
+  // readiness), but a direct API caller can still ask, and letting the row
+  // through would produce a collection whose mint button can never work.
+  //
+  // NOTE this is why every chained create currently 409s: no adapter is wired
+  // (no contract source, no funded deployer). Omit `chain` for a DB-only
+  // collection, which is unaffected.
+  if (body.chain) {
+    const ready = adapterFor(body.chain as MintChain).readiness();
+    if (!ready.ready) {
+      return NextResponse.json(
+        { error: "CHAIN_NOT_READY", chain: body.chain, message: ready.reason },
+        { status: 409 }
+      );
+    }
+  }
+
+  const limit = rateLimit(`collections:create:${user.id}`, {
+    max: 10,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!limit.ok) return rateLimited(limit.retryAfterMs);
+
+  const now = Date.now();
+  const mintStartsAt = new Date(now + body.startsInMins * 60_000);
+  const mintEndsAt = new Date(mintStartsAt.getTime() + body.durationMins * 60_000);
+  const status = body.startsInMins === 0 ? "LIVE" : "UPCOMING";
+
+  // Slug uniqueness: retry on the unique violation rather than SELECT-then-
+  // INSERT. The check-then-write form is a TOCTOU race against the unique
+  // index — the same race /api/orgs still has, which surfaces as an unhandled
+  // P2002 500. Here a collision just takes the next suffix.
+  const base = slugify(body.name);
+  let created: { id: string; slug: string } | null = null;
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const slug = attempt === 0 ? base : `${base}-${Math.random().toString(36).slice(2, 7)}`;
+    try {
+      created = await prisma.collection.create({
+        data: {
+          slug,
+          name: body.name,
+          symbol: body.symbol,
+          description: body.description ?? null,
+          bannerUrl: body.bannerUrl,
+          avatarUrl: body.avatarUrl,
+          glyph: body.glyph,
+          tier: body.tier,
+          currency,
+          mintPrice: mintPriceRaw,
+          // Whole USD → micro-USD. Authoritative when present; the lamports
+          // column above stays for legacy readers.
+          mintPriceMicroUsd:
+            body.priceUsd != null
+              ? BigInt(Math.round(body.priceUsd * 1_000_000))
+              : null,
+          chain: (body.chain as MintChain | undefined) ?? null,
+          supply: body.supply,
+          minted: 0,
+          status,
+          mintStartsAt,
+          mintEndsAt,
+          compressed: body.compressed,
+          // The chain leg has not run. Both stay at their defaults until
+          // /api/collections/[id]/confirm verifies a signature, and every
+          // consumer reads `onChain` rather than inferring from a mint
+          // address that is still null here.
+          onChain: false,
+          mintAuthority: null,
+          createdById: user.id,
+        },
+        select: { id: true, slug: true },
+      });
+      break;
+    } catch (err) {
+      lastErr = err;
+      const code = (err as { code?: string })?.code;
+      if (code === "P2002") continue; // slug collision — try the next suffix
+      console.error(
+        "[collections] create failed:",
+        err instanceof Error ? err.message : err
+      );
+      return NextResponse.json(
+        { error: "DB_NOT_READY", message: "Collections aren't provisioned yet." },
+        { status: 503 }
+      );
+    }
+  }
+
+  if (!created) {
+    console.error("[collections] slug collision exhausted:", lastErr);
+    return NextResponse.json(
+      { error: "SLUG_COLLISION", message: "Couldn't find a free URL for that name. Try a different one." },
+      { status: 409 }
+    );
+  }
+
+  return NextResponse.json({
+    ok: true,
+    collectionId: created.id,
+    slug: created.slug,
+    // The client uses this to decide whether to walk the wallet through a
+    // create-collection signature or land straight on the done pane. It is
+    // read from the server flag so the client cannot opt itself into a chain
+    // leg the deployment has not enabled.
+    onchain: {
+      enabled: COLLECTIONS_ONCHAIN,
+      status: COLLECTIONS_ONCHAIN ? "SIGNATURE_REQUIRED" : "OFF",
+    },
+  });
+}

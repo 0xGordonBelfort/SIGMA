@@ -27,6 +27,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Check, Loader2, Share2 } from "lucide-react";
+import { useUsdDisplay } from "@/lib/launchpad/usdDisplay";
 
 /* eslint-disable @next/next/no-img-element */
 
@@ -46,15 +47,14 @@ interface LpPosition {
   poolId: string; // launch mint of the pool — doubles as the share mint
   ticker: string;
   colorRgb: string; // "r,g,b" tint for the initial dot
-  valueUsd: number;
+  // null = /api/portfolio/lp could not reach the SOL/USD oracle. The position
+  // is real; its dollar value is unknown and reads "—", never "$0.00".
+  valueUsd: number | null;
   sharePct: number;
 }
 
-function fmtSol(n: number): string {
-  return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
-}
-
-function fmtUsd(n: number): string {
+function fmtUsd(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return "—";
   return `$${n.toLocaleString(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
@@ -184,7 +184,9 @@ function SkeletonRows({ n }: { n: number }) {
   );
 }
 
-function InlineError({
+// Exported: PortfolioView reuses this exact failed-fetch banner so both
+// money surfaces error identically instead of asserting empty data.
+export function InlineError({
   message,
   onRetry,
 }: {
@@ -216,6 +218,7 @@ export function PanelDashboardTab({
    *  we fall back to creator-summary's viewerWallet before reading LPs. */
   walletAddress: string | null;
 }) {
+  const usd = useUsdDisplay();
   const [loading, setLoading] = useState(true);
   const [tokens, setTokens] = useState<CreatorToken[] | null>(null);
   const [tokensError, setTokensError] = useState(false);
@@ -266,7 +269,7 @@ export function PanelDashboardTab({
     } else {
       try {
         const res = await fetch(
-          `/api/portfolio/lp?owner=${encodeURIComponent(owner)}`
+          `/api/portfolio/lp`
         );
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as { lpPositions: LpPosition[] };
@@ -346,7 +349,7 @@ export function PanelDashboardTab({
                   <StatusChip status={t.status} />
                 </div>
                 <div className="truncate text-[10px] text-ink-500 tabular-nums">
-                  ${t.ticker} · {fmtSol(t.tradeVolumeSol)} SOL vol
+                  ${t.ticker} · {usd.compact(t.tradeVolumeSol)} vol
                 </div>
               </div>
               <ShareButton state={shares[t.mint]} onShare={() => void share(t.mint)} />
@@ -383,7 +386,7 @@ export function PanelDashboardTab({
               </span>
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[12px] font-bold text-white">
-                  ${p.ticker} / SOL
+                  ${p.ticker} pool
                 </div>
                 <div className="truncate text-[10px] text-ink-500 tabular-nums">
                   {fmtUsd(p.valueUsd)} ·{" "}

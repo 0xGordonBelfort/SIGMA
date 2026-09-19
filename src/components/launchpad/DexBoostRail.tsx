@@ -13,12 +13,12 @@
 // tokens rail so the two strips read as a distinct pair.
 
 import { useMemo } from "react";
-import { TrendingUp, Users } from "lucide-react";
-import { cn } from "@/lib/utils";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
-import { CueCardAvatar, CueHoverBubble } from "./CueCardAvatar";
+import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import { TrendingRailCard } from "./TrendingRailCard";
+import { seedDiamonds, seedHearts } from "./EngagementCounters";
 import { terminalEntryFromLaunch, type TerminalEntry } from "./terminalData";
-import { buildDexRows } from "./dexScreenerData";
+import { useDexRows } from "./useDexRows";
 import { useDexBoosts, type DexBoostsApi } from "@/lib/launchpad/useDexBoosts";
 
 function fmtCompact(n: number): string {
@@ -46,18 +46,52 @@ function computeBoosted(
 
 export function DexBoostRail({
   onOpen,
+  active = true,
+  onLoopComplete,
 }: {
   onOpen: (entry: TerminalEntry) => void;
+  /** When false (the alternating rail slot hides this rail behind the
+   *  Trending rail) the marquee animation is removed entirely — not just
+   *  paused — so re-activating restarts a FULL rotation from the loop seam.
+   *  Defaults to true so standalone mounts (Predictions / Creators /
+   *  Pre-Sale tabs) behave exactly as before. */
+  active?: boolean;
+  /** Fires each time the marquee finishes one full rotation (one
+   *  `animationiteration` of the infinite keyframe loop). The alternating
+   *  rail slot uses it to hand the line back to the Trending rail. */
+  onLoopComplete?: () => void;
 }) {
   const boosts = useDexBoosts();
   // Rank over the SAME 50-token universe the DEX table glows + the purchase
   // modal sells, so any boosted/purchased token can actually climb the Top 10
   // (and the carousel, gold rows, and modal always agree).
+  // Real market rows now, not the fixture universe. The store is shared and
+  // refcounted, so the table, this rail and the purchase modal all rank over
+  // the SAME fetch — which is what keeps the carousel, the gold rows and the
+  // modal agreeing, exactly as the deterministic build used to.
+  const { rows: dexRows } = useDexRows();
   const candidates = useMemo(
-    () => buildDexRows().map((r) => terminalEntryFromLaunch(r.launch, r.bucket)),
-    []
+    () => dexRows.map((r) => terminalEntryFromLaunch(r.launch, r.bucket)),
+    [dexRows]
   );
-  const entries = computeBoosted(candidates, boosts);
+  const entries = useMemo(
+    () => computeBoosted(candidates, boosts),
+    [candidates, boosts]
+  );
+  // ◆/♥ engagement for the rail cards — the SAME seedHearts/seedDiamonds
+  // the trading modal + cue grids use (◆0/♥0 outside DEMO_MODE), lifted
+  // here so one tap updates both marquee copies of a token. Rides the
+  // DiamondRewards bus with the 1h sigma:heart:<mint> cooldown.
+  const baselines = useMemo(
+    () =>
+      entries.map((e) => ({
+        id: e.launch.mint,
+        hearts: seedHearts(e.launch.mint),
+        diamonds: seedDiamonds(e.launch.mint),
+      })),
+    [entries]
+  );
+  const engagement = useCardEngagement(baselines);
   if (entries.length === 0) return null;
 
   // Doubled so the marquee can translate and loop seamlessly.
@@ -74,8 +108,8 @@ export function DexBoostRail({
 
       <div className="flex items-center gap-2 mb-1.5 px-1 text-[13px] font-black uppercase tracking-wider text-amber-300">
         {/* Gold Sigma-E logo — single ring, never a wrapping bordered tile. */}
-        <SigmaBadge gold size={20} title="Dex Boost" />
-        Dex Boost
+        <SigmaBadge gold size={20} title="DEX Trending" />
+        DEX Trending
       </div>
 
       {/* Marquee viewport — clips X, leaves Y visible so the hover modal can
@@ -83,151 +117,53 @@ export function DexBoostRail({
       <div className="group/bmarquee relative overflow-x-clip overflow-y-visible">
         <div
           className="flex w-max gap-2 group-hover/bmarquee:[animation-play-state:paused]"
-          style={{ animation: "sigma-boost-marquee 52s linear infinite" }}
+          // Longhands, NOT the `animation` shorthand: the shorthand would pin
+          // `animation-play-state: running` at inline priority and silently
+          // defeat the class-based pause-on-hover above.
+          style={
+            active
+              ? {
+                  animationName: "sigma-boost-marquee",
+                  animationDuration: "52s",
+                  animationTimingFunction: "linear",
+                  animationIterationCount: "infinite",
+                }
+              : undefined
+          }
+          onAnimationIteration={(e) => {
+            // Only the marquee loop itself counts as a rotation (card-level
+            // animations bubble their own iterations up here).
+            if (e.animationName === "sigma-boost-marquee") onLoopComplete?.();
+          }}
         >
           {loop.map((entry, i) => {
             const { launch } = entry;
             const rank = (i % entries.length) + 1;
-            const boostScore = boosts.scoreOf(launch.ticker);
-            const up = launch.change24h >= 0;
             return (
-              <div
+              // Large rectangular graphic card — shared with the Trending
+              // rail, re-themed GOLD ("boost = gold" app-wide language).
+              // Resting: gold rank + Σ boosts chip + $TICKER + green-glow
+              // MC; hover reveals boost count + 24h%. Same click-through +
+              // marquee mechanics as the old pill; the old CueHoverBubble
+              // mini-modal is superseded by the on-card hover reveal.
+              <TrendingRailCard
                 key={`${launch.mint}-b-${i}`}
-                role="button"
-                tabIndex={0}
-                onClick={() => onOpen(entry)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onOpen(entry);
-                  }
-                }}
-                className="group/cue relative shrink-0 w-[256px] h-14 flex items-center gap-2.5 rounded-xl border border-white/10 bg-ink-800 px-2.5 text-left cursor-pointer transition-colors duration-150 hover:border-amber-400/40 hover:bg-ink-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
-              >
-                {/* Rank 1–10 — gold numeral in its own left gutter. */}
-                <span className="shrink-0 w-4 text-center text-[14px] font-bold tabular-nums text-amber-300/80">
-                  {rank}
-                </span>
-
-                {/* Avatar + hover overlays. */}
-                <CueCardAvatar entry={entry} />
-
-                {/* Identity — $TICKER bold on top, boost score below. */}
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-extrabold text-white leading-tight">
-                    ${launch.ticker}
-                  </span>
-                  <span className="mt-0.5 flex items-center gap-1 text-[11px] font-bold leading-none text-amber-300">
-                    <span aria-hidden className="shrink-0 font-black leading-none">
-                      Σ
-                    </span>
-                    <span className="truncate tabular-nums">
-                      {fmtCompact(boostScore)} boosts
-                    </span>
-                  </span>
-                </span>
-
-                {/* Stats — market cap bold on top, 24h change below. */}
-                <span className="shrink-0 text-right">
-                  <span className="block text-[13px] font-extrabold tabular-nums text-white leading-tight">
-                    ${fmtCompact(launch.marketCapUsd)}
-                  </span>
-                  <span
-                    className={cn(
-                      "mt-0.5 flex items-center justify-end gap-0.5 text-[11px] font-bold tabular-nums leading-tight",
-                      up ? "text-green-400" : "text-rose-400"
-                    )}
-                  >
-                    <span className="text-[7px] leading-none">{up ? "▲" : "▼"}</span>
-                    {Math.abs(launch.change24h).toFixed(1)}%
-                  </span>
-                </span>
-
-                {/* Hover-expand bubble — bigger art + action overlays + stats. */}
-                <CueHoverBubble
-                  entry={entry}
-                  rank={rank}
-                  badgeClass="bg-amber-400"
-                  subline={`#${rank} · Dex Boost`}
-                  topLeft={
-                    // Boost Score replaces the rank pill, on a dark backing so
-                    // it stays legible over bright artwork.
-                    <span className="inline-flex items-baseline gap-1 rounded-md bg-black/70 px-1.5 py-1 leading-none [filter:drop-shadow(0_1px_4px_rgba(0,0,0,0.95))]">
-                      <span
-                        aria-hidden
-                        className="text-[12px] font-black leading-none text-amber-300"
-                      >
-                        Σ
-                      </span>
-                      <span className="text-[13px] font-extrabold leading-none tabular-nums text-amber-300">
-                        {fmtCompact(boostScore)}
-                      </span>
-                    </span>
-                  }
-                  stats={
-                    <>
-                      <Stat
-                        label="Market cap"
-                        value={`$${fmtCompact(launch.marketCapUsd)}`}
-                      />
-                      <Stat
-                        label="24h"
-                        value={`${up ? "+" : ""}${launch.change24h.toFixed(1)}%`}
-                        tone={up ? "green" : "rose"}
-                        icon={<TrendingUp size={9} />}
-                      />
-                      <Stat
-                        label="Volume 24h"
-                        value={`$${fmtCompact(launch.volumeUsd24h)}`}
-                      />
-                      <Stat
-                        label="Holders"
-                        value={fmtCompact(launch.holders)}
-                        icon={<Users size={9} />}
-                      />
-                    </>
-                  }
-                />
-              </div>
+                entry={entry}
+                rank={rank}
+                onOpen={onOpen}
+                rankClass="text-amber-300"
+                hoverBorderClass="hover:border-amber-400/40"
+                focusRingClass="focus-visible:ring-amber-400/70"
+                hearts={engagement.heartsOf(launch.mint, seedHearts(launch.mint))}
+                hearted={engagement.isHearted(launch.mint)}
+                onHeart={engagement.onHeart}
+                onStar={engagement.onStar}
+              />
             );
           })}
         </div>
       </div>
+      {engagement.toastPortal}
     </div>
-  );
-}
-
-function Stat({
-  label,
-  value,
-  tone,
-  icon,
-}: {
-  label: string;
-  value: string;
-  tone?: "green" | "rose" | "amber";
-  icon?: React.ReactNode;
-}) {
-  return (
-    <span className="block rounded-lg bg-white/[0.04] px-1.5 py-1">
-      <span className="block text-[7.5px] font-bold uppercase tracking-wide text-ink-500">
-        {label}
-      </span>
-      <span
-        className={cn(
-          "mt-0.5 flex items-center gap-0.5 text-[11px] font-extrabold tabular-nums",
-          tone === "green"
-            ? "text-green-400"
-            : tone === "rose"
-              ? "text-rose-400"
-              : tone === "amber"
-                ? "text-amber-300"
-                : "text-white"
-        )}
-      >
-        {icon}
-        {value}
-      </span>
-    </span>
   );
 }

@@ -1,3 +1,4 @@
+import { DEMO_MODE } from "@/lib/demoMode";
 // Chart callouts — the PFP "callout" bubbles scattered across a token's
 // price chart (Pump.fun style). Each callout is one user's call on the token
 // at a point in time. The bubble's on-chart POSITION (x = time, y = price)
@@ -13,6 +14,11 @@ export interface ChartCallout {
   name: string;
   /** Caller @handle (without the @). */
   handle: string;
+  /** True only when the caller is a REAL Sigma user (a row from the
+   *  Callout table). The procedural chart bubbles invent handles with no
+   *  User behind them, so their avatar/name must NOT link to a profile —
+   *  it would land on the 404 page. */
+  isReal?: boolean;
   /** Square-rounded avatar URL. */
   avatarUrl: string;
   /** Position along the visible series, 0 (oldest) → 1 (newest). Drives the
@@ -26,8 +32,18 @@ export interface ChartCallout {
   pnlUsd: number;
   /** Unrealized P&L as a percentage (signed; 0 when none). */
   pnlPct: number;
-  /** Caller's diamond (reward points) balance. */
-  diamonds: number;
+  /** Caller's diamond (reward points) balance. Null when unknown — the real
+   *  callouts feed deliberately does not expose the private greenDiamonds
+   *  balance, so readers must hide the chip rather than print 0. */
+  diamonds: number | null;
+  /** REAL call timestamp (ISO), when the callout came from the Callout table.
+   *  Absent on the procedural fixture — readers must not invent one from `at`. */
+  calledAtIso?: string;
+  /** REAL market cap recorded at call time (USD). */
+  calledAtMcUsd?: number | null;
+  /** False when the caller's position is genuinely UNKNOWN (no position store).
+   *  Readers must then say nothing rather than assert "not holding anymore". */
+  positionKnown?: boolean;
 }
 
 const NAMES: { name: string; handle: string }[] = [
@@ -73,6 +89,16 @@ export function generateChartCallouts(
   mint: string,
   count = 9
 ): ChartCallout[] {
+  // GATED AT THE GENERATOR, not at each call site. These are invented
+  // callers with invented position sizes and P&L, drawn from a hardcoded
+  // name table — and TokenTradingView calls this unconditionally for EVERY
+  // real token, which put @alphahunter / @degenmike / @moonfarmer on the
+  // chart directly above a callouts table naming an entirely different set
+  // of real callers. Two casts for one token on one screen.
+  //
+  // Gating here rather than at the caller means no future call site can
+  // reintroduce it by forgetting the check.
+  if (!DEMO_MODE) return [];
   if (!mint) return [];
   const n = Math.max(0, count);
   // A CLUSTER of callers all called on the same candle — they share one `at`

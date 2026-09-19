@@ -33,7 +33,12 @@ import {
   Wallet,
 } from "lucide-react";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { Button } from "@/components/ui/Button";
+import {
+  useLedgerBalance,
+  microUsdToDisplay,
+} from "@/lib/ledger/useLedgerBalance";
 
 export interface PrimaryWalletCardProps {
   /** Visual size + which action buttons to show. */
@@ -54,6 +59,24 @@ export function PrimaryWalletCard({
   readOnly = false,
 }: PrimaryWalletCardProps) {
   const wallet = useSigmaWallet();
+  // USD-first (this branch): the SOL tile prices through the live oracle.
+  const { price: solUsd } = useSolUsd();
+  // ── THE USD FIGURE IS A LEDGER BALANCE (main's multichain work) ──
+  // `wallet.usdcBalance` is an on-chain read through solanaConfig.ts, which is
+  // network-aware and DEFAULTS TO DEVNET while the USD ledger is MAINNET, so it
+  // rendered 0 for a user holding real money. It is also the wrong question:
+  // the balance is backed by stablecoins across four chains, not by one
+  // wallet's token account, so a Base deposit belongs in this figure too.
+  //
+  // null while loading, NOT 0 — these tiles render "—" for null, and a
+  // confident zero over an unread balance is how a user concludes their money
+  // is gone. SOL beside it stays a wallet read: SOL is not a ledger asset —
+  // and it renders in DOLLARS at the live rate (USD-first), "—" without it.
+  const ledger = useLedgerBalance();
+  const ledgerUsd = ledger.balance
+    ? microUsdToDisplay(ledger.balance.available)
+    : null;
+
   const address = addressOverride ?? wallet.address;
   const [copied, setCopied] = useState(false);
 
@@ -148,15 +171,21 @@ export function PrimaryWalletCard({
       {!readOnly && (
         <div className="grid grid-cols-2 gap-2">
           <BalanceTile
-            label="USDC"
-            value={wallet.usdcBalance}
+            label="USD Balance"
+            value={ledgerUsd}
             precision={2}
+            usd
             accent="emerald"
           />
           <BalanceTile
             label="SOL"
-            value={wallet.solBalance}
-            precision={4}
+            value={
+              wallet.solBalance != null && solUsd != null
+                ? wallet.solBalance * solUsd
+                : null
+            }
+            precision={2}
+            usd
             accent="violet"
           />
         </div>
@@ -166,7 +195,10 @@ export function PrimaryWalletCard({
           the chrome minimal so the wallet card doesn't crowd the
           profile header. */}
       {variant === "settings" && !readOnly && (
-        <div className="grid grid-cols-3 gap-2 pt-1">
+        // Stack below sm: at 375px three columns are ~85px each while
+        // "Connect" needs ~113px, so the labels overflowed their own pill and
+        // painted across the neighbouring button. ≥640px is unchanged.
+        <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-3">
           <Button
             variant="primary"
             onClick={() => void wallet.fundWallet()}
@@ -201,19 +233,24 @@ function BalanceTile({
   label,
   value,
   precision,
+  usd,
   accent,
 }: {
   label: string;
   value: number | null;
   precision: number;
+  /** Denominate in USD ($ prefix). Null value still renders "—" — a down
+   *  oracle withholds the figure rather than showing SOL or guessing. */
+  usd?: boolean;
   accent: "emerald" | "violet";
 }) {
   const accentClass =
     accent === "emerald"
       ? "text-emerald-300"
       : "text-violet-300";
-  const display =
-    value == null ? "—" : value.toFixed(precision).replace(/\.?0+$/, "") || "0";
+  const raw =
+    value == null ? null : value.toFixed(precision).replace(/\.?0+$/, "") || "0";
+  const display = raw == null ? "—" : usd ? `$${raw}` : raw;
   return (
     <div className="rounded-xl border border-ink-700 bg-ink-800 px-3 py-2.5">
       <div

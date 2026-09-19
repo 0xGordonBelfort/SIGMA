@@ -12,6 +12,7 @@
 // upload in S3 — cheap, and a lifecycle rule can reap unclaimed uploads.
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import {
   readUploadedFile,
   s3ErrorResponse,
@@ -31,6 +32,18 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
+
+  // Gate BEFORE reading the body: each accepted request buffers up to 30 MB
+  // into a public bucket, and an abandoned launch leaves the object behind
+  // (see the header note on orphans), so requireUser alone lets one account
+  // loop S3 storage/bandwidth up indefinitely. A real launch uploads two
+  // files — graphic + banner — so this is generous even across retries.
+  // Matches the cap the post-media upload route already runs.
+  const gate = rateLimit(`upload:launchpad:${user.id}`, {
+    max: 40,
+    windowMs: 10 * 60_000,
+  });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   try {
     const file = await readUploadedFile(req);

@@ -148,7 +148,8 @@ export async function PATCH(
       // Per-outcome edits — only fields that were passed update.
       if (data.outcomes) {
         for (const o of data.outcomes) {
-          const outcomeUpdate: Prisma.PredictionOutcomeUpdateInput = {};
+          const outcomeUpdate: Prisma.PredictionOutcomeUpdateManyMutationInput =
+            {};
           if (o.label !== undefined) outcomeUpdate.label = o.label;
           if (o.currentPrice !== undefined) {
             outcomeUpdate.currentPrice = new Prisma.Decimal(o.currentPrice);
@@ -162,10 +163,26 @@ export async function PATCH(
             outcomeUpdate.sportsTeamLogoUrl = o.sportsTeamLogoUrl;
           if (o.sportsTeamColorHex !== undefined)
             outcomeUpdate.sportsTeamColorHex = o.sportsTeamColorHex;
-          await tx.predictionOutcome.update({
-            where: { id: o.id },
+          // Scope the write to THIS market. Outcome ids are globally unique
+          // cuids and OutcomeEditSchema only checks that id is a non-empty
+          // string, so `where: { id }` alone would resolve — and silently
+          // mutate — an outcome belonging to a DIFFERENT market, while the
+          // response reported success for this one. updateMany carries the
+          // parent predicate; count === 0 means the id is not ours, and the
+          // throw aborts the whole transaction so nothing is half-written.
+          // Failure direction: an id outside this market now fails the PATCH
+          // exactly as a nonexistent id already did (update → P2025 → the 500
+          // below), costing the admin a retry instead of corrupting another
+          // market's odds.
+          const { count } = await tx.predictionOutcome.updateMany({
+            where: { id: o.id, marketId: id },
             data: outcomeUpdate,
           });
+          if (count === 0) {
+            throw new Error(
+              `outcome ${o.id} does not belong to market ${id}`
+            );
+          }
         }
       }
 

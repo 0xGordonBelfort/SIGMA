@@ -977,6 +977,7 @@ export function TestAudioSpaceRoom({ currentUser, currentUserBadges }: Props) {
       overlayPresale={overlayPresale}
       setOverlayPresale={setOverlayPresale}
       setPinnedPosts={setPinnedPosts}
+      setPinnedSuperChats={setPinnedSuperChats}
       hostUsername={currentUser.username}
       hostReferralCode={`SIGMA-${currentUser.username.toUpperCase()}`}
       hostWalletAddress="DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"

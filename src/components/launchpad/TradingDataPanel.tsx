@@ -11,7 +11,14 @@
 // Callouts come from their own reusable list components.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
+import {
+  ChevronDown,
+  PictureInPicture2,
+  Pin as PinIcon,
+  Quote,
+  Repeat2,
+  Send,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import {
@@ -171,7 +178,7 @@ interface MockTrade {
 // Fallback SOL price for the per-trade USD readout while the oracle loads.
 const TRADE_SOL_USD = 150;
 
-const TRADER_NAMES = [
+export const TRADER_NAMES = [
   "nightshade",
   "degenmike",
   "calypsa",
@@ -193,12 +200,22 @@ const TRADER_NAMES = [
 export function RecentTradesBody({
   launch,
   variant = "flat",
+  repostInMenu = false,
+  renderHandleSuffix,
 }: {
   launch: FakeSigmaLaunch;
   /** "flat" = bordered rows (the live-room default used in the modal +
    *  data dropdown). "cards" = each row wrapped in the same rounded
    *  bubble/card chrome CalloutsList uses — for the token-view Trades tab. */
   variant?: "flat" | "cards";
+  /** Fold the row's ⇄ (Repost / Quote Post / React) into the ⋮ menu and
+   *  drop the separate repost icon — the dock semi-modal's bubble rows
+   *  (founder round 34). Default off: shipped rows byte-identical. */
+  repostInMenu?: boolean;
+  /** Rendered immediately RIGHT of a row's @handle (founder 2026-08-23:
+   *  affiliate/Δ badges beside every handle — the CalloutsList seam,
+   *  verbatim). Default absent: shipped rows byte-identical. */
+  renderHandleSuffix?: (username: string) => React.ReactNode;
 }) {
   const { price: liveSolUsd } = useSolUsd();
   const solUsd = liveSolUsd ?? TRADE_SOL_USD;
@@ -209,7 +226,7 @@ export function RecentTradesBody({
     () => (DEMO_MODE ? seededRecentTrades(launch.mint, 30, solUsd) : []),
     [launch.mint, solUsd]
   );
-  const { openQuote, repost, composer } = useTokenQuote();
+  const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
   const cards = variant === "cards";
@@ -251,9 +268,18 @@ export function RecentTradesBody({
                 Buy/Sell · amount SOL · (USD) · age — the age trails the value
                 and is tinted green for buys / red for sells. */}
             <div className="min-w-0 flex-1 flex flex-col leading-tight">
-              <span className="truncate text-[13px] font-extrabold text-white">
-                @{t.username}
-              </span>
+              {renderHandleSuffix ? (
+                <span className="flex min-w-0 items-center gap-1">
+                  <span className="truncate text-[13px] font-extrabold text-white">
+                    @{t.username}
+                  </span>
+                  {renderHandleSuffix(t.username)}
+                </span>
+              ) : (
+                <span className="truncate text-[13px] font-extrabold text-white">
+                  @{t.username}
+                </span>
+              )}
               <div className="mt-0.5 flex items-baseline gap-1.5 whitespace-nowrap text-[12px] tabular-nums">
                 <span
                   className={cn(
@@ -264,10 +290,7 @@ export function RecentTradesBody({
                   {buy ? "Buy" : "Sell"}
                 </span>
                 <span className="font-bold text-white">
-                  {t.sol.toFixed(2)} SOL
-                </span>
-                <span className="text-ink-400">
-                  (${t.usd.toLocaleString()})
+                  ${t.usd.toLocaleString()}
                 </span>
                 <span
                   className={cn(
@@ -279,9 +302,14 @@ export function RecentTradesBody({
                 </span>
               </div>
             </div>
-            {/* Diamond reward earned on this trade — 4 diamonds per $1 on
-                buys, 1 per $1 on sells (25% of buys). Shown on both sides.
-                Sits just before the repost/actions. */}
+            {/* Diamond reward earned on this trade — 1 diamond per $5 on buys
+                (0.2/$), 1 per $20 on sells (25% of buys). Shown on both sides.
+                Sits just before the repost/actions.
+                ⚠ The rate is fractional and this floors, exactly as the points
+                engine does: a buy under $5 prints ◆0, a sell under $20 prints
+                ◆0. That is the shipped rate, not a formatting bug — printing a
+                rounded-up figure here would promise diamonds the engine will
+                never credit. */}
             <span
               title={
                 buy
@@ -297,31 +325,46 @@ export function RecentTradesBody({
                 )
               )}
             </span>
-            <RepostEntryMenu
-              label={`${buy ? "buy" : "sell"} by @${t.username}`}
-              onRepost={() => repost(launch)}
-              onQuote={() => openQuote(launch)}
-            />
-            <ItemActionsMenu
-              label={`${buy ? "buy" : "sell"} by @${t.username}`}
-              onPin={() =>
+            {!repostInMenu && (
+              <RepostEntryMenu
+                label={`${buy ? "buy" : "sell"} by @${t.username}`}
+                onRepost={() => repost(launch)}
+                onQuote={() => openQuote(launch)}
+                onReact={() => openReact(launch)}
+              />
+            )}
+            {(() => {
+              const rowLabel = `${buy ? "buy" : "sell"} by @${t.username}`;
+              const onPin = () =>
                 pin({
                   id: `trade:${t.id}`,
                   kind: "trade",
-                  label: `${buy ? "Buy" : "Sell"} ◎${t.sol.toFixed(2)}`,
+                  label: `${buy ? "Buy" : "Sell"} $${t.usd.toLocaleString()}`,
                   sublabel: `@${t.username}`,
                   data: t,
-                })
-              }
-              onSendDM={() =>
+                });
+              const onSendDM = () =>
                 shareViaDM({
                   title: `@${t.username}`,
-                  subtitle: `${buy ? "Buy" : "Sell"} ◎${t.sol.toFixed(2)} · $${t.usd.toLocaleString()}`,
+                  subtitle: `${buy ? "Buy" : "Sell"} $${t.usd.toLocaleString()}`,
                   avatarUrl: pravatarFor(t.username, 80),
-                  message: `@${t.username} ${buy ? "bought" : "sold"} ◎${t.sol.toFixed(2)} ($${t.usd.toLocaleString()}) of $${launch.ticker}`,
-                })
-              }
-            />
+                  message: `@${t.username} ${buy ? "bought" : "sold"} $${t.usd.toLocaleString()} of $${launch.ticker}`,
+                });
+              return repostInMenu ? (
+                <ItemActionsMenu
+                  label={rowLabel}
+                  actions={[
+                    { label: "Repost", icon: Repeat2, onClick: () => void repost(launch) },
+                    { label: "Quote Post", icon: Quote, onClick: () => openQuote(launch) },
+                    { label: "React", icon: PictureInPicture2, onClick: () => openReact(launch) },
+                    { label: "Pin", icon: PinIcon, onClick: onPin },
+                    { label: "Send via DM", icon: Send, onClick: onSendDM },
+                  ]}
+                />
+              ) : (
+                <ItemActionsMenu label={rowLabel} onPin={onPin} onSendDM={onSendDM} />
+              );
+            })()}
           </div>
         );
       })}

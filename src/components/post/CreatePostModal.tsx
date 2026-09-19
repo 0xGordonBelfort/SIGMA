@@ -1,39 +1,54 @@
 "use client";
 
-// Global "create post" modal. Triggered via the global QuoteCompose context —
-// `openCompose` (the left-nav "Create Post" item + mobile bottom-nav Σ button)
-// for a fresh post, or `openQuoteModal` for quote-replies.
+// Global "create post" modal — the Clip Studio-generation redesign.
 //
-// Close behavior:
-//   - Tapping the bordered Sigma button (top-left) follows the same
-//     dirty-check as the backdrop click. If the body is empty AND no
-//     media is attached the modal closes immediately. Otherwise an
-//     inline confirmation sheet slides up offering two outcomes:
-//       Delete post   → discard everything and close
-//       Save to drafts → persist as a draft via /api/drafts (see TODO)
+// Triggered via the global QuoteCompose context — `openCompose` (the
+// left-nav "Create Post" item + mobile bottom-nav Σ button) for a fresh
+// post, or `openQuoteModal` for quote-replies.
 //
-// Drafts backend isn't implemented yet — `saveDraft()` only stubs the
-// call. When the API ships (Prisma `Post.isDraft` flag or a dedicated
-// Draft table), wire the fetch where the comment indicates.
+// Layout follows the Clip Studio grammar: slim header (Σ close + title/
+// context + audience chip) → composer canvas (textarea, quoted embeds,
+// media grid) → tool dock (Image · Video · React-when-quoting) → footer
+// (Save to Drafts ghost + glowing Σ Post CTA). Every mechanic of the
+// previous modal is preserved:
+//   • dirty-check close → confirmation sheet (Save to drafts / Delete /
+//     Cancel); drafts backend still stubbed (see saveDraft TODO)
+//   • audience picker (Everyone / Subscribers-only) rides the payload
+//   • up to 4 media, uploaded via /api/upload/post-media, then
+//     POST /api/posts { body, media, quotedPostId, quotedLaunchMint,
+//     audience } → onCreated → close → feed reload
+//   • quote modes: quotedPost (embedded PostCard) / quotedLaunch
+//     (LaunchCueCard Q-card); draft prefill via initialDraft
+//
+// New in this generation:
+//   • React dock action (quote-post mode only): opens the Clip Studio in
+//     reaction mode over the quoted post — camera green-screen/PiP, the
+//     same system clips use — instead of a text quote.
+//   • Fixed: quote-only submits (no text/media) were allowed by
+//     validation but blocked by the CTA's disabled rule.
 
 import { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
-  ImagePlus,
+  FileText,
   Film,
   Globe2,
+  ImagePlus,
   Loader2,
-  Quote,
+  Lock,
+  PictureInPicture2,
   Save,
   Trash2,
-  Users,
   X,
 } from "lucide-react";
-import { Button } from "@/components/ui/Button";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { SigmaMark } from "@/components/ui/SigmaMark";
-import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
+import { TimelineLaunchCard } from "@/components/cuecards/TimelineCueCards";
+import { reactionSourceFromPost } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+import { cn } from "@/lib/utils";
 
 interface CreatePostModalProps {
   open: boolean;
@@ -49,6 +64,10 @@ interface CreatePostModalProps {
    *  user can finish + post (or re-save). The /drafts page wires this
    *  prop when the user taps a saved draft. */
   initialDraft?: { id: string; body: string } | null;
+  /** Prefill the composer body WITHOUT draft semantics (no PATCH target)
+   *  — e.g. a market share text from the cue-card ⋮ Quote Post, which
+   *  has no quotable launch to embed. Ignored when initialDraft is set. */
+  initialBody?: string | null;
 }
 
 interface PendingMedia {
@@ -57,18 +76,38 @@ interface PendingMedia {
   kind: "image" | "video";
 }
 
+const BODY_MAX = 500;
+const MEDIA_MAX = 4;
+
 /**
  * Where the post gets published.
  *   • EVERYONE  — the user's main timeline (followers' For You feeds)
  *   • CLIPS     — the platform Clips reel
  *   • COMMUNITIES — into one of the user's joined communities
+ *   • SUBSCRIBERS — the timeline, CONTENT locked to the author's paid
+ *     subscribers (creator subs, phase 3). Only offered when the
+ *     author's creator subscriptions are enabled; maps to
+ *     { audience: "EVERYONE", contentAudience: "SUBSCRIBERS" } in the
+ *     submit payload (destination vs readability are separate axes).
+ *   • DRAFT — NOT published at all: the primary CTA becomes "Save draft"
+ *     and routes to /api/drafts (the same store the footer button and the
+ *     close-confirmation sheet write to). Never reaches POST /api/posts.
  *
- * The selection is included in the submit payload, but the server
- * routing logic isn't wired up yet — the API still treats every post
- * as Timeline. Once the Clips + Communities publishing endpoints land
- * the selection drives where the row lives.
+ * The destination selection is included in the submit payload, but the
+ * server routing logic isn't wired up yet — the API still treats every
+ * post as Timeline. contentAudience IS live server-side. Until the
+ * routing ships the picker only OFFERS Everyone / Subscribers-only:
+ * Clips/Communities stay in the union so the options can return
+ * without churn, but showing them published the post somewhere other
+ * than promised (a "Clips" post never reached the reel, and
+ * "Communities" never had its picker step).
  */
-type PostAudience = "EVERYONE" | "CLIPS" | "COMMUNITIES";
+type PostAudience =
+  | "EVERYONE"
+  | "CLIPS"
+  | "COMMUNITIES"
+  | "SUBSCRIBERS"
+  | "DRAFT";
 
 const AUDIENCE_OPTIONS: {
   id: PostAudience;
@@ -82,14 +121,62 @@ const AUDIENCE_OPTIONS: {
     hint: "Timeline · followers' feeds",
     icon: Globe2,
   },
-  { id: "CLIPS", label: "Clips", hint: "Platform Clips reel", icon: Film },
+  // Clips / Communities destinations are HIDDEN until the server
+  // actually routes on `audience` (see the PostAudience doc above).
   {
-    id: "COMMUNITIES",
-    label: "Communities",
-    hint: "Pick a community to post into",
-    icon: Users,
+    id: "SUBSCRIBERS",
+    label: "Subscribers only",
+    hint: "Locked to your paid subscribers",
+    icon: Lock,
+  },
+  // DRAFT is a DESTINATION, not a visibility: picking it swaps the primary
+  // CTA from Post to Save draft and routes to /api/drafts (the same store
+  // the footer's "Save to Drafts" and the close-confirmation sheet use), so
+  // nothing is published. Listed here because this chip is where users look
+  // to decide where a post goes.
+  {
+    id: "DRAFT",
+    label: "Save as draft",
+    hint: "Private · finish it later in Drafts",
+    icon: FileText,
   },
 ];
+
+/**
+ * POST /api/posts answers with SCREAMING_SNAKE error CODES, not prose —
+ * "NOT_FOUND", "UNAUTHORIZED", "INVALID_BODY", "CREATOR_SUBS_NOT_ENABLED".
+ * The submit handler used to `throw new Error(data.error ?? …)` and the catch
+ * paints that string straight into the rose error line, so a failed quote
+ * showed the user the literal token `NOT_FOUND`.
+ *
+ * NOT_FOUND specifically is the one a beta tester hits: the route validates
+ * `quotedPostId` before anything else and 404s when the quoted post has no
+ * row — which, with NEXT_PUBLIC_DEMO_MODE=1, is every fixture in the seeded
+ * timeline. (The Quote item is now disabled on those posts, so this is the
+ * second line of defence — a post genuinely deleted between page-load and
+ * submit lands here too.)
+ *
+ * Unknown values fall through unchanged: a server that starts returning real
+ * sentences must not have them swallowed.
+ */
+function postErrorMessage(code: unknown): string {
+  switch (code) {
+    case "NOT_FOUND":
+      return "That post is no longer available.";
+    case "UNAUTHORIZED":
+      return "You need to be signed in to post.";
+    case "INVALID_BODY":
+      return "That post couldn't be sent — check the text and media.";
+    case "INVALID_CURSOR":
+      return "Something went wrong. Try again.";
+    case "CREATOR_SUBS_NOT_ENABLED":
+      return "Turn on creator subscriptions before posting subscriber-only content.";
+    default:
+      return typeof code === "string" && code.trim().length > 0
+        ? code
+        : "Failed to post";
+  }
+}
 
 export function CreatePostModal({
   open,
@@ -98,6 +185,7 @@ export function CreatePostModal({
   quotedPost,
   quotedLaunch,
   initialDraft,
+  initialBody,
 }: CreatePostModalProps) {
   const [body, setBody] = useState("");
   const [media, setMedia] = useState<PendingMedia[]>([]);
@@ -109,11 +197,50 @@ export function CreatePostModal({
   // drafts" are independent terminal actions.
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
   // Audience picker — defaults to "Everyone" (the user's timeline).
   // Selection rides along in the submit payload as `audience`.
   const [audience, setAudience] = useState<PostAudience>("EVERYONE");
   const [audienceOpen, setAudienceOpen] = useState(false);
   const audienceRootRef = useRef<HTMLDivElement>(null);
+  // "Subscribers only" is offered ONLY to creators with subs enabled
+  // (GET /api/creator-subs/settings — one lazy fetch per modal open;
+  // 401/pre-migration read as disabled and the option stays hidden).
+  const [creatorSubsEnabled, setCreatorSubsEnabled] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    fetch("/api/creator-subs/settings")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { enabled?: boolean } | null) => {
+        if (!cancelled) setCreatorSubsEnabled(!!data?.enabled);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+  // Clip Studio in reaction mode over the quoted post (React dock tile).
+  // State-held so the source reference stays stable while the studio is
+  // open (its reset-on-open keys on the reactionTo reference).
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
+
+  // Mirror of `media` for the two cleanup paths that must revoke the
+  // attachment blob URLs (the close/reset effect and unmount). Reading
+  // it from a ref keeps `media` out of their dependency lists — a
+  // reset effect that re-ran on every attach would wipe the composer.
+  const mediaRef = useRef<PendingMedia[]>([]);
+  useEffect(() => {
+    mediaRef.current = media;
+  }, [media]);
+  useEffect(
+    () => () => {
+      mediaRef.current.forEach((m) => URL.revokeObjectURL(m.preview));
+    },
+    []
+  );
 
   // Click-outside / Esc closes the audience dropdown.
   useEffect(() => {
@@ -137,26 +264,114 @@ export function CreatePostModal({
     };
   }, [audienceOpen]);
 
+  // ── Browser Back / reload guard ──────────────────────────────────────
+  // attemptClose() only ever saw the IN-MODAL dismissals (Σ button,
+  // backdrop). A browser Back — on a Mac, the two-finger back-swipe, i.e.
+  // one gesture — unwound the route instead and took a finished post with
+  // it; Forward did not bring the composer back. Same treatment the market
+  // takeover got (PredictionMarketsPageLayout): opening pushes ONE history
+  // marker at the CURRENT url (spreading the router's own state so Next's
+  // internals ride along and app-router never sees a foreign entry), so the
+  // first Back pops the marker instead of the page. A dirty composer
+  // re-arms the marker and routes the gesture into the same confirmation
+  // sheet; an empty one just closes. `beforeunload` covers reload / tab
+  // close, which no in-app handler can see.
+  const dirtyRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    dirtyRef.current = body.trim().length > 0 || media.length > 0;
+    onCloseRef.current = onClose;
+  });
+  // `armed` = one of our markers is on top of the stack. Retiring it is
+  // DEFERRED by a tick so React's Strict-Mode mount→unmount→mount can cancel
+  // it: retiring synchronously pushed a marker, popped it back, and the pop
+  // landed on the second mount's listener, which closed the composer the
+  // instant it opened (dev only, but that is the only place it is testable).
+  const guardArmedRef = useRef(false);
+  const retireRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    if (retireRef.current !== null) {
+      clearTimeout(retireRef.current);
+      retireRef.current = null;
+    }
+    const arm = () => {
+      window.history.pushState(
+        { ...window.history.state, sigmaComposerGuard: true },
+        ""
+      );
+      guardArmedRef.current = true;
+    };
+    if (!guardArmedRef.current) arm();
+    const onPop = () => {
+      // Back just consumed our marker.
+      guardArmedRef.current = false;
+      if (!dirtyRef.current) {
+        onCloseRef.current();
+        return;
+      }
+      arm();
+      setConfirmOpen(true);
+    };
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!dirtyRef.current) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("popstate", onPop);
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      if (!guardArmedRef.current) return;
+      // Closed some other way (Σ, backdrop, post, discard, save): retire the
+      // marker so the user's next Back is still a real one — but only while
+      // it is the CURRENT entry, so a close riding a real navigation can't
+      // cancel that navigation.
+      retireRef.current = window.setTimeout(() => {
+        retireRef.current = null;
+        guardArmedRef.current = false;
+        const state = window.history.state as {
+          sigmaComposerGuard?: boolean;
+        } | null;
+        if (state?.sigmaComposerGuard) window.history.back();
+      }, 0);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) {
       setBody("");
+      // The modal stays mounted across the whole app session, so the
+      // discarded previews have to be revoked here or every compose
+      // leaks its blobs (video attachments are the expensive case).
+      mediaRef.current.forEach((m) => URL.revokeObjectURL(m.preview));
       setMedia([]);
       setError(null);
       setConfirmOpen(false);
+      setDraftError(null);
       setAudience("EVERYONE");
       setAudienceOpen(false);
+      setReactSource(null);
     } else if (initialDraft) {
       // Editing an existing draft → prefill the body. Media is not yet
       // round-tripped through drafts (see TODO in saveDraft).
       setBody(initialDraft.body);
+    } else if (initialBody) {
+      // Plain prefill (no draft semantics) — cue-card market quotes.
+      setBody(initialBody);
     }
-  }, [open, initialDraft]);
+  }, [open, initialDraft, initialBody]);
 
   if (!open) return null;
 
+  const isQuote = !!(quotedPost || quotedLaunch);
   // True whenever the user has typed anything OR attached media. Drives
   // the close-confirmation flow — empty composers close cleanly.
   const isDirty = body.trim().length > 0 || media.length > 0;
+  // Quote posts are content-bearing on their own — an empty comment is a
+  // valid submit for those (matches the server's content rule).
+  const canSubmit = isDirty || isQuote;
 
   /** Single entry point for every "close" gesture (Sigma button or
    *  backdrop click). Empty composer closes immediately; otherwise the
@@ -175,40 +390,63 @@ export function CreatePostModal({
     onClose();
   }
 
-  /** Save-to-drafts path from the confirmation sheet.
-   *
-   *  TODO: Backend draft logic hooks in here.
-   *  Replace the in-memory stub below with a real call once the
-   *  Drafts API ships. Suggested shape:
-   *
-   *    await fetch("/api/drafts", {
-   *      method: initialDraft ? "PATCH" : "POST",
-   *      headers: { "content-type": "application/json" },
-   *      body: JSON.stringify({
-   *        id: initialDraft?.id,
-   *        body: body.trim() || null,
-   *        media: <upload first, then attach urls>,
-   *        quotedPostId: quotedPost?.id ?? null,
-   *      }),
-   *    });
-   *
-   *  Schema: either a new `Draft` table (recommended — keeps Post
-   *  semantics clean) or a `Post.isDraft Boolean @default(false)` flag
-   *  with `Post.publishedAt DateTime?`. Drafts table is preferred so
-   *  the timeline / feed queries don't need a `where: { isDraft: false }`
-   *  filter on every read.
-   */
+  /** Save-to-drafts path from the confirmation sheet — persists to the
+   *  real Drafts API (PostDraft table). Editing an existing draft
+   *  PATCHes it; otherwise a new draft row is created. Media is not yet
+   *  round-tripped (upload-then-attach still TODO) — text + quote refs
+   *  are what a draft restores today. On failure the sheet stays open
+   *  with an inline error so the user's content is never lost. */
   async function saveDraft() {
+    // Drafts persist body + quote refs only — there is no media column, so a
+    // media-only composer POSTed, got 400 EMPTY_DRAFT, and the UI showed
+    // "Couldn't save the draft. Try again." forever: retrying could never
+    // succeed. Say what's actually wrong instead of looping the user.
+    if (!body.trim() && !quotedPost && !quotedLaunch && media.length > 0) {
+      setDraftError(
+        "Drafts can't hold photos or video yet — add a caption to save this as a draft, or post it now."
+      );
+      return;
+    }
     setSavingDraft(true);
+    setDraftError(null);
     try {
-      // --- BACKEND HOOK ---
-      // Replace this no-op with a fetch to /api/drafts when the
-      // Drafts API is implemented. For now we just close the modal
-      // so the frontend flow can be validated end-to-end.
-      await new Promise((r) => setTimeout(r, 250)); // simulate latency
-      // ---------------------
+      const res = await fetch(
+        initialDraft ? `/api/drafts/${initialDraft.id}` : "/api/drafts",
+        {
+          method: initialDraft ? "PATCH" : "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            body: body.trim() || null,
+            // Only send the quote refs when this composer actually carries
+            // quote context. Editing a saved draft opens WITHOUT the quote
+            // props, and the PATCH route writes `?? null` for any key that is
+            // present — so sending them unconditionally silently destroyed the
+            // stored quotedPostId/quotedLaunchMint on every re-save. Omitted
+            // keys are left untouched by the route.
+            ...(quotedPost || quotedLaunch || !initialDraft
+              ? {
+                  quotedPostId: quotedPost?.id ?? null,
+                  quotedLaunchMint: quotedLaunch?.mint ?? null,
+                }
+              : {}),
+          }),
+        }
+      );
+      if (!res.ok) {
+        throw new Error(
+          res.status === 401
+            ? "Sign in to save drafts."
+            : "Couldn't save the draft. Try again."
+        );
+      }
       setConfirmOpen(false);
       onClose();
+    } catch (e) {
+      setDraftError(
+        e instanceof Error && e.message
+          ? e.message
+          : "Couldn't save the draft. Try again."
+      );
     } finally {
       setSavingDraft(false);
     }
@@ -218,7 +456,7 @@ export function CreatePostModal({
     if (!files) return;
     const next: PendingMedia[] = [];
     for (const file of Array.from(files)) {
-      if (media.length + next.length >= 4) break;
+      if (media.length + next.length >= MEDIA_MAX) break;
       const kind: "image" | "video" = file.type.startsWith("video/")
         ? "video"
         : "image";
@@ -228,18 +466,26 @@ export function CreatePostModal({
   }
 
   function removeMedia(idx: number) {
+    const dropped = media[idx];
+    if (dropped) URL.revokeObjectURL(dropped.preview);
     setMedia((m) => m.filter((_, i) => i !== idx));
   }
 
+  function pickMedia(accept: "image/*" | "video/*") {
+    if (fileRef.current) {
+      fileRef.current.accept = accept;
+      fileRef.current.click();
+    }
+  }
+
   async function submit() {
+    // The Drafts destination never publishes — the CTA calls saveDraft()
+    // instead. Guard here too so no future call site can publish a post the
+    // user marked as a draft.
+    if (audience === "DRAFT") return saveDraft();
     // Quote posts (a quoted post OR a token Q-card) are content-bearing
     // on their own, so an empty comment is allowed for those.
-    if (
-      !body.trim() &&
-      media.length === 0 &&
-      !quotedPost &&
-      !quotedLaunch
-    ) {
+    if (!canSubmit) {
       return setError("Add some text or media.");
     }
     setSubmitting(true);
@@ -278,15 +524,19 @@ export function CreatePostModal({
           // handler ignores this field and still treats every post as
           // a Timeline entry; it's persisted on the wire so the
           // server can switch on it without another client round-trip
-          // when the routing logic ships.
-          audience,
+          // when the routing logic ships. "Subscribers only" is a
+          // timeline post whose READABILITY is locked — that axis
+          // rides the live contentAudience field below.
+          audience: audience === "SUBSCRIBERS" ? "EVERYONE" : audience,
+          contentAudience:
+            audience === "SUBSCRIBERS" ? "SUBSCRIBERS" : "PUBLIC",
           // TODO: when drafts ship, also pass `draftId: initialDraft?.id`
           // so the API can mark the source draft as posted/deleted.
         }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? "Failed to post");
+        throw new Error(postErrorMessage(data.error));
       }
       onCreated?.();
       onClose();
@@ -299,241 +549,293 @@ export function CreatePostModal({
     }
   }
 
+  const selectedAudience =
+    AUDIENCE_OPTIONS.find((o) => o.id === audience) ?? AUDIENCE_OPTIONS[0];
+  const SelectedAudienceIcon = selectedAudience.icon;
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-start justify-center pt-10 px-4"
+      // z-[200] = the app's modal tier. At z-50 the mobile bottom nav
+      // (z-[100], an inline sibling of this composer in AppShell with no
+      // transformed ancestor) painted OVER the backdrop and the pinned
+      // Save-to-Drafts/Post footer, and stayed tappable through them.
+      className="fixed inset-0 z-[200] bg-black/80 backdrop-blur-sm flex items-start justify-center pt-10 px-4"
       onClick={(e) => e.target === e.currentTarget && attemptClose()}
     >
-      <div className="@container relative w-full max-w-xl bg-ink-800 border border-ink-600 rounded-2xl">
-        <div className="flex items-center justify-between p-3 border-b border-ink-600">
-          <div className="flex items-center gap-2 min-w-0">
-            {/* Bare SigmaMark — the wrapping circle/border frame is
-                gone, just the logo by itself at the same 36px size
-                the wrapping button used to occupy. Click still routes
-                through attemptClose() so the dirty-check confirmation
-                runs when there's unsaved content. */}
+      {/* Height-capped flex column: quote embeds + media grids grow the card
+          past short laptop viewports, and the backdrop doesn't scroll — so
+          the composer section scrolls INSIDE while header/dock/footer stay
+          pinned (the Post button must never leave the screen). */}
+      <div className="@container relative w-full max-w-xl rounded-3xl bg-ink-800 border border-ink-700 shadow-2xl overflow-hidden flex flex-col max-h-[calc(100dvh-5rem)]">
+        {/* ------------------------------ header ------------------------ */}
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-ink-700/60 bg-ink-800/95">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {/* Σ close — routes through attemptClose() so the dirty-check
+                confirmation runs when there's unsaved content. */}
             <button
               onClick={attemptClose}
-              className="inline-flex items-center justify-center transition hover:opacity-80 active:opacity-90"
+              className="shrink-0 inline-flex items-center justify-center transition hover:opacity-80 active:opacity-90"
               aria-label="Close"
               title="Close"
             >
-              <SigmaMark size={36} />
+              <SigmaMark size={32} />
             </button>
-
-            {/* Audience dropdown — picks where the post is published.
-                Defaults to "Everyone" (Timeline). Click → popover
-                with the three destinations. The selection rides
-                along in the submit payload as `audience`. */}
-            <div className="relative" ref={audienceRootRef}>
-              <button
-                type="button"
-                onClick={() => setAudienceOpen((v) => !v)}
-                aria-expanded={audienceOpen}
-                aria-haspopup="listbox"
-                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full border border-ink-500 hover:border-white text-white text-sm font-bold transition"
-              >
-                {(() => {
-                  const sel =
-                    AUDIENCE_OPTIONS.find((o) => o.id === audience) ??
-                    AUDIENCE_OPTIONS[0];
-                  const Icon = sel.icon;
-                  return (
-                    <>
-                      <Icon size={13} className="text-ink-300" />
-                      {sel.label}
-                      <ChevronDown size={13} className="text-ink-300" />
-                    </>
-                  );
-                })()}
-              </button>
-              {audienceOpen && (
-                <div
-                  role="listbox"
-                  className="absolute z-50 left-0 top-11 min-w-[240px] rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1.5"
-                >
-                  {AUDIENCE_OPTIONS.map((o) => {
-                    const Icon = o.icon;
-                    const active = o.id === audience;
-                    return (
-                      <button
-                        key={o.id}
-                        type="button"
-                        role="option"
-                        aria-selected={active}
-                        onClick={() => {
-                          setAudience(o.id);
-                          setAudienceOpen(false);
-                        }}
-                        className={
-                          "w-full text-left px-3 py-2.5 hover:bg-ink-800 transition flex items-start gap-2.5 " +
-                          (active ? "bg-ink-800/50" : "")
-                        }
-                      >
-                        <Icon
-                          size={15}
-                          className={active ? "text-white mt-0.5" : "text-ink-300 mt-0.5"}
-                        />
-                        <span className="min-w-0">
-                          <span className="block text-sm font-bold text-white">
-                            {o.label}
-                          </span>
-                          <span className="block text-[11px] text-ink-400 leading-snug mt-0.5">
-                            {o.hint}
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+            <div className="min-w-0">
+              <h2 className="text-[15px] font-extrabold text-white tracking-tight truncate leading-tight">
+                {isQuote ? "Quote Post" : "Create Post"}
+              </h2>
+              <p className="text-[10px] text-ink-400 font-semibold truncate leading-tight">
+                {quotedLaunch
+                  ? `Quoting $${quotedLaunch.ticker}`
+                  : quotedPost
+                    ? `Quoting @${quotedPost.author.username}`
+                    : initialDraft
+                      ? "Editing draft"
+                      : "Share it with Sigma"}
+              </p>
             </div>
           </div>
 
-          {/* Save to Drafts (secondary, ghost) + Post (primary)
-              sit side-by-side on the right of the header so the
-              user can pick "publish now" vs "stash for later"
-              without leaving the composer. Save to Drafts shares
-              the same disabled rule as Post — saving an empty
-              draft would just create noise. */}
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={saveDraft}
-              disabled={
-                savingDraft ||
-                submitting ||
-                (!body.trim() && media.length === 0)
-              }
+          {/* Audience chip — picks where the post is published. */}
+          <div className="relative shrink-0" ref={audienceRootRef}>
+            <button
+              type="button"
+              onClick={() => setAudienceOpen((v) => !v)}
+              aria-expanded={audienceOpen}
+              aria-haspopup="listbox"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-ink-700 bg-ink-900/60 text-[12px] font-bold text-white hover:border-ink-500 transition"
             >
-              {savingDraft ? (
-                <>
-                  <Loader2 size={14} className="animate-spin" /> Saving…
-                </>
-              ) : (
-                "Save to Drafts"
-              )}
-            </Button>
-            <Button
-              size="sm"
-              onClick={submit}
-              disabled={
-                submitting ||
-                savingDraft ||
-                (!body.trim() && media.length === 0)
-              }
-            >
-              {submitting ? (
-                <>
-                  <Loader2 size={14} className="animate-spin" /> Posting…
-                </>
-              ) : (
-                "Post"
-              )}
-            </Button>
+              <SelectedAudienceIcon size={13} className="text-green-300" />
+              {selectedAudience.label}
+              <ChevronDown size={12} className="text-ink-400" />
+            </button>
+            {audienceOpen && (
+              <div
+                role="listbox"
+                className="absolute z-50 right-0 top-10 min-w-[240px] rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1.5"
+              >
+                {AUDIENCE_OPTIONS.filter(
+                  // "Subscribers only" appears only for enabled creators.
+                  (o) => o.id !== "SUBSCRIBERS" || creatorSubsEnabled
+                ).map((o) => {
+                  const Icon = o.icon;
+                  const active = o.id === audience;
+                  return (
+                    <button
+                      key={o.id}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onClick={() => {
+                        setAudience(o.id);
+                        setAudienceOpen(false);
+                      }}
+                      className={cn(
+                        "w-full text-left px-3 py-2.5 hover:bg-white/[0.06] transition flex items-start gap-2.5",
+                        active && "bg-white/[0.04]"
+                      )}
+                    >
+                      <Icon
+                        size={15}
+                        className={cn(
+                          "mt-0.5",
+                          active ? "text-green-300" : "text-ink-300"
+                        )}
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-bold text-white">
+                          {o.label}
+                        </span>
+                        <span className="block text-[11px] text-ink-400 leading-snug mt-0.5">
+                          {o.hint}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="p-4">
-          {(quotedPost || quotedLaunch) && (
-            <div className="mb-2 inline-flex items-center gap-1 text-xs text-ink-400">
-              <Quote size={12} />
-              {quotedLaunch
-                ? `Quoting $${quotedLaunch.ticker}`
-                : `Quoting @${quotedPost?.author.username}`}
-            </div>
-          )}
+        {/* ------------------------------ composer ---------------------- */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-4 pb-2">
           <textarea
             value={body}
             onChange={(e) => setBody(e.target.value)}
             placeholder={
-              quotedPost || quotedLaunch
-                ? "Add a comment…"
-                : "What's happening on Sigma?"
+              isQuote ? "Add a comment…" : "What's happening on Sigma?"
             }
-            rows={quotedPost || quotedLaunch ? 3 : 4}
-            maxLength={500}
-            className="w-full bg-transparent text-white text-lg placeholder:text-ink-400 focus:outline-none resize-none"
+            rows={isQuote ? 3 : 4}
+            maxLength={BODY_MAX}
+            className="w-full bg-transparent text-white text-[17px] font-medium placeholder:text-ink-500 focus:outline-none resize-none"
           />
 
-          {/* Quoted post embedded preview */}
-          {quotedPost && <PostCard post={quotedPost} embedded />}
-          {/* Quoted token — the Q-card preview the timeline will render */}
+          {/* Quoted post embedded preview — inert: the embed renders
+              profile/post Links, and a click here would navigate away
+              and destroy the draft mid-compose. */}
+          {quotedPost && (
+            <div aria-hidden className="pointer-events-none select-none">
+              <PostCard post={quotedPost} embedded />
+            </div>
+          )}
+          {/* Quoted token — the Q-card preview the timeline will render
+              (the horizontal timeline cue card, matching the real feed). */}
           {quotedLaunch && (
-            <div className="mt-1">
-              <LaunchCueCard launch={quotedLaunch} compact />
+            <div className="mt-1 rounded-2xl border border-ink-700 p-3">
+              <TimelineLaunchCard launch={quotedLaunch} />
             </div>
           )}
 
           {media.length > 0 && (
-            <div className="mt-3 grid grid-cols-1 @[440px]:grid-cols-2 gap-2">
+            // 2-up only for MULTIPLE attachments — a single image keeps its
+            // full-width preview (the @[440px] tier was dormant until the
+            // container-queries plugin registration and would otherwise
+            // halve the most common single-attachment case).
+            <div
+              className={cn(
+                "mt-3 grid grid-cols-1 gap-2",
+                media.length > 1 && "@[440px]:grid-cols-2"
+              )}
+            >
               {media.map((m, i) => (
-                <div key={i} className="relative rounded-xl overflow-hidden border border-ink-600 bg-ink-800 aspect-video">
+                <div
+                  key={i}
+                  className="relative rounded-xl overflow-hidden border border-ink-700 bg-ink-900 aspect-video"
+                >
                   {m.kind === "video" ? (
-                    <video src={m.preview} controls className="w-full h-full object-cover" />
+                    <video
+                      src={m.preview}
+                      controls
+                      className="w-full h-full object-cover"
+                    />
                   ) : (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={m.preview} alt="" className="w-full h-full object-cover" />
+                    <img
+                      src={m.preview}
+                      alt=""
+                      className="w-full h-full object-cover"
+                    />
                   )}
                   <button
                     type="button"
                     onClick={() => removeMedia(i)}
-                    className="absolute top-1 right-1 h-7 w-7 rounded-full bg-black/70 text-white inline-flex items-center justify-center hover:bg-black"
+                    className="absolute top-1.5 right-1.5 h-7 w-7 rounded-full bg-black/70 backdrop-blur border border-white/25 text-white inline-flex items-center justify-center hover:bg-black transition"
                     aria-label="Remove"
                   >
-                    <X size={14} />
+                    <X size={13} />
                   </button>
                 </div>
               ))}
             </div>
           )}
 
-          {error && <p className="mt-2 text-sm text-red-400">{error}</p>}
+          {error && (
+            <p className="mt-2 text-[12.5px] font-bold text-rose-300">
+              {error}
+            </p>
+          )}
+          {/* Draft-save failures surface HERE too, not only inside the
+              close-confirmation sheet: the Drafts destination saves straight
+              from this footer, so a failure there would otherwise leave the
+              modal open with no explanation. */}
+          {draftError && (
+            <p className="mt-2 text-[12.5px] font-bold text-rose-300">
+              {draftError}
+            </p>
+          )}
         </div>
 
-        <div className="px-4 py-3 border-t border-ink-600 flex items-center justify-between">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                if (fileRef.current) {
-                  fileRef.current.accept = "image/*";
-                  fileRef.current.click();
-                }
-              }}
-              className="h-9 w-9 rounded-full text-white hover:bg-ink-700 inline-flex items-center justify-center"
-              aria-label="Add image"
-              disabled={media.length >= 4}
-            >
-              <ImagePlus size={18} />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (fileRef.current) {
-                  fileRef.current.accept = "video/*";
-                  fileRef.current.click();
-                }
-              }}
-              className="h-9 w-9 rounded-full text-white hover:bg-ink-700 inline-flex items-center justify-center"
-              aria-label="Add video"
-              disabled={media.length >= 4}
-            >
-              <Film size={18} />
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              multiple
-              hidden
-              onChange={(e) => {
-                handleFiles(e.target.files);
-                e.target.value = "";
-              }}
+        {/* ------------------------------ tool dock --------------------- */}
+        <div className="flex items-center gap-1 px-3 py-2 border-t border-ink-700/60">
+          <DockTile
+            label="Image"
+            icon={<ImagePlus size={16} />}
+            onClick={() => pickMedia("image/*")}
+            disabled={media.length >= MEDIA_MAX}
+          />
+          <DockTile
+            label="Video"
+            icon={<Film size={16} />}
+            onClick={() => pickMedia("video/*")}
+            disabled={media.length >= MEDIA_MAX}
+          />
+          {quotedPost && (
+            <DockTile
+              label="React"
+              icon={<PictureInPicture2 size={16} />}
+              title="React with your camera instead — green screen / PiP over this post"
+              onClick={() =>
+                setReactSource(reactionSourceFromPost(quotedPost))
+              }
             />
-          </div>
-          <span className="text-xs text-ink-400">{body.length}/500</span>
+          )}
+          <input
+            ref={fileRef}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              handleFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <span
+            className={cn(
+              "ml-auto text-[11px] font-semibold tabular-nums pr-1",
+              body.length >= BODY_MAX - 20 ? "text-orange-300" : "text-ink-500"
+            )}
+          >
+            {body.length}/{BODY_MAX}
+          </span>
+        </div>
+
+        {/* ------------------------------ footer ------------------------ */}
+        <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-ink-700/60">
+          <button
+            type="button"
+            onClick={saveDraft}
+            disabled={savingDraft || submitting || !isDirty}
+            className="h-10 px-4 rounded-xl border border-ink-600 bg-ink-900/50 text-[13px] font-bold text-ink-200 hover:text-white hover:border-ink-400 transition inline-flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {savingDraft ? (
+              <>
+                <Loader2 size={14} className="animate-spin" /> Saving…
+              </>
+            ) : (
+              <>
+                <Save size={14} /> Save to Drafts
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={audience === "DRAFT" ? saveDraft : submit}
+            disabled={submitting || savingDraft || !canSubmit}
+            className="h-10 px-6 rounded-xl bg-green-500 hover:bg-green-400 active:bg-green-600 text-white font-extrabold text-sm tracking-wide transition inline-flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            style={{
+              boxShadow:
+                "0 0 18px rgba(34, 197, 94, 0.5), 0 0 36px rgba(34, 197, 94, 0.22)",
+            }}
+          >
+            {submitting || (savingDraft && audience === "DRAFT") ? (
+              <>
+                <Loader2 size={16} className="animate-spin" />{" "}
+                {audience === "DRAFT" ? "Saving…" : "Posting…"}
+              </>
+            ) : audience === "DRAFT" ? (
+              <>
+                <Save size={16} /> Save draft
+              </>
+            ) : (
+              <>
+                <span className="font-black leading-none" style={{ fontSize: 16 }}>
+                  Σ
+                </span>
+                Post
+              </>
+            )}
+          </button>
         </div>
 
         {/* Inline confirmation sheet — slides up over the modal content
@@ -542,32 +844,37 @@ export function CreatePostModal({
             Tap outside or Cancel returns to the composer. */}
         {confirmOpen && (
           <div
-            className="absolute inset-0 z-10 rounded-2xl bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
+            className="absolute inset-0 z-10 rounded-3xl bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
             onClick={(e) =>
               e.target === e.currentTarget && setConfirmOpen(false)
             }
           >
-            <div className="w-full max-w-sm rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl overflow-hidden">
+            <div className="w-full max-w-sm rounded-2xl border border-ink-600 bg-ink-900 shadow-2xl overflow-hidden">
               <div className="px-5 pt-5 pb-3">
-                <div className="text-base font-bold text-white">
+                <div className="text-base font-extrabold text-white tracking-tight">
                   Save your post?
                 </div>
                 <p className="text-[12px] text-ink-400 leading-relaxed mt-1">
-                  You can save what you've written as a draft and come
+                  You can save what you&apos;ve written as a draft and come
                   back to finish it later, or discard everything.
                 </p>
+                {draftError && (
+                  <p className="text-[12px] font-bold text-rose-300 mt-2">
+                    {draftError}
+                  </p>
+                )}
               </div>
               <div className="border-t border-ink-700">
                 <button
                   type="button"
                   onClick={saveDraft}
                   disabled={savingDraft}
-                  className="w-full px-5 py-3 text-left flex items-center gap-2.5 hover:bg-ink-800/60 transition disabled:opacity-50 border-b border-ink-700"
+                  className="w-full px-5 py-3 text-left flex items-center gap-2.5 hover:bg-white/[0.05] transition disabled:opacity-50 border-b border-ink-700"
                 >
                   {savingDraft ? (
                     <Loader2 size={14} className="animate-spin text-ink-300" />
                   ) : (
-                    <Save size={14} className="text-white" />
+                    <Save size={14} className="text-green-300" />
                   )}
                   <span className="text-sm font-bold text-white">
                     Save to drafts
@@ -576,17 +883,17 @@ export function CreatePostModal({
                 <button
                   type="button"
                   onClick={discard}
-                  className="w-full px-5 py-3 text-left flex items-center gap-2.5 hover:bg-red-500/10 transition border-b border-ink-700"
+                  className="w-full px-5 py-3 text-left flex items-center gap-2.5 hover:bg-rose-500/10 transition border-b border-ink-700"
                 >
-                  <Trash2 size={14} className="text-red-300" />
-                  <span className="text-sm font-bold text-red-300">
+                  <Trash2 size={14} className="text-rose-300" />
+                  <span className="text-sm font-bold text-rose-300">
                     Delete post
                   </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmOpen(false)}
-                  className="w-full px-5 py-3 text-left text-sm text-ink-300 hover:bg-ink-800/60 transition"
+                  className="w-full px-5 py-3 text-left text-sm font-semibold text-ink-300 hover:bg-white/[0.05] transition"
                 >
                   Cancel
                 </button>
@@ -595,6 +902,47 @@ export function CreatePostModal({
           </div>
         )}
       </div>
+
+      {/* Clip Studio in reaction mode over the quoted post — opened from
+          the React dock tile. Renders above the composer (z-200) so the
+          user lands back here on close. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
     </div>
+  );
+}
+
+/* Studio-dock-style tool tile: icon square + 9px uppercase label. */
+function DockTile({
+  label,
+  icon,
+  onClick,
+  disabled = false,
+  title,
+}: {
+  label: string;
+  icon: React.ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+  title?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={label}
+      title={title ?? label}
+      className="w-[52px] shrink-0 flex flex-col items-center gap-1 py-0.5 group disabled:opacity-40 disabled:cursor-not-allowed"
+    >
+      <span className="h-9 w-9 rounded-lg inline-flex items-center justify-center border bg-ink-800 text-ink-300 border-ink-700 transition group-hover:text-white group-hover:border-ink-500 group-enabled:group-active:scale-95">
+        {icon}
+      </span>
+      <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500 group-hover:text-ink-300 whitespace-nowrap">
+        {label}
+      </span>
+    </button>
   );
 }

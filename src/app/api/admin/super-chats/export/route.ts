@@ -7,13 +7,20 @@ import { requireAdmin } from "@/lib/admin";
 
 // CSV cell escape — wraps in double quotes when needed and doubles any
 // embedded quotes so the output round-trips through Excel/Sheets cleanly.
+//
+// It also neutralizes CSV injection: Excel/Sheets parse a cell starting with
+// = + - @ (or a tab/CR) as a FORMULA, so a super-chat message or stream title
+// — both attacker-authored — would execute against the admin who opens this
+// export. A leading apostrophe forces the cell to text. The @handle cells pay
+// the same apostrophe; that is the cost of one uniform guard, not a bug.
 function csvCell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return "";
   const s = String(value);
-  if (/[",\n\r]/.test(s)) {
-    return `"${s.replace(/"/g, '""')}"`;
+  const guarded = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  if (/[",\n\r]/.test(guarded)) {
+    return `"${guarded.replace(/"/g, '""')}"`;
   }
-  return s;
+  return guarded;
 }
 
 export async function GET() {
@@ -60,8 +67,8 @@ export async function GET() {
       r.paidAt ? r.paidAt.toISOString() : "",
       r.stream.id,
       csvCell(r.stream.title),
-      `@${r.sender.username}`,
-      `@${r.stream.creator.username}`,
+      csvCell(`@${r.sender.username}`),
+      csvCell(`@${r.stream.creator.username}`),
       r.method,
       (r.amountUsd).toFixed(2),
       (r.creatorAmountCents / 100).toFixed(2),

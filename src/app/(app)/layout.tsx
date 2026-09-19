@@ -1,13 +1,22 @@
 import { AppShell } from "@/components/nav/AppShell";
 import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import { CalloutRewardToaster } from "@/components/launchpad/CalloutRewardToaster";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, isFrozenSession } from "@/lib/auth";
 import { isAdminUser, getFounderUser } from "@/lib/admin";
 import { getBadgesForUser } from "@/lib/badges";
+import { badgesGrantReferralAccess } from "@/lib/referralProgram";
 import { computePointsForUser } from "@/lib/points";
+import { getRankedLeaderboard } from "@/lib/points-leaderboard";
 import { prisma } from "@/lib/prisma";
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { unstable_cache } from "next/cache";
+import {
+  ONBOARDING_PATH,
+  isOnboarded,
+  isOnboardingGateEnforced,
+  safeInternalPath,
+} from "@/app/onboarding/onboarding-state";
 
 // 30s-cached wrappers for the shell chrome ONLY (drawer-header PTS pill +
 // viewer badges). Profile pages, the points API and the gift flow keep
@@ -26,13 +35,178 @@ const getLayoutBadges = unstable_cache(
   { revalidate: 30 }
 );
 
+// The remaining shell queries were UNCACHED, so every navigation re-ran a
+// six-way fan-out just to paint chrome that barely changes: a founder lookup
+// + follow check, two follow counts, and the linked-accounts list. Stacked on
+// the auth round-trips, that was the critical path for every page.
+//
+// unstable_cache keys on the ARGUMENTS, so passing userId scopes each entry
+// per user — no cross-account bleed. 30s matches the points/badges helpers
+// above; follower counts and the account switcher tolerate that staleness.
+const getLayoutFollowCounts = unstable_cache(
+  async (userId: string) => {
+    const [followers, following] = await Promise.all([
+      prisma.follow.count({ where: { followingId: userId } }),
+      prisma.follow.count({ where: { followerId: userId } }),
+    ]);
+    return { followers, following };
+  },
+  ["app-layout-follow-counts"],
+  { revalidate: 30 }
+);
+
+// Diamond rank for the left-nav counter. getRankedLeaderboard is ALREADY a
+// 60s unstable_cache over the all-users points scan (the same one /leaderboard
+// pays), and it is keyed globally rather than per user — so every authed page
+// view in a 60s window shares one scan, not one scan each. We derive the
+// viewer's position from that shared list instead of adding a second query.
+const getLayoutDiamondRank = unstable_cache(
+  async (userId: string) => {
+    try {
+      const ranked = await getRankedLeaderboard();
+      const idx = ranked.findIndex((u) => u.id === userId);
+      return { rank: idx >= 0 ? idx + 1 : null, total: ranked.length };
+    } catch {
+      // The rank is decoration on a nav counter — a failed scan must never
+      // take down the shell. The counter simply renders without a rank.
+      return { rank: null, total: 0 };
+    }
+  },
+  ["app-layout-diamond-rank"],
+  { revalidate: 60 }
+);
+
+const getLayoutFounderPrompt = unstable_cache(
+  async (userId: string) => {
+    const founder = await getFounderUser();
+    if (!founder || founder.id === userId) return false;
+    const existing = await prisma.follow.findUnique({
+      where: {
+        followerId_followingId: { followerId: userId, followingId: founder.id },
+      },
+      select: { id: true },
+    });
+    return !existing;
+  },
+  ["app-layout-founder-prompt"],
+  { revalidate: 30 }
+);
+
+const getLayoutLinkedAccounts = unstable_cache(
+  async (userId: string) => {
+    try {
+      const m = (prisma as any).linkedAccount;
+      if (!m?.findMany) return [];
+      return await m.findMany({
+        where: { ownerId: userId },
+        orderBy: { lastUsedAt: "desc" },
+        // select, not include — this helper's result is persisted in the
+        // Next data cache; an include drags every linked account's
+        // session-capable refreshToken out of Postgres into that cache.
+        select: {
+          id: true,
+          linked: {
+            select: {
+              id: true,
+              username: true,
+              displayName: true,
+              avatarUrl: true,
+              // The switcher shows each linked account's wallet, so it has
+              // to be SELECTED — this query returned only identity fields,
+              // which is why the nav rendered no address at all. Prefer the
+              // Privy embedded wallet; fall back to a connected external one.
+              embeddedWalletAddress: true,
+              walletAddress: true,
+            },
+          },
+        },
+      });
+    } catch {
+      return [];
+    }
+  },
+  ["app-layout-linked-accounts"],
+  { revalidate: 30 }
+);
+
 export default async function AppLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) {
+    // A frozen account keeps a VALID Supabase session, so sending it to
+    // /login deadlocked: the middleware bounces /login back to /feed while a
+    // session exists, and this layout bounces /feed back to /login because
+    // getCurrentUser() reports frozen users as signed out. Route them to the
+    // terminal /frozen page instead (neither protected nor an auth route, so
+    // nothing redirects it) where they can actually sign out.
+    if (await isFrozenSession()) redirect("/frozen");
+
+    // Preserve the destination. The middleware only appends ?next= for its
+    // own protectedPaths list (/feed, /streams, /profile, /settings), so a
+    // shared link to any OTHER (app) route — /posts/[id], /diamonds,
+    // /diamonds/auctions/[id], /launchpad, /bag-work, /c/[mint] — fell to
+    // this redirect bare and dropped the user on /feed after signing in.
+    // src/lib/supabase/middleware.ts stamps the pathname on x-pathname for
+    // exactly this purpose; fall back to a plain /login if it's missing.
+    const pathname = (await headers()).get("x-pathname");
+    redirect(
+      pathname && pathname.startsWith("/") && !pathname.startsWith("//")
+        ? `/login?next=${encodeURIComponent(pathname)}`
+        : "/login"
+    );
+  }
+
+  // ── ONBOARDING GATE ──────────────────────────────────────────
+  // A user must have chosen their @handle, profile picture, banner and
+  // bio before they reach the feed. This is THE gate, and it is here
+  // rather than in a client effect for the obvious reason: a client
+  // redirect is decoration — the RSC payload for /feed has already been
+  // rendered and shipped by the time it runs. This layout is the single
+  // place every authenticated (app) route funnels through, and it is a
+  // server component, so nothing routes around it.
+  //
+  // WHAT IS EXEMPT, AND WHY EACH IS SAFE — the exemption list is the
+  // route tree itself, not a path matcher, so it cannot drift:
+  //   · /onboarding (+ /onboarding/*) — outside the (app) group, so this
+  //     layout never runs for it. This is the anti-loop: the destination
+  //     of the redirect can never re-fire the redirect.
+  //   · /login, /signup — the (auth) group, also outside this layout. A
+  //     user who cannot sign in has nothing to onboard.
+  //   · /api/** — route handlers do not render layouts. Critical: the
+  //     onboarding screen itself calls /api/users/check-handle,
+  //     /api/upload/{avatar,banner}, /api/me/bootstrap and PATCH /api/me.
+  //     Gating those would make the gate unsatisfiable.
+  //   · static assets + /_next/** — never rendered through a layout, and
+  //     the root middleware already excludes them from its matcher.
+  //   · /frozen — outside this group on purpose. getCurrentUser() reports
+  //     frozen accounts as signed out, so they are handled above and can
+  //     always reach a page that lets them sign out.
+  //   · /welcome — outside this group; it runs the SAME check itself (see
+  //     src/app/welcome/page.tsx) so it is covered without being able to
+  //     bounce anywhere except /onboarding.
+  //   · the dev-only *-preview routes — outside this group, `notFound()`
+  //     unless NODE_ENV === "development", and sessionless by design.
+  //
+  // isOnboarded() is the ONE predicate (src/app/onboarding/onboarding-state.ts).
+  // /onboarding decides the opposite direction from the same function, so
+  // the two can never disagree and ping-pong. There is no `onboardedAt`
+  // column yet — the frozen-database handover carries the ALTER TABLE, and
+  // swapping to it is a one-line change inside that predicate.
+  if (isOnboardingGateEnforced() && !isOnboarded(user)) {
+    // Preserve the destination the same way the sign-in redirect above
+    // does, so a shared deep link survives setup instead of dumping the
+    // user on /feed. safeInternalPath rejects anything not same-origin
+    // and refuses to point back at /onboarding.
+    const from = safeInternalPath((await headers()).get("x-pathname"), "/feed");
+    redirect(
+      from === "/feed"
+        ? ONBOARDING_PATH
+        : `${ONBOARDING_PATH}?next=${encodeURIComponent(from)}`
+    );
+  }
 
   // ── Access gate RETIRED 2026-07-01 ───────────────────────────
   // The $18 subscription gate that used to live here (redirect to
@@ -64,62 +238,33 @@ export default async function AppLayout({
     // Defensive against a missing model when prisma generate hasn't
     // run yet — the drawer simply renders no avatars in that case.
     linkedAccounts,
+    diamondRank,
   ] = await Promise.all([
-    (async () => {
-      const founder = await getFounderUser();
-      if (!founder || founder.id === user.id) return false;
-      const existing = await prisma.follow.findUnique({
-        where: {
-          followerId_followingId: {
-            followerId: user.id,
-            followingId: founder.id,
-          },
-        },
-        select: { id: true },
-      });
-      return !existing;
-    })(),
-    prisma.follow.count({ where: { followingId: user.id } }),
-    prisma.follow.count({ where: { followerId: user.id } }),
+    // All six are now cached per user (30s) — see the helpers at the top of
+    // this file. This block used to run six uncached queries on EVERY
+    // navigation just to paint shell chrome.
+    getLayoutFounderPrompt(user.id),
+    getLayoutFollowCounts(user.id).then((c) => c.followers),
+    getLayoutFollowCounts(user.id).then((c) => c.following),
     getLayoutPoints(user.id),
     getLayoutBadges(user.id),
-    (async (): Promise<
-      {
-        id: string;
-        user: {
-          id: string;
-          username: string;
-          displayName: string | null;
-          avatarUrl: string | null;
-        };
-      }[]
-    > => {
-      try {
-        const m = (prisma as any).linkedAccount;
-        if (!m?.findMany) return [];
-        const rows = await m.findMany({
-          where: { ownerId: user.id },
-          orderBy: { lastUsedAt: "desc" },
-          include: {
-            linked: {
-              select: {
-                id: true,
-                username: true,
-                displayName: true,
-                avatarUrl: true,
-              },
-            },
-          },
-        });
-        return rows.map((r: any) => ({
-          id: r.id,
-          user: r.linked,
-        }));
-      } catch {
-        return []; // falls back to empty list
-      }
-    })(),
+    getLayoutLinkedAccounts(user.id).then((rows: any[]) =>
+      rows.map((r) => ({ id: r.id, user: r.linked }))
+    ),
+    getLayoutDiamondRank(user.id),
   ]);
+
+  // The nav's referral link is ENTITLEMENT-GATED: only holders of the $18
+  // Matrix subscription or a $9 Delta seat get a link, because only they can
+  // be paid on it (src/lib/referralProgram.ts). Decided from the
+  // already-fetched, already-cached viewerBadges — the same source the
+  // server-side gate uses — so this costs zero extra queries and can never
+  // disagree with it.
+  const referralCode = (user as { referralCode?: string | null }).referralCode;
+  const referralUrl =
+    badgesGrantReferralAccess(viewerBadges) && referralCode
+      ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${referralCode}`
+      : null;
 
   return (
     <TerminalModeProvider>
@@ -132,18 +277,14 @@ export default async function AppLayout({
       followersCount={followersCount}
       followingCount={followingCount}
       points={points}
+      diamondRank={diamondRank.rank}
+      diamondTotal={diamondRank.total}
       viewerBadges={viewerBadges}
       linkedAccounts={linkedAccounts}
       embeddedWalletAddress={
         (user as { embeddedWalletAddress?: string | null }).embeddedWalletAddress ?? null
       }
-      referralUrl={
-        (user as { referralCode?: string | null }).referralCode
-          ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${
-              (user as { referralCode?: string | null }).referralCode
-            }`
-          : null
-      }
+      referralUrl={referralUrl}
       showFollowFounderPrompt={showFollowFounderPrompt}
     >
       {children}

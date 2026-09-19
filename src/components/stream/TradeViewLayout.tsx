@@ -23,6 +23,7 @@
 // when the production widget URL is finalized.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import dynamic from "next/dynamic";
 import { generateCandles } from "@/lib/charts/generateCandles";
 
@@ -194,7 +195,15 @@ function TokenSearch({
     return () => document.removeEventListener("mousedown", onDoc);
   }, [open]);
 
-  const results = useMemo(() => searchFakePumpFunTokens(query, 6), [query]);
+  // searchFakePumpFunTokens is the DEV-ONLY directory: REAL mints (BONK,
+  // WIF…) carrying HARDCODED prices. Picking one here persists + broadcasts
+  // it, so every viewer sees a stale fixture price rendered as live market
+  // data. Demo seam only — outside demo the picker returns nothing and the
+  // empty state below says the directory isn't wired.
+  const results = useMemo(
+    () => (DEMO_MODE ? searchFakePumpFunTokens(query, 6) : []),
+    [query]
+  );
 
   // When a non-host is in the room they see the selected-token chip but
   // the input is disabled — only the creator can swap the chart target.
@@ -483,42 +492,11 @@ function ChartPanel({ token }: { token: FakePumpFunToken | null }) {
             loading="lazy"
           />
         )}
-        {/* Buy / Sell affordance — UI only for now. Lives inside the
-            chart panel so it always reads as "the trading surface". */}
-        {token && (
-          <div className="absolute bottom-3 left-3 right-3 flex gap-2 z-10">
-            <button
-              type="button"
-              className="
-                flex-1 h-11 rounded-xl
-                bg-green-500 hover:bg-green-400 active:bg-green-600
-                text-black font-extrabold tracking-wide text-sm
-                transition flex items-center justify-center gap-1.5
-              "
-              style={{
-                boxShadow:
-                  "0 0 14px rgba(74, 222, 128, 0.45), 0 0 30px rgba(74, 222, 128, 0.18)",
-              }}
-            >
-              <ArrowUp size={14} /> Buy
-            </button>
-            <button
-              type="button"
-              className="
-                flex-1 h-11 rounded-xl
-                bg-red-500 hover:bg-red-400 active:bg-red-600
-                text-white font-extrabold tracking-wide text-sm
-                transition flex items-center justify-center gap-1.5
-              "
-              style={{
-                boxShadow:
-                  "0 0 14px rgba(239, 68, 68, 0.45), 0 0 30px rgba(239, 68, 68, 0.18)",
-              }}
-            >
-              <ArrowDown size={14} /> Sell
-            </button>
-          </div>
-        )}
+        {/* (The Buy/Sell button overlay is gone — it was UI-only with no
+            handlers, i.e. core-looking trade controls that did nothing.
+            The room's real trade path is the DEX drawer's TradeSheet
+            (MobileLiveLayout); reinstate these only when they route into
+            that flow for the selected token.) */}
       </div>
     </div>
   );

@@ -20,7 +20,8 @@
 //   • far-right social cluster, column-aligned: Heart · Diamond · Buy⚡ · 3-dot
 // Heart taps flutter a heart + fly a diamond to the global counters.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
+import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import { createPortal } from "react-dom";
 import {
   Activity,
@@ -37,6 +38,7 @@ import {
   Heart,
   List,
   Lock,
+  PictureInPicture2,
   Quote,
   Repeat2,
   Save,
@@ -48,6 +50,8 @@ import {
   Users,
   Zap,
   type LucideIcon,
+  Loader2,
+  RotateCw,
 } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
@@ -59,8 +63,13 @@ import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useLocalFavorites, type FavoritesApi } from "@/lib/launchpad/useLocalFavorites";
 import { useDexBoosts, type DexBoostsApi } from "@/lib/launchpad/useDexBoosts";
-import { setInstantBuy, useTradePresets } from "@/lib/launchpad/tradePresets";
+import { useTradePresets } from "@/lib/launchpad/tradePresets";
+import { useQuickBuy } from "@/lib/quickbuy";
 import { ItemActionsMenu } from "./ItemActionsMenu";
+import {
+  flashItemToast,
+  standardItemActions,
+} from "./standardItemActions";
 import { onCooldown, stamp } from "./CueCardAvatar";
 import {
   CreatorPfp,
@@ -68,22 +77,28 @@ import {
   handleHues,
   FeeHoverPopover,
 } from "./TerminalTokenRow";
-import { getTokenTradeFees } from "@/lib/launchpad/fees";
+import { getTokenTradeFees, toFeeChain } from "@/lib/launchpad/fees";
 import { useShareDM, type ShareDMPayload } from "./useShareDM";
 import { useTokenQuote } from "./useTokenQuote";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
 import { terminalEntryFromLaunch, type TerminalEntry } from "./terminalData";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import { useDexRows } from "./useDexRows";
 import {
-  buildDexRows,
+  byAge,
   rowsForSubTab,
   DEX_SUBTABS,
+  dexChainMeta,
   type DexRow,
   type DexSubTab,
 } from "./dexScreenerData";
 
+/** Shown when a row's chain has no uploaded plate under public/chains.
+ *  Solana's is the neutral choice: this board's own rows are Solana by
+ *  construction, so it never reads as a claim about a foreign chain. */
+const CHAIN_FALLBACK_SRC = "/chains/solana.jpg";
+
 /* ── view state types ── */
-type PriceUnit = "usdc" | "sol";
 /** Global time range driving the Volume column + the second-nav Volume/TXNS
  *  totals. Selected from the second-nav Time Range control. */
 type VolWindow = "4h" | "6h" | "12h" | "24h";
@@ -91,7 +106,6 @@ type AgeSort = "default" | "newest" | "oldest";
 
 /** Display rate used to convert the USD price into a SOL-denominated price.
  *  Fallback only — rows render the live useSolUsd() value once it loads. */
-const SOL_USD = 152;
 /** Fraction of 24h volume (and txns) attributable to each shorter window. */
 const VOL_FACTOR: Record<VolWindow, number> = {
   "4h": 0.17,
@@ -112,8 +126,43 @@ const DEX_GRID =
 // (the icon grid flattens to a single row of 8).
 const DEX_GRID_COMPACT =
   "grid grid-cols-[minmax(244px,1.3fr)_172px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
+// NARROW variants (13" MacBooks): the full templates' minimums sum to the
+// 1440/1520px floors, so any column under that h-scrolls — and compact is
+// the DEFAULT view. These trim mins + gap so the whole row fits a ~1330px
+// column (1440 viewport − 76px collapsed rail − gutters). Engaged whenever
+// the measured table column is under 1520px; ≥1520 columns keep the full
+// templates byte-identical.
+const DEX_GRID_NARROW =
+  "grid grid-cols-[minmax(196px,1.4fr)_80px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_52px_52px_52px_56px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
+const DEX_GRID_COMPACT_NARROW =
+  "grid grid-cols-[minmax(196px,1.3fr)_120px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_52px_52px_52px_56px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
+/** The one template picker every aligned surface (rows, header, teardrop
+ *  overlay) must share — mixing full/narrow between them breaks column x. */
+function dexGridClass(compact: boolean, narrow: boolean): string {
+  return compact
+    ? narrow
+      ? DEX_GRID_COMPACT_NARROW
+      : DEX_GRID_COMPACT
+    : narrow
+      ? DEX_GRID_NARROW
+      : DEX_GRID;
+}
+const dexMinWClass = (compact: boolean, narrow: boolean) =>
+  compact
+    ? narrow
+      ? "min-w-[1318px]"
+      : "min-w-[1520px]"
+    : narrow
+      ? "min-w-[1278px]"
+      : "min-w-[1440px]";
 // The far-right action cluster — a fixed sub-grid so heart/diamond/buy/menu
 // line up column-for-column on every row. Right-aligned within the 252px cell.
+/** 1-based index of the teardrop (LiqIcon) column in DEX_GRID — the 88px cell
+ *  between Liquidity and Volume. The nav-bar overlay places the Liquidity-pools
+ *  button in this column so it sits on the same vertical line as every row's
+ *  Add-Liquidity teardrop. Change the grid, change this. */
+const LIQ_COL_INDEX = 11;
+
 const ACTION_GRID =
   "grid grid-cols-[60px_72px_62px_28px] items-center gap-2 justify-self-end";
 
@@ -138,19 +187,6 @@ function fmtPrice(n: number): string {
 }
 /** Price in the selected quote unit — $USDC or ◎SOL. Avoids exponent notation
  *  for tiny SOL values (e.g. ◎0.000000579 rather than ◎5.8e-7). */
-function fmtPriceUnit(
-  priceUsd: number,
-  unit: PriceUnit,
-  solUsd: number = SOL_USD
-): string {
-  if (unit === "usdc") return fmtPrice(priceUsd);
-  const sol = priceUsd / solUsd;
-  const body =
-    sol >= 1
-      ? sol.toFixed(3)
-      : sol.toFixed(9).replace(/0+$/, "").replace(/\.$/, "");
-  return `◎${body}`;
-}
 function fmtAge(hours: number): { short: string; long: string } {
   const d = Math.floor(hours / 24);
   const h = Math.floor(hours % 24);
@@ -268,13 +304,18 @@ function sparkSeries(seed: string, change: number): number[] {
 
 /** Percent change appropriate to the selected time range — interpolates the
  *  4h / 12h windows from the row's 1h / 6h / 24h figures. */
-function changeForWindow(row: DexRow, window: VolWindow): number {
+function changeForWindow(row: DexRow, window: VolWindow): number | null {
+  // Interpolating from a MISSING endpoint would invent the answer, so a
+  // null operand propagates instead of being read as 0%. 24h is non-null
+  // by contract, which is why the 24h case never degrades.
   switch (window) {
     case "4h":
+      if (row.change1h === null || row.change6h === null) return null;
       return row.change1h + (row.change6h - row.change1h) * 0.6;
     case "6h":
       return row.change6h;
     case "12h":
+      if (row.change6h === null) return null;
       return row.change6h + (row.change24h - row.change6h) * 0.6;
     case "24h":
     default:
@@ -573,7 +614,10 @@ function SigmaProfileCard({
   graduated,
 }: {
   launch: FakeSigmaLaunch;
-  holders: number;
+  /** Null when the source does not report holder counts — DexScreener does
+   *  not. Renders an em dash rather than a 0 that would read as "nobody
+   *  holds this" when the truth is "we do not know". */
+  holders: number | null;
   graduated: boolean;
 }) {
   const [following, setFollowing] = useState(false);
@@ -658,7 +702,7 @@ function SigmaProfileCard({
           <div>
             <div className="text-ink-500">Holders</div>
             <div className="font-bold tabular-nums text-white">
-              {fmtCompact(holders)}
+              {holders === null ? "—" : fmtCompact(holders)}
             </div>
           </div>
           <div>
@@ -726,7 +770,10 @@ function RowIconGrid({
   const ContractIcon = c?.icon;
   // Chart reflects the selected time range — distinct seed + change per window.
   const winChange = changeForWindow(row, volWindow);
-  const series = sparkSeries(`${launch.mint}:${volWindow}`, winChange);
+  // The sparkline needs a slope. With no reading for this window, draw the
+  // flat line (0) but keep winChange null so the FIGURE beside it still
+  // reads "—" — the chart shape is decoration, the number is a claim.
+  const series = sparkSeries(`${launch.mint}:${volWindow}`, winChange ?? 0);
   return (
     <div
       className={cn(
@@ -759,11 +806,16 @@ function RowIconGrid({
               <span
                 className={cn(
                   "text-[12px] font-extrabold tabular-nums",
-                  winChange >= 0 ? "text-green-400" : "text-rose-400"
+                  winChange === null
+                    ? "text-ink-500"
+                    : winChange >= 0
+                      ? "text-green-400"
+                      : "text-rose-400"
                 )}
               >
-                {winChange >= 0 ? "+" : ""}
-                {winChange.toFixed(1)}%
+                {winChange === null
+                  ? "—"
+                  : `${winChange >= 0 ? "+" : ""}${winChange.toFixed(1)}%`}
               </span>
             </div>
             <div className="mt-2 h-14 w-full">
@@ -846,8 +898,8 @@ function RowIconGrid({
             title={pairUsdc ? "Pairs with USDC" : "Pairs with SOL"}
             sub={
               pairUsdc
-                ? "Liquidity is quoted in USDC."
-                : "Liquidity is quoted in SOL (◎)."
+                ? "Paired with USDC — figures shown in USD."
+                : "Paired with SOL — figures shown in USD."
             }
           />
         </DexPopover>
@@ -934,7 +986,18 @@ function RowIconGrid({
 }
 
 /** A compact colored % cell (green up / red down), right-aligned. */
-function PctCell({ value }: { value: number }) {
+function PctCell({ value }: { value: number | null }) {
+  // A window the vendor did not report prints an em dash. "+0.0%" would
+  // claim the price was FLAT over that window, which is a different fact
+  // from "we have no reading" — and on a screener that difference is the
+  // whole signal.
+  if (value === null) {
+    return (
+      <span className="text-right text-[14px] font-bold tabular-nums text-ink-500">
+        —
+      </span>
+    );
+  }
   const up = value >= 0;
   return (
     <span
@@ -951,7 +1014,19 @@ function PctCell({ value }: { value: number }) {
 
 /** Age cell — compact age + a hover tooltip with a small progress bar
  *  (age over a ~30-day scale). */
-function AgeCell({ hours }: { hours: number }) {
+function AgeCell({ hours }: { hours: number | null }) {
+  // An unindexed pair age prints an em dash. The previous sentinel was
+  // Number.POSITIVE_INFINITY, which fmtAge happily rendered as the literal
+  // string "Infinity" in the Age column of every such row.
+  if (hours === null) {
+    return (
+      <div className="flex justify-end">
+        <span className="text-right text-[14px] font-semibold tabular-nums text-ink-500">
+          —
+        </span>
+      </div>
+    );
+  }
   const { short, long } = fmtAge(hours);
   const pct = Math.min(100, Math.max(4, (hours / (30 * 24)) * 100));
   return (
@@ -1097,108 +1172,9 @@ const SUBTAB_ICON: Record<DexSubTab, LucideIcon> = {
   allpairs: List,
 };
 
-const BUY_PRESETS = [0.1, 0.2, 0.5, 1];
-
-/* ── compact buy-amount selector — shows the current quick-buy size and
-   expands to a dropdown of presets + a custom input. Drives the Instant Buy
-   quick-buy amount. ── */
-function BuyAmountSelector({
-  amount,
-  onChange,
-}: {
-  amount: string;
-  onChange: (v: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [custom, setCustom] = useState("");
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", onDown);
-    return () => document.removeEventListener("pointerdown", onDown);
-  }, [open]);
-  const commitCustom = () => {
-    const v = parseFloat(custom);
-    if (Number.isFinite(v) && v > 0) {
-      onChange(String(v));
-      setOpen(false);
-      setCustom("");
-    }
-  };
-  return (
-    <div ref={ref} className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        title="Quick-buy amount"
-        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-ink-900 px-2.5 text-[12px] font-bold tabular-nums text-white ring-1 ring-inset ring-ink-700 transition hover:ring-white/25"
-      >
-        <span className="text-ink-400">◎</span>
-        {amount}
-        <ChevronDown
-          size={11}
-          className={cn("text-ink-400 transition-transform", open && "rotate-180")}
-        />
-      </button>
-      {open && (
-        <div className="absolute right-0 top-full z-40 mt-1.5 w-[184px] rounded-xl border border-ink-700 bg-ink-900 p-2 shadow-xl">
-          <div className="mb-1.5 px-0.5 text-[9.5px] font-bold uppercase tracking-wider text-ink-500">
-            Quick buy · SOL
-          </div>
-          <div className="mb-2 grid grid-cols-4 gap-1">
-            {BUY_PRESETS.map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => {
-                  onChange(String(p));
-                  setOpen(false);
-                }}
-                className={cn(
-                  "h-7 rounded-md text-[12px] font-bold tabular-nums transition",
-                  amount === String(p)
-                    ? "bg-green-500 text-black"
-                    : "bg-ink-800 text-ink-200 hover:bg-ink-700 hover:text-white"
-                )}
-              >
-                {p}
-              </button>
-            ))}
-          </div>
-          <div className="flex items-center gap-1.5 rounded-md bg-ink-800 px-2 ring-1 ring-inset ring-ink-700 focus-within:ring-green-400/50">
-            <span className="text-[12px] text-ink-400">◎</span>
-            <input
-              type="number"
-              inputMode="decimal"
-              min="0"
-              step="0.1"
-              value={custom}
-              onChange={(e) => setCustom(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") commitCustom();
-              }}
-              placeholder="Custom amount"
-              className="h-8 w-full min-w-0 bg-transparent text-[12px] font-bold text-white outline-none placeholder:font-medium placeholder:text-ink-500"
-            />
-            <button
-              type="button"
-              onClick={commitCustom}
-              disabled={!custom}
-              className="shrink-0 text-[11px] font-bold text-green-400 transition disabled:cursor-not-allowed disabled:text-ink-600"
-            >
-              Set
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
+// Round 20: BuyAmountSelector + the second-bar Instant Buy cluster were
+// removed — the header ⚡ Trade Settings panel (sigma:quickbuy) is the
+// single Quick Buy home; rows read that store.
 
 /* ── square-rounded token image (adapted from LiquiditySection PairAvatars) ── */
 /** DEX-row profile graphic with hover overlays — mirrors the carousel cards:
@@ -1460,7 +1436,11 @@ function BoostBadge({
 }) {
   const score = boosts.scoreOf(ticker);
   const sol = boosts.solSpentOf(ticker);
+  // Live rate to state the spend in dollars; withheld ("—") while down.
+  const { price: solUsdBoost } = useSolUsd();
+  // Round 21: 2× Diamonds = Top-10 rank privilege (no countdown).
   const active = boosts.multiplierActive(ticker);
+  const rank = boosts.rankOf(ticker);
   return (
     <IconHoverPopover
       width={208}
@@ -1480,14 +1460,14 @@ function BoostBadge({
             </span>
           </div>
           <div className="mt-1 flex items-center justify-between text-[12px]">
-            <span className="text-ink-400">SOL spent</span>
+            <span className="text-ink-400">Boost spend</span>
             <span className="font-extrabold tabular-nums text-white">
-              {sol.toFixed(2)} SOL
+              {solUsdBoost != null ? `$${(sol * solUsdBoost).toFixed(2)}` : "—"}
             </span>
           </div>
           {active && (
             <div className="mt-2 rounded-md bg-amber-400/10 px-2 py-1 text-center text-[11px] font-bold text-amber-200">
-              2× Diamonds on buys active
+              Top 10{rank ? ` · #${rank}` : ""} — 2× Diamonds on buys
             </div>
           )}
         </div>
@@ -1589,22 +1569,29 @@ interface RowHandlers {
   onAddLiquidity?: (mint: string) => void;
   repost: (launch: FakeSigmaLaunch) => void;
   openQuote: (launch: FakeSigmaLaunch) => void;
+  openReact: (launch: FakeSigmaLaunch) => void;
   pin: (item: PinnedItem) => void;
+  /** False when no pinned area exists — rows then show the honest
+   *  coming-soon toast instead of pinning into the void. */
+  pinAvailable: boolean;
   shareViaDM: (payload: ShareDMPayload) => void;
   favorites: FavoritesApi;
   boosts: DexBoostsApi;
   rewards: ReturnType<typeof useDiamondRewards>;
   instantBuy: boolean;
-  buyAmount: string;
+  /** Quick Buy amount in DOLLARS (the shared sigma:quickbuy store). */
+  buyAmountUsd: number;
   /** Shared tx layer — one hook instance owned by the table, not per-row. */
   sigma: UseSigmaApi;
   /** Active preset slippage (%) — the instant-buy min_tokens_out guard. */
   slippagePct: number;
-  /** Live SOL/USD (shared oracle hook), already SOL_USD-fallbacked. */
-  solUsd: number;
-  priceUnit: PriceUnit;
+  /** Live SOL/USD — null until the oracle answers. Execution sizing
+   *  fails closed on null (never a hardcoded fallback on a money path). */
+  solUsdLive: number | null;
   volWindow: VolWindow;
   compact: boolean;
+  /** Narrow grid variant active (measured column < 1520px). */
+  narrow: boolean;
 }
 
 function DexRowItem({
@@ -1624,6 +1611,33 @@ function DexRowItem({
   const [heartCount, setHeartCount] = useState(row.hearts);
   const [diamondCount, setDiamondCount] = useState(row.diamonds);
   const [pulse, setPulse] = useState(0);
+  // ── TWO-TAP QUICK BUY (founder 2026-08-24, the live rooms' bolt
+  // discipline): tap 1 ARMS this row — the Buy chip goes yellow with
+  // the bolt + the armed glow; tap 2 fires the real buy. Auto-disarms
+  // after 5s so a scrolled-past row can never fire by accident. ──
+  const [buyArmed, setBuyArmed] = useState(false);
+  const buyArmTimer = useRef<number | null>(null);
+  const disarmBuy = useCallback(() => {
+    setBuyArmed(false);
+    if (buyArmTimer.current != null) {
+      window.clearTimeout(buyArmTimer.current);
+      buyArmTimer.current = null;
+    }
+  }, []);
+  const armBuy = useCallback(() => {
+    setBuyArmed(true);
+    if (buyArmTimer.current != null) window.clearTimeout(buyArmTimer.current);
+    buyArmTimer.current = window.setTimeout(() => {
+      setBuyArmed(false);
+      buyArmTimer.current = null;
+    }, 5000);
+  }, []);
+  useEffect(
+    () => () => {
+      if (buyArmTimer.current != null) window.clearTimeout(buyArmTimer.current);
+    },
+    []
+  );
   const starred = h.favorites.has(launch.mint);
   const starKey = `sigma:star:${launch.mint}`;
   // Dex Boost — a boosted project gets a golden glow around its whole row and
@@ -1634,8 +1648,20 @@ function DexRowItem({
   // shared fee popover (FeeHoverPopover) shows the exact same breakdown. Keys
   // off the row's own bucket + market cap; the "cashback" contract perk
   // redirects the creator slice to traders on the bonding curve.
+  // ⚠️ isPlatformLaunch IS THE WHOLE POINT ON THIS SCREEN.
+  // Every row from /api/market-tokens is an EXTERNAL pair (isSigma:false), and
+  // without this flag they all resolved to Sigma's PLATFORM bonding tier: the
+  // popover rendered "Trading fee 1.30% · Bonding curve · Sigma 0.50% / Creator
+  // 0.50% / Liquidity 0.20% / Referral 0.10%" and "Auto-switches to the DEX fee
+  // when $X graduates" — on a Base or Ethereum pair Sigma never launched. There
+  // is no curve to be on, no creator to pay, and nothing to graduate.
   const tradeFee = getTokenTradeFees(
-    { bucket: row.bucket, marketCapUsd: row.marketCapUsd },
+    {
+      bucket: row.bucket,
+      marketCapUsd: row.marketCapUsd,
+      chain: toFeeChain(row.chain),
+      isPlatformLaunch: row.isSigma,
+    },
     { hasReferrer: true, cashbackEnabled: row.features.contract === "cashback" }
   );
 
@@ -1683,10 +1709,22 @@ function DexRowItem({
 
   const onBuy = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (h.instantBuy) {
-      // Instant Buy ON → quick buy at the selected preset size. The buy earns
-      // Diamonds, DOUBLED while this token's Dex Boost 2× window is live; the
-      // reward flies from the Buy button to the diamond chip + footer counter.
+    {
+      // TAP 1 arms; only an ARMED tap spends (the live rooms' bolt
+      // contract — founder 2026-08-24). UNCONDITIONAL: the two-tap arm
+      // IS the confirmation step, so the header Instant-Buy gate no
+      // longer applies to this button (it used to fall through to
+      // opening the token view, which read as "the button is broken");
+      // opening the token stays on the ROW click.
+      if (!buyArmed) {
+        armBuy();
+        return;
+      }
+      disarmBuy();
+      // Quick buy at the selected preset size. The buy earns Diamonds,
+      // DOUBLED while this token's Dex Boost 2× window is live; the
+      // reward explodes from the Buy button and flies to the row's ◆
+      // chip, the creator, and the footer counter.
       const amount = h.boosts.multiplierActive(launch.ticker) ? 2 : 1;
       const heartRect = (e.currentTarget as HTMLElement).getBoundingClientRect();
       const diamondRect = diamondChipRef.current?.getBoundingClientRect() ?? null;
@@ -1697,36 +1735,64 @@ function DexRowItem({
           diamondRect,
           creatorRect,
           amount,
-          glyph: "star",
+          // "none": a PURCHASE — the provider's own contract (a ♥/★
+          // over a buy would claim an action the user didn't take).
+          glyph: "none",
         });
+        // The row's own ◆ figure joins the flight (the star path's
+        // exact bump) — the creator's count visibly gains the reward.
+        setDiamondCount((c) => c + amount);
+        setPulse((p) => p + 1);
         // eslint-disable-next-line no-console
         console.info(
           "[Sigma DEX] Quick buy:",
           launch.ticker,
-          h.buyAmount || "—",
+          `$${h.buyAmountUsd}`,
           `+${amount} diamonds`
         );
       };
+      // ── CHAIN FIRST, AND OUT LOUD ──
+      // This used the PublicKey parse below as its chain gate: an 0x mint threw,
+      // landed in the FIXTURE branch, and fired the purchase reward — animating
+      // a buy that never happened. The parse is a base58 parser, not a chain
+      // check, so the question is asked before it and by name.
+      const chainBlock = solanaTradeBlock(launch.mint, launch.ticker);
+      if (chainBlock?.reason === "evm") {
+        flashItemToast(chainBlock.message);
+        return;
+      }
       // REAL launch + configured program → on-chain buy at the preset
       // amount, with the active preset's slippage passed through as the
       // min_tokens_out guard; the reward fires only after the tx confirms.
       // The 50 fabricated rows (dexScreenerData mints like "goatsigmadex")
       // never parse as pubkeys, so they keep the instant animation below.
-      const solIn = Number(h.buyAmount);
+      const usdIn = h.buyAmountUsd;
       let mintPk: PublicKey | null = null;
-      if (h.sigma.configured && Number.isFinite(solIn) && solIn > 0) {
-        try {
-          mintPk = new PublicKey(launch.mint);
-        } catch {
-          mintPk = null;
-        }
+      try {
+        mintPk = new PublicKey(launch.mint);
+      } catch {
+        mintPk = null;
       }
-      if (mintPk) {
+      if (mintPk && h.sigma.configured && Number.isFinite(usdIn) && usdIn > 0) {
+        // USD-first: the stored amount is DOLLARS — sizing the on-chain
+        // buy needs the LIVE rate. No rate ⇒ no trade, said plainly
+        // (never a hardcoded fallback on a money path).
+        if (h.solUsdLive == null) {
+          flashItemToast("Live price unavailable — try again in a moment.");
+          return;
+        }
+        const solIn = usdIn / h.solUsdLive;
         const mint = mintPk;
         void (async () => {
+          // Connect if needed, then CONTINUE into the buy — returning here
+          // consumed the click (wallet connected, nothing bought) and the
+          // user had to press Buy again with no hint why.
           if (!h.sigma.ready) {
             await h.sigma.connect();
-            return;
+            if (!h.sigma.ready) {
+              flashItemToast("Connect your wallet to quick-buy");
+              return;
+            }
           }
           const quote = await h.sigma.quoteBuy(mint, solIn);
           await h.sigma.buy(mint, solIn, {
@@ -1735,13 +1801,29 @@ function DexRowItem({
           fireReward();
         })().catch((err) => {
           console.error("[Sigma DEX] Quick buy failed:", launch.ticker, err);
+          // Failures were console-only — the row just sat there. Surface
+          // them in the house bottom-center toast like every other row action.
+          flashItemToast(
+            err instanceof Error && err.message
+              ? `Quick buy failed — ${err.message}`
+              : `Quick buy failed for $${launch.ticker}`
+          );
         });
+      } else if (mintPk) {
+        // A REAL on-chain mint the quick buy can't actually place — the
+        // program env vars are missing, or the preset amount is unusable.
+        // Firing the reward here animated a purchase that never happened;
+        // say why instead.
+        flashItemToast(
+          h.sigma.configured
+            ? `Set a Quick Buy amount to buy $${launch.ticker}`
+            : "Quick buy unavailable — the launchpad isn’t configured here"
+        );
       } else {
+        // Fixture rows only (dexScreenerData mints like "goatsigmadex"), which
+        // are not addresses on any chain — the demo animation is the point.
         fireReward();
       }
-    } else {
-      // OFF → open the expanded token modal to trade from there.
-      h.onOpen(terminalEntryFromLaunch(launch, row.bucket));
     }
   };
 
@@ -1759,7 +1841,7 @@ function DexRowItem({
         h.compact ? "py-1" : "py-1.5"
       )}
     >
-      <div className={h.compact ? DEX_GRID_COMPACT : DEX_GRID}>
+      <div className={dexGridClass(h.compact, h.narrow)}>
         {/* Token cell — comfortable: big rank-star + 2 lines; compact: rank
             number OUTSIDE a small star + small logo + a single line. */}
         {h.compact ? (
@@ -1767,27 +1849,49 @@ function DexRowItem({
             <span className="w-3.5 shrink-0 text-right text-[10px] font-black leading-none tabular-nums text-ink-500">
               {rank}
             </span>
-            <button
-              type="button"
-              onClick={onStar}
-              onMouseDown={(e) => e.stopPropagation()}
-              aria-pressed={starred}
-              aria-label={starred ? "Remove from watchlist" : "Add to watchlist — earns a diamond"}
-              title={starred ? "In your watchlist" : "Star + earn a diamond"}
-              className="shrink-0 transition active:scale-90"
-            >
-              <Star
-                size={15}
-                strokeWidth={1.75}
-                fill={starred ? "currentColor" : "none"}
+            {/* ── FAR-LEFT SQUARE (founder 2026-08-24): chain icon at rest,
+                avatar-sized, so the row leads with two squares (chain ·
+                token); the watchlist ☆ swaps in on row hover — same
+                toggle, same diamond earn. ── */}
+            <span className="group/chain relative h-[32px] w-[32px] shrink-0">
+              <img
+                src={dexChainMeta(row.chain).src ?? CHAIN_FALLBACK_SRC}
+                alt={`Trades on ${dexChainMeta(row.chain).label}`}
+                title={`Trades on ${dexChainMeta(row.chain).label}`}
+                data-testid="dex-row-chain"
+                data-chain={row.chain}
                 className={cn(
-                  "transition-colors",
-                  starred
-                    ? "text-yellow-300"
-                    : "text-ink-600 hover:text-yellow-300/70"
+                  "pointer-events-none absolute inset-0 m-auto rounded-md object-cover ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/chain:opacity-0",
+                  // Founder 2026-08-24: bright tiles −7%; dark tiles full slot.
+                  row.chain === "base" || row.chain === "robinhood"
+                    ? "h-[28px] w-[28px]"
+                    : "h-full w-full"
                 )}
               />
-            </button>
+              <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/chain:pointer-events-auto group-hover/chain:opacity-100">
+                <button
+                  type="button"
+                  onClick={onStar}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  aria-pressed={starred}
+                  aria-label={starred ? "Remove from watchlist" : "Add to watchlist — earns a diamond"}
+                  title={starred ? "In your watchlist" : "Star + earn a diamond"}
+                  className="shrink-0 transition active:scale-90"
+                >
+                  <Star
+                    size={18}
+                    strokeWidth={1.75}
+                    fill={starred ? "currentColor" : "none"}
+                    className={cn(
+                      "transition-colors",
+                      starred
+                        ? "text-yellow-300"
+                        : "text-ink-600 hover:text-yellow-300/70"
+                    )}
+                  />
+                </button>
+              </span>
+            </span>
             <DexAvatar row={row} compact avatarRef={avatarRef} />
             <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
               {/* When boosted, ALL the identity text (ticker · name · tagline)
@@ -1828,7 +1932,32 @@ function DexRowItem({
           </div>
         ) : (
           <div className="flex min-w-0 items-center gap-2">
-            <RankStar rank={rank} starred={starred} onActivate={onStar} />
+            {/* ── FAR-LEFT SQUARE (founder 2026-08-24): at rest the CHAIN
+                icon, avatar-sized, so the row leads with two square
+                graphics side-by-side (chain · token). Hovering the row
+                swaps in the watchlist RankStar — same component, same
+                rank digit, same diamond flight — in the same square. ── */}
+            <span className="group/chain relative h-[46px] w-[46px] shrink-0">
+              <img
+                src={dexChainMeta(row.chain).src ?? CHAIN_FALLBACK_SRC}
+                alt={`Trades on ${dexChainMeta(row.chain).label}`}
+                title={`Trades on ${dexChainMeta(row.chain).label}`}
+                data-testid="dex-row-chain"
+                data-chain={row.chain}
+                className={cn(
+                  "pointer-events-none absolute inset-0 m-auto rounded-lg object-cover ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/chain:opacity-0",
+                  // Founder 2026-08-24: the two BRIGHT tiles sit 7% smaller
+                  // (their luminance reads larger at equal pixels); the dark
+                  // tiles keep the full slot.
+                  row.chain === "base" || row.chain === "robinhood"
+                    ? "h-[41px] w-[41px]"
+                    : "h-full w-full"
+                )}
+              />
+              <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/chain:pointer-events-auto group-hover/chain:opacity-100">
+                <RankStar rank={rank} starred={starred} onActivate={onStar} />
+              </span>
+            </span>
             <DexAvatar row={row} avatarRef={avatarRef} />
             <div className="min-w-0 overflow-hidden">
               <div className="flex items-center gap-1.5 text-[15px] font-extrabold leading-tight text-white">
@@ -1879,7 +2008,7 @@ function DexRowItem({
         </span>
         {/* Price — USDC or SOL per the header dropdown */}
         <span className="text-right text-[15px] font-bold tabular-nums text-white">
-          {fmtPriceUnit(row.priceUsd, h.priceUnit, h.solUsd)}
+          {fmtPrice(row.priceUsd)}
         </span>
         {/* Age (hover → progress bar) */}
         <AgeCell hours={row.ageHours} />
@@ -2019,36 +2148,70 @@ function DexRowItem({
             <button
               type="button"
               onClick={onBuy}
+              aria-pressed={buyArmed}
+              data-armed={buyArmed ? "true" : "false"}
               title={
-                h.instantBuy
-                  ? `Quick buy ${h.buyAmount || ""} $${launch.ticker}`.trim()
-                  : `Open $${launch.ticker}`
+                buyArmed
+                  ? `Confirm — the next tap spends $${h.buyAmountUsd} on $${launch.ticker}`
+                  : `Quick buy $${h.buyAmountUsd} of $${launch.ticker} — the first tap arms`
               }
-              className="inline-flex w-full items-center justify-center gap-1 rounded-md bg-green-500 px-1 py-1 text-[11px] font-extrabold text-black transition hover:bg-green-400 active:scale-95"
+              className={cn(
+                // Idle: the plain green Buy chip, NO bolt (founder
+                // 2026-08-24). Armed: same shape, quick-buy yellow +
+                // the live rooms' armed glow, bolt shown.
+                "inline-flex w-full items-center justify-center gap-1 rounded-md px-1 py-1 text-[11px] font-extrabold text-black transition active:scale-95",
+                buyArmed
+                  ? "bg-yellow-400 hover:bg-yellow-300"
+                  : "bg-green-500 hover:bg-green-400"
+              )}
+              style={
+                buyArmed
+                  ? {
+                      // The live-room bolt's exact armed-yellow glow.
+                      boxShadow:
+                        "0 0 18px rgba(250, 204, 21, 0.95), 0 0 40px rgba(250, 204, 21, 0.6)",
+                    }
+                  : undefined
+              }
             >
-              <Zap size={12} fill="currentColor" strokeWidth={0} />
+              {buyArmed && <Zap size={12} fill="currentColor" strokeWidth={0} />}
               Buy
             </button>
           </FeeHoverPopover>
 
-          {/* Three-dot menu: Repost / Quote Post / DM */}
+          {/* Round 24 — THE standard ⋮ (exact six, exact order). Pin to
+              Live Room rides the row's REAL pin flow (usePinnedItems);
+              Video Overlay stubs until an external overlay launcher
+              exists. Old per-surface list (Repost/Quote/React/DM) is
+              superseded — Repost→Post, React→React with Video. */}
           <ItemActionsMenu
             label={`$${launch.ticker}`}
-            actions={[
-              { label: "Repost", icon: Repeat2, onClick: () => h.repost(launch) },
-              { label: "Quote Post", icon: Quote, onClick: () => h.openQuote(launch) },
-              {
-                label: "Send via DM",
-                icon: Send,
-                onClick: () =>
-                  h.shareViaDM({
-                    title: `$${launch.ticker}`,
-                    subtitle: `${launch.name} · MC ${fmtUsd(row.marketCapUsd)}`,
-                    emoji: launch.emoji,
-                    message: `Check out $${launch.ticker} on Sigma DEX`,
-                  }),
-              },
-            ]}
+            actions={standardItemActions({
+              onPost: () => h.repost(launch),
+              onQuotePost: () => h.openQuote(launch),
+              onSendDM: () =>
+                h.shareViaDM({
+                  title: `$${launch.ticker}`,
+                  subtitle: `${launch.name} · MC ${fmtUsd(row.marketCapUsd)}`,
+                  emoji: launch.emoji,
+                  message: `Check out $${launch.ticker} on Sigma DEX`,
+                }),
+              onPinLiveRoom: () =>
+                h.pinAvailable
+                  ? h.pin({
+                      id: `token:${launch.mint}`,
+                      kind: "token",
+                      label: `$${launch.ticker}`,
+                      sublabel: launch.name,
+                      data: launch,
+                    })
+                  : flashItemToast(
+                      `Pin to Live Room — coming soon for $${launch.ticker}`
+                    ),
+              onVideoOverlay: () =>
+                flashItemToast("Video Overlay — coming to Live Rooms"),
+              onReactVideo: () => h.openReact(launch),
+            })}
           />
         </div>
       </div>
@@ -2076,17 +2239,48 @@ const EMPTY_FILTERS: DexFilters = {
   sigmaOnly: false,
 };
 
+/**
+ * The baseline guard a first-time visitor sees (founder 2026-08-28): a $3K
+ * minimum market cap.
+ *
+ * ⚠️ IT LIVES HERE, IN THE FILTER PANEL, AND NOT IN INGESTION — and that
+ * placement is the whole point of the instruction it implements. The ask
+ * was for a guard "users can adjust or remove in their own filters". A
+ * floor applied during ingestion cannot be adjusted or removed by anyone:
+ * a row we never store is not a row a filter can bring back. As a filter
+ * default it is visible in the panel, editable to any value, and cleared
+ * in one click — which is what was actually described.
+ *
+ * It excludes nothing today. The smallest cap on the board is wif at
+ * $3,029, so this is a floor waiting for the market to fall below it
+ * rather than one currently trimming the list. Worth knowing because the
+ * rows it will eventually catch are fresh bonds — the same rows the
+ * liquidity floor was removed to protect — and here that is recoverable
+ * by clearing the filter instead of permanent.
+ */
+const BASELINE_FILTERS: DexFilters = { ...EMPTY_FILTERS, mcapMin: "3K" };
+
 /* ── saved-filters persistence (localStorage) ── */
 const SAVED_FILTERS_KEY = "sigma:dex:savedFilters";
-/** Read persisted filters; returns EMPTY_FILTERS when none / unavailable. */
+/** Read persisted filters.
+ *
+ *  NOTHING SAVED and EXPLICITLY CLEARED are different states, and the
+ *  distinction is what lets the baseline be both a default and removable:
+ *   • no stored key at all  -> a first-time visitor, so apply the baseline
+ *   • a stored payload      -> the user has touched the panel; spread it
+ *                              over EMPTY so a cleared mcapMin STAYS
+ *                              cleared instead of being re-imposed on
+ *                              every reload.
+ *  Storage unavailable (private mode, blocked) is treated as "unknown",
+ *  not as "cleared", so the guard still applies. */
 function loadSavedFilters(): DexFilters {
-  if (typeof window === "undefined") return EMPTY_FILTERS;
+  if (typeof window === "undefined") return BASELINE_FILTERS;
   try {
     const raw = window.localStorage.getItem(SAVED_FILTERS_KEY);
-    if (!raw) return EMPTY_FILTERS;
+    if (!raw) return BASELINE_FILTERS;
     return { ...EMPTY_FILTERS, ...(JSON.parse(raw) as Partial<DexFilters>) };
   } catch {
-    return EMPTY_FILTERS;
+    return BASELINE_FILTERS;
   }
 }
 /** Persist the given filters (no-op on the server / when storage is blocked). */
@@ -2339,7 +2533,23 @@ function DexFilterMenu({
             {active && (
               <button
                 type="button"
-                onClick={() => onChange(EMPTY_FILTERS)}
+                onClick={() => {
+                  onChange(EMPTY_FILTERS);
+                  // PERSIST THE CLEAR, don't just apply it.
+                  //
+                  // Clearing used to be session-only — persistence happened
+                  // solely through the separate "Save Filters" button. That
+                  // was harmless while the default was empty: clearing an
+                  // empty default changes nothing on reload.
+                  //
+                  // It stops being harmless now that a $3K market-cap
+                  // baseline ships on first visit. Without this write, a
+                  // user who clears the guard gets it back on every reload
+                  // unless they also happen to press Save — so the guard
+                  // would be effectively unremovable, which is the one
+                  // thing it was required not to be.
+                  persistFilters(EMPTY_FILTERS);
+                }}
                 className="text-[11px] font-bold text-ink-400 transition hover:text-white"
               >
                 Clear all
@@ -2440,13 +2650,65 @@ export function DexScreener({
   searchQuery?: string;
 }) {
   const [sub, setSub] = useState<DexSubTab>("allpairs");
-  const [buyAmount, setBuyAmount] = useState<string>("0.5");
-  const [priceUnit, setPriceUnit] = useState<PriceUnit>("usdc");
   const [volWindow, setVolWindow] = useState<VolWindow>("24h");
   const [ageSort, setAgeSort] = useState<AgeSort>("default");
   // Compact (one-line) is the default view when the DEX tab loads; users can
   // switch to the comfortable two-line layout via the toggle.
   const [compact, setCompact] = useState(true);
+  // The nav-bar overlay that carries the Liquidity-pools button spans the bar,
+  // but the rows it must line up with live inside the table scroller — which is
+  // narrower by exactly the vertical scrollbar. With three minmax(_,fr) columns
+  // that difference redistributes and pushes the button off the teardrop
+  // column (measured -4.45px at a 1920 viewport, 0 at 1680 where the table is
+  // at min-width and the columns are fixed px). Scrollbar width is OS- and
+  // browser-dependent, so it is measured rather than assumed.
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollbarPx, setScrollbarPx] = useState(0);
+  // The overlay sits OUTSIDE the scroller (it has to — the button belongs on
+  // the nav row's eye-line, and anything inside the scroller gets clipped
+  // there). So when the table scrolls sideways the rows move and the button
+  // would not: measured -180px off after a 180px scroll. Mirroring scrollLeft
+  // keeps it locked to its column through the scroll.
+  const [tableScrollLeft, setTableScrollLeft] = useState(0);
+  // Measured column width drives the narrow grid variant — see DEX_GRID_NARROW.
+  const [tableW, setTableW] = useState(0);
+  useLayoutEffect(() => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    const sync = () => {
+      setScrollbarPx(el.offsetWidth - el.clientWidth);
+      setTableScrollLeft(el.scrollLeft);
+      setTableW(el.clientWidth);
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    el.addEventListener("scroll", sync, { passive: true });
+    return () => {
+      ro.disconnect();
+      el.removeEventListener("scroll", sync);
+    };
+  }, []);
+  // Narrow templates whenever the measured column can't hold the full
+  // 1520px compact floor (13" MacBooks, dock-open Terminals). tableW===0
+  // (pre-measure) keeps the full template to avoid a narrow flash at 1920.
+  const narrow = tableW > 0 && tableW < 1520;
+  // Teardrop-overlay guard: the overlay button tracks its table column via
+  // translateX, so with the table scrolled it can slide LEFT into the nav
+  // row's own controls (the 13" report: "the liquidity icon overlays the
+  // navigation"). Hide it whenever its measured x would cross the sub-tab
+  // strip; it reappears as the column scrolls back under the empty band.
+  const liqBtnRef = useRef<HTMLButtonElement | null>(null);
+  const subTabsRef = useRef<HTMLDivElement | null>(null);
+  const [liqHidden, setLiqHidden] = useState(false);
+  useLayoutEffect(() => {
+    const btn = liqBtnRef.current;
+    const tabs = subTabsRef.current;
+    if (!btn || !tabs) return;
+    const b = btn.getBoundingClientRect();
+    const t = tabs.getBoundingClientRect();
+    setLiqHidden(b.width > 0 && b.left < t.right + 8);
+  }, [tableScrollLeft, tableW, narrow, compact]);
   const [filters, setFilters] = useState<DexFilters>(EMPTY_FILTERS);
   // Restore persisted filters after mount (kept out of the initial state to
   // avoid an SSR/client hydration mismatch).
@@ -2454,19 +2716,31 @@ export function DexScreener({
     const saved = loadSavedFilters();
     if (filtersActive(saved)) setFilters(saved);
   }, []);
-  const allRows = useMemo(() => buildDexRows(), []);
+  // Real multi-chain market data (Solana / Base / BNB / Ethereum /
+  // Hyperliquid / Robinhood), replacing the 50 hash-seeded fixture rows.
+  // One shared, refcounted fetch behind this and the four other consumers.
+  const {
+    rows: allRows,
+    loading: rowsLoading,
+    failed: rowsFailed,
+    loaded: rowsLoaded,
+    stale: rowsStale,
+    reload: reloadRows,
+  } = useDexRows();
   const sorted = useMemo(() => rowsForSubTab(allRows, sub), [allRows, sub]);
 
   const favorites = useLocalFavorites();
   const boosts = useDexBoosts();
   const rewards = useDiamondRewards();
   const presetsState = useTradePresets();
+  // Round 20: the shared Quick Buy store (header ⚡ Trade Settings).
+  const quickBuy = useQuickBuy();
   // Real swap path for Instant Buy (one hook instance shared by every row)
   // + the live SOL/USD oracle for the SOL-denominated price column.
   const sigma = useSigma();
   const { price: liveSolUsd } = useSolUsd();
-  const { openQuote, repost, composer } = useTokenQuote();
-  const { pin } = usePinnedItems();
+  const { openQuote, repost, openReact, composer } = useTokenQuote();
+  const { pin, available: pinAvailable } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
 
   const query = searchQuery.trim().toLowerCase();
@@ -2489,10 +2763,8 @@ export function DexScreener({
     }
     // Metric filters (Market Cap / Volume / Liquidity ranges + Sigma-only).
     if (filtersActive(filters)) base = applyFilters(base, filters);
-    if (ageSort === "newest")
-      return [...base].sort((a, b) => a.ageHours - b.ageHours);
-    if (ageSort === "oldest")
-      return [...base].sort((a, b) => b.ageHours - a.ageHours);
+    if (ageSort === "newest") return [...base].sort(byAge("newest"));
+    if (ageSort === "oldest") return [...base].sort(byAge("oldest"));
     return base;
   }, [sub, sorted, favorites, ageSort, query, filters]);
 
@@ -2517,19 +2789,25 @@ export function DexScreener({
     onAddLiquidity,
     repost,
     openQuote,
+    openReact,
     pin,
+    pinAvailable,
     shareViaDM,
     favorites,
     boosts,
     rewards,
-    instantBuy: presetsState.instantBuy,
-    buyAmount,
+    // Round 20: rows read the SHARED sigma:quickbuy store (the header ⚡
+    // Trade Settings panel is the single Quick Buy home) — the removed
+    // second-bar cluster's tradePresets.instantBuy + local amount are
+    // gone from this surface.
+    instantBuy: quickBuy.on,
+    buyAmountUsd: quickBuy.amountUsd,
     sigma,
     slippagePct: presetsState.presets[presetsState.active].slippagePct,
-    solUsd: liveSolUsd ?? SOL_USD,
-    priceUnit,
+    solUsdLive: liveSolUsd,
     volWindow,
     compact,
+    narrow,
   };
 
   return (
@@ -2540,25 +2818,157 @@ export function DexScreener({
           from it; the Liquidity quick-link follows; the right cluster holds the
           Instant Buy controls + the Volume / TXNS totals (which track the
           selected Time Range and sit at the table's right edge). */}
-      <div className="relative flex shrink-0 items-center gap-3 pb-3">
-        {/* FAR LEFT — layout toggle → Filter. Absolute so the Time Range lines
-            up under the top-nav "DEX" tab (the ~221px logo + gap offset). */}
+      {/* max-lg:flex-wrap — even with the reduced ml below, the far-left
+          cluster (170px, absolute) + the Time Range selector (175px) use the
+          whole 375px line, leaving the sub-tab strip ~10px and pushing the
+          document into horizontal scroll. Wrapping drops the strip onto its
+          own full-width line (where its existing overflow-x-auto pans it)
+          instead of squeezing it into an untappable sliver. The absolute
+          cluster is h-10 and line 1 is h-10, so it can't reach line 2. */}
+      <div className="relative flex shrink-0 items-center gap-3 pb-3 max-lg:flex-wrap">
+        {/* FAR LEFT — Liquidity teardrop → layout toggle → Filter. Absolute so
+            the Time Range lines up under the top-nav "DEX" tab (the ~221px
+            logo + gap offset). Round 27: the Liquidity Pools quick-link moved
+            here from the right cluster — the LEFT end of the bar, on the same
+            vertical line as the screener rows below (left-0 = the table's
+            left edge). Behavior unchanged. */}
         <div className="absolute left-0 top-0 inline-flex h-10 items-center gap-1.5">
+          {/* Reserved 40px slot. The Liquidity teardrop is no longer the first
+              item here — it renders from the grid overlay below, out at the
+              teardrop column — but the toggle and filter keep the x positions
+              they have always had rather than sliding 46px left.
+
+              The slot doubles as the KEYBOARD/AT entry to Liquidity pools:
+              the overlay teardrop is aria-hidden + tabIndex={-1} (its clip
+              box could hide a focused button entirely), so this button is
+              the real one for non-mouse users. pointer-events-none keeps
+              mouse clicks on the "empty" slot from doing anything invisible;
+              it stays transparent until focus lands on it, then shows the
+              teardrop in place. */}
+          <button
+            type="button"
+            onClick={() => onOpenLiquidity?.()}
+            aria-label="Liquidity pools"
+            title="Liquidity pools"
+            // Two modes: while the ALIGNED overlay teardrop is hidden
+            // (narrow columns / scrolled tables — see liqHidden), this slot
+            // button is the visible Liquidity entry for everyone, restoring
+            // the teardrop's pre-round-27 home. Otherwise it stays the
+            // invisible keyboard/AT-only affordance.
+            className={cn(
+              "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition focus-visible:outline-none",
+              liqHidden
+                ? "border border-sky-400/40 bg-sky-500/15 text-sky-300 hover:-translate-y-0.5 hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-sky-200 active:scale-[0.96] focus-visible:border-sky-400/70"
+                : "pointer-events-none border border-transparent text-sky-300 opacity-0 focus-visible:border-sky-400/70 focus-visible:bg-sky-500/15 focus-visible:text-sky-200 focus-visible:opacity-100"
+            )}
+          >
+            <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
+          </button>
           <LayoutToggle compact={compact} onToggle={() => setCompact((c) => !c)} />
           <DexFilterMenu filters={filters} onChange={setFilters} />
         </div>
 
+        {/* ── Liquidity-pools button, sitting in the TEARDROP COLUMN ──
+            It has to live up here, on the nav row's eye-line, but its x must
+            match the Add-Liquidity teardrops in the rows below. Those rows are
+            inside an `overflow-y/x-auto` scroller, so the button cannot simply
+            be lifted out of the table — the scroller would clip it.
+
+            So this overlay re-creates the table's geometry instead of guessing
+            an offset: the SAME grid template, the same `px-3`, the same
+            1px border box and the same min-width the scroller uses. Column 11
+            therefore resolves to the same x the rows resolve it to, and tracks
+            the minmax(_,fr) columns as the window resizes rather than drifting
+            (they measure 92px at 1680 and 108px at 1920).
+
+            pointer-events-none on the grid so the empty cells never swallow a
+            click meant for the bar; re-enabled on the button alone. */}
+        {/* Clip box: the min-w grid below is WIDER than the nav row on
+            laptop viewports (<~1740px) and used to ride over the right
+            cluster. Clipping here makes the teardrop pan and disappear
+            in lockstep with its table column — the same behavior the
+            scroller gives the column itself. */}
+        <div
+          aria-hidden
+          // overflow-x-clip (not hidden): clip is not a scroll container, so
+          // keyboard focus on the teardrop can't secretly scroll this box,
+          // and y stays visible so the button's 2px hover lift isn't cut.
+          className="pointer-events-none absolute inset-x-0 top-0 h-10 overflow-x-clip"
+        >
+        <div
+          className={cn(
+            "pointer-events-none h-10 w-full",
+            dexMinWClass(compact, narrow)
+          )}
+          // paddingRight reserves the scrollbar the table gives up, so this
+          // grid resolves its fr columns over the exact width the rows do;
+          // translateX mirrors the table's horizontal scroll.
+          style={{
+            paddingRight: scrollbarPx,
+            transform: `translateX(${-tableScrollLeft}px)`,
+          }}
+        >
+          <div
+            className={cn(
+              dexGridClass(compact, narrow),
+              // border-X only. The rows' 1px border shifts their grid box in
+              // horizontally, which this must reproduce to land on the column
+              // — but a top border would also push the button 1px BELOW the
+              // nav row's eye-line. Only the left/right insets affect x.
+              "h-10 border-x border-transparent px-3"
+            )}
+          >
+            {Array.from({ length: LIQ_COL_INDEX - 1 }).map((_, i) => (
+              <span key={i} aria-hidden />
+            ))}
+            <div className="pointer-events-auto flex justify-center">
+              <button
+                ref={liqBtnRef}
+                type="button"
+                onClick={() => onOpenLiquidity?.()}
+                aria-label="Liquidity pools"
+                title="Liquidity pools"
+                // Mouse affordance only (consistent with the aria-hidden
+                // alignment wrapper): the clip box is overflow-x-clip, so
+                // keyboard focus could land on a fully clipped button with
+                // no way to reveal it. Keyboard/AT users get the focusable
+                // button in the far-left cluster's reserved 40px slot.
+                tabIndex={-1}
+                style={liqHidden ? { visibility: "hidden" } : undefined}
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-sky-400/40 bg-sky-500/15 text-sky-300 transition hover:-translate-y-0.5 hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-sky-200 active:scale-[0.96]"
+              >
+                <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
+              </button>
+            </div>
+          </div>
+        </div>
+        </div>
+
         {/* Time Range — sits directly under the top-nav "DEX" tab (where the
-            sub-tabs used to start) and controls the whole table. */}
-        <div className="ml-[221px] shrink-0">
+            sub-tabs used to start) and controls the whole table. ml-[221px]
+            also CLEARS the absolute far-left cluster (40px slot + toggle +
+            Filter ≈ 218px), so it cannot shrink — narrow widths compress the
+            flowing content to its right instead. */}
+        {/* MOBILE: 221px of hard margin + a ~166px shrink-0 selector in a
+            plain flex row (nothing up the chain has overflow-x) pushed the
+            whole page into horizontal scroll at 375. The margin only exists
+            to clear the far-left absolute cluster (40px slot + toggle +
+            Filter ≈ 170px) — it does NOT need the top-nav "DEX" tab
+            alignment below lg, where that nav isn't on screen. 176px still
+            clears the cluster; ml-0 would put the selector straight on top
+            of the Filter button. */}
+        <div className="ml-[176px] shrink-0 lg:ml-[221px]">
           <TimeRangeSelector value={volWindow} onChange={setVolWindow} />
         </div>
 
-        {/* sub-tab pill — flows right from the Time Range selector. */}
+        {/* sub-tab pill — flows right from the Time Range selector.
+            min-w-0 + overflow-x-auto: on laptop widths the strip compresses
+            and pans instead of shoving the right cluster off-screen. */}
         <div
+          ref={subTabsRef}
           role="tablist"
           aria-label="DEX views"
-          className="inline-flex gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1"
+          className="no-scrollbar [scrollbar-width:none] inline-flex min-w-0 gap-1 overflow-x-auto rounded-xl border border-ink-700 bg-ink-800 p-1"
         >
           {DEX_SUBTABS.map((t) => {
             const Icon = SUBTAB_ICON[t.key];
@@ -2574,72 +2984,44 @@ export function DexScreener({
           })}
         </div>
 
-        {/* RIGHT cluster — evenly spaced (gap-3): Liquidity → Volume → TXNS →
-            Instant Buy. The Volume / TXNS bubbles update with the selected Time
-            Range; Instant Buy sits at the far right where it originally was. */}
-        <div className="ml-auto inline-flex items-center gap-3">
-          {/* Liquidity Pools quick-link — jump straight to pools from the DEX. */}
-          <button
-            type="button"
-            onClick={() => onOpenLiquidity?.()}
-            aria-label="Liquidity pools"
-            title="Liquidity pools"
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-sky-300 transition hover:-translate-y-0.5 hover:border-sky-400/50 hover:bg-sky-500/15 hover:text-sky-200 active:scale-[0.96]"
-          >
-            <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
-          </button>
+        {/* RIGHT cluster — evenly spaced (gap-3): Volume → TXNS. (Round 27:
+            the Liquidity teardrop moved to the FAR-LEFT group.) The bubbles
+            update with the selected Time Range. */}
+        <div className="ml-auto inline-flex shrink-0 items-center gap-3">
+          {/* Volume + TXNS bubbles — aggregate across the shown rows, scaled
+              to the selected Time Range. Informational, so they yield first:
+              hidden below 1440px where the row runs out of width. */}
+          <span className="hidden items-center gap-3 min-[1440px]:inline-flex">
+            <NavStat label={`${volWindow} Volume`} value={fmtUsd(totalVolume)} />
+            <NavStat label={`${volWindow} TXNS`} value={fmtCompact(totalTxns)} />
+          </span>
 
-          {/* Volume + TXNS bubbles — aggregate across the shown rows, scaled to
-              the selected Time Range. */}
-          <NavStat label={`${volWindow} Volume`} value={fmtUsd(totalVolume)} />
-          <NavStat label={`${volWindow} TXNS`} value={fmtCompact(totalTxns)} />
-
-          {/* Instant Buy controls — far right. */}
-          <div className="inline-flex h-10 items-center gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1">
-            <button
-              type="button"
-              onClick={() => setInstantBuy(!presetsState.instantBuy)}
-              aria-pressed={presetsState.instantBuy}
-              aria-label="Instant Buy"
-              title="Instant Buy — when on, Buy does a one-tap quick buy at the amount on the right; when off, Buy opens the token."
-              className="inline-flex h-8 items-center gap-2 rounded-lg px-2.5 transition hover:bg-white/5"
-            >
-              <Zap
-                size={15}
-                className={presetsState.instantBuy ? "text-green-400" : "text-ink-500"}
-                fill={presetsState.instantBuy ? "currentColor" : "none"}
-              />
-              <span
-                className={cn(
-                  "relative h-4 w-7 rounded-full transition",
-                  presetsState.instantBuy ? "bg-green-500" : "bg-ink-700"
-                )}
-              >
-                <span
-                  className={cn(
-                    "absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all",
-                    presetsState.instantBuy ? "left-3.5" : "left-0.5"
-                  )}
-                />
-              </span>
-            </button>
-
-            <span className="mx-0.5 h-5 w-px bg-ink-700" aria-hidden />
-
-            <BuyAmountSelector amount={buyAmount} onChange={setBuyAmount} />
-          </div>
+          {/* Round 20: the Instant Buy toggle + amount cluster is GONE —
+              the header ⚡ Trade Settings panel is the single Quick Buy
+              home; rows read the shared sigma:quickbuy store below. */}
         </div>
       </div>
 
       {/* Full-width screener table — sticky header, vertical scroll. */}
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-auto">
-        <div className={compact ? "min-w-[1520px]" : "min-w-[1440px]"}>
+      <div
+        ref={tableScrollRef}
+        className="min-h-0 flex-1 overflow-y-auto overflow-x-auto"
+      >
+        <div className={dexMinWClass(compact, narrow)}>
           {/* Sticky header — Price + Age carry dropdowns; Volume reflects the
               second-nav Time Range. */}
           <div
             className={cn(
-              compact ? DEX_GRID_COMPACT : DEX_GRID,
-              "sticky top-0 z-10 bg-ink-900/95 px-3 pb-2 pt-1 text-[9.5px] font-bold uppercase tracking-wider text-ink-500 backdrop-blur"
+              dexGridClass(compact, narrow),
+              // border-transparent is LOAD-BEARING, not decoration. Every data
+              // row below is `border ... px-3`, so its grid box starts 1px
+              // further in and is 2px narrower than this header's was. Because
+              // three columns are minmax(_,fr), that 2px redistributed and put
+              // the header's cells ~0.5px off the rows' — visible as a hair of
+              // drift on the teardrop that now shares this grid. Matching the
+              // border makes both boxes identical, so every header cell sits
+              // exactly on its column.
+              "sticky top-0 z-10 border border-transparent bg-ink-900/95 px-3 pb-2 pt-1 text-[9.5px] font-bold uppercase tracking-wider text-ink-500 backdrop-blur"
             )}
           >
             <span>Token</span>
@@ -2647,15 +3029,7 @@ export function DexScreener({
               Tags
             </span>
             <span className="text-right text-sky-300/90">MCap</span>
-            <HeaderDropdown
-              trigger={`Price ${priceUnit === "sol" ? "SOL" : "USDC"}`}
-              value={priceUnit}
-              options={[
-                { value: "usdc", label: "USDC" },
-                { value: "sol", label: "SOL" },
-              ]}
-              onSelect={setPriceUnit}
-            />
+            <span className="text-right">Price USD</span>
             <HeaderDropdown
               trigger="Age"
               value={ageSort}
@@ -2672,13 +3046,45 @@ export function DexScreener({
             <span className="text-right">24h</span>
             {/* Liquidity leads the pair (right-aligned so B/M/K line up). */}
             <span className="text-right">Liquidity</span>
+            {/* Teardrop column — the button that owns it renders from the
+                nav bar above (see LIQ_COL_INDEX there); this slot stays blank
+                so the header row keeps the rows' exact column count. */}
             <span aria-hidden />
             {/* Volume reflects the Time Range selected in the second nav. */}
             <span className="text-left">{`Vol ${volWindow}`}</span>
             <span className="text-right">Social / Actions</span>
           </div>
 
-          {rows.length === 0 ? (
+          {/* ── ASYNC STATES ──────────────────────────────────────────────
+              These rows are fetched now, not generated, so "nothing on
+              screen" has four different causes and they must not share one
+              message. Telling a user "No tokens match" while the market feed
+              is still loading — or while it is DOWN — sends them to widen
+              filters that were never the problem. */}
+          {!rowsLoaded && rowsLoading ? (
+            <div
+              className="mt-6 flex items-center justify-center gap-2 rounded-xl border border-dashed border-white/10 py-12 text-[13px] text-ink-500"
+              data-testid="dex-rows-loading"
+            >
+              <Loader2 size={14} className="animate-spin" />
+              Loading the market…
+            </div>
+          ) : rowsFailed && allRows.length === 0 ? (
+            <div
+              className="mt-6 flex flex-col items-center gap-3 rounded-xl border border-dashed border-white/10 py-12 text-center text-[13px] text-ink-500"
+              data-testid="dex-rows-failed"
+            >
+              <span>Couldn&rsquo;t load the market feed.</span>
+              <button
+                type="button"
+                onClick={reloadRows}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-3 py-1.5 text-[12px] font-bold text-white transition hover:border-green-400/55 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                <RotateCw size={12} />
+                Retry
+              </button>
+            </div>
+          ) : rows.length === 0 ? (
             <div className="mt-6 rounded-xl border border-dashed border-white/10 py-12 text-center text-[13px] text-ink-500">
               {query
                 ? `No tokens match “${searchQuery.trim()}”.`
@@ -2690,6 +3096,30 @@ export function DexScreener({
             </div>
           ) : (
             <div className="space-y-1.5 pb-4">
+              {/* Rows are real but the sweep has gone quiet, or the last poll
+                  failed on a populated table. Say so ABOVE the data rather
+                  than replacing it — stale real prices beat an empty board,
+                  but presenting them as current would not. */}
+              {(rowsStale || rowsFailed) && (
+                <div
+                  className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-ink-700/70 bg-ink-900 px-3 py-2 text-[12px] text-ink-400"
+                  data-testid="dex-rows-stale"
+                >
+                  <span>
+                    {rowsFailed
+                      ? "Couldn’t refresh — showing the last good prices."
+                      : "Prices may be delayed."}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={reloadRows}
+                    className="inline-flex shrink-0 items-center gap-1 font-bold text-ink-200 transition hover:text-white focus:outline-none focus-visible:underline"
+                  >
+                    <RotateCw size={11} />
+                    Retry
+                  </button>
+                </div>
+              )}
               {rows.map((row, i) => (
                 <DexRowItem
                   key={row.launch.mint}

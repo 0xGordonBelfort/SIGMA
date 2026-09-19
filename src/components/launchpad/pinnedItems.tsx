@@ -43,6 +43,10 @@ export interface PinnedItemsApi {
   items: PinnedItem[];
   pin: (item: PinnedItem) => void;
   unpin: (id: string) => void;
+  /** False outside a PinnedItemsProvider — there is no pinned area to pin
+   *  INTO, so callers must show the honest coming-soon message instead of
+   *  calling pin() and silently doing nothing. */
+  available: boolean;
 }
 
 // No-op default so consumers outside a provider (e.g. the launch right
@@ -51,6 +55,7 @@ const NOOP: PinnedItemsApi = {
   items: [],
   pin: () => {},
   unpin: () => {},
+  available: false,
 };
 
 const Ctx = createContext<PinnedItemsApi>(NOOP);
@@ -59,10 +64,16 @@ export function PinnedItemsProvider({
   value,
   children,
 }: {
-  value: PinnedItemsApi;
+  /** `available` is stamped by the provider itself — callers supply the
+   *  behavior only. */
+  value: Omit<PinnedItemsApi, "available">;
   children: ReactNode;
 }) {
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  return (
+    <Ctx.Provider value={{ ...value, available: true }}>
+      {children}
+    </Ctx.Provider>
+  );
 }
 
 export function usePinnedItems(): PinnedItemsApi {

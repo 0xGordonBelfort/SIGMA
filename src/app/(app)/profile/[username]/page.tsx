@@ -6,6 +6,10 @@ import { shapePosts, type ShapedPost } from "@/lib/posts";
 import { computePointsForUser } from "@/lib/points";
 import { ProfileHeader } from "./ProfileHeader";
 import { ProfileTabs, type ProfileTab } from "./ProfileTabs";
+import { ProfileCalloutsList } from "@/components/profile/ProfileCalloutsList";
+import { ProfileHoldings } from "@/components/profile/ProfileHoldings";
+import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
+import { FullMainBleed } from "@/components/feed/FeedTabs";
 import {
   PostCard,
   type LinkedStream,
@@ -16,6 +20,19 @@ import { DEMO_MODE } from "@/lib/demoMode";
 // See src/lib/fake-ended-spaces.ts — remove the import + the
 // `mockEndedPosts` block in the render before shipping.
 import { buildFakeEndedPosts } from "@/lib/fake-ended-spaces";
+// DEMO_MODE-ONLY: profile fixtures for the frozen database. Every export
+// below returns null/[] with the flag off, so each `??` and `.length` guard
+// resolves to today's behaviour exactly. See src/lib/profile-demo.ts.
+import {
+  demoPersonaProfile,
+  demoProfileCallouts,
+  demoProfileCommunities,
+  demoProfilePosts,
+  demoProfileHoldings,
+  demoMutualFollowers,
+  demoStatsForRealUser,
+} from "@/lib/profile-demo";
+import { DemoPersonaProfile } from "@/components/profile/DemoPersonaProfile";
 
 // ShapedPost types stream.status as plain string (Prisma serialization);
 // PostCard's LinkedStream needs the literal union. Narrow at the boundary
@@ -32,12 +49,14 @@ function toPostCardData(p: ShapedPost): PostCardData {
 
 export const dynamic = "force-dynamic";
 
+// Round 37 (item 3): Posts · Replies · Media · Call Outs · Holdings —
+// Media merges the old Videos+Photos filters; Highlights leaves the row.
 const VALID_TABS: ProfileTab[] = [
   "posts",
   "replies",
-  "highlights",
-  "videos",
-  "photos",
+  "media",
+  "callouts",
+  "holdings",
 ];
 
 const POSTS_PAGE_SIZE = 30;
@@ -49,7 +68,11 @@ export default async function ProfilePage({
   params: Promise<{ username: string }>;
   searchParams: Promise<{ tab?: string }>;
 }) {
-  const { username } = await params;
+  const { username: rawUsername } = await params;
+  // Usernames are stored lowercase (signup + handle changes normalize),
+  // so normalize the route param too — /profile/JohnDoe must resolve to
+  // @johndoe instead of 404ing.
+  const username = rawUsername.toLowerCase();
   const sp = await searchParams;
   const rawTab = (sp?.tab ?? "posts").toLowerCase() as ProfileTab;
   const tab: ProfileTab = VALID_TABS.includes(rawTab) ? rawTab : "posts";
@@ -65,7 +88,26 @@ export default async function ProfilePage({
       },
     }),
   ]);
-  if (!user) notFound();
+  if (!user) {
+    // DEMO_MODE-ONLY: the eight canonical personas are the cast of every
+    // populated surface in the app (leaderboard, callout board, feed, clips,
+    // live rail) but they have no User row — this database is frozen. Rather
+    // than 404 when someone clicks @tobimakes on the leaderboard, render the
+    // fixture profile. `demoPersonaProfile` returns null unless DEMO_MODE
+    // AND the handle is one of the eight, so with the flag off this whole
+    // branch collapses back to the bare notFound() it replaced.
+    const persona = demoPersonaProfile(username);
+    if (persona) {
+      return (
+        <DemoPersonaProfile
+          identity={persona}
+          tab={tab}
+          viewerUserId={me?.id ?? null}
+        />
+      );
+    }
+    notFound();
+  }
 
   const isOwner = me?.id === user.id;
 
@@ -73,14 +115,20 @@ export default async function ProfilePage({
   // which token-gated communities a user features on their profile — needs the
   // communities workstream wired server-side (Community model + a promoted-
   // communities relation). Until then, seed a few under DEMO_MODE so the design
-  // is reviewable; production renders an empty section (owner sees "Add").
-  const promotedCommunities = DEMO_MODE
-    ? [
-        { mint: "So1aRideVault1111111111111111111111111111", name: "Solana Riders", imageUrl: null, ticker: "RIDE", memberCount: 12840 },
-        { mint: "SigmaDegen222222222222222222222222222222222", name: "Sigma Degens", imageUrl: null, ticker: "SIGMA", memberCount: 3120 },
-        { mint: "MatrixGreen3333333333333333333333333333333", name: "Matrix Green", imageUrl: null, ticker: "MATRX", memberCount: 874 },
-      ]
-    : [];
+  // is reviewable; production passes an empty list and the section hides itself
+  // entirely (owners included — there's no promote picker to send them to yet).
+  // Round 38 (item 1): v2 cards carry the creator's blue @handle + their
+  // canonical badges (Δ team seats through the shared DeltaGlyph).
+  //
+  // The trio used to be @solrider / @degenqueen / @neo_trades on $RIDE /
+  // $SIGMA / $MATRX — three handles and three tickers that exist NOWHERE
+  // else in the app. A demo dies on a parallel cast, so the rows now come
+  // from demoProfileCommunities(), which projects REAL FAKE_SIGMA_LAUNCHES
+  // tokens (their own mint, creator handle and holder count) — the same rows
+  // the cue cards, the callout ledger and the /c/[mint] hub read. Still
+  // DEMO_MODE-only; production passes an empty list and the section hides
+  // itself entirely.
+  const promotedCommunities = demoProfileCommunities(username);
 
   // Build the tab-specific Prisma where clause. The "posts" tab pins the
   // author's pinned post to the top — fetched in the Promise.all below and
@@ -92,32 +140,18 @@ export default async function ProfilePage({
     case "replies":
       where = { authorId: user.id, parentPostId: { not: null } };
       break;
-    case "highlights":
-      // Real highlight filter — author has explicitly added these via the
-      // 3-dot menu. Most recently highlighted appears first.
+    case "media":
+      // Round 37: merged Videos + Photos — every post carrying media.
       where = {
         authorId: user.id,
         parentPostId: null,
-        highlightedAt: { not: null },
-      };
-      orderBy = { highlightedAt: "desc" };
-      break;
-    case "videos":
-      where = {
-        authorId: user.id,
-        parentPostId: null,
-        type: { in: ["VIDEO", "MIXED"] },
-      };
-      break;
-    case "photos":
-      where = {
-        authorId: user.id,
-        parentPostId: null,
-        type: { in: ["PHOTO", "MIXED"] },
+        type: { in: ["VIDEO", "PHOTO", "MIXED"] },
       };
       break;
     case "posts":
     default:
+      // callouts / holdings render non-post bodies below — the post query
+      // still runs with the default filter but its rows aren't rendered.
       where = { authorId: user.id, parentPostId: null };
       break;
   }
@@ -137,6 +171,8 @@ export default async function ProfilePage({
     mutualCount,
     points,
     postCount,
+    subscriberCount,
+    heartsCount,
   ] = await Promise.all([
     prisma.follow.count({ where: { followingId: user.id } }),
     prisma.follow.count({ where: { followerId: user.id } }),
@@ -238,25 +274,158 @@ export default async function ProfilePage({
     prisma.post.count({
       where: { authorId: user.id, parentPostId: null },
     }),
+    // Subscribers tile — ACTIVE creator subscriptions only, so a lapsed
+    // subscriber stops being counted. Rides the @@index([creatorId, status]).
+    prisma.creatorSubscription.count({
+      where: { creatorId: user.id, status: "ACTIVE" },
+    }),
+    // Hearts counter — every reaction this account's posts have received.
+    // Like rows are one-per-(user, post) and any emoji counts as one heart,
+    // which matches how the points engine already treats them.
+    prisma.like.count({ where: { post: { authorId: user.id } } }),
   ]);
+
+  // Round 37 (item 3): the Call Outs tab reads the user's REAL callout
+  // record (the Callout model the 📣 flow writes), newest first.
+  const calloutRows =
+    tab === "callouts"
+      ? await prisma.callout.findMany({
+          where: { userId: user.id },
+          orderBy: { createdAt: "desc" },
+          take: 30,
+        })
+      : [];
+
+  // Privacy gate — `isPrivate` is a CONTENT toggle, not merely the
+  // follow-request switch the follow API reads. GET
+  // /api/users/[username]/profile already hides a private account's
+  // posts from non-followers (that route's own comment says so and its
+  // code does it); this page is the SAME content on a bigger surface —
+  // 30 posts plus the pinned one plus the Replies and Media tabs — so
+  // leaving it open made the mini-profile gate decorative. Header and
+  // counts stay visible on purpose: that is the protected-account
+  // convention the mini-profile route chose, and this gate covers the
+  // post-backed tabs only for the same reason.
+  //
+  // `viewerFollow` is the row already fetched in the Promise.all above
+  // (followerId = me, followingId = this profile), so this costs no
+  // extra query. Same rule as viewerMaySeePostsOf() in @/lib/posts,
+  // resolved from data we are already holding.
+  const canSeePosts = !user.isPrivate || isOwner || !!viewerFollow;
+  const visibleRows: typeof postsRows = canSeePosts ? postsRows : [];
+  const visiblePinnedRow = canSeePosts ? pinnedRow : null;
 
   // Drop the pinned post from the chronological list (it renders
   // separately at the top) and trim back down to the page size.
   const chronologicalRows = (
-    pinnedRow ? postsRows.filter((p) => p.id !== pinnedRow.id) : postsRows
+    visiblePinnedRow
+      ? visibleRows.filter((p) => p.id !== visiblePinnedRow.id)
+      : visibleRows
   ).slice(0, POSTS_PAGE_SIZE);
 
   // One shapePosts pass covers the pinned post + the timeline, so the
   // batched stream/badge/reaction lookups inside run once, not twice.
   const shapedAll = await shapePosts(
-    pinnedRow ? [pinnedRow, ...chronologicalRows] : chronologicalRows,
+    visiblePinnedRow
+      ? [visiblePinnedRow, ...chronologicalRows]
+      : chronologicalRows,
     me
   );
-  const shapedPinned = pinnedRow ? shapedAll[0] ?? null : null;
-  const posts = pinnedRow ? shapedAll.slice(1) : shapedAll;
+  const shapedPinned = visiblePinnedRow ? shapedAll[0] ?? null : null;
+  const posts = visiblePinnedRow ? shapedAll.slice(1) : shapedAll;
+
+  /* ── DEMO_MODE fixture overlay for an EMPTY real account ─────────────
+   *
+   * This database has two User rows and neither has a single Post, Follow,
+   * Callout or CreatorSubscription, so a real profile renders a bare header
+   * over "No posts yet." with all five stat tiles reading 0.
+   *
+   * Every line below is (a) null/[] with the flag off — the helpers return
+   * nothing — and (b) applied ONLY where the real column is 0 or the real
+   * list is empty. A real follower, a real post or a real callout therefore
+   * always wins, and with DEMO_MODE off these are all no-ops:
+   * `demoStats` is null, `?? real` keeps the real value, and every
+   * `demo*.length === 0` guard leaves the real (empty) list untouched.
+   */
+  const demoStats = demoStatsForRealUser(user.username);
+  const zeroFill = (real: number, demo: number | undefined) =>
+    real > 0 || demo == null ? real : demo;
+
+  const shownFollowers = zeroFill(followersCount, demoStats?.followersCount);
+  const shownFollowing = zeroFill(followingCount, demoStats?.followingCount);
+  const shownPostCount = zeroFill(postCount, demoStats?.postCount);
+  const shownSubscribers = zeroFill(subscriberCount, demoStats?.subscriberCount);
+  const shownHearts = zeroFill(heartsCount, demoStats?.heartsCount);
+  const shownStreams = zeroFill(user._count.ownedStreams, demoStats?.streamCount);
+  const shownReferrals = zeroFill(user._count.referrals, demoStats?.referralCount);
+  const shownPoints = zeroFill(points, demoStats?.points);
+
+  // "Followed by …" needs a viewer AND a non-owner view, same as the real
+  // mutual query above.
+  const demoMutuals =
+    me && !isOwner && mutualCount === 0
+      ? demoMutualFollowers(user.username)
+      : null;
+  // demoMutualFollowers returns a SHAPE ({ [], 0 }) rather than null with the
+  // flag off, and an object is truthy — so test the rows, not the object.
+  const hasDemoMutuals = !!demoMutuals && demoMutuals.mutualFollowers.length > 0;
+
+  // Callouts: the user's REAL Callout rows win; the fixture record only
+  // fills a genuinely empty tab.
+  const demoCallouts =
+    tab === "callouts" && calloutRows.length === 0
+      ? demoProfileCallouts(user.username)
+      : [];
+
+  // Holdings: [] with the flag off → pass undefined so ProfileHoldings keeps
+  // its own default list, unchanged.
+  const demoHoldings = demoProfileHoldings(user.username);
+  const holdingRows = demoHoldings.length > 0 ? demoHoldings : undefined;
+
+  // Posts / Replies / Media: authored BY this account so the cards read as
+  // their own timeline, not a stranger's. Only when the real query came back
+  // empty for that tab.
+  const demoPosts =
+    canSeePosts &&
+    posts.length === 0 &&
+    !shapedPinned &&
+    tab !== "callouts" &&
+    tab !== "holdings"
+      ? demoProfilePosts(
+          {
+            id: user.id,
+            username: user.username,
+            displayName: user.displayName,
+            avatarUrl: user.avatarUrl,
+            badges: ownerBadges,
+          },
+          tab as "posts" | "replies" | "media"
+        )
+      : [];
 
   return (
-    <div className="-mx-4">
+    // Round 33 (item 1): FIXED PANES — this root joins AppShell's
+    // desktop height chain; the carousel below pins directly under the
+    // fixed shell bar and everything after it (banner, identity, tabs,
+    // posts) scrolls in its own internal region. Mobile keeps the
+    // flowing page (all lg:-scoped).
+    <div className="-mx-4 lg:flex lg:flex-1 lg:min-h-0 lg:flex-col">
+      {/* Round 32 (items 3-4, amended): the Trending ⇄ Dex Boost carousel
+          LEADS the page — directly under the fixed shell header, exactly
+          like For You — wrapped in FullMainBleed so it runs flush to the
+          main column's edges. Round 33: hoisted out of ProfileHeader's
+          railSlot so it stays PINNED while the header scrolls. */}
+      <div className="lg:shrink-0">
+        <FullMainBleed>
+          <PageRailAlternator />
+        </FullMainBleed>
+      </div>
+
+      <div
+        data-testid="profile-scroll-region"
+        className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto no-scrollbar"
+        style={{ scrollbarWidth: "none" }}
+      >
       <ProfileHeader
         user={{
           id: user.id,
@@ -270,21 +439,25 @@ export default async function ProfilePage({
           bitcoinAddress: user.bitcoinAddress,
           ethereumAddress: user.ethereumAddress,
           dogecoinAddress: (user as any).dogecoinAddress ?? null,
-          // Sigma Wallet card — ProfileHeader always supported this prop
-          // but the page never passed it, so the card never rendered.
-          embeddedWalletAddress: user.embeddedWalletAddress ?? null,
           createdAt: user.createdAt.toISOString(),
-          referralCount: user._count.referrals,
-          streamCount: user._count.ownedStreams,
-          postCount,
+          // Every `shown*` below is the REAL column unless it is 0 AND
+          // DEMO_MODE is on — see the zeroFill block above. Flag off ⇒
+          // each one is the identical value this header used to receive.
+          referralCount: shownReferrals,
+          streamCount: shownStreams,
+          postCount: shownPostCount,
+          subscriberCount: shownSubscribers,
+          heartsCount: shownHearts,
           badges: ownerBadges,
-          followersCount,
-          followingCount,
+          followersCount: shownFollowers,
+          followingCount: shownFollowing,
           viewerFollows: !!viewerFollow,
           notifyOn: viewerFollow?.notifyOn ?? "NONE",
-          mutualFollowers,
-          mutualCount,
-          points,
+          mutualFollowers: hasDemoMutuals
+            ? demoMutuals!.mutualFollowers
+            : mutualFollowers,
+          mutualCount: hasDemoMutuals ? demoMutuals!.mutualCount : mutualCount,
+          points: shownPoints,
           communities: promotedCommunities,
         }}
         isOwner={isOwner}
@@ -301,6 +474,43 @@ export default async function ProfilePage({
         className="border-t border-ink-600 mt-4 scroll-mt-16 overflow-x-hidden"
       >
         <ProfileTabs username={user.username} active={tab} />
+        {/* Round 37 (item 3): non-post tab bodies — the user's REAL
+            callout record, and the (demo-labeled, portfolio-parity)
+            holdings list. */}
+        {tab === "callouts" && (
+          <ProfileCalloutsList
+            rows={
+              // Real rows win outright. `demoCallouts` is [] unless the real
+              // record came back empty AND DEMO_MODE is on, so with the flag
+              // off this is exactly `calloutRows.map(...)` — including the
+              // empty case, which still renders the honest empty state.
+              calloutRows.length > 0
+                ? calloutRows.map((c) => ({
+                    id: c.id,
+                    subjectName: c.subjectName ?? c.subjectId.slice(0, 10),
+                    subjectKind: c.subjectKind as "TOKEN" | "MARKET",
+                    calledAtMarketCapUsd: c.calledAtMarketCapUsd,
+                    lastMultipleAwarded: c.lastMultipleAwarded,
+                    status: c.status,
+                    createdAt: c.createdAt.toISOString(),
+                    // Deep link to the called subject — subjectId is the
+                    // mint for tokens, the market id for markets (the
+                    // ?market= param is the market page's deep-link IN).
+                    href:
+                      c.subjectKind === "TOKEN"
+                        ? `/trade-view-v2/${encodeURIComponent(c.subjectId)}`
+                        : `/prediction-markets?market=${encodeURIComponent(c.subjectId)}`,
+                  }))
+                : demoCallouts
+            }
+          />
+        )}
+        {tab === "holdings" && (
+          // Canonical tokens (the same rows the cue cards price) under
+          // DEMO_MODE; `undefined` with the flag off, which is ProfileHoldings'
+          // own default list — i.e. exactly what renders today.
+          <ProfileHoldings rows={holdingRows} />
+        )}
         {/* Pinned post — only on the Posts tab, only when one exists. */}
         {tab === "posts" && shapedPinned && (
           <PostCard
@@ -317,7 +527,7 @@ export default async function ProfilePage({
           // Removed in production once real recordings populate
           // the DB. See src/lib/fake-ended-spaces.ts.
           const mockEndedPosts =
-            tab === "posts" && DEMO_MODE
+            canSeePosts && tab === "posts" && DEMO_MODE
               ? buildFakeEndedPosts({
                   id: user.id,
                   username: user.username,
@@ -325,16 +535,31 @@ export default async function ProfilePage({
                   avatarUrl: user.avatarUrl,
                 })
               : [];
-          const renderable = [...mockEndedPosts, ...posts.map(toPostCardData)];
+          // Round 37: callouts/holdings render their own bodies above —
+          // the post list only serves the post-backed tabs.
+          if (tab === "callouts" || tab === "holdings") return null;
+          // DEMO_MODE-ONLY: `demoPosts` is [] unless the real query for THIS
+          // tab came back completely empty and the flag is on (see the
+          // overlay block above), so a single real post suppresses all of
+          // it. Fixture posts are days old and the ended-space cards are
+          // months old, so this order stays newest-first.
+          const renderable = [
+            ...demoPosts,
+            ...mockEndedPosts,
+            ...posts.map(toPostCardData),
+          ];
           if (renderable.length === 0 && !shapedPinned) {
             return (
               <div className="px-6 py-16 text-center text-ink-400">
-                {tab === "posts" && "No posts yet."}
-                {tab === "replies" && "No replies yet."}
-                {tab === "highlights" &&
-                  "No highlights yet — pick standout posts via the 3-dot menu."}
-                {tab === "videos" && "No videos yet."}
-                {tab === "photos" && "No photos yet."}
+                {!canSeePosts ? (
+                  `This account is private. Only people already following @${user.username} can see their posts.`
+                ) : (
+                  <>
+                    {tab === "posts" && "No posts yet."}
+                    {tab === "replies" && "No replies yet."}
+                    {tab === "media" && "No photos or videos yet."}
+                  </>
+                )}
               </div>
             );
           }
@@ -342,6 +567,7 @@ export default async function ProfilePage({
             <PostCard key={p.id} post={p} viewerUserId={me?.id} />
           ));
         })()}
+      </div>
       </div>
     </div>
   );

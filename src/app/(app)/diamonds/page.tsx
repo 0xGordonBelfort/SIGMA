@@ -8,6 +8,9 @@
 import { getDiamondMarketData } from "@/lib/diamonds/diamondMarketData";
 import { getCurrentUser } from "@/lib/auth";
 import { DiamondsView } from "@/components/diamonds/DiamondsView";
+import { canPostBounty } from "@/lib/bagwork/entitlement";
+import { isAdminUser } from "@/lib/admin";
+import { resolveVaultCharge, VAULT_CHARGE_FREE } from "@/lib/diamonds/server/vaultCost";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +19,27 @@ export default async function DiamondsPage() {
   // Green Diamonds ("Diamond Reward points") are now a real persisted balance. Show the
   // authenticated viewer's real balance; fall back to the demo/empty value otherwise (the
   // Vault scan endpoint is auth-gated anyway, so an unauthed viewer can't spend).
-  const balance = user ? user.greenDiamonds : data.balance;
-  return <DiamondsView data={{ ...data, balance }} />;
+  // Number()-wrapped: greenDiamonds becomes BigInt post-migration and
+  // RSC props / JSON can't serialize BigInt (safe — values ≪ 2^53).
+  const balance = user ? Number(user.greenDiamonds) : data.balance;
+  // Auctions creation shares the bounty-posting gate: active subscription
+  // (Matrix / Gold org / team Δ) or founder bypass.
+  const canCreateAuctions = user ? (await canPostBounty(user.id).catch(() => ({ ok: false }))).ok : false;
+  const canLootAuctions = isAdminUser(user);
+  // The Vault's scan-in price is TIERED by the viewer's badge (500 gold check / 1,000
+  // Δ-or-Matrix / 2,000 free). Resolve it on the SERVER, from the same badge source the scan
+  // endpoint charges from, so the Vault quotes the price this viewer will actually be charged
+  // rather than a hardcoded number. If the badge lookup fails we fall back to the FREE tier —
+  // the most expensive one — because over-stating the price is safe and under-stating it is not.
+  const vaultCharge = await resolveVaultCharge(user?.id).catch(() => VAULT_CHARGE_FREE);
+  return (
+    <DiamondsView
+      data={{ ...data, balance }}
+      canCreateAuctions={canCreateAuctions}
+      canLootAuctions={canLootAuctions}
+      viewerId={user?.id ?? null}
+      vaultCost={vaultCharge.cost}
+      vaultCostTier={vaultCharge.tier}
+    />
+  );
 }

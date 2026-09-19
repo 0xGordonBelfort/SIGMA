@@ -386,18 +386,14 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
   // fill time; this preview just gives users a number to anchor the
   // swap row against. We tell them as much in the footer.
   const { price: solUsd } = useSolUsd();
+  // USD-first (founder 2026-08-23): buy-side entry is DOLLARS and the
+  // sell-side receive row previews DOLLARS — neither needs the oracle;
+  // only the on-chain SOL leg does, at submit.
   const previewOut = useMemo(() => {
-    if (!validInput || solUsd === null || solUsd <= 0) return null;
-    if (side === "buy") {
-      const usd = numeric * solUsd;
-      const tokens = usd / token.priceUsd;
-      return tokens;
-    }
-    // sell — tokens in, SOL out.
-    const usd = numeric * token.priceUsd;
-    const sol = usd / solUsd;
-    return sol;
-  }, [side, numeric, token.priceUsd, validInput, solUsd]);
+    if (!validInput) return null;
+    if (side === "buy") return numeric / token.priceUsd; // $ in → tokens out
+    return numeric * token.priceUsd; // tokens in → $ out
+  }, [side, numeric, token.priceUsd, validInput]);
 
   const SLIPPAGE_DEFAULT = 1.0;
   const [slippage, setSlippage] = useState<number>(SLIPPAGE_DEFAULT);
@@ -445,11 +441,15 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
     setSuccess(null);
     try {
       // useTokenTrade routes curve ↔ AMM by token.phase and owns the quote +
-      // min-out. Buy is SOL-denominated. This panel's flip layout sells a
-      // TOKEN amount (sigma mints are 6 decimals), receiving SOL.
+      // min-out. Buy entry is DOLLARS → sized to SOL at the live rate
+      // (fail closed). The sell side moves a TOKEN amount (6 decimals).
       let result;
       if (side === "buy") {
-        result = await trade.buy(numeric, slippage, { referrer });
+        if (solUsd == null || solUsd <= 0) {
+          setError("Live price unavailable — try again in a moment.");
+          return;
+        }
+        result = await trade.buy(numeric / solUsd, slippage, { referrer });
       } else {
         const tokensRaw = BigInt(Math.round(numeric * 10 ** 6));
         result = await trade.sell(tokensRaw, slippage, { referrer });
@@ -505,8 +505,8 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
       <div className="space-y-1.5">
         <SwapRow
           label={side === "buy" ? "You pay" : "You sell"}
-          symbol={side === "buy" ? "SOL" : token.ticker}
-          emoji={side === "buy" ? "◎" : token.emoji}
+          symbol={side === "buy" ? "USD" : token.ticker}
+          emoji={side === "buy" ? "$" : token.emoji}
           value={amount}
           onChange={setAmount}
           editable
@@ -523,8 +523,8 @@ function SwapSection({ token }: { token: FakeSigmaLaunch }) {
         </div>
         <SwapRow
           label={side === "buy" ? "You receive" : "You receive"}
-          symbol={side === "buy" ? token.ticker : "SOL"}
-          emoji={side === "buy" ? token.emoji : "◎"}
+          symbol={side === "buy" ? token.ticker : "USD"}
+          emoji={side === "buy" ? token.emoji : "$"}
           value={
             previewOut == null
               ? ""

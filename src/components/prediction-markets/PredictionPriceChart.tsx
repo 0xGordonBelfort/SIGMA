@@ -20,8 +20,16 @@
 // Polymarket reference. X-axis labels are derived from the
 // timeframe window — relative ("12m ago"), then absolute once
 // timeframe spans days/weeks.
+//
+// SIZES (round 31): the default "compact" canvas is the original fixed
+// 320×90 viewBox — right for the ~400px rail / modal mounts, but a
+// letterboxed postage stamp inside MarketViewV2's wide chart column.
+// `tall` renders a MEASURED canvas instead: the viewBox tracks the
+// container's real pixel width (ResizeObserver) at a fixed 340px
+// height, so the plot fills the V2 chart card edge-to-edge with no
+// stretching or letterboxing and type stays at natural pixel size.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -85,12 +93,76 @@ export interface PredictionPriceChartProps {
    *  priceAtBet). Capped to top-N by stake when rendered so a
    *  busy market doesn't crowd the chart into noise. */
   activity?: ActivityMarker[];
+  /** Round 31: full-height V2 canvas (measured width × 340px, larger
+   *  type) for MarketViewV2's wide chart card. Default stays the
+   *  compact 320×90 rail/modal canvas. */
+  tall?: boolean;
+  /** Round 43 — DISPLAY-ONLY chrome trim for the Docking Station's
+   *  semi-expanded market view, where the whole column has to fit inside
+   *  776px on a 1440×900 Mac without scrolling.
+   *
+   *  It changes exactly two things and NO data: the card padding drops
+   *  p-3 → p-2, and the OUTCOME LEGEND is suppressed FOR BINARY MARKETS.
+   *  The legend is suppressed rather than shrunk because on that surface it
+   *  is a pure duplicate — the dock renders the same "Yes 19% / No 81%"
+   *  pair at 20px in its own odds card 8px above this one, so the 10px copy
+   *  said nothing new for 23px of height.
+   *
+   *  ⚠️ A market with MORE THAN TWO outcomes keeps its legend even under
+   *  `dense`. The dock's odds card only ever draws two chips, but the canvas
+   *  draws a line per outcome, so suppressing it there would leave
+   *  unlabelled lines with no key on the surface at all.
+   *
+   *  Default false, so the rail / expanded-modal / MarketViewV2 mounts are
+   *  byte-identical to before. Do NOT pass it on a surface that has no
+   *  other price readout — the legend is that surface's only key. */
+  dense?: boolean;
+  /** 2026-08-06 — FILL THE HOST BOX instead of drawing at a fixed height.
+   *
+   *  Founder: "use all available real estate in these modals." The dock's
+   *  semi-expanded market view is now a fixed-height flex column
+   *  (min(884px, 100vh − 118px)) with this chart as the one flexible
+   *  child, so its available height is whatever the dock's size leaves —
+   *  measured at 190px on a 1680×1000 screen and 84px more than the old
+   *  fixed canvas even on a 1440×900 one. A fixed 90px viewBox in that box
+   *  letterboxes: `viewBox` + the default `preserveAspectRatio` scales the
+   *  drawing uniformly and centres it, so the extra height would have been
+   *  dead margin, not chart.
+   *
+   *  `fill` measures the host with a ResizeObserver — BOTH axes, where
+   *  `tall` measures width only — and sets the viewBox to the real pixel
+   *  box. viewBox units then equal CSS pixels, so the axis type, the line
+   *  weights and the markers all stay at their natural size and nothing is
+   *  stretched. (`preserveAspectRatio="none"` would have been the one-line
+   *  version of this and is deliberately NOT used: it scales the Y axis
+   *  independently, which distorts every stroke and every glyph.)
+   *
+   *  It also turns the card into a flex column so the canvas can be the
+   *  flex-1 child; the header and legend stay their natural height.
+   *  Default false → the rail / expanded-modal / MarketViewV2 mounts are
+   *  byte-identical to before. */
+  fill?: boolean;
+  /** Additive (dock semi variants, 2026-08-22): series to draw when the
+   *  /chart route has nothing for this slug — the card payload's bundled
+   *  `chartSeries` (the /open route's snapshots, and the demo cohort's).
+   *  Only used when the fetch returns an empty series; a live chart always
+   *  wins. */
+  fallbackSeries?: Array<{
+    outcomeId: string;
+    label: string;
+    order: number;
+    points: Array<{ t: string; price: string }>;
+  }>;
 }
 
 export function PredictionPriceChart({
   slug,
   fallbackOutcomes,
   activity = [],
+  tall = false,
+  dense = false,
+  fill = false,
+  fallbackSeries,
 }: PredictionPriceChartProps) {
   const [timeframe, setTimeframe] = useState<Timeframe>("1D");
   const [data, setData] = useState<ChartResponse | null>(null);
@@ -122,8 +194,24 @@ export function PredictionPriceChart({
   }, [slug, timeframe]);
 
   return (
-    <div className="rounded-xl border border-ink-700 bg-ink-950/60 p-3">
-      <div className="flex items-center justify-between mb-2 gap-2">
+    <div
+      className={cn(
+        "rounded-xl border border-ink-700 bg-ink-950/60",
+        dense ? "p-2" : "p-3",
+        // `fill` — a flex column so the canvas can take the remaining
+        // height. min-h-0 is required, not cosmetic: without it this card
+        // is itself a flex item whose min-height defaults to its content,
+        // and it would refuse to shrink below the canvas's own size.
+        fill && "flex h-full min-h-0 flex-col"
+      )}
+    >
+      <div
+        className={cn(
+          "flex items-center justify-between gap-2",
+          dense ? "mb-1.5" : "mb-2",
+          fill && "shrink-0"
+        )}
+      >
         <h3 className="text-[11px] uppercase font-extrabold tracking-wider text-white/85">
           Price chart
         </h3>
@@ -151,58 +239,143 @@ export function PredictionPriceChart({
 
       <ChartCanvas
         loading={loading}
-        series={data?.series ?? []}
+        series={
+          data?.series?.length
+            ? data.series
+            : (fallbackSeries ?? []).map((sr) => ({
+                ...sr,
+                points: sr.points.map((pt) => ({ t: pt.t, price: pt.price, volume: "0" })),
+              }))
+        }
         fallbackOutcomes={fallbackOutcomes}
         activity={activity}
+        tall={tall}
+        fill={fill}
       />
 
       {/* Legend — outcome label + color swatch + current price.
-          Mirrors the chart line colors. */}
-      <div className="mt-2 flex items-center justify-start gap-3 flex-wrap text-[10px]">
-        {fallbackOutcomes.slice(0, OUTCOME_COLORS.length).map((o, i) => (
-          <span
-            key={o.id}
-            className="inline-flex items-center gap-1 text-ink-300"
-          >
+          Mirrors the chart line colors.
+          ⚠️ Suppressed under `dense` ONLY FOR A BINARY MARKET. The dense host
+          (the dock) renders its own YES/NO pair larger a few px above, so on a
+          two-outcome market the legend is a pure duplicate. It is NOT a
+          duplicate on a MULTI_OUTCOME market: the dock's odds card only ever
+          draws two chips (outcomes[0]/[1]) while ChartCanvas draws a line per
+          outcome, so hiding it there would leave up to four UNLABELLED lines
+          with no key anywhere on the surface. An adversarial pass caught that;
+          the length check is the whole fix. */}
+      {(!dense || fallbackOutcomes.length > 2) && (
+        <div
+          className={cn(
+            "mt-2 flex items-center justify-start gap-3 flex-wrap text-[10px]",
+            fill && "shrink-0"
+          )}
+        >
+          {fallbackOutcomes.slice(0, OUTCOME_COLORS.length).map((o, i) => (
             <span
-              className="inline-block h-1.5 w-3 rounded-sm"
-              style={{ backgroundColor: OUTCOME_COLORS[i] }}
-            />
-            <span className="font-bold text-white">{o.label}</span>
-            <span className="tabular-nums">{pct(o.currentPrice)}%</span>
-          </span>
-        ))}
-      </div>
+              key={o.id}
+              className="inline-flex items-center gap-1 text-ink-300"
+            >
+              <span
+                className="inline-block h-1.5 w-3 rounded-sm"
+                style={{ backgroundColor: OUTCOME_COLORS[i] }}
+              />
+              <span className="font-bold text-white">{o.label}</span>
+              <span className="tabular-nums">{pct(o.currentPrice)}%</span>
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
 
 /* ── Canvas: the actual SVG ──────────────────────────────────── */
 
-const VIEW_W = 320;
-const VIEW_H = 90;
-// Inner plot area — leave room for the right-aligned Y axis labels.
-const PADDING = { top: 8, right: 32, bottom: 12, left: 4 };
-const PLOT_W = VIEW_W - PADDING.left - PADDING.right;
-const PLOT_H = VIEW_H - PADDING.top - PADDING.bottom;
+// Compact (rail / modal) canvas — the original fixed geometry.
+const COMPACT = {
+  viewH: 90,
+  padding: { top: 8, right: 32, bottom: 12, left: 4 },
+  heightClass: "h-[90px]",
+  axisFont: 8,
+  line: 1.5,
+  dot: 2.5,
+} as const;
+// Tall (MarketViewV2) canvas — measured width, fixed 340px height,
+// type/marks at natural pixel size for the wide card.
+const TALL = {
+  viewH: 340,
+  padding: { top: 16, right: 48, bottom: 20, left: 8 },
+  heightClass: "h-[340px]",
+  axisFont: 11,
+  line: 2,
+  dot: 3.5,
+} as const;
 
 function ChartCanvas({
   loading,
   series,
   fallbackOutcomes,
   activity,
+  tall,
+  fill,
 }: {
   loading: boolean;
   series: ChartSeries[];
   fallbackOutcomes: PredictionPriceChartProps["fallbackOutcomes"];
   activity: ActivityMarker[];
+  tall: boolean;
+  fill: boolean;
 }) {
+  const spec = tall ? TALL : COMPACT;
+  // Tall mode: the viewBox width tracks the container's real pixel
+  // width so the plot fills the card exactly (aspect matches the
+  // element → no letterbox, no stretch). Compact keeps the fixed 320.
+  // FILL mode measures BOTH axes for the same reason in two dimensions —
+  // its host is a flex-1 box whose height is decided by the dock, not by
+  // this component.
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [measured, setMeasured] = useState({ w: 0, h: 0 });
+  const measuredMode = tall || fill;
+  useEffect(() => {
+    if (!measuredMode) return;
+    const el = hostRef.current;
+    if (!el) return;
+    const measure = () =>
+      setMeasured((prev) =>
+        prev.w === el.clientWidth && prev.h === el.clientHeight
+          ? prev // identity-stable: a no-op resize must not re-render
+          : { w: el.clientWidth, h: el.clientHeight }
+      );
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [measuredMode]);
+  // Floor only guards the pre-measure first frame — it must sit BELOW any
+  // real column width (the 1280 two-column mount measures ~403px) or the
+  // canvas letterboxes exactly like the bug this mode replaces.
+  const VIEW_W = measuredMode ? Math.max(measured.w, 320) : 320;
+  // Same argument on the vertical: the floor is the compact canvas the
+  // dock used to draw, so the first frame (pre-measure) is never SMALLER
+  // than what shipped before.
+  const VIEW_H = fill ? Math.max(measured.h, spec.viewH) : spec.viewH;
+  const PADDING = spec.padding;
+  const PLOT_W = VIEW_W - PADDING.left - PADDING.right;
+  const PLOT_H = VIEW_H - PADDING.top - PADDING.bottom;
+  // Activity-marker scale — the compact sizes read as noise on the big
+  // canvas, so scale the discs/pills up with it.
+  const mk = tall ? 1.7 : 1;
   // Derive the effective set of (color, line points) to draw.
   // When series is empty (no snapshots in window), fall back to a
   // flat line at each outcome's currentPrice so the user still
   // sees the chart shape.
   const lines = useMemo(() => {
-    if (series.length > 0) {
+    // A series list whose every entry has ZERO points in the window (a
+    // fresh market on a short timeframe) draws nothing — treat it like
+    // the no-series case so the flat currentPrice baseline renders
+    // instead of an empty plot (round 31; the tall canvas made this
+    // pre-existing gap glaring).
+    if (series.some((s) => s.points.length > 0)) {
       return series
         .slice(0, OUTCOME_COLORS.length)
         .map((s, i) => ({
@@ -265,16 +438,26 @@ function ChartCanvas({
 
   if (loading) {
     return (
-      <div className="h-[90px] flex items-center justify-center text-ink-400">
+      <div
+        ref={hostRef}
+        className={cn(
+          // FILL takes its height from the flex row it sits in, so it must
+          // NOT also carry the fixed height class — the two would fight and
+          // the class would win.
+          fill ? "min-h-0 flex-1" : spec.heightClass,
+          "flex items-center justify-center text-ink-400"
+        )}
+      >
         <Loader2 size={14} className="animate-spin" />
       </div>
     );
   }
 
   return (
+    <div ref={hostRef} className={cn(fill && "min-h-0 flex-1")}>
     <svg
       viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-      className="w-full h-[90px]"
+      className={cn("block w-full", fill ? "h-full" : spec.heightClass)}
       role="img"
       aria-label="Prediction market price chart"
     >
@@ -294,8 +477,8 @@ function ChartCanvas({
             />
             <text
               x={VIEW_W - 2}
-              y={yPx + 3}
-              fontSize={8}
+              y={yPx + spec.axisFont / 2.5}
+              fontSize={spec.axisFont}
               fill="rgba(255,255,255,0.45)"
               textAnchor="end"
               fontFamily="system-ui, sans-serif"
@@ -325,17 +508,17 @@ function ChartCanvas({
               d={path}
               fill="none"
               stroke={line.color}
-              strokeWidth={1.5}
+              strokeWidth={spec.line}
               strokeLinecap="round"
               strokeLinejoin="round"
               vectorEffect="non-scaling-stroke"
             />
             {/* Live dot at the right end — small filled circle.
                 Pulses subtly via animate. */}
-            <circle cx={lastX} cy={lastY} r={2.5} fill={line.color}>
+            <circle cx={lastX} cy={lastY} r={spec.dot} fill={line.color}>
               <animate
                 attributeName="r"
-                values="2.5;3.5;2.5"
+                values={`${spec.dot};${spec.dot + 1};${spec.dot}`}
                 dur="2s"
                 repeatCount="indefinite"
               />
@@ -374,15 +557,15 @@ function ChartCanvas({
               <circle
                 cx={x}
                 cy={y}
-                r={5}
+                r={5 * mk}
                 fill="#0f172a"
                 stroke={sideColor}
                 strokeWidth={1.5}
               />
               <text
                 x={x}
-                y={y + 2}
-                fontSize={6}
+                y={y + 2 * mk}
+                fontSize={6 * mk}
                 fontWeight={700}
                 fill="white"
                 textAnchor="middle"
@@ -392,19 +575,19 @@ function ChartCanvas({
               </text>
               {/* Stake pill above the avatar */}
               <rect
-                x={x - 14}
-                y={y - 14}
-                width={28}
-                height={8}
-                rx={2}
+                x={x - 14 * mk}
+                y={y - 14 * mk}
+                width={28 * mk}
+                height={8 * mk}
+                rx={2 * mk}
                 fill="rgba(0,0,0,0.85)"
                 stroke={sideColor}
                 strokeWidth={0.5}
               />
               <text
                 x={x}
-                y={y - 8}
-                fontSize={6}
+                y={y - 8 * mk}
+                fontSize={6 * mk}
                 fontWeight={700}
                 fill={sideColor}
                 textAnchor="middle"
@@ -416,6 +599,7 @@ function ChartCanvas({
           );
         })}
     </svg>
+    </div>
   );
 }
 

@@ -31,7 +31,8 @@ import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { ReactionButton } from "@/components/post/ReactionButton";
 import type { PostCardData } from "@/components/post/PostCard";
-import { formatRelative, cn } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { RelativeTime } from "@/components/ui/RelativeTime";
 
 export function MobileFeedCard({ post }: { post: PostCardData }) {
   const initial = post.viewer ?? {
@@ -59,32 +60,42 @@ export function MobileFeedCard({ post }: { post: PostCardData }) {
   const hasMedia = !!primaryMedia;
   const isVideo = primaryMedia?.kind === "video";
 
+  // A non-2xx response is a failure the same as a thrown fetch — without the
+  // res.ok check a 401/404 leaves the optimistic state applied forever, so the
+  // card claims a like the server never recorded.
   async function setReaction(emoji: string) {
     const wasLiked = liked;
+    const prev = reactionEmoji;
     setLiked(true);
     setReactionEmoji(emoji);
     if (!wasLiked) setLikeCount((c) => c + 1);
     try {
-      await fetch(`/api/posts/${post.id}/like`, {
+      const res = await fetch(`/api/posts/${post.id}/like`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ emoji }),
       });
+      if (!res.ok) throw new Error();
     } catch {
       setLiked(wasLiked);
       if (!wasLiked) setLikeCount((c) => c - 1);
-      setReactionEmoji(null);
+      setReactionEmoji(prev);
     }
   }
   async function clearReaction() {
     if (!liked) return;
+    const prev = reactionEmoji;
     setLiked(false);
     setReactionEmoji(null);
     setLikeCount((c) => c - 1);
     try {
-      await fetch(`/api/posts/${post.id}/like`, { method: "DELETE" });
+      const res = await fetch(`/api/posts/${post.id}/like`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error();
     } catch {
       setLiked(true);
+      setReactionEmoji(prev);
       setLikeCount((c) => c + 1);
     }
   }
@@ -92,11 +103,12 @@ export function MobileFeedCard({ post }: { post: PostCardData }) {
     const next = !bookmarked;
     setBookmarked(next);
     try {
-      await fetch("/api/bookmarks", {
+      const res = await fetch("/api/bookmarks", {
         method: next ? "POST" : "DELETE",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ postId: post.id }),
       });
+      if (!res.ok) throw new Error();
     } catch {
       setBookmarked(!next);
     }
@@ -270,7 +282,7 @@ function CaptionStrip({ post }: { post: PostCardData }) {
         >
           @{post.author.username}
         </Link>{" "}
-        · {formatRelative(post.createdAt)}
+        · <RelativeTime date={post.createdAt} />
       </div>
     );
   }
@@ -284,7 +296,7 @@ function CaptionStrip({ post }: { post: PostCardData }) {
       </Link>
       <span className="break-words">{post.body}</span>
       <span className="block mt-1 text-[11px] text-ink-400">
-        {formatRelative(post.createdAt)}
+        <RelativeTime date={post.createdAt} />
       </span>
     </div>
   );
@@ -315,7 +327,7 @@ function TextBlock({ post }: { post: PostCardData }) {
               <BadgeRow badges={post.author.badges} size={12} />
             )}
             <span className="text-ink-400 font-normal">
-              · {formatRelative(post.createdAt)}
+              · <RelativeTime date={post.createdAt} />
             </span>
           </span>
         </Link>

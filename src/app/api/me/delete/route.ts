@@ -10,10 +10,13 @@
 //   (b) Delete the Prisma user row. Schema cascades cover the content
 //       graph (posts, follows, DMs, payments, affiliates, orgs, …) but
 //       PredictionMarket.createdBy and PredictionBet.user are
-//       onDelete: Restrict, so those rows are removed explicitly in
-//       the same transaction. Bets on the user's own markets go first
-//       so the market cascade can't trip PredictionBet's Restrict on
-//       outcome rows.
+//       onDelete: Restrict. Those are NOT removed here: step (0)'s
+//       blocker refuses the whole deletion when the account holds bets
+//       or created a market anyone wagered on. This used to clear them,
+//       and the clause that did it — `{ market: { createdById } }` —
+//       deleted every OTHER user's bets on those markets along with the
+//       markets their claims settle against. Only a market with no bets
+//       at all is removed in the transaction.
 //   (c) Delete the Supabase auth user. If this fails after (b), the
 //       Prisma row is already gone and can't be restored — log loudly
 //       and still return ok, surfacing the orphaned auth id for ops.
@@ -23,9 +26,13 @@
 //   (d) Response tells the client to sign out and hard-navigate home.
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import {
+  accountDeletionBlocker,
+  cancelLiveStripeBilling,
+  deleteUserWithRestrictRelations,
+} from "@/lib/accountDeletion";
 
 const BodySchema = z.object({
   // Must equal the current username — typed confirmation gate.
@@ -48,85 +55,43 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "CONFIRM_MISMATCH" }, { status: 400 });
   }
 
-  // Block deletion while a real-value Vault award is in flight. A PENDING
-  // scan may hold a reserved cNFT mid-delivery; deleting the user cascades
-  // its DiamondVaultScan ledger (reservedAssetId / reservedTxSigs) away and
-  // orphans the asset with no breadcrumb for the reconcile sweeper. Ask the
-  // user to wait — PENDING scans settle or refund within the sweeper window.
-  const pendingScans = await prisma.diamondVaultScan.count({
-    where: { userId: user.id, status: "PENDING" },
-  });
-  if (pendingScans > 0) {
+  // ── PRECONDITIONS, SHARED WITH THE ADMIN DELETE PATH ──
+  // These used to live inline here and nowhere else, which is exactly how
+  // /api/admin/users/[id] DELETE ended up performing the same destruction with
+  // none of them. src/lib/accountDeletion.ts holds the full reasoning for each:
+  // an in-flight Vault scan orphans a reserved cNFT; a non-zero USD balance
+  // permanently pins the custody reconciler to CRITICAL SHORTFALL (wallet rows
+  // cascade, LedgerAccount legs do not) — which does NOT halt withdrawals,
+  // because checkCustody is deliberately outside solvencyBlock, so the exits
+  // stay open with the theft alarm stuck on for a benign cause; and withdrawal
+  // history hits an ON DELETE RESTRICT that exists only in
+  // prisma/sql/006-withdrawals.sql, invisible to Prisma.
+  //
+  // Checked BEFORE Stripe so billing is never destroyed for a deletion that
+  // then refuses.
+  const blocked = await accountDeletionBlocker(user.id);
+  if (blocked) {
     return NextResponse.json(
-      { error: "VAULT_SCAN_IN_PROGRESS" },
-      { status: 409 }
+      { error: blocked.error, detail: blocked.detail },
+      { status: blocked.status }
     );
   }
 
-  // (a) Stop live Stripe billing first.
-  const stripeSubs = await prisma.subscription.findMany({
-    where: {
-      userId: user.id,
-      method: "STRIPE",
-      externalId: { not: null },
-      status: { in: ["ACTIVE", "GRACE_PERIOD", "PAST_DUE"] },
-    },
-    select: { externalId: true },
-  });
-  const ownedOrgs = await prisma.organization.findMany({
-    where: {
-      ownerId: user.id,
-      stripeSubscriptionId: { not: null },
-      status: { in: ["PENDING_PAYMENT", "ACTIVE", "PAST_DUE"] },
-    },
-    select: { stripeSubscriptionId: true },
-  });
-  const externalIds = [
-    ...stripeSubs.map((s) => s.externalId),
-    ...ownedOrgs.map((o) => o.stripeSubscriptionId),
-  ].filter((x): x is string => !!x);
-
-  if (externalIds.length > 0) {
-    try {
-      // Lazy import: @/lib/stripe throws at module load when
-      // STRIPE_SECRET_KEY is unset, and accounts with no live Stripe
-      // billing must still be deletable in that case.
-      const { stripe } = await import("@/lib/stripe");
-      for (const externalId of externalIds) {
-        try {
-          await stripe.subscriptions.cancel(externalId);
-        } catch (err) {
-          // An already-gone sub is fine — the goal (no future billing)
-          // is met. Anything else aborts the whole deletion.
-          if ((err as { code?: string }).code !== "resource_missing") {
-            throw err;
-          }
-        }
-      }
-    } catch (err) {
-      // Fail closed: if Stripe might still bill this account, nothing
-      // gets deleted.
-      console.error("[me/delete] Stripe cancel failed:", err);
-      return NextResponse.json(
-        { error: "STRIPE_CANCEL_FAILED" },
-        { status: 502 }
-      );
-    }
+  // (a) Stop live Stripe billing first. Fail closed: if Stripe might still
+  // bill this account, nothing gets deleted.
+  try {
+    await cancelLiveStripeBilling(user.id);
+  } catch (err) {
+    console.error("[me/delete] Stripe cancel failed:", err);
+    return NextResponse.json(
+      { error: "STRIPE_CANCEL_FAILED" },
+      { status: 502 }
+    );
   }
 
   // (b) Restrict-relation cleanup + user row, atomically.
   try {
-    await prisma.$transaction([
-      prisma.predictionBet.deleteMany({
-        where: {
-          OR: [{ userId: user.id }, { market: { createdById: user.id } }],
-        },
-      }),
-      prisma.predictionMarket.deleteMany({
-        where: { createdById: user.id },
-      }),
-      prisma.user.delete({ where: { id: user.id } }),
-    ]);
+    await deleteUserWithRestrictRelations(user.id);
   } catch (err) {
     console.error("[me/delete] prisma delete failed:", err);
     return NextResponse.json({ error: "DELETE_FAILED" }, { status: 500 });

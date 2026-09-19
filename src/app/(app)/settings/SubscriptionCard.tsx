@@ -252,16 +252,17 @@ function MembershipUpgradeCard({
         </button>
       </form>
 
-      {/* Secondary affordance for users who'd rather pay in USDC. The
-          existing Solana flow lives at the #solana-pay anchor on the
-          subscriptions/upgrade page; we keep the link quiet so it
-          doesn't compete with the primary CTA. */}
-      <a
-        href="/settings#solana-pay"
+      {/* Secondary affordance for users who'd rather pay in USDC. /renew
+          hosts the REAL USDC pay surface (the BadgesModal's on-chain USDC
+          rail — the same destination the wallet panel's renew CTAs use).
+          The old "/settings#solana-pay" anchor pointed at an id that
+          doesn't exist anywhere, so the link silently did nothing. */}
+      <Link
+        href="/renew"
         className="block text-center text-[12px] text-ink-300 hover:text-white transition"
       >
         Pay with USDC on Solana instead →
-      </a>
+      </Link>
     </div>
   );
 }
@@ -398,7 +399,9 @@ function ManageModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center px-4">
+    // z-[200]: below the z-[100] mobile BottomMobileNav this dialog was
+    // painted over — and the nav stayed tappable — at 375px.
+    <div className="fixed inset-0 z-[200] flex items-center justify-center px-4">
       <div
         className="absolute inset-0 bg-black/70 backdrop-blur-sm"
         onClick={onClose}
@@ -434,8 +437,10 @@ function ManageModal({
               )}
             </button>
           </form>
-          <a
-            href="/settings#solana-pay"
+          {/* /renew hosts the real USDC pay surface (BadgesModal's USDC
+              rail); the old "/settings#solana-pay" target didn't exist. */}
+          <Link
+            href="/renew"
             onClick={onClose}
             className="block w-full text-left px-3 py-2.5 rounded-xl border border-ink-600 hover:border-white text-sm font-semibold transition"
           >
@@ -443,7 +448,7 @@ function ManageModal({
             {method === "SOLANA" && (
               <span className="text-[10px] text-ink-400 ml-1">· current</span>
             )}
-          </a>
+          </Link>
 
           <div className="border-t border-ink-700 my-3" />
 

@@ -15,10 +15,60 @@ export const DOCK_PAGE_PREFIXES = [
   "/profile",
   "/notifications",
   "/clips",
+  // Founder 2026-08-18: the Max orb opens the Docking Station (pushing
+  // content left, the For You/Profile behavior) on the Communities +
+  // Syndicates surfaces AND inside both chat rooms.
+  "/communities",
+  "/c",
+  "/s",
+  "/sq",
+  // Dev-only layout replicas of /feed and /profile, now consolidated onto
+  // the single /preview route (?view=foryou | profile). It 404s in
+  // production, so this entry is inert there. The replicas need the dock
+  // column (and its orb toggle) exactly like the real pages they mirror.
+  "/preview",
 ] as const;
+
+/** Dock pages that keep FULL-WIDTH content beside the column (founder
+ *  2026-08-18): the Communities hub + both chat rooms are designed
+ *  full-bleed — the X-style 680px reading cap is for the feed-like
+ *  pages only. Subset of DOCK_PAGE_PREFIXES. */
+export const FULL_WIDTH_DOCK_PREFIXES = [
+  "/communities",
+  "/c",
+  "/s",
+  "/sq",
+] as const;
+
+export function isFullWidthDockPath(pathname: string): boolean {
+  return FULL_WIDTH_DOCK_PREFIXES.some(
+    (p) => pathname === p || pathname.startsWith(`${p}/`)
+  );
+}
 
 export function isDockPath(pathname: string): boolean {
   return DOCK_PAGE_PREFIXES.some(
+    (p) => pathname === p || pathname.startsWith(`${p}/`)
+  );
+}
+
+/** Round 33 (item 1): pages with the FIXED-PANES desktop layout — the
+ *  shell bar, the trending carousel and the dock column are all pinned,
+ *  and only the middle content region below the carousel scrolls (its
+ *  own internal overflow-y region; the page itself never scrolls at
+ *  lg+). Must be a subset of DOCK_PAGE_PREFIXES — AppShell's height
+ *  plumbing runs through MainColumn's dock-page wrapper. */
+export const FIXED_PANE_PREFIXES = [
+  "/feed",
+  "/profile",
+  // Dev-only replicas of the two pages above, consolidated onto /preview
+  // (404 in production). MUST stay in lockstep with DOCK_PAGE_PREFIXES
+  // above — this list is a subset of it.
+  "/preview",
+] as const;
+
+export function isFixedPanePath(pathname: string): boolean {
+  return FIXED_PANE_PREFIXES.some(
     (p) => pathname === p || pathname.startsWith(`${p}/`)
   );
 }
@@ -30,6 +80,11 @@ export const DOCK_MODULE_IDS = [
   "live-tokens",
   "trending",
   "live-spaces",
+  "clips",
+  // Round 29 (ws6): the locked dock design's cue-card modules.
+  "tokens",
+  "presales",
+  "predictions",
 ] as const satisfies readonly DockModuleId[];
 
 export function isDockModuleId(v: unknown): v is DockModuleId {
@@ -39,7 +94,17 @@ export function isDockModuleId(v: unknown): v is DockModuleId {
 }
 
 /** What anonymous viewers and accounts without a saved UserDockConfig
- *  row see. */
-export const DEFAULT_DOCK_MODULES: DockModuleId[] = ["live-tokens", "trending"];
+ *  row see. Round 34 (item 2, user): LIVE TOKENS leads — the real
+ *  quick-trade rows are the first thing visible when a page arrives
+ *  with the dock open. The locked cue-card modules (r29) follow; the
+ *  520×910 shell scrolls internally, so a fuller default is fine. */
+export const DEFAULT_DOCK_MODULES: DockModuleId[] = [
+  "live-tokens",
+  "tokens",
+  "presales",
+  "predictions",
+];
 
-export const MAX_DOCK_MODULES = 3;
+/** The locked design's Customize library is six modules deep; the old
+ *  3-cap predates the internally-scrolling modal-parity shell. */
+export const MAX_DOCK_MODULES = 6;

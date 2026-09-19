@@ -23,8 +23,54 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Fragment, useEffect, useRef, useState } from "react";
-import { MaxAIModal } from "@/components/max/MaxAIModal";
+import {
+  Fragment,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { warmableLazy } from "@/components/dock/warmableLazy";
+// ── Click-only surfaces are LAZY ────────────────────────────────────────
+// The left rail is mounted by AppShell on EVERY authed route, so a static
+// import here is parsed and evaluated on every page in the app. Max AI
+// (73.6 KB / 5 modules across the modal + the dock console) and the Clips
+// reel (15.6 KB) are only reachable through a deliberate click on their nav
+// row, and both already return null while closed — so deferring the module
+// to that click cannot change what renders, only when the code arrives.
+//
+// warmableLazy rather than next/dynamic: dynamic() puts a ~330ms Suspense
+// hop between the click and the surface that prefetching does not remove
+// (measured — see warmableLazy.tsx). Each chunk is ALSO warmed, on idle
+// after page load and again on pointerenter/focus of its own trigger, so by
+// the time the row is clicked the module renders in that click's own commit.
+const maxChunk = () => import("@/components/max/MaxAIModal");
+const maxModal = warmableLazy(maxChunk, (m) => m.MaxAIModal);
+const MaxAIModal = maxModal.Component;
+// MaxDockView IMPORTS MaxConsole across a module boundary, so webpack emits
+// it as its OWN chunk — warming maxChunk() does NOT cover it. Since ≥1440px
+// takes the dock branch, that is the branch the founder actually hits, so it
+// gets its own warm and preloadMaxSurfaces() below fires both.
+const maxDockChunk = () => import("@/components/dock/MaxDockView");
+const maxDock = warmableLazy(maxDockChunk, (m) => m.MaxDockView);
+const MaxDockView = maxDock.Component;
+
+/** Warm BOTH Max branches — the dock console and the modal — so whichever
+ *  one the width picks is already resolved. */
+export function preloadMaxSurfaces(): void {
+  maxModal.warm();
+  maxDock.warm();
+}
+import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
+import { isDockPath } from "@/components/dock/constants";
+const clipsReel = warmableLazy(
+  () => import("@/components/clips/ClipsReelModal"),
+  (m) => m.ClipsReelModal
+);
+const ClipsReelModal = clipsReel.Component;
+const clipsChunk = clipsReel.warm;
+import { useCalloutLeaderboardLauncher } from "@/components/callouts/CalloutLeaderboardModal";
 import {
   Home,
   User,
@@ -43,15 +89,21 @@ import {
   Coins,
   Flame,
   TrendingUp,
+  Layers,
   Megaphone,
   Wallet,
   Gem,
+  ChevronsLeft,
+  ChevronsRight,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
-import { BadgesModal } from "@/components/org/BadgesModal";
+import {
+  preloadBadgesStorefront,
+  useBadgesLauncher,
+} from "@/components/dock/BadgesDockView";
 import { useUnreadNotifications } from "@/components/notifications/UnreadBadge";
 import { useUnreadMessages } from "@/components/messages/useUnreadMessages";
 import {
@@ -76,6 +128,10 @@ interface LeftSidebarProps {
   /** Engagement points balance — rendered as a green diamond pill in
    *  the bottom-right of the footer (inside AccountSwitcherFooter). */
   points?: number;
+  /** Viewer's diamond-board position + board size, threaded to the footer
+   *  counter that replaced the desktop search row. */
+  diamondRank?: number | null;
+  diamondTotal?: number;
   /** Badges the viewer has earned — only rendered when non-empty.
    *  Founders get a gold-check entry; active org members get one
    *  entry per active org membership. */
@@ -106,6 +162,16 @@ interface NavItem {
   showUnreadMessages?: boolean;
 }
 
+// The icons-only collapse breakpoint (see the navWide comment inside the
+// component). Module-level so the subscribe identity is stable across renders
+// — an inline closure would resubscribe the MediaQueryList every render.
+const NAV_WIDE_QUERY = "(min-width: 1441px)";
+function subscribeNavWide(onChange: () => void) {
+  const mql = window.matchMedia(NAV_WIDE_QUERY);
+  mql.addEventListener("change", onChange);
+  return () => mql.removeEventListener("change", onChange);
+}
+
 export function LeftSidebar({
   username,
   displayName,
@@ -114,6 +180,8 @@ export function LeftSidebar({
   followersCount = 0,
   followingCount = 0,
   points = 0,
+  diamondRank = null,
+  diamondTotal = 0,
   badges = [],
   linkedAccounts = [],
   embeddedWalletAddress = null,
@@ -126,11 +194,117 @@ export function LeftSidebar({
   // glyph is painted via an inline SVG fill (CSS class overrides can't reach
   // it), so swap its color here.
   const { liquidityMode } = useTerminalMode();
-  // Max AI modal — opened from the dedicated "Max AI" nav row
-  // below Clips. Behaves like a route in the user's mental model
-  // (item in the sidebar, active glow when open) but renders as
-  // an overlay rather than navigating.
+  // ── Max AI — item 14: populate the dock, or fall back to the modal ──
+  //
+  // Founder direction: "Clicking Max AI in the left navigation should
+  // populate the docking station for review and iteration." That is
+  // CONDITIONAL, exactly like item 12's Go Live rule: the dock column
+  // only exists at >=1200px on a dock route (or a page that registered
+  // pageDock) — the same gate AppShell uses to mount the column at all.
+  // Anywhere else there is nothing to populate, so the click still opens
+  // the overlay it always did. The one thing it must never do is
+  // nothing.
   const [maxOpen, setMaxOpen] = useState(false);
+  const wideDesktop = useWideDesktop();
+  // ── Icons-only collapse below 1440px (founder-directed 2026-08-09) ──
+  // At laptop widths the 288px labeled rail is what starves wide surfaces
+  // (Trenches board + dock, the DEX screener). Below 1440 the rail drops
+  // to a 76px icon column; the top-right chevron toggle pins it back open
+  // (persisted). At >=1440 nothing changes — the toggle doesn't render and
+  // the rail is the exact w-72 it has always been.
+  // Lazy initializer, not a mount effect: with navWide now resolving during
+  // hydration (below), an effect-read pin would hydrate a pinned laptop rail
+  // COLLAPSED and snap it open a frame later — the inverse of the snap this
+  // pair of changes removes. Reading here is hydration-safe: the SSR render
+  // uses navWide's server snapshot (wide), where navPinned can't change the
+  // markup.
+  const [navPinned, setNavPinned] = useState(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return localStorage.getItem("sigma:nav-pinned") === "1";
+    } catch {
+      return false; // private mode — session-only default
+    }
+  });
+  // Collapse at <=1440 INCLUSIVE (own query — useWideDesktop moved to
+  // min-width:1200 for the dock, but this collapse threshold stays at
+  // 1441 by founder order): a fullscreen 13" MacBook viewport is exactly 1440,
+  // and that's the device this exists for — at 1440 with the 288px rail
+  // the DEX row can't fit, with the 76px rail it does.
+  // useSyncExternalStore, not useState+mount-effect: the snapshot is read
+  // synchronously during hydration, so at laptop widths the rail commits
+  // collapsed with the FIRST hydrated frame. The old effect version
+  // hydrated to the SSR default (wide) and visibly snapped 288→76 a frame
+  // later on every full load at 1024–1440.
+  const navWide = useSyncExternalStore(
+    subscribeNavWide,
+    () => window.matchMedia(NAV_WIDE_QUERY).matches,
+    () => true // SSR has no viewport — serve the wide rail
+  );
+  const navCollapsed = !navWide && !navPinned;
+  const toggleNavPinned = () =>
+    setNavPinned((p) => {
+      const next = !p;
+      try {
+        localStorage.setItem("sigma:nav-pinned", next ? "1" : "0");
+      } catch {
+        /* private mode — session-only. */
+      }
+      return next;
+    });
+  const { pageDock, dockOverride, setDockOverride, setDockExtended } =
+    useDockUx();
+  const dockAvailable = wideDesktop && (isDockPath(pathname ?? "") || pageDock);
+  // The exact node we handed to the dock, so the nav row's active
+  // state (and the pathname cleanup below) only ever reacts to OUR
+  // takeover — another surface's override (Go Live, a trade ticket,
+  // a live room) must not light up the Max row.
+  const maxDockNodeRef = useRef<ReactNode>(null);
+  const maxDocked = dockOverride !== null && dockOverride === maxDockNodeRef.current;
+
+  function openMax() {
+    if (!dockAvailable) {
+      setMaxOpen(true);
+      return;
+    }
+    // Extend the column FIRST — setting an override behind a retracted
+    // aside reads as the button doing nothing (item 12's lesson).
+    setDockExtended(true);
+    if (maxDocked) return; // already ours; the re-extend above is the action
+    const node = (
+      <MaxDockView
+        onClose={() => {
+          maxDockNodeRef.current = null;
+          setDockOverride(null);
+        }}
+      />
+    );
+    maxDockNodeRef.current = node;
+    setDockOverride(node);
+  }
+
+  // A route change while Max is docked would strand the panel over an
+  // unrelated page — the override is shell-level and outlives the
+  // navigation the module stack does not. Scoped to our own node so we
+  // never clear someone else's takeover.
+  useEffect(() => {
+    if (!maxDockNodeRef.current) return;
+    maxDockNodeRef.current = null;
+    setDockOverride(null);
+    // Only on pathname change — depending on the override would clear
+    // it the instant it was set.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname]);
+  // Clips modal — the TikTok-style vertical reel. Like Max AI, the
+  // "Clips" nav row opens an overlay rather than navigating (per
+  // explicit product direction 2026-07-16: nav click → full-bleed
+  // vertical swipeable modal). The /clips route stays alive for deep
+  // links; the sidebar row just no longer points at it.
+  const [clipsOpen, setClipsOpen] = useState(false);
+  // Callout board: same orb rule as Max AI and Go Live — dock where a dock
+  // column exists, modal where it does not. The launcher owns the gate, both
+  // guards and the fallback node.
+  const calloutBoard = useCalloutLeaderboardLauncher();
 
   // Nav order intentionally curated for scalability — identity
   // surfaces (For You / Notifications / Profile) at the top, then the
@@ -168,10 +342,17 @@ export function LeftSidebar({
     // destination. Renders the signature SigmaMark in solid
     // brand green via the special-case below; lucide Rocket is
     // just a placeholder to satisfy NavItem.icon's type contract.
-    { href: "/launchpad", label: "Sigma Terminal", icon: Rocket },
+    { href: "/launchpad", label: "Trenches", icon: Rocket },
     { href: "/portfolio", label: "Portfolio", icon: Wallet },
     // Marketplace — secondary market for earned reward diamonds.
     { href: "/diamonds", label: "Marketplace", icon: Gem },
+    // Bag Work — the SOL/USDC/meme-coin bounty board. Sits at the end
+    // of the crypto/earning block (Terminal → Portfolio → Marketplace →
+    // Bag Work) so the earn surfaces read as one group.
+    // Round 27 (user-authorized icon swap): lucide has no money-bag glyph,
+    // so Bag Work wears the inline MoneyBagIcon below — a tied sack + $ in
+    // lucide stroke conventions. Same 20px size/stroke as every other row.
+    { href: "/bag-work", label: "Bag Work", icon: MoneyBagIcon },
     // Direct Messages — promoted to a top-level nav item (was
     // previously tucked inside the Settings dropdown).
     {
@@ -181,8 +362,10 @@ export function LeftSidebar({
       showUnreadMessages: true,
     },
     { href: "/communities", label: "Communities", icon: Users },
-    // Content + community.
-    { href: "/clips", label: "Clips", icon: Film },
+    // Content + community: "Clips" is rendered conditionally AFTER the
+    // /communities row in the loop below — it opens the TikTok-style
+    // reel modal rather than navigating (Max AI pattern), so it can't
+    // use the Link-based render path this array feeds.
     // Organizations was pulled OUT of this list — it now lives as a small
     // square green tile in the bottom-left utility group, paired beside the
     // Settings gear (see OrganizationsIconButton + SettingsGearMenu).
@@ -192,21 +375,66 @@ export function LeftSidebar({
 
   return (
     <aside
-      className="hidden lg:flex flex-col w-72 shrink-0 sticky top-0 h-screen bg-ink-900 overflow-hidden"
+      className={cn(
+        "hidden lg:flex relative flex-col shrink-0 sticky top-0 h-screen bg-ink-900 overflow-hidden",
+        navCollapsed ? "w-[76px] sigma-nav-collapsed" : "w-72"
+      )}
       aria-label="Primary navigation"
     >
+      {navCollapsed && (
+        // Collapsed-mode label/badge suppression, scoped by the root class.
+        // Targeting span.flex-1 (every nav row's label) + its trailing
+        // siblings (count pills, chips) keeps the icon tiles — whatever
+        // element they render as — untouched.
+        <style
+          dangerouslySetInnerHTML={{
+            __html: `
+.sigma-nav-collapsed nav span.flex-1, .sigma-nav-collapsed nav span.flex-1 ~ * { display: none }
+.sigma-nav-collapsed nav :is(a,button) { justify-content: center; padding-left: 0.25rem; padding-right: 0.25rem; gap: 0; position: relative }
+/* The unread count pill must SURVIVE the collapse — this rail is the app's
+   ONLY desktop unread surface (no bell in the top bar), and the sibling
+   sweep above was hiding it. Re-show it as a corner mini-badge on the icon
+   tile; the "Soon" chip stays hidden. Same specificity as the sweep, later
+   in source, so it wins. */
+.sigma-nav-collapsed nav span[aria-label$=" unread"] { display: inline-flex; position: absolute; top: 4px; right: 10px; margin-left: 0; min-width: 16px; height: 16px; font-size: 9px }
+`,
+          }}
+        />
+      )}
+      {/* Top-right collapse/expand toggle — laptop widths only. */}
+      {!navWide && (
+        <button
+          type="button"
+          onClick={toggleNavPinned}
+          aria-label={navCollapsed ? "Expand navigation" : "Collapse navigation"}
+          title={navCollapsed ? "Expand navigation" : "Collapse navigation"}
+          className="absolute right-1.5 top-1.5 z-20 inline-flex h-7 w-7 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95"
+        >
+          {navCollapsed ? <ChevronsRight size={14} /> : <ChevronsLeft size={14} />}
+        </button>
+      )}
       {/* ── FIXED HEADER — identity tile ──────────────────────────── */}
-      <div className="shrink-0 px-4 pt-4 pb-3 border-b border-ink-700/60">
+      <div
+        className={cn(
+          "shrink-0 border-b border-ink-700/60",
+          navCollapsed ? "px-2 pt-10 pb-3" : "px-4 pt-4 pb-3"
+        )}
+      >
         <Link
           href={`/profile/${username}`}
-          className="flex items-center gap-3 min-w-0 -mx-2 px-2 py-2 rounded-2xl transition-all duration-150 ease-out hover:bg-white/[0.08] active:scale-[0.99]"
+          title={navCollapsed ? `@${username}` : undefined}
+          className={cn(
+            "flex items-center gap-3 min-w-0 -mx-2 px-2 py-2 rounded-2xl transition-all duration-150 ease-out hover:bg-white/[0.08] active:scale-[0.99]",
+            navCollapsed && "justify-center gap-0"
+          )}
         >
           <Avatar
             src={avatarUrl ?? null}
             alt={username}
-            size={48}
+            size={navCollapsed ? 40 : 48}
             className="!rounded-2xl shrink-0"
           />
+          {!navCollapsed && (
           <div className="min-w-0">
             <div className="flex items-center gap-1 text-[15px] font-extrabold text-white">
               <span className="truncate">
@@ -234,6 +462,7 @@ export function LeftSidebar({
               </span>
             </div>
           </div>
+          )}
         </Link>
       </div>
 
@@ -250,6 +479,7 @@ export function LeftSidebar({
               <Fragment key={item.href}>
                 <Link
                   href={item.href}
+                  title={navCollapsed ? item.label : undefined}
                   // Premium hover idiom shared across every nav row:
                   // - `transition-all duration-150 ease-out` for a
                   //   snappy, not-sluggish reveal
@@ -310,9 +540,34 @@ export function LeftSidebar({
                       : item.showUnreadMessages
                         ? unreadMessages
                         : 0;
+                    // ONE span serves BOTH badges (notifications via
+                    // `showUnread`, DMs via `showUnreadMessages`), so the
+                    // colour MUST branch or the DM badge turns green too —
+                    // which was not asked for. Geometry (ml-2 / min-w-[18px]
+                    // / h-[18px] / px-1 / rounded-full / text-[10px]) is
+                    // shared and unchanged; only fill, text colour and the
+                    // halo differ.
+                    // ONE badge treatment for BOTH arms. Notifications went
+                    // green first and DMs deliberately stayed white while only
+                    // the notification badge was authorised; the founder has
+                    // since asked for them to match, so the branch is gone
+                    // rather than left as two arms that happen to agree.
+                    //
+                    // green-400 fill with BLACK text: measured 12.05:1 in the
+                    // live DOM (WCAG AAA) — a green-on-green count would be
+                    // unreadable at 10px. The halo is the shared
+                    // `.sigma-live-pulse-green` from globals.css, the same one
+                    // the Live Spaces host avatars wear.
+                    //
+                    // NOTE: that class ANIMATES box-shadow, and a running
+                    // animation outranks the `shadow` utility beside it — so
+                    // the drop shadow is suppressed while the halo loops and
+                    // returns as-is under prefers-reduced-motion: reduce
+                    // (where the class sets `animation: none`). Both states
+                    // are intentional; do not "fix" one by dropping the other.
                     return badgeCount > 0 ? (
                       <span
-                        className="ml-2 shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-white text-black text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums shadow"
+                        className="ml-2 shrink-0 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums shadow bg-green-400 text-black sigma-live-pulse-green"
                         aria-label={`${badgeCount} unread`}
                       >
                         {badgeCount > 99 ? "99+" : badgeCount}
@@ -340,13 +595,19 @@ export function LeftSidebar({
                 {item.href === "/streams" && (
                   <button
                     type="button"
-                    onClick={() => setMaxOpen(true)}
+                    onClick={openMax}
+                    // Warm the lazy Max chunk on hover/focus so the click
+                    // itself never waits on a fetch.
+                    onMouseEnter={preloadMaxSurfaces}
+                    onFocus={preloadMaxSurfaces}
                     aria-label="Open Max AI Support"
                     className={cn(
                       // Identical premium idiom to the nav rows above —
                       // rounded-rectangle hover bubble + upward lift.
                       "flex items-center gap-4 px-4 py-2.5 rounded-xl text-base transition-all duration-150 ease-out w-full text-left will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97]",
-                      maxOpen
+                      // Active in BOTH surfaces — the row reads as
+                      // "current" whether Max is in the dock or the modal.
+                      maxOpen || maxDocked
                         ? "font-extrabold text-white hover:bg-white/[0.08] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
                         : "text-ink-200 hover:bg-white/[0.10] hover:text-white hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
                     )}
@@ -378,6 +639,10 @@ export function LeftSidebar({
                     </span>
                   </button>
                 )}
+                {/* Clips — round 27 (user-authorized): relocated OUT of the
+                    main list into the bottom utility cluster (with the
+                    Organizations tile + Settings gear). Same modal-not-route
+                    behavior, now a compact 36×36 tile down there. */}
               </Fragment>
             );
           })}
@@ -386,7 +651,22 @@ export function LeftSidebar({
 
       {/* Max AI modal — portals to <body> so it sits above this
           sidebar and any other surface. */}
-      <MaxAIModal open={maxOpen} onClose={() => setMaxOpen(false)} />
+      {/* MOUNT-GATED, not just `open`-gated: with a lazy component an
+          always-mounted `open={false}` copy would fetch the chunk on page
+          load and undo the split. This is behaviour-identical because both
+          modals already `return null` when closed and every effect inside
+          them is `if (!open) return`-guarded — nothing survives a close
+          today, so there is no state to lose by unmounting. */}
+      {maxOpen && <MaxAIModal open onClose={() => setMaxOpen(false)} />}
+
+      {/* Clips reel modal — same portal treatment (see the Clips nav
+          row above). */}
+      {clipsOpen && (
+        <ClipsReelModal open onClose={() => setClipsOpen(false)} />
+      )}
+      {/* Fallback presentation only — the docked branch renders through
+          setDockOverride, not here. */}
+      {calloutBoard.modal}
 
       {/* ── FIXED FOOTER ─────────────────────────────────────────
           Identical chrome to MobileNavDrawer. `<AccountSwitcherFooter>`
@@ -401,14 +681,57 @@ export function LeftSidebar({
           surface does after a linked-account switch — server
           components re-fetch with the new session cookies. */}
       <div className="shrink-0 px-3 pt-3 pb-4 border-t border-ink-700/60">
+        {navCollapsed ? (
+          // Collapsed footer: one green "+" that EXPANDS the rail (creating
+          // is a two-step below 1440 — expand, then Create). The full
+          // CreateMenu/AccountSwitcherFooter/utility-grid cluster renders
+          // only expanded, so none of those frozen internals need a
+          // compact variant.
+          <div className="flex flex-col items-center">
+            <button
+              type="button"
+              onClick={toggleNavPinned}
+              aria-label="Expand navigation to create"
+              title="Create — expands navigation"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-green-400 text-black transition hover:bg-green-300 active:scale-95"
+            >
+              <Plus size={18} strokeWidth={2.5} />
+            </button>
+          </div>
+        ) : (
+        <>
         {/* Universal Create button — pinned at the bottom of the rail,
-            directly above the footer search bar. Visible on every page.
+            directly above the footer counter. Visible on every page.
             Opens a dropdown of the four creation flows (opens UPWARD
-            since it sits at the bottom of the sidebar). */}
-        <CreateMenu />
+            since it sits at the bottom of the sidebar).
+
+            NO top margin. Two earlier passes pushed Create down by one then
+            two nav eye-lines (58px, then 116px) to "restore" spacing the
+            removed PTS pill had occupied. That was the wrong fix: this
+            footer is bottom-anchored inside a flex column, so growing it
+            just steals height from the scrollable nav above and opens a
+            large empty band instead of a compact rail. The rail reads
+            correctly with Create sitting straight under the nav list.
+
+            mb-[5px] is the one deliberate gap here: CreateMenu's own
+            wrapper already ends in py-1 (4px), so this brings the space
+            between the Create button and the diamond ranking bar directly
+            below it to 9px — enough to read as two separate controls
+            instead of a stacked pair, without reopening a band. */}
+        <div className="mb-[5px]">
+          <CreateMenu />
+        </div>
         <AccountSwitcherFooter
           linkedAccounts={linkedAccounts}
           points={points}
+          diamondRank={diamondRank}
+          diamondTotal={diamondTotal}
+          // Desktop only: the shell top bar already carries a live search
+          // input with ⌘K, so the footer's own search row was the second
+          // identical field on the same screen. The MOBILE drawer keeps it —
+          // ShellTopBar is `hidden lg:block`, so there the footer row is the
+          // only search entry point in the whole app.
+          showSearch={false}
           viewerUsername={username}
           viewerDisplayName={displayName}
           viewerAvatarUrl={avatarUrl}
@@ -426,10 +749,78 @@ export function LeftSidebar({
             the Settings / Bookmarks / Creator Studio / Dashboard dropdown).
             Both share the exact 36×36 green-tile treatment so they read as a
             matched pair beneath the points bubble. */}
-        <div className="mt-2 flex items-center justify-end gap-2">
+        {/* Item 5: the flat row of three became a 2×2 grid, still right-
+            aligned. `w-fit ml-auto` keeps the cluster hugging the right edge
+            exactly as `justify-end` did, and `grid-cols-2` wraps the fourth
+            tile onto a second line instead of stretching the footer wider.
+            Two 36px tiles + an 8px gap = 80px, which is precisely the w-20
+            the PTS pill above was built to match — the comment in
+            AccountSwitcherFooter describing that alignment has been wrong
+            since Clips made it a third tile (3×36+2×8 = 124px), and this
+            restores it. */}
+        {/* -mt-8 pulls the grid's FIRST row up onto the wallet row's
+            eye-line, so it reads:
+
+              [Σ] [7xK9…3f2P]        [Clips][Orgs]
+                                     [Callout][Settings]
+
+            That right-hand slot (x196-276 in the wallet row) is exactly
+            where the duplicate PTS pill used to sit — removing it left a
+            hole, and the icons now occupy it instead of starting a third
+            stacked band below. -32px lands the grid's top on the Σ tile's
+            top; the wallet row's own content stops at x~90, so nothing
+            collides. */}
+        <div className="-mt-8 ml-auto grid w-fit grid-cols-2 gap-2">
+          {/* Clips — round 27 (user-authorized relocation from the main nav
+              list): the exact 36×36 green-tile treatment of its two cluster
+              neighbours, same behavior as the old row (opens the TikTok-style
+              reel modal — never navigates; active while the modal is open or
+              when deep-linked onto /clips). */}
+          <button
+            type="button"
+            onClick={() => setClipsOpen(true)}
+            onMouseEnter={clipsChunk}
+            onFocus={clipsChunk}
+            aria-label="Open Clips"
+            title="Clips"
+            aria-haspopup="dialog"
+            aria-expanded={clipsOpen}
+            className={cn(
+              "h-9 w-9 inline-flex items-center justify-center rounded-lg border transition-all duration-150 ease-out active:scale-95",
+              clipsOpen || pathname.startsWith("/clips")
+                ? "border-green-300 bg-green-400/20 text-green-300"
+                : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
+            )}
+          >
+            <Film
+              size={18}
+              strokeWidth={clipsOpen || pathname.startsWith("/clips") ? 2.5 : 2}
+            />
+          </button>
           <OrganizationsIconButton pathname={pathname} />
+          {/* Callout leaderboard — returns and multiples. Megaphone matches
+              the 📣 glyph the callout composer already uses, so the icon
+              reads as "calls" rather than as another notification bell. */}
+          <button
+            type="button"
+            onClick={calloutBoard.open}
+            aria-label="Open the Callout leaderboard"
+            title="Callouts — returns & multiples"
+            aria-haspopup="dialog"
+            aria-expanded={calloutBoard.active}
+            className={cn(
+              "h-9 w-9 inline-flex items-center justify-center rounded-lg border transition-all duration-150 ease-out active:scale-95",
+              calloutBoard.active
+                ? "border-green-300 bg-green-400/20 text-green-300"
+                : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
+            )}
+          >
+            <Megaphone size={18} strokeWidth={calloutBoard.active ? 2.5 : 2} />
+          </button>
           <SettingsGearMenu isAdmin={!!isAdmin} pathname={pathname} />
         </div>
+        </>
+        )}
       </div>
     </aside>
   );
@@ -454,6 +845,65 @@ export function LeftSidebar({
  * plain lucide icons inherit through `currentColor`). There is no
  * per-variant styling: the whole rail is one consistent green icon set.
  */
+/* ── MoneyBagIcon ────────────────────────────────────────────────
+ * Round 27 (user-authorized): the Bag Work row's icon. Lucide ships no
+ * money-bag glyph (Briefcase read as luggage), so this is a small inline
+ * SVG in lucide's stroke conventions — 24×24 viewBox, currentColor
+ * stroke, round caps/joins, strokeWidth prop — drawing a tied sack with
+ * a $ face. Accepts the same {size, strokeWidth} the nav render passes.
+ * Exported so MobileNavDrawer's Bag Work row renders the SAME glyph
+ * instead of forking a copy. */
+export function MoneyBagIcon({
+  size = 25,
+  strokeWidth = 2,
+}: {
+  size?: number;
+  strokeWidth?: number;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      // TIGHTENED VIEWBOX, not a bigger `size`. The nav rows render every
+      // icon at an explicit size={20}, so raising this component's default
+      // does nothing — the call site wins. The sack occupies only x 5→19,
+      // y 3→20.5 of the 24-unit box, so cropping to a 19-unit square centred
+      // on it scales the glyph ~1.26x inside the SAME 20px footprint. It
+      // fills more of NavIconTile's 36px square without the frozen nav row
+      // changing at all.
+      viewBox="2.5 2.5 19 19"
+      // HOLLOW variant (2026-07-31, founder request), replacing the filled
+      // sack that carried a $ knocked out of the fill. Two changes, both
+      // deliberate:
+      //   • Outline only. A solid sack was the single filled glyph in a rail
+      //     of lucide outlines, so it read as a different icon family. This
+      //     is back to stroke-on-transparent in lucide's conventions.
+      //   • No $. The sack silhouette already says "money"; the symbol only
+      //     survived as a mask cut-out, and at this size it was a knot of
+      //     negative space rather than a legible character.
+      // Size 22 -> 25 so the outline fills more of NavIconTile's 36px square
+      // and holds its weight against the filled-looking lucide glyphs, while
+      // still clearing the tile's border.
+      fill="none"
+      stroke="currentColor"
+      // Compensated for the 19/24 viewBox crop above: without this the crop
+      // would scale the stroke up too and the sack would read BOLDER than
+      // the lucide glyphs it sits beside. Larger silhouette, same line
+      // weight as its neighbours.
+      strokeWidth={(strokeWidth * 19) / 24}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+      focusable="false"
+    >
+      {/* Tied neck, then the sack body — same silhouette as the filled
+          version so the row's shape is unchanged, just drawn not filled. */}
+      <path d="M8 3h8l-1.9 3h-4.2L8 3Z" />
+      <path d="M9.9 6h4.2c3 2.4 4.9 5.1 4.9 8a6.6 6.6 0 0 1-6.4 6.5h-1.2A6.6 6.6 0 0 1 5 14c0-2.9 1.9-5.6 4.9-8Z" />
+    </svg>
+  );
+}
+
 function NavIconTile({ children }: { children: React.ReactNode }) {
   return (
     <span className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-green-400/50 bg-green-400/10 text-green-400 transition-colors">
@@ -467,6 +917,7 @@ const CREATE_OPTIONS = [
   { key: "presale", label: "Create Pre-sale", icon: Flame },
   { key: "prediction", label: "Create Prediction Market", icon: TrendingUp },
   { key: "callout", label: "Create Callout", icon: Megaphone },
+  { key: "collection", label: "Create Collection", icon: Layers },
 ] as const;
 
 function CreateMenu() {
@@ -544,7 +995,15 @@ function CreateMenu() {
                     // and every contract option) / the prediction
                     // suggest drawer. This is the exact surface the old
                     // top-right Create button opened.
-                    router.push(`/launchpad?create=${opt.key}`);
+                    // Collections live on the Diamond Marketplace, not the
+                    // Terminal — route them to their own home so there is one
+                    // mount of the modal rather than two. Every other kind is
+                    // a launchpad composer.
+                    router.push(
+                      opt.key === "collection"
+                        ? "/diamonds?create=collection"
+                        : `/launchpad?create=${opt.key}`
+                    );
                   }}
                   className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-semibold text-ink-100 hover:bg-white/[0.08] hover:text-white transition-colors text-left"
                 >
@@ -573,17 +1032,23 @@ function CreateMenu() {
  *  precedent (local open state + portal overlay).
  *  [Authorized frozen-nav exception — this tile's Link→button swap only.] */
 function OrganizationsIconButton({ pathname }: { pathname: string }) {
-  const [open, setOpen] = useState(false);
-  const active = open || pathname.startsWith("/orgs");
+  // ORB-TO-DOCK, the platform rule: the storefront takes over the Docking
+  // Station where one exists (>=1200px on a dock route) and falls back to
+  // the floating modal everywhere else. Same hook the Callout board in this
+  // very file already uses, so calling it from this subtree is proven safe.
+  const badges = useBadgesLauncher();
+  const active = badges.active || pathname.startsWith("/orgs");
   return (
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={badges.open}
+        onMouseEnter={preloadBadgesStorefront}
+        onFocus={preloadBadgesStorefront}
         aria-label="Organizations"
         title="Organizations"
         aria-haspopup="dialog"
-        aria-expanded={open}
+        aria-expanded={badges.active}
         aria-current={pathname.startsWith("/orgs") ? "page" : undefined}
         className={cn(
           // Same small square rounded green tile as the Settings gear so the
@@ -596,8 +1061,10 @@ function OrganizationsIconButton({ pathname }: { pathname: string }) {
       >
         <HollowCheckSeal size={18} strokeWidth={active ? 2.5 : 2} />
       </button>
-      {/* Portals to <body> so it sits above the sidebar (MaxAIModal pattern). */}
-      <BadgesModal open={open} onClose={() => setOpen(false)} />
+      {/* The MODAL fallback only. When the dock takes over, this is null and
+          the storefront renders inside the column instead — see
+          BadgesDockView for why that needed a variant prop on the modal. */}
+      {badges.modal}
     </>
   );
 }

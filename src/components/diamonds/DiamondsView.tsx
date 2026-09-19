@@ -1,19 +1,27 @@
 "use client";
 
 // DiamondsView — the client view for the Diamond Marketplace (/diamonds). Shares
-// the Live page's layout grammar: a max-w column, a title + right-side control on
-// the header row, then titled sections beneath. The header's right side is the
-// viewer's Green Diamond balance (spendable in The Vault) + a "List" button; below
-// sit the Marketplace | Auctions (disabled) | The Vault tabs.
+// the Live page's layout grammar: a max-w column, one persistent header row, then
+// titled sections beneath. The header row is centered and identical on every tab:
+// the Diamonds | Collections | Auctions | The Vault tabs, a search box that filters
+// whichever tab is active, and a "List" button. The Green Diamond balance lives on
+// the Vault tab, next to the thing it pays for.
 //
 // The core loop lives here: earn Green Diamonds → spend them in The Vault → reveal
 // rare collectibles (Gold / Blue / Green) → list them on the Market (via the List
 // modal). A scan debits the balance; a win fires a tier-coloured celebration. Buying
-// a listing fires one too. FRONT-END ONLY — no backend / settlement yet (local demo).
-import { useMemo, useState } from "react";
-import { Coins, Gem, Plus } from "lucide-react";
-import { DiamondHero } from "./DiamondHero";
+// a listing fires one too.
+//
+// This is MONEY-ADJACENT, not a local demo: a scan is a real server call (useVaultScan
+// → POST /api/diamonds/vault/scan, which quotes the price and charges it), Auctions is
+// the live bidding surface, and a buy settles through the shared diamond account — a
+// play-money debit under the demo market, real wallet SOL + cNFT delivery once the grid
+// is the on-chain one (isDiamondsOnchain()).
+import { useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Gem, Search } from "lucide-react";
 import { DiamondBundleCard } from "./DiamondBundleCard";
+import { DiamondHero } from "./DiamondHero";
 import { DiamondBuyModal } from "./DiamondBuyModal";
 import { DiamondExplosion } from "./DiamondExplosion";
 import { DiamondVault } from "./DiamondVault";
@@ -22,7 +30,18 @@ import { useDiamondAccount } from "./DiamondAccountProvider";
 import { DiamondCube } from "./DiamondCube";
 import { DiamondLeaderboard } from "./DiamondLeaderboard";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
+// Uniform scale-to-fit for the Vault tab (the LiveRoomController idiom).
+import { VaultFitStage } from "./VaultFitStage";
+// The SHARED Vault wiring (scan fetch + optimistic debit/restore + server-quoted
+// price + List/burst plumbing). Extracted from this file so the Live Room's DEX
+// drawer mounts the SAME DiamondVault against the SAME endpoint contract — there
+// is exactly one copy of the money-adjacent code.
+import { useVaultScan } from "./useVaultScan";
+import { AuctionsView } from "@/components/auctions/AuctionsView";
+import { DiamondsMarketplaceLanding } from "@/components/collections/DiamondsMarketplaceLanding";
 import { MyListings } from "./MyListings";
+import { MarketplaceCreateMenu } from "./MarketplaceCreateMenu";
+import { CreateCollectionModal } from "@/components/collections/CreateCollectionModal";
 import { isDiamondsOnchain } from "@/lib/diamonds/onchain/config";
 import {
   DiamondBrowseToolbar,
@@ -31,52 +50,96 @@ import {
 } from "./DiamondBrowseToolbar";
 import { formatCount } from "@/lib/streams/format";
 import { formatSol } from "@/lib/diamonds/format";
-import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
-import { VAULT_COST, type VaultOutcome } from "@/lib/diamonds/vault";
+import { TIERS } from "@/lib/diamonds/tiers";
+import { VAULT_COST_MAX, type VaultCostTier } from "@/lib/diamonds/vault";
 import type { DiamondMarketData, DiamondBundleVM } from "@/lib/diamonds/types";
 
-const GREEN_RGB = "74,222,128";
+export function DiamondsView({
+  data,
+  canCreateAuctions = false,
+  canLootAuctions = false,
+  viewerId = null,
+  vaultCost = VAULT_COST_MAX,
+  vaultCostTier = "FREE",
+}: {
+  data: DiamondMarketData;
+  /** Subscriber gate for creating auctions (same gate as posting bounties). */
+  canCreateAuctions?: boolean;
+  /** Platform (founder/admin) — unlocks loot-box auctions. */
+  canLootAuctions?: boolean;
+  /** Viewer's user id — auctions filter their own realtime echoes with it. */
+  viewerId?: string | null;
+  /** Green Diamonds THIS viewer pays for one Vault scan, resolved SERVER-SIDE from their
+   *  badges (see lib/diamonds/server/vaultCost.ts). Never computed here — the client has no
+   *  say in pricing. Defaults to the most expensive (FREE) tier so a surface that can't know
+   *  the viewer (the dev preview routes) over-states rather than under-states the price. */
+  vaultCost?: number;
+  /** Which tier that price came from — shown next to it so the price is explained, not magic. */
+  vaultCostTier?: VaultCostTier;
+}) {
+  // Deep-linkable tab: /diamonds?tab=auctions lands on Auctions (the
+  // auction detail's back link relies on this). Unknown/absent → the
+  // default Diamonds tab, exactly as before.
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const tabParam = searchParams.get("tab");
+  const [tab, setTab] = useState<DiamondTab>(
+    tabParam === "market" || tabParam === "auctions" || tabParam === "vault"
+      ? tabParam
+      : "diamonds"
+  );
+  // "Create Auction" from the toolbar menu lives on the auctions tab. A nonce
+  // (not a boolean) so a second request re-opens the modal after the first was
+  // dismissed — a boolean would already be true and fire no effect.
+  const [auctionCreateNonce, setAuctionCreateNonce] = useState(0);
+  const [collectionOpen, setCollectionOpen] = useState(false);
 
-// Celebration burst per Vault outcome (null = no burst).
-const WIN_BURST: Record<VaultOutcome, { color: string; intensity: number } | null> = {
-  gold: { color: TIERS.gold.rgb, intensity: 1.9 },
-  blue: { color: TIERS.blue.rgb, intensity: 1.5 },
-  green: { color: TIERS.green.rgb, intensity: 1.2 },
-  nothing: null,
-};
-
-export function DiamondsView({ data }: { data: DiamondMarketData }) {
-  const [tab, setTab] = useState<DiamondTab>("market");
-  // Green Diamond balance — debited per scan.
-  const [balance, setBalance] = useState(data.balance);
+  // Deep link from the left-nav Create menu: /diamonds?create=collection.
+  //
+  // The param IS stripped after it fires, matching LaunchpadPageLayout:829-830.
+  // Leaving it in the URL means the modal re-opens on any remount or back-nav
+  // to the same entry, and a refresh after dismissing it re-opens what the user
+  // just closed.
+  const createParam = searchParams.get("create");
+  useEffect(() => {
+    if (createParam !== "collection") return;
+    setCollectionOpen(true);
+    router.replace("/diamonds", { scroll: false });
+  }, [createParam, router]);
+  /** The persistent header-row search — filters the active tab's content
+   *  (Collections landing, Diamonds browse grid, Auctions board). */
+  const [globalSearch, setGlobalSearch] = useState("");
   // SOL balance + owned set live in the shared account (the diamonds layout provider),
   // so a buy here and a buy on the listing-detail page settle against the same wallet.
   const { solBalance, walletConnected, balanceLoading, spendFor, isOwned, addOwned, buy } =
     useDiamondAccount();
+  // The shared Vault wiring: Green balance (debited per scan), the server-quoted
+  // price/tier, the real POST /api/diamonds/vault/scan, the List modal state and the
+  // celebration burst. The price is SEEDED from the server-resolved prop and then kept
+  // honest by the server: every scan response carries the amount actually charged
+  // (`cost`), and an INSUFFICIENT_DIAMONDS rejection carries what was `required`.
+  const vault = useVaultScan({
+    initialBalance: data.balance,
+    initialCost: vaultCost,
+    initialTier: vaultCostTier,
+    onDelivered: addOwned,
+  });
   const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
-  const [listOpen, setListOpen] = useState(false);
-  // Tier the List modal opens pre-selected to (a Vault win) — null = header List, pick fresh.
-  const [listTier, setListTier] = useState<DiamondTier | null>(null);
   // Browse controls (front-end only): tier filter, seller search, sort order.
   const [tierFilter, setTierFilter] = useState<TierFilter>("all");
   const [sellerQuery, setSellerQuery] = useState("");
   const [sort, setSort] = useState<DiamondSort>("rarity");
-  // One explosion instance, driven by an ever-incrementing trigger + a colour/size.
-  const [burst, setBurst] = useState(0);
-  const [burstColor, setBurstColor] = useState(GREEN_RGB);
-  const [burstIntensity, setBurstIntensity] = useState(1);
 
-  const fireBurst = (color: string, intensity: number) => {
-    setBurstColor(color);
-    setBurstIntensity(intensity);
-    setBurst((n) => n + 1);
-  };
-
-  // Browse pipeline: tier filter → seller search → sort. Each stage returns a fresh
-  // array (filter/spread), so the final .sort() never mutates data.bundles. Default
-  // "rarity" sort = rarest first (Gold → Blue → Green), then cheapest within a tier.
+  // Browse pipeline: tier filter → seller search → global search → sort. Each stage
+  // returns a fresh array (filter/spread), so the final .sort() never mutates
+  // data.bundles. Default "rarity" sort = rarest first (Gold → Blue → Green), then
+  // cheapest within a tier. The header's "Search diamonds…" box ANDs with the
+  // toolbar's seller search and matches tier label, serial and seller — so typing
+  // in the page's most prominent search field actually filters this grid (it used
+  // to feed only the Collections landing).
   const visible = useMemo(() => {
     const q = sellerQuery.trim().toLowerCase();
+    const g = globalSearch.trim().toLowerCase();
     const byRarity = (a: DiamondBundleVM, b: DiamondBundleVM) =>
       TIERS[a.tier].order - TIERS[b.tier].order || a.priceSol - b.priceSol;
     const comparators: Record<
@@ -96,14 +159,23 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
           b.seller.username.toLowerCase().includes(q) ||
           (b.seller.displayName?.toLowerCase().includes(q) ?? false)
       )
+      .filter(
+        (b) =>
+          !g ||
+          `${TIERS[b.tier].label} #${b.serial} ${b.seller.username} ${b.seller.displayName ?? ""}`
+            .toLowerCase()
+            .includes(g)
+      )
       .sort(comparators[sort]);
-  }, [data.bundles, tierFilter, sellerQuery, sort]);
+  }, [data.bundles, tierFilter, sellerQuery, globalSearch, sort]);
 
   const total = data.bundles.length;
-  const filtersActive = tierFilter !== "all" || sellerQuery.trim() !== "";
+  const filtersActive =
+    tierFilter !== "all" || sellerQuery.trim() !== "" || globalSearch.trim() !== "";
   const clearFilters = () => {
     setTierFilter("all");
     setSellerQuery("");
+    setGlobalSearch("");
   };
 
   const onBuy = (b: DiamondBundleVM) => {
@@ -118,151 +190,135 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
   const onBuyConfirm = async () => {
     if (!buyTarget) return;
     await buy(buyTarget); // demo debit, or real on-chain settlement (throws on failure → modal surfaces it)
-    fireBurst(TIERS[buyTarget.tier].rgb, 1.3); // confirmed → acquisition celebration
+    vault.fireBurst(TIERS[buyTarget.tier].rgb, 1.3); // confirmed → acquisition celebration
     // Keep buyTarget set: the modal flips to its success state, then closes via onClose.
   };
 
-  // Server-authoritative scan: POST to the Vault endpoint, which debits Green, rolls the
-  // outcome, and (on a win) delivers a real cNFT to the viewer's wallet. Optimistic local
-  // debit for snappy feedback; reconcile to the server's authoritative balance, restore on
-  // error. On a delivered win, mark the awarded cNFT owned so it reads as theirs at once.
-  const onScan = async (
-    nonce: string
-  ): Promise<{ outcome: VaultOutcome; assetId: string | null }> => {
-    setBalance((b) => Math.max(0, b - VAULT_COST));
-    let restored = false;
-    const restore = () => {
-      if (!restored) {
-        restored = true;
-        setBalance((b) => b + VAULT_COST);
-      }
-    };
-    try {
-      const r = await fetch("/api/diamonds/vault/scan", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ nonce }),
-      });
-      const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-      if (!r.ok) {
-        restore();
-        // Surface a friendly line, never a raw error CODE. The scan
-        // endpoint's 429 returns `{ error: "RATE_LIMITED" }` (no human
-        // copy), so translate that to a scanner-voice message; any other
-        // failure keeps its server `error` string, falling back to a
-        // generic line. This message renders in the Vault's error panel.
-        if (r.status === 429) {
-          throw new Error(
-            "The Vault needs a moment — you're scanning too fast. Try again shortly."
-          );
-        }
-        throw new Error(typeof j.error === "string" ? j.error : "Scan failed");
-      }
-      if (typeof j.newBalance === "number") setBalance(j.newBalance);
-      // A refunded win (out of stock / transfer failed) delivered nothing → treat as a miss.
-      const delivered =
-        j.outcome !== "nothing" && typeof j.assetId === "string" && !j.refunded;
-      if (delivered) addOwned(j.assetId as string);
-      return {
-        outcome: (j.refunded ? "nothing" : j.outcome) as VaultOutcome,
-        assetId: delivered ? (j.assetId as string) : null,
-      };
-    } catch (e) {
-      restore();
-      throw e;
-    }
-  };
-
-  const onScanResult = (outcome: VaultOutcome) => {
-    const b = WIN_BURST[outcome];
-    if (b) fireBurst(b.color, b.intensity);
-  };
-
   return (
-    <div className="mx-auto max-w-[1600px]">
-      {/* ── Header: Sigma Diamonds wordmark (spinning diamond cube + stacked title)
-          + the tabs, then List + Green balance on the right (both tabs) ── */}
-      <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
-        <div className="flex shrink-0 items-center gap-2.5">
-          <DiamondCube scale={0.85} className="shrink-0" />
-          <div className="leading-none">
-            <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-white">
-              SIGMA
-            </span>
-            <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-white">
-              DIAMONDS
-            </span>
-          </div>
-        </div>
+    // pt-4 sets the header→nav gap to match the Sigma Terminal (/trenches):
+    // the shell bar's mb-3 (12px) + this 16px padding = a 28px bar→nav gap,
+    // the same measured spacing the Terminal's row-1→row-2 uses. Padding (not
+    // a top margin) so it can't collapse into the shell bar's bottom margin.
+    <div className="mx-auto max-w-[1600px] pt-4">
+      {/* ── The SECOND half of the "tab strip slides sideways" fix ──────────
+          The header row is centred on the column, and the column's width is
+          `documentElement.clientWidth` minus padding — which SHRINKS by the
+          scrollbar's 6px (globals.css sets `::-webkit-scrollbar{width:6px}`)
+          whenever the page scrolls. Diamonds/Collections/Auctions all overrun
+          the viewport and carry that scrollbar; the Vault tab is fitted by
+          VaultFitStage to exactly the viewport, so its scrollbar VANISHES, the
+          column widens 1378 -> 1384, and everything centred on it drifts 3px
+          right. That was the last 3px of the measured 129px strip jump.
+          Reserving the gutter for this route makes the column 1378 on all four
+          tabs, so the strip's x is bit-identical everywhere — WITHOUT putting
+          scrollbar-gutter on `html` globally, which would take 6px off every
+          non-scrolling page in the app (the fixed-pane /feed, /profile and
+          /preview shells) and perturb geometry that is explicitly frozen.
+          Route-scoped `<style>` is this codebase's own idiom for a page-level
+          global rule — see TwoToneTheme, mounted a few lines from here. It
+          unmounts with the view, so it cannot leak to another route.
+          (Pre-Safari-18.2 ignores scrollbar-gutter and simply degrades to
+          today's 3px wobble; the 126px jump above is fixed everywhere.) */}
+      <style
+        dangerouslySetInnerHTML={{
+          __html: `html{scrollbar-gutter:stable}`,
+        }}
+      />
 
-        {/* Tabs — right next to the wordmark */}
+      {/* ── Header row — ONE persistent CENTERED eyeline on every tab:
+          tabs | short search | List, ~30px above the content. ── */}
+      <div className="mb-[30px] flex flex-wrap items-center justify-center gap-3">
         <DiamondMarketTabs value={tab} onChange={setTab} />
-
-        {/* Right controls */}
-        <div className="ml-auto flex items-center gap-3">
-          {/* List a collectible for sale */}
-          <button
-            type="button"
-            onClick={() => {
-              setListTier(null); // header List → no pre-selection, pick fresh
-              setListOpen(true);
-            }}
-            className="inline-flex h-11 items-center gap-1.5 rounded-2xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-          >
-            <Plus size={16} />
-            List
-          </button>
-          {/* SOL balance — spent on marketplace purchases (the Vault never touches this) */}
-          <div
-            tabIndex={0}
-            aria-describedby="sol-balance-tip"
-            className="group relative inline-flex h-11 w-fit cursor-help items-center gap-2.5 rounded-2xl bg-ink-800 pl-3.5 pr-4 ring-1 ring-inset ring-white/5 outline-none focus-visible:ring-2 focus-visible:ring-white/30"
-          >
-            <span className="text-violet-300">
-              <Coins size={18} />
-            </span>
-            <span
-              key={solBalance}
-              className="sigma-count-pop text-[15px] font-extrabold tabular-nums text-white"
-            >
-              {walletConnected && !balanceLoading ? formatSol(solBalance) : "—"}
-              <span className="ml-1 text-[12px] font-bold text-ink-400">SOL</span>
-            </span>
-            <span
-              id="sol-balance-tip"
-              role="tooltip"
-              className="pointer-events-none absolute right-0 top-full z-50 mt-2 w-56 rounded-lg border border-ink-600 bg-ink-900 px-3 py-2 text-left text-[11px] font-medium leading-snug text-ink-200 opacity-0 shadow-[0_12px_30px_-8px_rgba(0,0,0,0.8)] transition-opacity duration-150 group-hover:opacity-100 group-focus:opacity-100"
-            >
-              Your SOL balance — spent when you buy collectibles on the Market.
-            </span>
-          </div>
-          {/* Diamond balance — number + icon only; hover/focus explains what Diamonds are */}
-          <div
-            tabIndex={0}
-            aria-describedby="diamond-balance-tip"
-            className="group relative inline-flex h-11 w-fit cursor-help items-center gap-2.5 rounded-2xl bg-ink-800 pl-3.5 pr-4 ring-1 ring-inset ring-white/5 outline-none focus-visible:ring-2 focus-visible:ring-white/30"
-          >
-            <span className="text-green-300">
-              <Gem size={18} />
-            </span>
-            <span
-              key={balance}
-              className="sigma-count-pop text-[15px] font-extrabold tabular-nums text-white"
-            >
-              {balance.toLocaleString()}
-            </span>
-            <span
-              id="diamond-balance-tip"
-              role="tooltip"
-              className="pointer-events-none absolute right-0 top-full z-50 mt-2 w-56 rounded-lg border border-ink-600 bg-ink-900 px-3 py-2 text-left text-[11px] font-medium leading-snug text-ink-200 opacity-0 shadow-[0_12px_30px_-8px_rgba(0,0,0,0.8)] transition-opacity duration-150 group-hover:opacity-100 group-focus:opacity-100"
-            >
-              Diamonds are your platform points, earned through engagement and activity.
-            </span>
-          </div>
-        </div>
+        {/* The global search filters the ACTIVE tab (Collections landing,
+            Diamonds grid, Auctions board). The Vault has nothing searchable,
+            so the CONTROL still hides there rather than sitting dead — but its
+            SLOT is reserved, and that reservation is load-bearing.
+            ─────────────────────────────────────────────────────────────────
+            ⚠️ THIS ROW IS `justify-center`, SO ITS MEMBERSHIP IS ITS GEOMETRY.
+            Unmounting the 240px box (plus one 12px `gap-3`) narrowed the
+            centred cluster by 252px, which slid EVERY sibling — including the
+            tab strip the user's cursor was sitting on — 126px sideways the
+            instant Vault was selected. Measured at 1440x790: the tablist ran
+            334.02 on Diamonds/Collections/Auctions and 463.02 on Vault, so a
+            second click at the old "The Vault" pill landed on "Collections"
+            (verified with elementFromPoint). The strip is SHARED CHROME: it
+            must not move when the content under it changes.
+            The slot mirrors the label's box exactly (h-11 w-[240px]), so the
+            cluster measures 765.95px on all four tabs and the strip never
+            moves. Nothing renders inside it on Vault — the reservation is
+            whitespace, not a dead control.
+            `hidden lg:block` is NOT a hedge, it is the correct domain. The
+            reservation is only meaningful while the cluster is ONE flex line;
+            once this `flex-wrap` row breaks, the tab strip is alone on line 1
+            and is therefore centred identically with or without the search box
+            — nothing to hold still. Reserving below the break instead PARKS AN
+            EMPTY 240px BOX on line 2 and shoves the lone List button to the
+            right edge (measured at 375px: List x 147.8 -> 273.8, which reads as
+            a broken header). `lg` is the breakpoint this feature already
+            answers to — VaultFitStage's FIT_MIN_W is 1024 and the vault's side
+            bubbles are `lg:`-only.
+            KNOWN RESIDUAL, stated rather than buried: between the wrap point
+            and `lg` the row IS still one line, so the 126px slide survives
+            there (measured at 1023px: tablist 125.52 -> 251.52). That band is
+            ~828-1023px in the sessionless preview and starts higher in the real
+            shell by the left nav's width. It is NOT a regression — it is
+            exactly today's behaviour, and it predates VaultFitStage, which does
+            not run below 1024 at all (so the Vault keeps the page scrollbar
+            like every other tab there and the 3px term below cannot occur).
+            Closing it needs a container query on the ROW's own width: a
+            viewport breakpoint cannot express it, because the row's available
+            width differs between the real shell and this preview host. Left out
+            of scope on purpose — the reported bug is desktop (>=1440x790),
+            where the strip is now bit-identical on all four tabs. */}
+        {tab === "vault" ? (
+          <div aria-hidden className="hidden h-11 w-[240px] lg:block" />
+        ) : (
+          <label className="flex h-11 w-[240px] items-center gap-2 rounded-xl border border-ink-700 bg-ink-850 px-3.5">
+            <Search size={14} className="shrink-0 text-ink-500" />
+            <input
+              value={globalSearch}
+              onChange={(e) => setGlobalSearch(e.target.value)}
+              placeholder="Search diamonds…"
+              className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-ink-500 focus:outline-none"
+            />
+          </label>
+        )}
+        {/* Was a single-purpose "List". The marketplace's other two create
+            actions had no entry point on this surface, so the button is now
+            the three-way menu; "Create Listing" is the same vault.openList
+            call it always was. */}
+        <MarketplaceCreateMenu
+          canCreateAuction={canCreateAuctions}
+          onAction={(action) => {
+            if (action === "listing") {
+              vault.openList(null); // fresh pick, no pre-selection
+            } else if (action === "auction") {
+              // The auctions board owns the create modal, so hop to the tab
+              // and bump the nonce it watches.
+              setTab("auctions");
+              setAuctionCreateNonce((n) => n + 1);
+            } else {
+              setCollectionOpen(true);
+            }
+          }}
+        />
       </div>
 
+      {/* Collections — the full landing: Diamonds rail + Collections
+          carousel + Collections table + Auctions rail (sample data until
+          the Collections backend lands). */}
       {tab === "market" && (
+        <DiamondsMarketplaceLanding
+          search={globalSearch}
+          onOpenAuctions={() => setTab("auctions")}
+        />
+      )}
+
+      {/* Diamonds (default) — the Sigma Diamonds HERO banner sits directly
+          above the collectibles browse grid. The Diamonds carousel/rail was
+          removed from this tab (round 39, user) — it lives on the Collections
+          tab's landing, so the default tab reads hero → browse with no rail. */}
+      {tab === "diamonds" && (
         <div className="space-y-10">
           <DiamondHero stats={data.stats} />
 
@@ -290,7 +346,10 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
             />
 
             {visible.length > 0 ? (
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+              // Tiers keyed to the ~162px min-content of the card price
+              // row inside the nav-flanked column: 5-up needs ~1200px of
+              // viewport (lg's 1024 gave ~150px tracks), 6-up needs 1600.
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 min-[1200px]:grid-cols-5 min-[1600px]:grid-cols-6">
                 {visible.map((b) => (
                   <DiamondBundleCard
                     key={b.id}
@@ -337,20 +396,28 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
         </div>
       )}
 
+      {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} canLoot={canLootAuctions} viewerId={viewerId} search={globalSearch} createNonce={auctionCreateNonce} />}
+
+      {/* The Vault tab is the one surface that overran the 1440x790 viewport
+          (measured: 740px of composition against 602px of column). It is fitted
+          by ONE uniform scale — no reflow, no smaller type utilities, no
+          dropped rows — exactly the way LiveRoomController fits the dock room.
+          See VaultFitStage for the geometry, the `s < 1` containing-block guard
+          and the gutter decision. Above ~1000px of viewport height s clamps to
+          1 and the transform disappears entirely. */}
       {tab === "vault" && (
-        <div className="space-y-5">
+        <VaultFitStage>
           <DiamondLeaderboard />
           <DiamondVault
-            balance={balance}
-            cost={VAULT_COST}
-            onScan={onScan}
-            onResult={onScanResult}
-            onSell={(tier) => {
-              setListTier(tier); // Vault win → open the modal pre-selected to the won tier
-              setListOpen(true);
-            }}
+            balance={vault.balance ?? 0}
+            cost={vault.cost}
+            costTierLabel={vault.costTierLabel}
+            onScan={vault.scan}
+            onResult={vault.handleResult}
+            // Vault win → open the modal pre-selected to the won tier
+            onSell={vault.openList}
           />
-        </div>
+        </VaultFitStage>
       )}
 
       {/* Buy flow: SOL debit + ownership + acquisition burst, then an in-modal success
@@ -365,14 +432,23 @@ export function DiamondsView({ data }: { data: DiamondMarketData }) {
         onConfirm={onBuyConfirm}
         onClose={() => setBuyTarget(null)}
       />
+      {/* Create Collection — from the toolbar's "+" menu. Unmounted while
+          closed so each open starts from a clean step 1. */}
+      {collectionOpen && (
+        <CreateCollectionModal onClose={() => setCollectionOpen(false)} />
+      )}
       {/* List flow: header "List" button (no pre-select) + a Vault win's "List on Market"
           (pre-selected to the won tier via listTier). */}
       <DiamondListModal
-        open={listOpen}
-        defaultTier={listTier}
-        onClose={() => setListOpen(false)}
+        open={vault.listOpen}
+        defaultTier={vault.listTier}
+        onClose={vault.closeList}
       />
-      <DiamondExplosion trigger={burst} colorRgb={burstColor} intensity={burstIntensity} />
+      <DiamondExplosion
+        trigger={vault.burst.trigger}
+        colorRgb={vault.burst.colorRgb}
+        intensity={vault.burst.intensity}
+      />
     </div>
   );
 }

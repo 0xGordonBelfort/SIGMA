@@ -16,9 +16,9 @@ import { join } from "node:path";
 
 const RPC = process.env.SOLANA_RPC_URL;
 if (!RPC) throw new Error("set SOLANA_RPC_URL");
-const PROGRAM_ID = new PublicKey("6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT");
+const PROGRAM_ID = new PublicKey("7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J");
 const COLL = "AAceUBrayQMx4TiVUBQNyrHfgXvMcJusJ3UYt5PZNqWd";
-const FEE_TREASURY = new PublicKey("62A2G4cXpUvoTPaxSyPNnNouMGuR3T7mDVz5tu1uGPEf");
+const FEE_TREASURY = new PublicKey("3ZjdGtXAhygDtqgkK21bbbScjV7QRGsEGJifM298ukDa");
 const BUBBLEGUM = new PublicKey("BGUMAp9Gq7iTEuizy4pqaxsTyUCBK68MDfK752saRPUY");
 const MCMT = new PublicKey("mcmt6YrQEMKw8Mw43FmpRLmf7BqRnFMKmAcbxE3xkAW");
 const MNOOP = new PublicKey("mnoopTCrg4p8ry25e4bcWA9XZjbNjMTfgYVGGEdRsf3");
@@ -28,7 +28,7 @@ const SET_PAUSED_DISC = Uint8Array.from([91, 60, 125, 192, 176, 225, 166, 218]);
 const PRICE = 20_000_000;
 
 const kp = (p) => Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(p, "utf8"))));
-const treasuryKp = kp("/Users/maxgains/Documents/Claude/Projects/sigma app 1/.secrets/diamonds-treasury-devnet.json");
+const treasuryKp = kp(process.env.DIAMONDS_KEYPAIR ?? join(homedir(), ".sigma-keys/diamonds-treasury-devnet.json"));
 const authBuyerKp = kp(join(homedir(), ".config/solana/id.json")); // config authority AND the buyer
 const conn = new Connection(RPC, "confirmed");
 const [CONFIG] = PublicKey.findProgramAddressSync([Buffer.from("config")], PROGRAM_ID);

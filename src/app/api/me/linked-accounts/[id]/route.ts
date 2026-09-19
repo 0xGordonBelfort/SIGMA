@@ -32,7 +32,12 @@ export async function DELETE(
   if (!row) {
     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   }
-  if (row.ownerId !== me.id) {
+  // Either side may delete the link: the OWNER (removing an account from
+  // their switcher) or the LINKED account (revoking a stored credential that
+  // can mint a session as them). Rows created by the old reverse-link
+  // behaviour are owned by the other account, so without this the person
+  // whose credential is stored had no way to revoke it.
+  if (row.ownerId !== me.id && row.linkedUserId !== me.id) {
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }
   await m.delete({ where: { id } });

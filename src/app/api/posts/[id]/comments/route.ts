@@ -2,17 +2,63 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/auth";
-import { createNotification } from "@/lib/notifications";
+import { MENTION_RE } from "@/lib/notifications";
+import { getCurrentUser, requireUser } from "@/lib/auth";
+import { createNotification, fanoutMentions } from "@/lib/notifications";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
+import { resolvePostGates } from "@/lib/creatorSubs";
+import { viewerMaySeePostsOf, visibleAuthorWhere } from "@/lib/posts";
 
 export async function GET(
-  _: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const comments = await prisma.post.findMany({
-    where: { parentPostId: id },
-    orderBy: { createdAt: "asc" },
+
+  // Cursor pagination. Without it a thread past the page size silently
+  // truncated: the extra replies existed in the DB and counted toward the
+  // reply count on the card, but nothing could ever render them.
+  //
+  // Unlike the timestamp cursors elsewhere (/api/posts/following et al.)
+  // this one is the id of the last reply served, fed to Prisma's native
+  // cursor. Replies are ordered ASCENDING, so a `createdAt > cursor`
+  // window would drop every reply sharing the boundary row's millisecond —
+  // exactly the truncation this is fixing, just moved to the page seam.
+  // The `id` tiebreak in the orderBy is what makes that keyset exact.
+  const url = new URL(req.url);
+  const cursor = url.searchParams.get("cursor");
+  const rawLimit = Number(url.searchParams.get("limit") ?? 100);
+  const limit = Math.min(
+    100,
+    Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 100)
+  );
+
+  // A cursor naming a row outside this thread would anchor the keyset at a
+  // foreign timestamp and serve an arbitrary slice, so reject it up front
+  // rather than returning a plausible-looking wrong page.
+  if (cursor) {
+    const anchor = await prisma.post.findUnique({
+      where: { id: cursor },
+      select: { parentPostId: true },
+    });
+    if (!anchor || anchor.parentPostId !== id) {
+      return NextResponse.json({ error: "INVALID_CURSOR" }, { status: 400 });
+    }
+  }
+
+  // ── A REPLY IS THE PROTECTED AUTHOR'S CONTENT TOO ──
+  // This served every reply on a thread to anyone, signed out included, while
+  // the profile Replies tab hides those same rows from that viewer and
+  // GET /api/posts/[id] answers 404 for them. Same rule as the feeds, applied
+  // as a query filter; the viewer is resolved before the fetch so a signed-in
+  // reader still sees their own replies. The `where` declares no OR of its
+  // own, so the spread is safe (see visibleAuthorWhere's contract).
+  // Resolved once and reused by the subscriber redaction below — this used to
+  // be read after the fetch, which is why the gate could not use it.
+  const viewer = await getCurrentUser().catch(() => null);
+  const rows = await prisma.post.findMany({
+    where: { parentPostId: id, ...visibleAuthorWhere(viewer?.id ?? null) },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     include: {
       author: {
         select: {
@@ -23,9 +69,30 @@ export async function GET(
         },
       },
     },
-    take: 100,
+    // Over-fetch by one to learn whether another page exists without a
+    // second count query.
+    take: limit + 1,
+    cursor: cursor ? { id: cursor } : undefined,
+    skip: cursor ? 1 : undefined,
   });
-  return NextResponse.json({ comments });
+
+  const comments = rows.slice(0, limit);
+  const last = comments[comments.length - 1];
+  const nextCursor = rows.length > limit && last ? last.id : null;
+
+  // Subscriber-only redaction — replies are top-level-PUBLIC by
+  // creation rule, but the fetch layer doesn't trust that: any
+  // SUBSCRIBERS reply row (e.g. a future backfill) redacts here too.
+  const { locked } = await resolvePostGates({
+    viewerId: viewer?.id ?? null,
+    posts: comments.map((c) => ({ id: c.id, authorId: c.authorId })),
+  });
+  return NextResponse.json({
+    comments: comments.map((c) =>
+      locked.has(c.id) ? { ...c, body: null, gated: true } : c
+    ),
+    nextCursor,
+  });
 }
 
 const PostSchema = z.object({ body: z.string().min(1).max(500) });
@@ -50,13 +117,26 @@ export async function POST(
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
 
+  // Rate limit after auth + cheap validation, before the DB writes.
+  const gate = rateLimit(`comment:${me.id}`, SOCIAL_LIMITS.comment);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   // Enforce the parent post's replyAudience setting before creating the
   // reply. Authors can always reply to themselves regardless of the gate.
   const parent = await prisma.post.findUnique({
     where: { id },
-    select: { authorId: true, replyAudience: true },
+    select: { authorId: true, replyAudience: true, body: true },
   });
   if (!parent) {
+    return NextResponse.json({ error: "PARENT_NOT_FOUND" }, { status: 404 });
+  }
+  // ── AND YOU MAY NOT REPLY INTO A THREAD YOU MAY NOT READ ──
+  // Existence was the only check, so a stranger could write into a protected
+  // account's thread and ring its author — and the 200-vs-404 split doubled as
+  // an existence oracle for post ids GET /api/posts/[id] refuses. Same guard
+  // and the same not-found shape POST /api/posts uses for quote creation, so a
+  // refusal stays indistinguishable from a deleted row.
+  if (!(await viewerMaySeePostsOf(parent.authorId, me.id))) {
     return NextResponse.json({ error: "PARENT_NOT_FOUND" }, { status: 404 });
   }
   if (parent.authorId !== me.id) {
@@ -92,12 +172,21 @@ export async function POST(
         );
       }
     } else if (parent.replyAudience === "MENTIONED") {
-      // Mention parsing isn't wired yet — until then, "Only mentioned"
-      // means only the author can reply.
-      return NextResponse.json(
-        { error: "REPLIES_RESTRICTED_TO_MENTIONED" },
-        { status: 403 }
+      // "Only mentioned" now means what it says: anyone @-mentioned in the
+      // post may reply. Uses the SAME parser the mention fan-out runs, so a
+      // user notified as mentioned can never be refused a reply. (It used to
+      // 403 everyone but the author, because mention parsing didn't exist.)
+      const mentioned = new Set(
+        [...(parent.body ?? "").matchAll(MENTION_RE)].map((m) =>
+          m[1].toLowerCase()
+        )
       );
+      if (!mentioned.has(me.username.toLowerCase())) {
+        return NextResponse.json(
+          { error: "REPLIES_RESTRICTED_TO_MENTIONED" },
+          { status: 403 }
+        );
+      }
     }
   }
 
@@ -126,6 +215,16 @@ export async function POST(
     actorId: me.id,
     type: "REPLY",
     postId: comment.id,
+  }).catch(() => {});
+
+  // @-mention fanout — everyone named in the reply gets a MENTION bell
+  // (pref-gated inside createNotification). The parent author is
+  // excluded: they were just rung with the richer REPLY above.
+  fanoutMentions({
+    actorId: me.id,
+    postId: comment.id,
+    body,
+    excludeIds: [parent.authorId],
   }).catch(() => {});
 
   return NextResponse.json({ comment });

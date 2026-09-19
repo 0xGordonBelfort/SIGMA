@@ -4,15 +4,22 @@
 // LeftSidebar (desktop), BottomMobileNav (mobile), MobileTopBar (mobile-
 // only header), MobileNavDrawer (mobile-only slide-in nav), and the
 // CreatePostModal. Desktop layout (lg+) is intentionally unchanged.
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { LeftSidebar } from "./LeftSidebar";
+import type { LinkedAccountRow } from "./AccountSwitcherFooter";
 import { BottomMobileNav } from "./BottomMobileNav";
 import { MobileTopBar } from "./MobileTopBar";
 import { MobileNavDrawer } from "./MobileNavDrawer";
 import { NavDrawerProvider } from "./NavDrawerContext";
 import { MiniLiveProvider, useMiniLive } from "./MiniLiveContext";
+import {
+  LiveRoomProvider,
+  LiveRoomHost,
+  useLiveRoom,
+} from "@/components/liveroom/LiveRoomController";
+import type { PreviewCurrentUser } from "@/components/liveroom/NewLiveRoomPreview";
 import {
   RightRailOverrideProvider,
   useRightRailOverride,
@@ -24,28 +31,52 @@ import {
   type QuoteCompose,
 } from "@/components/post/QuoteComposeContext";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
+import { ShellTopBar, TopBarProvider } from "@/components/chrome/TopBarContext";
+import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 import { useTerminalMode } from "./TerminalModeContext";
-import { isDockPath } from "@/components/dock/constants";
+import { isDockPath, isFixedPanePath, isFullWidthDockPath } from "@/components/dock/constants";
+import {
+  DockUxProvider,
+  useDockUx,
+  useWideDesktop,
+} from "@/components/dock/DockUxContext";
+import { MaxShellOrb } from "@/components/max/MaxShellOrb";
+import { warmableLazy, useIdleWarm } from "@/components/dock/warmableLazy";
+import {
+  preloadGoLiveChunk,
+  warmTopBarSurfaces,
+} from "@/components/chrome/TopBarContext";
+import { preloadMaxSurfaces } from "@/components/nav/LeftSidebar";
+import { preloadBadgesStorefront } from "@/components/dock/BadgesDockView";
+import { preloadDiamondLeaderboard } from "@/components/dock/DiamondLeaderboardDockView";
 import { cn } from "@/lib/utils";
 import type { PostCardData } from "@/components/post/PostCard";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 
-// Both modals are dynamic-imported so their (heavy) module graphs —
-// CreatePostModal pulls PostCard → clip editor, DesktopLiveRoomModal
-// pulls the live-room stack — stay out of the shared layout chunk that
-// every authed page ships. They're mounted only once their open flag
-// flips (composeOpen / modalSpaceId below), and the shared loaders are
-// warmed on idle after mount so opening still feels instant.
-const loadCreatePostModal = () => import("@/components/post/CreatePostModal");
-const CreatePostModal = dynamic(
-  () => loadCreatePostModal().then((m) => m.CreatePostModal),
-  { ssr: false, loading: () => null }
+// Both modals are split so their (heavy) module graphs — CreatePostModal
+// pulls PostCard → clip editor, DesktopLiveRoomModal pulls the live-room
+// stack — stay out of the shared layout chunk that every authed page ships.
+// They're mounted only once their open flag flips (composeOpen /
+// modalSpaceId below), and warmed on idle after mount so opening is instant.
+//
+// warmableLazy, not next/dynamic: idle-warming already removed the FETCH
+// from the click, but dynamic() also charges a ~330ms Suspense hop that a
+// warm chunk does not avoid. warmableLazy renders the resolved module in the
+// click's own commit, which is what makes the idle warm actually pay off.
+// Mechanism and measurements: warmableLazy.tsx.
+const createPost = warmableLazy(
+  () => import("@/components/post/CreatePostModal"),
+  (m) => m.CreatePostModal
 );
-const loadDesktopLiveRoomModal = () => import("./DesktopLiveRoomModal");
-const DesktopLiveRoomModal = dynamic(
-  () => loadDesktopLiveRoomModal().then((m) => m.DesktopLiveRoomModal),
-  { ssr: false, loading: () => null }
+const CreatePostModal = createPost.Component;
+const loadCreatePostModal = createPost.warm;
+
+const liveRoomModal = warmableLazy(
+  () => import("./DesktopLiveRoomModal"),
+  (m) => m.DesktopLiveRoomModal
 );
+const DesktopLiveRoomModal = liveRoomModal.Component;
+const loadDesktopLiveRoomModal = liveRoomModal.warm;
 // DockStation pulls the dock module registry (live tokens / trending /
 // live spaces content), so it's dynamic-imported like the modals above
 // to keep that graph out of the shared layout chunk — it only loads on
@@ -64,6 +95,8 @@ export function AppShell({
   followersCount,
   followingCount,
   points,
+  diamondRank,
+  diamondTotal,
   viewerBadges,
   linkedAccounts,
   embeddedWalletAddress,
@@ -83,6 +116,11 @@ export function AppShell({
   /** Engagement points balance — rendered next to the followers count
    *  in the mobile drawer header (with the parachute icon). */
   points?: number;
+  /** Viewer's position on the global diamond-points board, and the size of
+   *  that board. Both null/0 when the ranked scan is unavailable — the nav
+   *  counter then renders its total without a rank. */
+  diamondRank?: number | null;
+  diamondTotal?: number;
   /** Badges the viewer has earned — gold checkmark (founder / org owner),
    *  Δ org seats, Matrix seal. Rendered inline next to the display name
    *  in the mobile drawer header. Empty when the user has none. Typed via
@@ -91,15 +129,10 @@ export function AppShell({
   viewerBadges?: UserBadge[];
   /** Linked accounts for the mobile drawer's account-switcher footer.
    *  Each entry is one row from LinkedAccount + minimal user fields. */
-  linkedAccounts?: {
-    id: string;
-    user: {
-      id: string;
-      username: string;
-      displayName: string | null;
-      avatarUrl: string | null;
-    };
-  }[];
+  // Reuses LinkedAccountRow rather than re-declaring the shape: this inline
+  // copy omitted the wallet fields, so the addresses the layout now selects
+  // would have been typed away in transit even though they arrive at runtime.
+  linkedAccounts?: LinkedAccountRow[];
   /** Privy-provisioned embedded Solana wallet address. Threaded
    *  through to both the LeftSidebar (desktop) and MobileNavDrawer
    *  (mobile) footers, where it shows in the green-Σ wallet row.
@@ -120,22 +153,34 @@ export function AppShell({
   // Mobile-only — toggled by tapping the Sigma logo in the top bar.
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  // Warm both modal chunks once the main thread goes idle so the
-  // compose button / live cards open without a perceptible fetch
-  // delay despite the dynamic imports above. setTimeout fallback
-  // covers browsers without requestIdleCallback (older Safari).
-  useEffect(() => {
-    const prefetch = () => {
-      void loadCreatePostModal();
-      void loadDesktopLiveRoomModal();
-    };
-    if (typeof requestIdleCallback === "function") {
-      const id = requestIdleCallback(prefetch);
-      return () => cancelIdleCallback(id);
-    }
-    const t = setTimeout(prefetch, 1500);
-    return () => clearTimeout(t);
-  }, []);
+  // Warm EVERY click-to-open surface the shell can reach, once the main
+  // thread goes idle. This is what makes warmableLazy's synchronous path the
+  // normal one: hover only warms what the pointer happens to pass over (and
+  // touch has no hover at all), whereas by a second after page load all of
+  // these are resolved and their first click renders in one commit.
+  //
+  // Still off the critical path — the initial bundle does not contain them;
+  // they stream in behind first paint. setTimeout fallback covers browsers
+  // without requestIdleCallback (older Safari).
+  //
+  // ORDER IS LOAD ORDER, and the FIRST entry is a priority slot that goes
+  // out alone (useIdleWarm warms it, waits for it, then releases the rest
+  // together). Go Live holds that slot because it is the shell's most-
+  // clicked takeover and, at 238 KB, the one most punished by sharing a
+  // window with the megabyte-class CreatePost and live-room chunks: warmed
+  // inside the old single burst it took 1041ms to land on
+  // /preview?view=foryou, so every click before ~4.3s into the page load
+  // got DockChunkSkeleton and waited. Warmed alone the same chunk takes
+  // 176–200ms. Full timeline in useIdleWarm's comment.
+  useIdleWarm([
+    preloadGoLiveChunk, // ← priority: the Go Live composer, alone, first
+    loadCreatePostModal,
+    loadDesktopLiveRoomModal,
+    warmTopBarSurfaces, // Dex Boosts (Go Live is already resolved by here)
+    preloadMaxSurfaces, // Max console AND Max modal — separate chunks
+    preloadBadgesStorefront,
+    preloadDiamondLeaderboard,
+  ]);
 
   // /feed renders its own combined Sigma + Tabs sticky row inside
   // FeedTabs, so MobileTopBar self-suppresses there. Mirror that here:
@@ -146,19 +191,48 @@ export function AppShell({
   // three-column treatment: nav | reading-width main | 520px dock.
   // Everything else keeps today's two-column layout untouched.
   const isDockPage = isDockPath(pathname ?? "");
+  // Round 33 (item 1): For You + Profile run the FIXED-PANES desktop
+  // layout — the page itself never scrolls (lg+); the bar, the carousel
+  // and the dock are all pinned and only the middle content region
+  // scrolls in its own internal overflow-y area. Mobile is untouched
+  // (every class below is lg:-scoped).
+  const isFixedPane = isFixedPanePath(pathname ?? "");
 
-  function openCompose() {
+  // ── Context identity ────────────────────────────────────────────────
+  // These two objects are the VALUES of app-wide contexts, and PostCard —
+  // which is deliberately memo()'d (PostCard.tsx:201) — consumes
+  // QuoteComposeContext. A context value change re-renders every consumer
+  // regardless of memo, so rebuilding these objects on each AppShell render
+  // silently cancelled that memoisation for the whole feed.
+  //
+  // MEASURED on /preview?view=foryou at 1680px with a render counter in
+  // PostCard: opening the global composer (Create → Create Post) re-rendered
+  // 52 of 52 mounted PostCards, none of whose props had changed. AppShell
+  // re-renders on composeOpen / quotedPost / drawerOpen / liquidityMode /
+  // pathname, so every one of those was doing the same thing.
+  //
+  // useCallback with only setState functions in the closure ⇒ the handlers
+  // are stable for the component's lifetime, so the memo objects below never
+  // change identity and the feed is no longer re-rendered by shell state.
+  const openCompose = useCallback(() => {
     setQuotedPost(null);
     setComposeOpen(true);
-  }
+  }, []);
 
-  const quoteCtx: QuoteCompose = {
-    openCompose,
-    openQuoteModal: (post) => {
-      setQuotedPost(post);
-      setComposeOpen(true);
-    },
-  };
+  const openQuoteModal = useCallback((post: PostCardData) => {
+    setQuotedPost(post);
+    setComposeOpen(true);
+  }, []);
+
+  const quoteCtx: QuoteCompose = useMemo(
+    () => ({ openCompose, openQuoteModal }),
+    [openCompose, openQuoteModal]
+  );
+
+  const navDrawerCtx = useMemo(
+    () => ({ openDrawer: () => setDrawerOpen(true) }),
+    []
+  );
 
   // Liquidity mode re-skins the whole shell (nav + bottom bar + Create
   // button + accents) from green → blue via the `liquidity-theme` class.
@@ -167,12 +241,43 @@ export function AppShell({
   return (
     <QuoteComposeProvider value={quoteCtx}>
       <DiamondRewardsProvider>
-      <NavDrawerProvider value={{ openDrawer: () => setDrawerOpen(true) }}>
+      {/* r28 merge: main's LiveRoomProvider (v2 app-wide live room) joins
+          this branch's TopBarProvider in the provider stack. */}
+      <NavDrawerProvider value={navDrawerCtx}>
       <MiniLiveProvider>
+      <LiveRoomProvider>
       <RightRailOverrideProvider>
+      <TopBarProvider>
+      <DockUxProvider>
       <div
         className={cn(
           "min-h-screen flex justify-center",
+          // Fixed-panes pages: the viewport IS the page — nothing at the
+          // page level ever scrolls (probe: scrollHeight == clientHeight).
+          //
+          // `lg:relative` is the BACKSTOP that makes that probe true.
+          // `lg:overflow-hidden` alone does not: a descendant with
+          // `position:absolute` and no top/left (Tailwind's `sr-only` is
+          // exactly that) resolves its containing block to the nearest
+          // POSITIONED ancestor, and this whole subtree was static — so
+          // those boxes anchored to the initial containing block instead,
+          // escaped every overflow clip on the way up, and inflated
+          // documentElement.scrollHeight to their own document offset.
+          // That was the "blank gray scroll area" report: on
+          // /preview?view=foryou the sr-only spans in LiveSpacesGrid pushed
+          // the root scroller to 9303px against a 1000px viewport, and the
+          // sticky dock (top-[60px] inside a 940px-tall parent) slid out of
+          // view past ~940px of root scroll, leaving bare page background.
+          // FeedTabs' scroll region carries its own `lg:relative` for the
+          // same reason; this one covers every OTHER subtree on a
+          // fixed-pane page (profile, and anything added later) so one
+          // stray sr-only can never reintroduce a phantom page scroll.
+          // Only `position:absolute` descendants are affected — `fixed`
+          // ones need a transform/filter/contain ancestor, not this — and
+          // `relative` with z-index:auto creates no stacking context, so
+          // paint order is unchanged. lg-scoped: below lg the page still
+          // scrolls normally, exactly as before.
+          isFixedPane && "lg:relative lg:h-screen lg:overflow-hidden",
           liquidityMode && "liquidity-theme"
         )}
       >
@@ -183,48 +288,78 @@ export function AppShell({
             middle, Connect Wallet + diamond points pill at the
             bottom. Always sticky to the viewport so the footer
             never scrolls away. */}
-        <LeftSidebar
-          username={username}
-          displayName={displayName}
-          avatarUrl={avatarUrl}
-          isAdmin={isAdmin}
-          followersCount={followersCount}
-          followingCount={followingCount}
-          points={points}
-          badges={viewerBadges}
-          linkedAccounts={linkedAccounts ?? []}
-          embeddedWalletAddress={embeddedWalletAddress ?? null}
-          referralUrl={referralUrl ?? null}
-        />
+                  <LeftSidebar
+                    username={username}
+                    displayName={displayName}
+                    avatarUrl={avatarUrl}
+                    isAdmin={isAdmin}
+                    followersCount={followersCount}
+                    followingCount={followingCount}
+                    points={points}
+                    diamondRank={diamondRank ?? null}
+                    diamondTotal={diamondTotal ?? 0}
+                    badges={viewerBadges}
+                    linkedAccounts={linkedAccounts ?? []}
+                    embeddedWalletAddress={embeddedWalletAddress ?? null}
+                    referralUrl={referralUrl ?? null}
+                  />
 
-        {/* ── MAIN CONTENT — single full-width column ───────────────
+                  {/* ── RIGHT-OF-SIDEBAR COLUMN (round 28) ────────────────────
+            The platform bar now lives ABOVE the main/dock row, so it
+            spans the FULL width right of the sidebar (the user report:
+            "the header only spans the middle column" — on dock pages
+            the bar used to stop at the dock border, with the dock's
+            sticky panels riding up beside it). TwoToneTheme rides here
+            with it (global style tag, shell-level since r27). */}
+                  <div
+                    className={cn(
+                      "flex min-w-0 flex-1 flex-col",
+                      isFixedPane && "lg:min-h-0"
+                    )}
+                  >
+                    <TwoToneTheme />
+                    <ShellTopBar fullBleed />
+                    <div
+                      className={cn(
+                        "flex min-w-0 flex-1",
+                        // Fixed panes: the main/dock row is exactly the
+                        // viewport minus the 60px bar; children manage
+                        // their own internal overflow.
+                        isFixedPane && "lg:min-h-0 lg:overflow-hidden"
+                      )}
+                    >
+                      {/* ── MAIN CONTENT — single full-width column ───────────
             The app-wide standard layout: one full-width column to the
             right of the left nav (the Sigma Terminal layout). The width
             is fixed at SSR time — it no longer depends on any post-mount
             client state — so the layout paints correctly on first frame
             with no scrunch / reflow flash. Mobile keeps `pt-[64px]` for
             the fixed top bar. */}
-        <MainColumn
-          suppressMobileTopBar={suppressMobileTopBar}
-          showFollowFounderPrompt={showFollowFounderPrompt}
-          isDockPage={isDockPage}
-          onOpenDrawer={() => setDrawerOpen(true)}
-        >
-          {children}
-        </MainColumn>
+                      <MainColumn
+                        suppressMobileTopBar={suppressMobileTopBar}
+                        showFollowFounderPrompt={showFollowFounderPrompt}
+                        isDockPage={isDockPage}
+                        fixedPanes={isFixedPane}
+                        onOpenDrawer={() => setDrawerOpen(true)}
+                      >
+                        {children}
+                      </MainColumn>
 
-        {/* ── DOCKING STATION — dock pages, wide desktop only ───────
+                      {/* ── DOCKING STATION — dock pages, wide desktop only ───
             Per-account configurable module column (Live Tokens /
             Trending / Live Spaces). The inner content column is
             EXACTLY 520px (w-[544px] minus p-4/pl-2) so a docked
             live-room surface matches the phone-frame width used
             everywhere else. Sticky + self-scrolling, independent of
-            the main column. Hidden below 1440px — at that width the
+            the main column. Hidden below 1200px (DOCK_MIN_WIDTH_PX) — below that the
             page renders exactly as today (no mobile work here).
-            1440 = 288px nav + ≥576px main content + this column. */}
-        {isDockPage && <DockColumn />}
+            1200 ≈ 76px collapsed nav + ≥580px main content + this column (the nav rides collapsed through the 1200–1440 band).
+            Round 35 (item 4): always mounted — it renders null unless
+            the ROUTE is a dock page OR the current PAGE requested the
+            column via DockUxContext (the Terminal's cue tabs). */}
+                      <DockColumn routeDock={isDockPage} />
 
-        {/* ── RIGHT SIDEBAR — xl+ only ──────────────────────────────
+                      {/* ── RIGHT SIDEBAR — xl+ only ──────────────────────────
             Contextual surface (trending / suggested accounts / live
             rooms / top clips) that adapts based on the current
             pathname. Only shows from xl breakpoint up so smaller
@@ -234,57 +369,88 @@ export function AppShell({
             (e.g. /prediction-markets's dynamic trade + stats rail).
             When no override is registered, falls back to the standard
             <RightSidebar />. */}
-        <RightRailSlot />
+                      <RightRailSlot />
+                    </div>
+                  </div>
 
-        <BottomMobileNav username={username} onCompose={openCompose} />
+                  <BottomMobileNav
+                    username={username}
+                    onCompose={openCompose}
+                  />
 
-        {/* Mobile-only slide-in nav drawer — full sidebar mirror. */}
-        <MobileNavDrawer
-          open={drawerOpen}
-          onClose={() => setDrawerOpen(false)}
-          username={username}
-          displayName={displayName}
-          avatarUrl={avatarUrl}
-          isAdmin={isAdmin}
-          followersCount={followersCount ?? 0}
-          followingCount={followingCount ?? 0}
-          points={points ?? 0}
-          badges={viewerBadges ?? []}
-          linkedAccounts={linkedAccounts ?? []}
-          embeddedWalletAddress={embeddedWalletAddress ?? null}
-          referralUrl={referralUrl ?? null}
-        />
+                  {/* Mobile-only slide-in nav drawer — full sidebar mirror. */}
+                  <MobileNavDrawer
+                    open={drawerOpen}
+                    onClose={() => setDrawerOpen(false)}
+                    username={username}
+                    displayName={displayName}
+                    avatarUrl={avatarUrl}
+                    isAdmin={isAdmin}
+                    followersCount={followersCount ?? 0}
+                    followingCount={followingCount ?? 0}
+                    points={points ?? 0}
+                    badges={viewerBadges ?? []}
+                    linkedAccounts={linkedAccounts ?? []}
+                    embeddedWalletAddress={embeddedWalletAddress ?? null}
+                    referralUrl={referralUrl ?? null}
+                  />
 
-        {/* Mount-gated on composeOpen: the modal resets its own state
+                  {/* Mount-gated on composeOpen: the modal resets its own state
             and returns null whenever `open` is false, so unmounting on
             close is behaviorally identical to the old always-mounted
             render — and keeps the dynamic chunk unloaded until the
             first compose. */}
-        {composeOpen && (
-          <CreatePostModal
-            open={composeOpen}
-            onClose={() => {
-              setComposeOpen(false);
-              setQuotedPost(null);
-            }}
-            quotedPost={quotedPost}
-          />
-        )}
+                  {composeOpen && (
+                    <CreatePostModal
+                      open={composeOpen}
+                      onClose={() => {
+                        setComposeOpen(false);
+                        setQuotedPost(null);
+                      }}
+                      quotedPost={quotedPost}
+                    />
+                  )}
 
-        {/* Global co-host invite listener — shows toast anywhere in app */}
-        <CoHostInviteToast userId={userId} />
+                  {/* Global co-host invite listener — shows toast anywhere in app */}
+                  <CoHostInviteToast userId={userId} />
 
-        {/* The bottom-right floating compose (Σ) FAB was removed — "Create Post"
+                  {/* The bottom-right floating compose (Σ) FAB was removed — "Create Post"
             now lives at the top of the left-nav Create menu (same openCompose
             action). The mobile bottom-nav Σ button still handles posting. */}
 
-        {/* Desktop centered live-room modal — shows whenever a Live
-            Space card on the Profile rail (or any other surface)
-            sets `useMiniLive().modalSpaceId`. Mobile keeps the
-            existing /streams/[id] full-page experience. */}
+        {/* Legacy desktop live-room modal slot (v1). Kept mounted for the
+            planned cleanup pass, but it is dead in practice — its only trigger
+            (setModalSpaceId) is no longer called now that v2 is the app-wide
+            live room. */}
         <DesktopLiveRoomModalSlot />
+
+        {/* v2 LIVE ROOM — the single, app-wide room. One persistent instance
+            presented as a mid-screen modal, docked into the Docking Station
+            column, or minimized to a floating bubble (audio keeps playing).
+            Driven by useLiveRoom().openRoom() from every live-room entry
+            point. */}
+        <LiveRoomHost
+          currentUser={
+            {
+              id: userId,
+              username,
+              displayName: displayName ?? null,
+              avatarUrl: avatarUrl ?? null,
+              badges: viewerBadges ?? [],
+            } satisfies PreviewCurrentUser
+          }
+        />
+
+        {/* Round 33 (items 3-6): Max's orb floats top-right in the
+            header gap band on EVERY page. On dock pages (≥1200px) it
+            toggles the Docking Station; everywhere else it opens the
+            Max AI modal — its native job. */}
+        <MaxShellOrb dockCapable={isDockPage} />
       </div>
+      </DockUxProvider>
+      </TopBarProvider>
       </RightRailOverrideProvider>
+      </LiveRoomProvider>
       </MiniLiveProvider>
       </NavDrawerProvider>
       </DiamondRewardsProvider>
@@ -300,38 +466,84 @@ function MainColumn({
   suppressMobileTopBar,
   showFollowFounderPrompt,
   isDockPage,
+  fixedPanes,
   onOpenDrawer,
   children,
 }: {
   suppressMobileTopBar: boolean;
   showFollowFounderPrompt?: boolean;
   /** Dock pages cap the content at an X-like reading width once the
-   *  520px Docking Station column is visible (≥1440px) — the full-
+   *  520px Docking Station column is visible (≥1200px) — the full-
    *  width feed read as too stretched next to the dock. Non-dock
    *  pages render exactly as before. */
   isDockPage?: boolean;
+  /** Round 33 (item 1): fixed-panes pages get a height-constrained
+   *  flex column instead of a growing one — the page content inside
+   *  (FeedTabs / the profile page) pins its carousel and scrolls the
+   *  region below it internally. Always paired with isDockPage (the
+   *  fixed-pane pages are all dock pages). lg:-scoped; mobile keeps
+   *  the normal flowing column. */
+  fixedPanes?: boolean;
   onOpenDrawer: () => void;
   children: React.ReactNode;
 }) {
+  const bannerPathname = usePathname();
   const content = (
     <>
-      {showFollowFounderPrompt && <FollowFounderBanner />}
+      {/* Not on /messages: its shell is a 100vh−60px fixed-height pane pair
+          that budgets for the top bar ONLY — the banner above it would push
+          the composer below the fold again. */}
+      {showFollowFounderPrompt &&
+        !["/messages", "/c/", "/s/", "/sq/"].some((pfx) =>
+          bannerPathname?.startsWith(pfx)
+        ) && (
+        <FollowFounderBanner />
+      )}
       {children}
     </>
   );
   return (
     <main
-      className={`@container flex-1 min-w-0 w-full px-4 pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60 ${
+      className={cn(
+        // NO @container here: with the container-queries plugin registered,
+        // inline-size containment would make <main> the containing block for
+        // every position:fixed descendant (modal backdrops, dropdown scrims)
+        // — they'd anchor to the column instead of the viewport. Components
+        // that need container tiers declare their own nearer wrapper.
+        "flex-1 min-w-0 w-full px-4 pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pt-4 lg:border-l lg:border-ink-700/60",
+        // Fixed panes: the column is exactly the row's height and never
+        // scrolls itself — the page content's internal region does. The
+        // lg bottom padding goes to 0 so the scroll region reaches the
+        // viewport edge (its own content keeps breathing room).
+        fixedPanes
+          ? "lg:h-full lg:min-h-0 lg:flex lg:flex-col lg:overflow-hidden lg:pb-0"
+          : "lg:pb-6",
         suppressMobileTopBar ? "" : "pt-[64px]"
-      }`}
+      )}
     >
       <MobileTopBar onOpenDrawer={onOpenDrawer} />
+      {/* Round 24/27's PLATFORM header + shell-level TwoToneTheme moved UP
+          one level in round 28: they now render ABOVE this column's row (in
+          AppShell's right-of-sidebar wrapper) so the bar spans main + dock
+          instead of stopping at the dock border. */}
       {isDockPage ? (
         // Neutral wrapper: full width below the dock breakpoint (so
-        // sub-1440px rendering is unchanged), centered reading column
+        // sub-1200px rendering is unchanged), centered reading column
         // beside the dock above it. Keep the breakpoint in sync with
-        // the dock <aside> in AppShell.
-        <div className="w-full min-[1440px]:max-w-[680px] min-[1440px]:mx-auto">
+        // the dock <aside> in AppShell. On fixed-panes pages it joins
+        // the height chain so the page content can flex against it.
+        <div
+          className={cn(
+            "w-full",
+            // Feed-like dock pages read in the X-style 680px column beside
+            // the dock; the full-width set (Communities hub + chat rooms,
+            // founder 2026-08-18) keeps the whole band — dock closed means
+            // truly full width, dock open just slides them left.
+            !isFullWidthDockPath(bannerPathname ?? "") &&
+              "min-[1200px]:max-w-[680px] min-[1200px]:mx-auto",
+            fixedPanes && "lg:flex-1 lg:min-h-0 lg:flex lg:flex-col"
+          )}
+        >
           {content}
         </div>
       ) : (
@@ -342,23 +554,143 @@ function MainColumn({
 }
 
 /** The Docking Station column. The <aside> always renders on dock
- *  pages (CSS-hidden below 1440px) so the three-column layout is
+ *  pages (CSS-hidden below 1200px) so the three-column layout is
  *  stable from first paint, but DockStation itself only mounts once
- *  the viewport is actually wide enough — sub-1440px visitors never
+ *  the viewport is actually wide enough — sub-1200px visitors never
  *  download the dock module chunk or fetch /api/me/dock. */
-function DockColumn() {
-  // Same matchMedia pattern as AudioSpaceLayout's desktop gate.
-  const [wideDesktop, setWideDesktop] = useState(false);
+export function DockColumn({
+  routeDock = false,
+}: {
+  /** True when the ROUTE is a DOCK_PAGE_PREFIXES page. Pages can also
+   *  request the column at runtime via DockUxContext.setPageDock (round
+   *  35 — the Terminal's cue tabs); either flag mounts it. */
+  routeDock?: boolean;
+}) {
+  // Shared dock-breakpoint gate (was a local matchMedia — round 35 DRY;
+  // ≥1200px since founder 2026-08-27, see DOCK_MIN_WIDTH_PX).
+  const wideDesktop = useWideDesktop();
+  const asideRef = useRef<HTMLElement | null>(null);
+  const { registerDockSlot, roomId, surface } = useLiveRoom();
+  const { dockExtended, pageDock, dockOverride } = useDockUx();
+  const showColumn = routeDock || pageDock;
+  // Register this column as the "open-in-dock" surface target — but only while
+  // the dock is actually visible (≥1200px + mounted). When it isn't, the
+  // controller falls back to the modal surface so a docked room is never
+  // stranded.
   useEffect(() => {
-    const mql = window.matchMedia("(min-width: 1440px)");
-    setWideDesktop(mql.matches);
-    const onChange = (e: MediaQueryListEvent) => setWideDesktop(e.matches);
-    mql.addEventListener("change", onChange);
-    return () => mql.removeEventListener("change", onChange);
-  }, []);
+    registerDockSlot(wideDesktop && showColumn ? asideRef.current : null);
+    return () => registerDockSlot(null);
+  }, [registerDockSlot, wideDesktop, showColumn]);
+  // When a live room is docked, LiveRoomHost renders it (fixed) over this
+  // column — hide the module stack behind it so the room "populates the entire
+  // docking station". Hide with CSS (not unmount) so DockStation keeps its
+  // config + doesn't refetch /api/me/dock (nor flash) on every minimize/restore.
+  const dockRoomActive = roomId != null && surface === "dock";
+  // Round 33 (item 4): the Max orb retracts/extends the column. A docked
+  // live room forces it open — LiveRoomHost positions a fixed overlay over
+  // this aside's rect, so retracting underneath would strand the room.
+  const showExtended = dockExtended || dockRoomActive;
+  // Neither the route nor the page wants the column here (after hooks —
+  // registration above must keep running for cleanups).
+  if (!showColumn) return null;
   return (
-    <aside className="hidden min-[1440px]:block shrink-0 w-[544px] sticky top-0 h-screen overflow-y-auto p-4 pl-2 border-l border-ink-700/60">
-      {wideDesktop && <DockStation />}
+    <aside
+      ref={asideRef}
+      data-testid="dock-column"
+      data-dock-extended={showExtended ? "true" : "false"}
+      // Round 30 (item 1): the column sits UNDER the 60px shell bar (r28
+      // layout), so h-screen overflowed the page by exactly 60px — the
+      // "page scrolls because of the dock" report. Height accounts for the
+      // bar; the shell inside clamps to min(910px, what fits).
+      // Round 32 (amendment): the shell bar is FIXED now (sticky, never
+      // scrolls away), so the column pins BELOW it (top-[60px]) — its
+      // 100vh-60px height then fits the remaining viewport exactly.
+      // Round 33 (item 4): the aside is the RETRACT tween — width 544↔0
+      // over ~300ms (the RightRailSlot drawer recipe: fixed-width inner
+      // box, overflow-hidden outer, so module content never reflows
+      // mid-slide; the main column + carousel DO reflow wider, which is
+      // the point). DockStation stays MOUNTED while retracted, so band
+      // snap + per-module scroll state survive toggle cycles.
+      // Founder 2026-08-09 (Live Spaces report): the column must NOT change
+      // width when a room docks — the earlier hug-the-scaled-room width made
+      // the whole feed reflow on join. It stays the full 544px and
+      // LiveRoomHost centers the height-scaled room inside it.
+      className={cn(
+        "hidden min-[1200px]:block shrink-0 sticky top-[60px] h-[calc(100vh-60px)] overflow-hidden",
+        "transition-[width] duration-300 ease-out",
+        showExtended ? "w-[544px]" : "w-0"
+      )}
+    >
+      {/* Inner box: the column's old chrome (padding + left border +
+          internal scroll) at a FIXED 544px, plus a transform tween that
+          shrinks it toward the TOP-RIGHT — i.e. toward the orb — while
+          the width clips. */}
+      <div
+        className={cn(
+          "h-full w-[544px] overflow-y-auto p-4 pl-2 border-l border-ink-700/60",
+          "origin-top-right transition-[transform,opacity] duration-300 ease-out",
+          // Round 34 (item 1): NO transform classes at rest — an identity
+          // transform still makes this wrapper the containing block for
+          // fixed-position descendants (it localized the ＋ dropdown's
+          // old click-away backdrop to the dock column). `transform:none`
+          // ⇄ translate/scale still tweens fine.
+          showExtended
+            ? "opacity-100"
+            : "translate-x-10 -translate-y-3 scale-90 opacity-0"
+        )}
+      >
+      {wideDesktop && (
+        // Round 29 (ws6, user): the dock is the LOCKED 520×910 modal-parity
+        // shell — exactly 520 wide × 910 tall, rounded-24 bordered like the
+        // live/clips modals, its modules scrolling INSIDE — instead of the
+        // old full-height open column. max-h guards short viewports (the
+        // shell shrinks rather than clipping the page). The docked live
+        // room still hides the module stack exactly as before.
+        <div className={dockRoomActive ? "hidden" : undefined}>
+          <div
+            data-testid="dock-shell"
+            // min(910, viewport − bar 60 − aside padding 32): 910 is the
+            // locked target on tall viewports; shorter screens shrink the
+            // shell instead of scrolling the page (round 30, item 1).
+            className={cn(
+              "h-[min(910px,calc(100vh-92px))] w-[520px] rounded-[24px] border border-ink-700 bg-ink-900/80 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm",
+              // Horizontal padding is untouched. The VERTICAL padding is
+              // dropped for a semi-view: that view is a fixed-height column
+              // sized to this box, so 12px top + 12px bottom was 24px the
+              // ticket could not use and the chart/engagement stack was
+              // paying for. The module stack keeps its cushion.
+              dockOverride != null ? "px-3 py-0" : "p-3",
+              // The MODULE STACK scrolls — it is an arbitrary, user-ordered
+              // list and always has. A SEMI-EXPANDED view does not: it is a
+              // fixed-height flex column sized to this shell by
+              // useDockFrameHeight, so anything that overflows it is a
+              // layout bug that scrolling would hide rather than fix.
+              // Pinning it to overflow-hidden while an override is mounted
+              // is what makes "no scrolling" a property of the view instead
+              // of a coincidence of the current viewport.
+              dockOverride != null ? "overflow-hidden" : "overflow-y-auto"
+            )}
+          >
+            {/* Round 35 (item 4): a page-owned SEMI-EXPANDED view (the
+                in-dock ticket) replaces the module stack while set. The
+                stack stays MOUNTED (CSS-hidden) so its module scroll /
+                config state survives selecting + deselecting cards. */}
+            <div className={dockOverride != null ? "hidden" : undefined}>
+              <DockStation />
+            </div>
+            {dockOverride != null && (
+              // h-full/min-h-0: the shell is the fixed-height box — an
+              // auto-height host collapses every h-full panel inside it
+              // (natural-height content overflowing the shell is what
+              // clipped the leaderboard's dev-wallet footer).
+              <div data-testid="dock-semi-view" className="h-full min-h-0">
+                {dockOverride}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      </div>
     </aside>
   );
 }
@@ -380,8 +712,43 @@ function DesktopLiveRoomModalSlot() {
  *  rail via useRightRailOverride() (e.g. the Sigma Terminal create
  *  preview / the Predictions trade rail); when none is registered the
  *  slot renders nothing. */
-function RightRailSlot() {
-  const { rightRail } = useRightRailOverride();
-  if (rightRail) return <>{rightRail}</>;
-  return null;
+/** Round 29 (ws3): override rails are hidden by default behind a slim
+ *  edge toggle. Clicking it slides the rail out/in (~300ms) via the
+ *  animatable 0fr↔1fr grid-track trick (works for any rail width); the
+ *  open state lives in RightRailOverrideContext so pages can adapt
+ *  (e.g. the Terminal cue grids drop 5→4 per row while it's out). */
+export function RightRailSlot() {
+  const { rightRail, railOpen, setRailOpen } = useRightRailOverride();
+  if (!rightRail) return null;
+  return (
+    <div className="hidden xl:flex shrink-0 items-stretch">
+      {/* Slim edge toggle — a vertical grab tab, sticky mid-viewport. */}
+      <button
+        type="button"
+        onClick={() => setRailOpen(!railOpen)}
+        aria-label={railOpen ? "Hide right rail" : "Show right rail"}
+        aria-expanded={railOpen}
+        data-testid="right-rail-toggle"
+        className="sticky top-1/2 z-40 h-16 w-4 shrink-0 -translate-y-1/2 self-start rounded-l-lg border border-r-0 border-ink-700 bg-ink-800 text-ink-400 transition-colors hover:bg-ink-700 hover:text-white"
+      >
+        <span className="text-[10px] leading-none" aria-hidden>
+          {railOpen ? "›" : "‹"}
+        </span>
+      </button>
+      <div
+        data-testid="right-rail-drawer"
+        data-open={railOpen ? "true" : "false"}
+        // Explicit width tween (every registered rail is the standard
+        // 432px column) — fr-track tricks contribute no width inside a
+        // flex row. The inner box stays 432 so content never reflows
+        // mid-slide; overflow-hidden clips it while closed/animating.
+        className={cn(
+          "overflow-hidden transition-[width] duration-300 ease-out",
+          railOpen ? "w-[432px]" : "w-0"
+        )}
+      >
+        <div className="w-[432px]">{rightRail}</div>
+      </div>
+    </div>
+  );
 }

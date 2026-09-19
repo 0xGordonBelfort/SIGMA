@@ -7,18 +7,21 @@
 //   market type toggle (Crypto Price vs Live / Social)
 //     → price:  asset (SOL / BTC) + comparator (≥ / ≤) + threshold (USD)
 //     → social: the question
-//   → DURATION SLIDER (5 min → 24 h, log-scaled)
+//   → DURATION SLIDER (5 min → 7 days, log-scaled — the ceiling comes from
+//     src/lib/predictions/duration.ts, never a literal here)
 //   → currency (SOL / USDC)
 //   → optional graphic
 //   → review & sign
 //
 // ── MONEY SAFETY ────────────────────────────────────────────────────────────
 // This component is presentational w.r.t. funds. It ASSEMBLES the V3 market
-// payload and shows a "ready to sign" review state. It NEVER moves money: the
-// real on-chain `create_market` (0.1 SOL create fee + escrow init) is a
-// wallet-signed action that runs only once the audited escrow program is
-// deployed (NEXT_PUBLIC_SIGMA_PROGRAM_ID / escrow program id present). Until
-// then `onCreate` is a no-op stub the parent can wire to a draft endpoint.
+// payload; the real on-chain `create_market` (0.1 SOL create fee + escrow
+// init) is a wallet-signed action executed by the parent's `onCreate` handler
+// (PredictionMarketsPageLayout wires it to useEscrow().createMarket + the DB
+// persist). When `onCreate` is wired the success state is a REAL receipt —
+// the market exists on-chain and the fee was paid, with the tx signature when
+// the handler returns it. Only the default no-op stub keeps the legacy
+// "activates once the escrow program is deployed" copy.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -36,11 +39,20 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  MIN_DURATION_SEC,
+  MAX_DURATION_SEC,
+} from "@/lib/predictions/duration";
+import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 /* ── Domain constants (mirror the V3 spec + escrow program) ───────────────── */
 
-const MIN_SEC = 300; // 5 minutes
-const MAX_SEC = 86_400; // 24 hours
+// Duration bounds come from the shared policy module: 7-day product max
+// (founder 2026-08-24), clamped to what the DEPLOYED escrow program
+// accepts — see src/lib/predictions/duration.ts for the redeploy flip.
+const MIN_SEC = MIN_DURATION_SEC;
+const MAX_SEC = MAX_DURATION_SEC;
 const PLATFORM_FEE_BPS = 400;
 const CREATOR_FEE_BPS = 100;
 const TOTAL_FEE_PCT = (PLATFORM_FEE_BPS + CREATOR_FEE_BPS) / 100; // 5
@@ -67,9 +79,12 @@ const PRICE_ASSETS = [
 ];
 type PriceAssetKey = (typeof PRICE_ASSETS)[number]["key"];
 
+// Escrow RAIL picker — the on-chain asset the market settles in. Asset
+// names stay (the creator genuinely picks the escrow asset); every
+// user-facing FIGURE is dollars (USD-first 2026-08-23).
 const CURRENCIES = [
-  { key: "SOL" as const, label: "SOL", sub: "lamports", glyph: "◎" },
-  { key: "USDC" as const, label: "USDC", sub: "1e6 base", glyph: "$" },
+  { key: "SOL" as const, label: "SOL", sub: "native escrow", glyph: "◎" },
+  { key: "USDC" as const, label: "USDC", sub: "dollar escrow", glyph: "$" },
 ];
 type CurrencyKey = (typeof CURRENCIES)[number]["key"];
 
@@ -102,24 +117,33 @@ function snapSec(s: number): number {
   let snapped: number;
   if (s <= 3600) snapped = Math.round(s / 300) * 300; // ≤1h → 5m grid
   else if (s <= 6 * 3600) snapped = Math.round(s / 900) * 900; // ≤6h → 15m grid
-  else snapped = Math.round(s / 3600) * 3600; // >6h → 1h grid
+  else if (s <= 48 * 3600) snapped = Math.round(s / 3600) * 3600; // ≤2d → 1h grid
+  else snapped = Math.round(s / (6 * 3600)) * (6 * 3600); // >2d → 6h grid
   return Math.min(MAX_SEC, Math.max(MIN_SEC, snapped));
 }
 function fmtDuration(s: number): string {
-  const h = Math.floor(s / 3600);
+  const d = Math.floor(s / 86_400);
+  const h = Math.floor((s % 86_400) / 3600);
   const m = Math.round((s % 3600) / 60);
+  if (d && h) return `${d}d ${h}h`;
+  if (d) return `${d}d`;
   if (h && m) return `${h}h ${m}m`;
   if (h) return `${h}h`;
   return `${m}m`;
 }
 
+// Presets past the active ceiling are dropped, so the row stays honest
+// while the deployed program still caps at 24h and grows to the 7-day
+// policy the moment the redeploy flip lands (duration.ts).
 const PRESETS = [
   { label: "5m", sec: 300 },
   { label: "15m", sec: 900 },
   { label: "1h", sec: 3600 },
   { label: "6h", sec: 21_600 },
   { label: "24h", sec: 86_400 },
-];
+  { label: "3d", sec: 3 * 86_400 },
+  { label: "7d", sec: 7 * 86_400 },
+].filter((p) => p.sec <= MAX_SEC);
 
 /* ── Payload type (what a wired backend / wallet-sign step would consume) ──── */
 
@@ -139,12 +163,21 @@ export interface CreateMarketPayload {
   creatorFeeBps: number;
 }
 
+export interface CreatedMarketResult {
+  /** Confirmed on-chain tx signature of the create_market, when available —
+   *  shown in the success receipt with an explorer link. */
+  signature?: string;
+}
+
 export interface CreatePredictionComposerProps {
   open: boolean;
   onClose: () => void;
-  /** Stub seam. Resolves once the (eventual) draft row / wallet-sign succeeds.
-   *  Presentational by default — see the MONEY SAFETY note above. */
-  onCreate?: (payload: CreateMarketPayload) => Promise<void> | void;
+  /** Wallet-sign seam — see MONEY SAFETY. Default no-op resolves instantly.
+   *  Wired handlers may return the confirmed tx signature so the success
+   *  state can link the on-chain receipt. */
+  onCreate?: (
+    payload: CreateMarketPayload
+  ) => Promise<CreatedMarketResult | void> | CreatedMarketResult | void;
 }
 
 export function CreatePredictionComposer({
@@ -152,6 +185,8 @@ export function CreatePredictionComposer({
   onClose,
   onCreate,
 }: CreatePredictionComposerProps) {
+  // USD-first: the create fee is stated at the live rate.
+  const { price: composerSolUsd } = useSolUsd();
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
@@ -170,6 +205,12 @@ export function CreatePredictionComposer({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  // Whether the success state reflects a REAL executed on-chain create
+  // (onCreate was wired and resolved — the 0.1 SOL fee was paid) vs the
+  // unwired no-op stub — and the tx signature when the handler returned
+  // one. Drives which DoneState copy renders.
+  const [createdOnChain, setCreatedOnChain] = useState(false);
+  const [createdSig, setCreatedSig] = useState<string | null>(null);
 
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -188,6 +229,8 @@ export function CreatePredictionComposer({
     setSubmitting(false);
     setError(null);
     setDone(false);
+    setCreatedOnChain(false);
+    setCreatedSig(null);
     if (closeTimer.current) {
       clearTimeout(closeTimer.current);
       closeTimer.current = null;
@@ -243,10 +286,31 @@ export function CreatePredictionComposer({
     return question.trim();
   }, [type, comparator, thresholdValid, thresholdNum, activeAsset.label, durationSec, question]);
 
+  // FAIL CLOSED (founder 2026-08-30). The create fee is a REAL on-chain
+  // lamport transfer to config.platform_wallet (prediction-escrow lib.rs:
+  // 163-173, `if config.create_fee_lamports > 0 { system_program::transfer(…) }`).
+  // Without an oracle term the copy degraded from "~$X to create" to "small
+  // create fee" and the market was still created and the fee still paid — a
+  // charge the creator was never shown a number for.
+  // ── SOCIAL MARKETS NO LONGER CREATE ON CHAIN ──
+  //
+  // A social market creates as Resolution::HOST, and create_market sets
+  // `market.resolver = creator` — the creator would decide their own payout
+  // with nothing staked. The mirror route refuses to record one and the page
+  // layout refuses to sign one, so offering a live Create button here would
+  // walk the user into a wallet prompt for a market that cannot exist.
+  //
+  // The submit is disabled and the panel explains where social markets DO
+  // live (the suggest flow, which creates a platform-ledger market whose
+  // outcome can be challenged) rather than failing at the last step.
+  const onChainCreateBlocked = type === "social";
+
   const canSubmit = useMemo(() => {
+    if (onChainCreateBlocked) return false;
+    if (composerSolUsd == null) return false;
     if (type === "price") return thresholdValid;
     return question.trim().length >= QUESTION_MIN;
-  }, [type, thresholdValid, question]);
+  }, [type, thresholdValid, question, composerSolUsd, onChainCreateBlocked]);
 
   function onFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0] ?? null;
@@ -264,8 +328,10 @@ export function CreatePredictionComposer({
       if (submitting || done) return;
       setError(null);
 
-      if (type === "social" && question.trim().length < QUESTION_MIN) {
-        setError(`Question must be at least ${QUESTION_MIN} characters.`);
+      if (onChainCreateBlocked) {
+        setError(
+          "Social markets don't settle on chain — the program would name you as the resolver of your own market. Use Suggest a market instead; it runs on the platform ledger, where the outcome can be challenged."
+        );
         return;
       }
       if (type === "price" && !thresholdValid) {
@@ -273,31 +339,86 @@ export function CreatePredictionComposer({
         return;
       }
 
-      const payload: CreateMarketPayload = {
-        engine: "PARIMUTUEL",
-        resolutionKind: type === "price" ? "PRICE_PYTH" : "LIVE_SOCIAL",
-        question: composedQuestion,
-        currency,
-        durationSeconds: durationSec,
-        platformFeeBps: PLATFORM_FEE_BPS,
-        creatorFeeBps: CREATOR_FEE_BPS,
-        ...(type === "price"
-          ? {
-              asset,
-              pythFeedId: activeAsset.feedId,
-              comparator,
-              thresholdUsd: thresholdNum,
-            }
-          : {}),
-      };
-
       setSubmitting(true);
       try {
-        // Presentational: the parent's stub (or, later, the wallet-signed
-        // create_market) runs here. Default no-op resolves instantly.
-        await onCreate?.(payload);
+        // Upload the optional cover image FIRST (before the wallet-signed
+        // create) so the payload carries a real URL instead of silently
+        // discarding the file — same POST /api/upload/prediction-market
+        // seam the admin PredictionMarketManager uses. A failed upload
+        // aborts with the error surfaced so nothing is lost quietly.
+        let imageUrl: string | null = null;
+        if (imageFile) {
+          const form = new FormData();
+          form.append("file", imageFile);
+          const uploadRes = await fetch("/api/upload/prediction-market", {
+            method: "POST",
+            body: form,
+          });
+          const uploadData = (await uploadRes.json().catch(() => ({}))) as {
+            publicUrl?: string;
+            message?: string;
+            error?: string;
+          };
+          if (!uploadRes.ok || !uploadData.publicUrl) {
+            throw new Error(
+              uploadData.message ??
+                uploadData.error ??
+                "Cover image upload failed — try again or remove the image."
+            );
+          }
+          imageUrl = uploadData.publicUrl;
+        }
+
+        // ⚠️ PRICE_PYTH HAS NO RESOLVE PATH IN THIS APP YET (2026-08-29).
+        // On chain, resolve() for PricePyth is permissionless — but it needs a
+        // fresh Pyth PriceUpdateV2 posted and resolve called, and NOTHING in
+        // this app does that: the only resolve UI gates itself off for these
+        // markets (ParimutuelActions computes `isHost` as
+        // `m.resolution !== Resolution.PRICE_PYTH`), and vercel.json has no
+        // prediction-escrow resolve cron. So a price market takes bets and then
+        // sits until someone resolves it by hand or the 90-day claim grace
+        // forfeits the pot.
+        //
+        // NOT blocked here: the escrow program is devnet-only, so no real funds
+        // are at stake today, and the founder may be wiring the Pyth resolver.
+        // This must NOT reach mainnet unresolved — either ship the resolver
+        // (a cron posting the price update and calling resolve) or stop
+        // offering `type === "price"` in this composer.
+        const payload: CreateMarketPayload = {
+          engine: "PARIMUTUEL",
+          resolutionKind: type === "price" ? "PRICE_PYTH" : "LIVE_SOCIAL",
+          question: composedQuestion,
+          currency,
+          durationSeconds: durationSec,
+          imageUrl,
+          platformFeeBps: PLATFORM_FEE_BPS,
+          creatorFeeBps: CREATOR_FEE_BPS,
+          ...(type === "price"
+            ? {
+                asset,
+                pythFeedId: activeAsset.feedId,
+                comparator,
+                thresholdUsd: thresholdNum,
+              }
+            : {}),
+        };
+
+        // Wired handlers (the page layout) run the wallet-signed
+        // create_market + DB persist here and may return the confirmed tx
+        // signature; the default no-op stub resolves instantly.
+        const res = (await onCreate?.(payload)) as
+          | CreatedMarketResult
+          | undefined;
+        setCreatedOnChain(!!onCreate);
+        setCreatedSig(res?.signature ?? null);
         setDone(true);
-        closeTimer.current = setTimeout(() => onClose(), 2200);
+        // Real on-chain creates keep the receipt up until the user
+        // dismisses it — auto-vanishing a receipt for a paid create
+        // invites a duplicate market. Only the unwired no-op stub keeps
+        // the legacy auto-close. (Same rule as ParimutuelBetSheet.)
+        if (!onCreate) {
+          closeTimer.current = setTimeout(() => onClose(), 2200);
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : "Could not create market.");
       } finally {
@@ -313,12 +434,15 @@ export function CreatePredictionComposer({
       composedQuestion,
       currency,
       durationSec,
+      imageFile,
       asset,
       activeAsset.feedId,
       comparator,
       thresholdNum,
       onCreate,
       onClose,
+    ,
+      onChainCreateBlocked,
     ]
   );
 
@@ -393,6 +517,9 @@ export function CreatePredictionComposer({
             question={composedQuestion}
             currency={currency}
             durationSec={durationSec}
+            created={createdOnChain}
+            signature={createdSig}
+            onClose={onClose}
           />
         ) : (
           <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
@@ -406,6 +533,28 @@ export function CreatePredictionComposer({
                 value={type}
                 onChange={(v) => setType(v as MarketType)}
               />
+
+              {/* Social markets don't settle on chain — say so HERE, at the
+                  moment the tab is picked, rather than letting the user fill
+                  the whole form and fail at Create. */}
+              {onChainCreateBlocked ? (
+                <div className="rounded-2xl border border-amber-500/30 bg-amber-500/[0.07] px-4 py-3">
+                  <p className="text-[12.5px] font-bold text-amber-300">
+                    Social markets don&rsquo;t settle on chain
+                  </p>
+                  <p className="mt-1 text-[12px] leading-relaxed text-ink-300">
+                    On chain, the escrow program names the market&rsquo;s creator as its
+                    resolver &mdash; you would be deciding your own payout. Social markets run
+                    on the platform ledger instead, where the outcome is proposed, opened to
+                    challenge, and settled by arbitration.
+                  </p>
+                  <p className="mt-1.5 text-[12px] leading-relaxed text-ink-400">
+                    Use <span className="font-semibold text-ink-200">Suggest a market</span> to
+                    create one. Crypto price markets still settle on chain, trustlessly, from a
+                    price feed.
+                  </p>
+                </div>
+              ) : null}
 
               {type === "price" ? (
                 <div className="space-y-4">
@@ -491,8 +640,13 @@ export function CreatePredictionComposer({
                     placeholder="Will the host hit 10k viewers this stream?"
                     className={cn(inputCls, "resize-none leading-relaxed")}
                   />
+                  {/* This line used to read "Resolved by you (the host) when
+                      time's up" — which is now the OPPOSITE of what happens,
+                      and it sat directly under the panel saying so. Host
+                      self-resolution is exactly the path that was removed. */}
                   <p className="text-[11px] text-ink-400 mt-1.5">
-                    Resolved by you (the host) when time's up — winners split the pot.
+                    Outcomes are proposed with a source, open to challenge, then settled — the
+                    host doesn&rsquo;t call their own market.
                   </p>
                 </div>
               )}
@@ -598,7 +752,11 @@ export function CreatePredictionComposer({
                   <Clock size={12} />
                   Closes in {fmtDuration(durationSec)} · {TOTAL_FEE_PCT}% fee
                 </span>
-                <span className="text-[11px] text-ink-500">0.1 SOL to create</span>
+                <span className="text-[11px] text-ink-500">
+                  {composerSolUsd != null
+                    ? `~$${(0.1 * composerSolUsd).toFixed(2)} to create`
+                    : "small create fee"}
+                </span>
               </div>
               <button
                 type="submit"
@@ -899,11 +1057,22 @@ function DoneState({
   question,
   currency,
   durationSec,
+  created,
+  signature,
+  onClose,
 }: {
   question: string;
   currency: CurrencyKey;
   durationSec: number;
+  /** True when `onCreate` was wired and resolved — the market was CREATED
+   *  on-chain and the 0.1 SOL create fee was paid. False only for the
+   *  unwired no-op stub. */
+  created: boolean;
+  signature: string | null;
+  onClose: () => void;
 }) {
+  // USD-first: the create fee is stated at the live rate.
+  const { price: composerSolUsd } = useSolUsd();
   return (
     <div className="flex-1 overflow-y-auto px-6 py-8 flex flex-col items-center text-center">
       <div
@@ -912,16 +1081,66 @@ function DoneState({
       >
         <Check size={28} className="text-emerald-300" />
       </div>
-      <h3 className="text-[18px] font-extrabold text-white">Market ready</h3>
-      <p className="text-[13px] text-ink-300 mt-1.5 max-w-[340px] leading-relaxed">
-        Sign in your wallet to post{" "}
-        <span className="font-semibold text-white">“{question}”</span> on-chain
-        ({currency}, {fmtDuration(durationSec)}). Your 0.1 SOL create fee opens
-        the escrow — every bet and payout is verifiable on Solscan.
-      </p>
-      <div className="mt-4 px-3 py-1.5 rounded-full bg-ink-800/70 border border-ink-700 text-[11px] text-ink-400">
-        On-chain creation activates once the escrow program is deployed.
-      </div>
+      {created ? (
+        // Real executed create — receipt copy + tx signature / explorer
+        // link (grammar copied from ParimutuelBetSheet's DoneState).
+        <>
+          <h3 className="text-[18px] font-extrabold text-white">
+            Market is live
+          </h3>
+          <p className="text-[13px] text-ink-300 mt-1.5 max-w-[340px] leading-relaxed">
+            <span className="font-semibold text-white">“{question}”</span> is
+            created on-chain ({currency} escrow, {fmtDuration(durationSec)}).
+            Your{" "}
+            {composerSolUsd != null
+              ? `~$${(0.1 * composerSolUsd).toFixed(2)}`
+              : "small"}{" "}
+            create fee opened the escrow — every bet and payout is verifiable
+            on Solscan.
+          </p>
+          {signature && (
+            <div className="mt-4 w-full max-w-[320px] rounded-xl border border-green-400/50 bg-green-500/15 px-3 py-2 text-left space-y-1">
+              <div className="font-mono text-[10px] text-green-100/90 break-all">
+                tx: {signature.slice(0, 32)}…
+              </div>
+              <a
+                href={`https://explorer.solana.com/tx/${signature}${EXPLORER_CLUSTER_PARAM}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-block text-[11px] underline text-green-300 hover:text-green-200"
+              >
+                View on Solana Explorer
+              </a>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="mt-5 w-full max-w-[320px] h-10 rounded-xl bg-white/10 border border-white/15 text-white text-[12px] font-extrabold tracking-wide hover:bg-white/15 transition"
+          >
+            Done
+          </button>
+        </>
+      ) : (
+        // Unwired no-op stub — nothing was signed; keep the legacy
+        // pre-deploy copy.
+        <>
+          <h3 className="text-[18px] font-extrabold text-white">Market ready</h3>
+          <p className="text-[13px] text-ink-300 mt-1.5 max-w-[340px] leading-relaxed">
+            Sign in your wallet to post{" "}
+            <span className="font-semibold text-white">“{question}”</span> on-chain
+            ({currency} escrow, {fmtDuration(durationSec)}). Your{" "}
+            {composerSolUsd != null
+              ? `~$${(0.1 * composerSolUsd).toFixed(2)}`
+              : "small"}{" "}
+            create fee opens the escrow — every bet and payout is verifiable
+            on Solscan.
+          </p>
+          <div className="mt-4 px-3 py-1.5 rounded-full bg-ink-800/70 border border-ink-700 text-[11px] text-ink-400">
+            On-chain creation activates once the escrow program is deployed.
+          </div>
+        </>
+      )}
     </div>
   );
 }

@@ -6,6 +6,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Send, Loader2, Users, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+// DEMO_MODE-ONLY thread fixtures — [] for every id with the flag off.
+import { demoThreadMessages } from "@/lib/demoMessages";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { SigmaMark } from "@/components/ui/SigmaMark";
@@ -36,6 +38,23 @@ interface Other {
   badges?: UserBadge[];
 }
 
+/** Page size of GET /api/conversations/[id]/messages (its default take). */
+const DM_PAGE_SIZE = 50;
+
+/** Why a send was refused, in the user's terms. Mirrors the branches of
+ *  POST /api/conversations/[id]/messages exactly. */
+function sendFailureMessage(status: number, code?: string): string {
+  if (status === 429) return "Slow down — try again in a moment.";
+  if (status === 403) {
+    return code === "BLOCKED"
+      ? "You can't message this person."
+      : "You can't send messages in this conversation.";
+  }
+  if (status === 401) return "You're signed out. Reload and sign in to send.";
+  if (status === 400) return "That message couldn't be sent as written.";
+  return "Couldn't send that message. Try again.";
+}
+
 interface Props {
   conversationId: string;
   currentUserId: string;
@@ -57,7 +76,22 @@ export function ConversationThread({
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(true);
+  // A failed initial load is NOT an empty thread — without this the
+  // skeleton span forever on any network/API failure.
+  const [loadError, setLoadError] = useState(false);
+  // A REFUSED send is not the same failure as a failed initial load, and it
+  // used to be silent: the optimistic bubble vanished and the draft came back
+  // with no reason given, so the tester retried straight into the limiter.
+  // Same inline role="alert" grammar as UserSearch.startDm /
+  // NewMessageModal.openDM / ProfileHeader.handleMessage.
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [sending, setSending] = useState(false);
+  // Older-history pagination — the API caps each page at 50 (its default
+  // take) and supports ?cursor=<createdAt>; scrolling to the top pulls
+  // the next page and prepends it.
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   // A shared card staged from the Share sheet — pre-loaded in the composer,
   // ready to send (with an optional typed note).
   const [pendingCard, setPendingCard] = useState<DMAttachment | null>(null);
@@ -68,6 +102,32 @@ export function ConversationThread({
   // mint a colliding temp id (Date.now() can repeat within a millisecond).
   const inFlightRef = useRef(false);
   const tempSeq = useRef(0);
+  // Set when a state update PREPENDS older history, so the auto-scroll
+  // effect below skips its jump-to-bottom for that render.
+  const prependingRef = useRef(false);
+  /** Mirror of `messages` for the realtime handler. The subscription is
+   *  registered once per conversation, so reading the `messages` state
+   *  directly inside it would capture the array as it was at subscribe time
+   *  and re-fetch a message the thread already has on every tick. */
+  const messagesRef = useRef<Message[]>([]);
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+  // Synchronous guard for the scroll-top fetch (scroll events fire far
+  // faster than React re-renders the async loadingOlder state).
+  const loadingOlderRef = useRef(false);
+
+  // DEMO_MODE-ONLY: a fixture thread has no rows in the database (it is not
+  // a real Conversation), so it serves its own history and echoes sends
+  // locally instead of calling the API — which would 404 and leave the
+  // founder looking at "Couldn't load this conversation" mid-demo.
+  // demoThreadMessages() returns [] for every id with the flag off, so
+  // `isDemoThread` is false in production and nothing below changes.
+  const demoSeed = useMemo(
+    () => demoThreadMessages(conversationId, currentUserId),
+    [conversationId, currentUserId]
+  );
+  const isDemoThread = demoSeed.length > 0;
 
   // Pick up a card handed off from the Share sheet (one-shot).
   useEffect(() => {
@@ -80,42 +140,156 @@ export function ConversationThread({
 
   // Initial fetch
   useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setLoadError(false);
+    if (isDemoThread) {
+      setMessages(demoSeed);
+      setHasMore(false);
+      setLoading(false);
+      return;
+    }
     fetch(`/api/conversations/${conversationId}/messages`)
-      .then((r) => r.json())
+      .then(async (r) => {
+        if (!r.ok) throw new Error(String(r.status));
+        return r.json();
+      })
       .then((d) => {
-        setMessages(d.messages ?? []);
+        if (cancelled) return;
+        const rows: Message[] = d.messages ?? [];
+        setMessages(rows);
+        // The API serves its default 50-message page — a full page means
+        // older history (probably) exists above it.
+        setHasMore(rows.length >= DM_PAGE_SIZE);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLoadError(true);
         setLoading(false);
       });
-  }, [conversationId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId, reloadKey, isDemoThread, demoSeed]);
+
+  /** Pull the page BEFORE the oldest loaded message and prepend it,
+   *  keeping the viewport anchored on the row the user was looking at. */
+  async function loadOlder() {
+    const el = scrollRef.current;
+    const oldest = messages.find((m) => !m.pending);
+    // A fixture thread ships its whole history up front (hasMore is false
+    // too — this is belt and braces so no scroll can reach the API).
+    if (isDemoThread) return;
+    if (!oldest || loadingOlderRef.current || !hasMore) return;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    try {
+      const res = await fetch(
+        `/api/conversations/${conversationId}/messages?cursor=${encodeURIComponent(
+          oldest.createdAt
+        )}`
+      );
+      if (!res.ok) return;
+      const d = await res.json();
+      const older: Message[] = d.messages ?? [];
+      if (older.length < DM_PAGE_SIZE) setHasMore(false);
+      if (older.length === 0) return;
+      const prevHeight = el?.scrollHeight ?? 0;
+      const prevTop = el?.scrollTop ?? 0;
+      prependingRef.current = true;
+      setMessages((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        return [...older.filter((x) => !seen.has(x.id)), ...prev];
+      });
+      // Re-anchor after React paints the taller list.
+      requestAnimationFrame(() => {
+        if (el) el.scrollTop = el.scrollHeight - prevHeight + prevTop;
+      });
+    } catch {
+      /* leave hasMore as-is — the next scroll-up retries */
+    } finally {
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
+    }
+  }
 
   // Realtime subscription
   useEffect(() => {
+    // No realtime channel for a fixture thread — there is no server-side
+    // conversation to broadcast on.
+    if (isDemoThread) return;
     const channel = supabase
       .channel(`dm:${conversationId}`)
       .on("broadcast", { event: "message" }, (payload) => {
-        const m = payload.payload as Message;
-        setMessages((prev) => {
-          if (prev.some((x) => x.id === m.id)) return prev;
-          // The sender receives an echo of its OWN message, and the broadcast
-          // can beat the awaited POST response. Swallow the matching optimistic
-          // temp row here so the message never renders twice, even transiently
-          // (the POST reconcile then finds the confirmed row already present).
-          const rest =
-            m.sender.id === currentUserId
-              ? prev.filter((x) => !(x.pending && x.body === m.body))
-              : prev;
-          return [...rest, m];
-        });
+        // The channel carries a SIGNAL, never content — `dm:{id}` is public
+        // until the RLS work lands, so the body and attachment are no longer
+        // put on it (see docs/realtime-channel-privacy.md). Validate the tick
+        // and pull the real message over the authenticated, participant-gated
+        // route instead.
+        const sig = payload.payload as { type?: string; messageId?: string };
+        if (sig?.type !== "new_message" || typeof sig.messageId !== "string") {
+          return;
+        }
+        const messageId = sig.messageId;
+        // Already have it (our own POST reconciled first, or a duplicate
+        // tick) — no fetch, and nothing to mark read.
+        if (messagesRef.current.some((x) => x.id === messageId)) return;
+
+        void (async () => {
+          try {
+            const res = await fetch(
+              `/api/conversations/${conversationId}/messages?limit=20`,
+              { credentials: "same-origin" }
+            );
+            if (!res.ok) return;
+            const data = (await res.json()) as { messages?: Message[] };
+            const fetched = data.messages?.find((x) => x.id === messageId);
+            if (!fetched) return;
+
+            // Read-cursor semantics are unchanged from when the body rode the
+            // channel: only somebody ELSE's message, only while the tab is
+            // visible. GET /api/conversations/[id] is what advances the cursor
+            // and clears the MESSAGE bells; the messages route above does not,
+            // which is why the fetch happens first and this check second.
+            if (
+              fetched.sender.id !== currentUserId &&
+              document.visibilityState === "visible"
+            ) {
+              fetch(`/api/conversations/${conversationId}`).catch(() => {});
+            }
+
+            setMessages((prev) => {
+              if (prev.some((x) => x.id === fetched.id)) return prev;
+              // The sender gets a tick for its OWN message and it can beat the
+              // awaited POST response. Swallow the matching optimistic temp row
+              // so the message never renders twice, even transiently.
+              const rest =
+                fetched.sender.id === currentUserId
+                  ? prev.filter((x) => !(x.pending && x.body === fetched.body))
+                  : prev;
+              return [...rest, fetched];
+            });
+          } catch {
+            // A dropped tick costs a message until the next one or a reload;
+            // it must never surface as an error in the thread.
+          }
+        })();
       })
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [conversationId, supabase, currentUserId]);
+  }, [conversationId, supabase, currentUserId, isDemoThread]);
 
-  // Auto-scroll on new message
+  // Auto-scroll on new message — skipped when the change was a
+  // prepend of older history (loadOlder re-anchors the viewport itself).
   useEffect(() => {
+    if (prependingRef.current) {
+      prependingRef.current = false;
+      return;
+    }
     scrollRef.current?.scrollTo({
       top: scrollRef.current.scrollHeight,
       behavior: "smooth",
@@ -128,6 +302,7 @@ export function ConversationThread({
     const attachment = pendingCard;
     if ((!body && !attachment) || inFlightRef.current) return;
     inFlightRef.current = true;
+    setSendError(null);
 
     // Optimistic: show the message instantly (dimmed) and reconcile with the
     // server's row when it lands; roll back + restore the draft on failure.
@@ -150,10 +325,23 @@ export function ConversationThread({
     setDraft("");
     setPendingCard(null);
 
-    const rollback = () => {
+    // DEMO_MODE-ONLY: a fixture thread has no server row to POST to, so the
+    // message is confirmed locally (it would otherwise 404 and roll straight
+    // back out of the thread). Unreachable in production.
+    if (isDemoThread) {
+      setMessages((m) =>
+        m.map((x) => (x.id === tempId ? { ...x, pending: false } : x))
+      );
+      inFlightRef.current = false;
+      setSending(false);
+      return;
+    }
+
+    const rollback = (reason: string) => {
       setMessages((m) => m.filter((x) => x.id !== tempId));
       setDraft((d) => d || body);
       if (attachment) setPendingCard((c) => c ?? attachment);
+      setSendError(reason);
     };
 
     try {
@@ -166,7 +354,13 @@ export function ConversationThread({
         }),
       });
       if (!res.ok) {
-        rollback();
+        // The route's own refusals, told apart so the retry advice is right:
+        // 429 from the dm limiter, 403 BLOCKED / FORBIDDEN, 401 on an
+        // expired session, 400 INVALID_BODY, 500 on fault.
+        const code = (
+          (await res.json().catch(() => null)) as { error?: string } | null
+        )?.error;
+        rollback(sendFailureMessage(res.status, code));
         return;
       }
       const data = await res.json();
@@ -179,10 +373,10 @@ export function ConversationThread({
             : [...rest, data.message];
         });
       } else {
-        rollback();
+        rollback("Couldn't send that message. Try again.");
       }
     } catch {
-      rollback();
+      rollback("Couldn't reach Sigma. Check your connection and try again.");
     } finally {
       inFlightRef.current = false;
       setSending(false);
@@ -190,6 +384,36 @@ export function ConversationThread({
   }
 
   const threadItems = useMemo(() => buildThreadItems(messages), [messages]);
+
+  // Identity block of a 1:1 thread header. Normally a link to the other
+  // person's profile — but a DEMO_MODE fixture persona has no User row (the
+  // database is frozen), so /profile/<handle> notFound()s. A header that
+  // doesn't navigate beats a 404 opened in front of an audience, so the
+  // fixture threads render the same block unlinked. Production is unchanged:
+  // isDemoThread is false for every real conversation.
+  const otherIdentity = initialOther && (
+    <>
+      <Avatar
+        src={initialOther.avatarUrl}
+        alt={initialOther.username}
+        size={36}
+        className="!rounded-xl"
+      />
+      <div className="min-w-0">
+        <div className="flex items-center gap-1 truncate text-[14px] font-bold text-white">
+          <span className="truncate group-hover:underline">
+            {initialOther.displayName ?? initialOther.username}
+          </span>
+          {initialOther.badges && initialOther.badges.length > 0 && (
+            <BadgeRow badges={initialOther.badges} size={13} />
+          )}
+        </div>
+        <div className="truncate text-[12px] text-ink-500">
+          @{initialOther.username}
+        </div>
+      </div>
+    </>
+  );
 
   return (
     <div className="flex flex-col h-full">
@@ -219,45 +443,58 @@ export function ConversationThread({
             </div>
           </div>
         ) : (
-          initialOther && (
+          initialOther &&
+          (isDemoThread ? (
+            <div className="-mx-1 flex min-w-0 items-center gap-2.5 rounded-xl px-1 py-1">
+              {otherIdentity}
+            </div>
+          ) : (
             <Link
               href={`/profile/${initialOther.username}`}
               className="group -mx-1 flex min-w-0 items-center gap-2.5 rounded-xl px-1 py-1 transition-colors hover:bg-white/[0.04]"
             >
-              <Avatar
-                src={initialOther.avatarUrl}
-                alt={initialOther.username}
-                size={36}
-                className="!rounded-xl"
-              />
-              <div className="min-w-0">
-                <div className="flex items-center gap-1 truncate text-[14px] font-bold text-white">
-                  <span className="truncate group-hover:underline">
-                    {initialOther.displayName ?? initialOther.username}
-                  </span>
-                  {initialOther.badges && initialOther.badges.length > 0 && (
-                    <BadgeRow badges={initialOther.badges} size={13} />
-                  )}
-                </div>
-                <div className="truncate text-[12px] text-ink-500">
-                  @{initialOther.username}
-                </div>
-              </div>
+              {otherIdentity}
             </Link>
-          )
+          ))
         )}
       </header>
 
       {/* Messages */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
+      <div
+        ref={scrollRef}
+        onScroll={(e) => {
+          // Near the top with more history above → pull the next page.
+          if (e.currentTarget.scrollTop <= 60) void loadOlder();
+        }}
+        className="flex-1 overflow-y-auto px-4 py-4"
+      >
         {loading ? (
           <ThreadSkeleton />
+        ) : loadError ? (
+          <div className="pt-10 text-center">
+            <p className="text-sm font-semibold text-ink-200">
+              Couldn&apos;t load this conversation
+            </p>
+            <button
+              type="button"
+              onClick={() => setReloadKey((k) => k + 1)}
+              className="mt-3 rounded-full border border-ink-600 px-4 py-1.5 text-xs font-bold text-white transition hover:bg-white/[0.06]"
+            >
+              Try again
+            </button>
+          </div>
         ) : messages.length === 0 ? (
           <div className="pt-10 text-center text-sm text-ink-500">
             No messages yet. Say hi 👋
           </div>
         ) : (
           <div className="flex flex-col">
+            {/* Older-page spinner — the NewMessageModal loading-row recipe. */}
+            {loadingOlder && (
+              <div className="flex justify-center py-2">
+                <Loader2 size={18} className="animate-spin text-ink-400" />
+              </div>
+            )}
             {threadItems.map((it, i) =>
               it.kind === "divider" ? (
                 <DayDivider key={it.key} label={it.label} />
@@ -270,6 +507,7 @@ export function ConversationThread({
                   // divider's own my-3 already provides the gap.
                   newGroup={it.newGroup && threadItems[i - 1]?.kind !== "divider"}
                   groupEnd={it.groupEnd}
+                  isGroup={isGroup}
                 />
               )
             )}
@@ -288,6 +526,13 @@ export function ConversationThread({
             card={pendingCard}
             onRemove={() => setPendingCard(null)}
           />
+        )}
+        {/* Refused send — the reason, where the rolled-back draft reappears.
+            Cleared the moment the next send is attempted. */}
+        {sendError && (
+          <p role="alert" className="text-[12.5px] text-red-400">
+            {sendError}
+          </p>
         )}
         <div className="flex items-center gap-2">
           <input
@@ -427,11 +672,15 @@ function MessageBubbleRow({
   fromMe,
   newGroup,
   groupEnd,
+  isGroup = false,
 }: {
   m: Message;
   fromMe: boolean;
   newGroup: boolean;
   groupEnd: boolean;
+  /** Group threads label who sent each message — a 1:1 thread doesn't need
+   *  it (there is only one other person). */
+  isGroup?: boolean;
 }) {
   const card =
     m.attachment && m.attachment.type === "pnl_card" ? m.attachment : null;
@@ -471,6 +720,15 @@ function MessageBubbleRow({
           fromMe ? "items-end" : "items-start"
         )}
       >
+        {/* Group threads carry no sender identity otherwise — every
+            participant's messages rendered identically, so a group chat was
+            unreadable. Shown once per run of consecutive messages, and never
+            for your own (they're already right-aligned). */}
+        {isGroup && !fromMe && newGroup && (
+          <span className="px-1 text-[11px] font-bold text-ink-300">
+            {m.sender.displayName ?? m.sender.username}
+          </span>
+        )}
         {hasText && <TextBubble body={m.body} fromMe={fromMe} />}
         {card && <PnlCardBubble card={card} fromMe={fromMe} />}
       </div>

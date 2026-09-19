@@ -14,18 +14,40 @@ import {
   blockedAuthorIdsFor,
   feedPostInclude,
   shapePosts,
+  viewerMaySeePostsOf,
+  visibleAuthorWhere,
 } from "@/lib/posts";
 import { buildForYouPage } from "@/lib/feed/scoring";
-import { createNotification, fanoutNewPost } from "@/lib/notifications";
+import {
+  createNotification,
+  fanoutMentions,
+  fanoutNewPost,
+} from "@/lib/notifications";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
+import { getCreatorSubSettings, setPostAudience } from "@/lib/creatorSubs";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const limit = Math.min(50, Number(url.searchParams.get("limit") ?? 20));
+  // Clamp before Prisma sees it: `?limit=abc` reaches `take` as NaN (a
+  // client-triggerable 500) and a negative one is read as "from the end",
+  // which silently serves the wrong page. Same idiom as the comments route.
+  const rawLimit = Number(url.searchParams.get("limit") ?? 20);
+  const limit = Math.min(
+    50,
+    Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 20)
+  );
   const me = await getCurrentUser();
 
   // ── Clips: chronological cursor feed narrowed to video posts ──
   if (url.searchParams.get("type") === "clips") {
     const cursor = url.searchParams.get("cursor");
+    // An unparseable cursor becomes Invalid Date and blows up inside
+    // Prisma. Reject it rather than dropping the filter and serving page
+    // one dressed as page N — the comments route's INVALID_CURSOR rule.
+    const cursorAt = cursor ? new Date(cursor) : null;
+    if (cursorAt && Number.isNaN(cursorAt.getTime())) {
+      return NextResponse.json({ error: "INVALID_CURSOR" }, { status: 400 });
+    }
     const blockedAuthorIds = me ? await blockedAuthorIdsFor(me.id) : [];
     // Top-level posts only — replies are served by /api/posts/[id]/comments.
     const posts = await prisma.post.findMany({
@@ -33,10 +55,16 @@ export async function GET(req: Request) {
         parentPostId: null,
         type: { in: ["VIDEO", "MIXED"] },
         media: { some: { kind: "video" } },
-        ...(cursor ? { createdAt: { lt: new Date(cursor) } } : {}),
+        ...(cursorAt ? { createdAt: { lt: cursorAt } } : {}),
         ...(blockedAuthorIds.length
           ? { authorId: { notIn: blockedAuthorIds } }
           : {}),
+        // Protected accounts — same rule as the by-id surfaces
+        // (viewerMaySeePostsOf). The Clips tab is a discovery feed served to
+        // signed-out callers too, so it takes the strict reading: public
+        // authors plus the viewer's own clips, no follow list consulted.
+        // Followers still see those clips on the author's profile.
+        ...visibleAuthorWhere(me?.id ?? null),
       },
       orderBy: { createdAt: "desc" },
       take: limit,
@@ -62,6 +90,13 @@ export async function GET(req: Request) {
 
 const CreateSchema = z.object({
   body: z.string().max(500).nullable().optional(),
+  // Creator subscriptions (phase 3): who may READ the content.
+  // "SUBSCRIBERS" requires the author's creator subs to be enabled and
+  // is top-level-only (locked replies inside public threads would be
+  // unreadable noise). Distinct from the composer's destination
+  // `audience` field (EVERYONE/CLIPS/COMMUNITIES), which this schema
+  // deliberately ignores.
+  contentAudience: z.enum(["PUBLIC", "SUBSCRIBERS"]).optional(),
   quotedPostId: z.string().nullable().optional(),
   // Mint of a launch this post quotes — renders as a token Q-card on
   // the timeline (resolved against FakeSigmaLaunch in the shaper).
@@ -111,6 +146,50 @@ export async function POST(req: Request) {
     );
   }
 
+  // Subscriber-only content requires the author's creator subs to be
+  // ENABLED (and the tables migrated — getCreatorSubSettings reads
+  // empty pre-migration, so this 403s honestly then too).
+  if (body.contentAudience === "SUBSCRIBERS") {
+    const settings = await getCreatorSubSettings(user.id);
+    if (!settings?.enabled) {
+      return NextResponse.json(
+        { error: "CREATOR_SUBS_NOT_ENABLED" },
+        { status: 403 }
+      );
+    }
+  }
+
+  // Rate limit AFTER auth (we need the userId for the key) + AFTER
+  // cheap validation (malformed requests don't burn quota), BEFORE
+  // the DB write. Bounds durable-post spam.
+  const gate = rateLimit(`post:create:${user.id}`, SOCIAL_LIMITS.postCreate);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
+  // Post.quotedPostId is a real FK. Writing it blind meant a post deleted
+  // between page-load and submit raised P2003 and 500'd — the same failure
+  // the repost route was patched for. Check first — the author id it
+  // yields is the one the QUOTE notification below needs anyway.
+  let quotedAuthorId: string | null = null;
+  if (body.quotedPostId) {
+    const quoted = await prisma.post.findUnique({
+      where: { id: body.quotedPostId },
+      select: { authorId: true },
+    });
+    if (!quoted) {
+      return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+    }
+    // ── AND THE CALLER MUST BE ALLOWED TO READ IT ──
+    // Existence was the only check, so anyone holding a post id could quote a
+    // PROTECTED account's post — the same id GET /api/posts/[id] refuses them
+    // with a 404 — and then read the body back out of their own embed. Same
+    // answer as that route, for the same reason: never confirm that a post
+    // they may not see exists.
+    if (!(await viewerMaySeePostsOf(quoted.authorId, user.id))) {
+      return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+    }
+    quotedAuthorId = quoted.authorId;
+  }
+
   const hasVideo = body.media.some((m) => m.kind === "video");
   const hasImage = body.media.some((m) => m.kind === "image");
   let type: "TEXT" | "PHOTO" | "VIDEO" | "MIXED" = "TEXT";
@@ -146,21 +225,39 @@ export async function POST(req: Request) {
     },
   });
 
-  // Quote post → notify the quoted author.
-  if (post.quotedPostId) {
-    const quoted = await prisma.post.findUnique({
-      where: { id: post.quotedPostId },
-      select: { authorId: true },
-    });
-    if (quoted) {
-      createNotification({
-        recipientId: quoted.authorId,
-        actorId: user.id,
-        type: "QUOTE",
-        postId: post.id,
-      }).catch(() => {});
+  // Subscriber-only marker — written through the raw-SQL bridge (the
+  // stale client doesn't know Post.audience). If the column hasn't
+  // been migrated the write refuses and the post stays PUBLIC —
+  // consistent with the composer never offering the option then
+  // (settings read disabled pre-migration).
+  if (body.contentAudience === "SUBSCRIBERS") {
+    const marked = await setPostAudience(post.id, "SUBSCRIBERS");
+    if (!marked) {
+      console.warn(
+        `[posts] audience column not migrated — post ${post.id} created PUBLIC`
+      );
     }
   }
+
+  // Quote post → notify the quoted author (resolved before the write).
+  if (quotedAuthorId) {
+    createNotification({
+      recipientId: quotedAuthorId,
+      actorId: user.id,
+      type: "QUOTE",
+      postId: post.id,
+    }).catch(() => {});
+  }
+
+  // @-mention fanout — everyone named in the body gets a MENTION bell
+  // (pref-gated inside createNotification). The quoted author is
+  // excluded: they were just rung with the richer QUOTE above.
+  fanoutMentions({
+    actorId: user.id,
+    postId: post.id,
+    body: post.body,
+    excludeIds: quotedAuthorId ? [quotedAuthorId] : [],
+  }).catch(() => {});
 
   // Reminder fanout — for top-level (non-reply) posts, notify followers who
   // have notifyOn != NONE on this author.

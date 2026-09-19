@@ -36,11 +36,13 @@
 //     existing CreateClipModal scoped to the active clip.
 //   • Comment drawer slides up from the bottom on tap.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Bookmark,
+  Loader2,
   MessageCircle,
+  PictureInPicture2,
   Volume2,
   VolumeX,
   X,
@@ -50,12 +52,31 @@ import { BadgeRow } from "@/components/org/BadgeIcon";
 import { ClipQuoteComposer } from "./ClipQuoteComposer";
 import { ClipReactionButton } from "./ClipReactionButton";
 import { ClipRepostMenu } from "./ClipRepostMenu";
-import { CreateClipModal } from "./CreateClipModal";
+// V2 Clip Studio (drop-in prop superset of the legacy CreateClipModal).
+import { CreateClipStudio as CreateClipModal } from "@/components/clips/editor/CreateClipStudio";
 import { CreateClipPill } from "./CreateClipPill";
 import { InteractiveCommentsSheet } from "@/components/comments/InteractiveCommentsSheet";
 import type { ReactionEmoji } from "./ReactionButton";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { formatViewCount, type MockClip } from "@/lib/mock-content";
 import { cn } from "@/lib/utils";
+
+/** MockClip → the studio's reaction-source shape. */
+function toReactionSource(clip: MockClip): ReactionSourceClip {
+  return {
+    id: clip.id,
+    title: clip.title,
+    videoUrl: clip.videoUrl,
+    thumbnailUrl: clip.thumbnailUrl,
+    durationSec: clip.durationSec,
+    author: {
+      username: clip.authorUsername,
+      displayName: clip.authorDisplayName,
+      avatarUrl: clip.authorAvatarUrl,
+    },
+  };
+}
 
 interface Props {
   open: boolean;
@@ -74,38 +95,123 @@ interface Props {
  *  feed so the feel is consistent across surfaces. */
 const IDLE_HIDE_MS = 5000;
 
-export function ClipViewerModal({
-  open,
-  onClose,
+/** Seed for an engagement metric the reel has no source for. Clips
+ *  backed by a timeline Post carry the post's REAL counts; mock
+ *  fixtures and bare Clip-table rows carry none, and outside demo mode
+ *  an invented number would read as real history for a real clip — so
+ *  it degrades to 0, the same honest zero `shapeClip` gives `likes`.
+ *  DEMO seam only: investor demos keep the populated rail. */
+function seededCount(demoValue: number): number {
+  return DEMO_MODE ? demoValue : 0;
+}
+
+/* ─────────────────────────────────────────────────────────────────
+ * ClipReel — the vertical TikTok-style snap reel, extracted so it can
+ * be hosted by BOTH the immersive modal below and in-page frames (the
+ * /clips route renders it inside a 520×910 Live-Room-parity shell).
+ * Owns the snap-scroll container, the arrow-key navigation, and the
+ * overlay-depth bookkeeping; the host owns its own chrome (backdrop /
+ * close / body lock for the modal, page layout for routes).
+ * ──────────────────────────────────────────────────────────────── */
+
+/** The reel the pointer last touched. With two reels VISIBLE at once
+ *  (e.g. the /clips page frame + a docked Clips module side by side)
+ *  the coverage probe below can't arbitrate — both are topmost at
+ *  their own centers — so arrow keys follow the pointer instead:
+ *  whichever reel was last entered/pressed owns them. Module-scoped
+ *  (not React state): shared across every mounted ClipReel. */
+let lastPointedReel: HTMLElement | null = null;
+
+export function ClipReel({
   clips,
   initialClipId,
-}: Props) {
-  const [mounted, setMounted] = useState(false);
+  className,
+}: {
+  clips: MockClip[];
+  /** Clip to scroll into view on mount (omit to start at the top). */
+  initialClipId?: string;
+  /** Sizing classes from the host (e.g. "absolute inset-0"). */
+  className?: string;
+}) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  // How many per-item overlays (clip studio / comment sheet / quote
+  // composer) are currently layered above the reel. Arrow-key snap
+  // navigation must go quiet while one is open — otherwise ArrowDown
+  // scrolls the reel underneath the studio and the user closes it onto
+  // a different clip. A ref (not state): items bump it from an effect
+  // and nothing needs to re-render on change.
+  const overlayDepthRef = useRef(0);
 
-  useEffect(() => setMounted(true), []);
-
-  // Body scroll lock + Esc-to-close.
+  // ↑/↓ snap to the previous/next clip, TikTok-style. Active for the
+  // reel's whole mounted lifetime (the modal host only mounts it while
+  // open; the /clips page wants it always). Skipped while an overlay
+  // is open and while the user is typing, so the keys keep their
+  // meaning.
   useEffect(() => {
-    if (!open) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      if (overlayDepthRef.current > 0) return;
+      const t = e.target as HTMLElement | null;
+      if (
+        t &&
+        (t.tagName === "INPUT" ||
+          t.tagName === "TEXTAREA" ||
+          t.isContentEditable)
+      ) {
+        return;
+      }
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      // Pointer focus — when another LIVE reel was touched more
+      // recently, it owns the arrows (side-by-side reels: page frame +
+      // docked module). A stale pointer target (unmounted reel) is
+      // ignored.
+      if (
+        lastPointedReel &&
+        lastPointedReel !== container &&
+        document.contains(lastPointedReel)
+      ) {
+        return;
+      }
+      // Two reels can also be mounted STACKED (the /clips page + the
+      // nav modal above it). Only the reel actually on top may handle
+      // the keys: probe the topmost element at this container's center
+      // — if it isn't ours, another surface covers us, so stand down.
+      const r = container.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return;
+      const probe = document.elementFromPoint(
+        r.left + r.width / 2,
+        r.top + r.height / 2
+      );
+      if (probe && !container.contains(probe)) return;
+      e.preventDefault();
+      container.scrollBy({
+        top: e.key === "ArrowDown"
+          ? container.clientHeight
+          : -container.clientHeight,
+        behavior: "smooth",
+      });
     }
+    // A newly mounted reel claims pointer focus (the freshest surface —
+    // e.g. the nav modal opening over the /clips page — should own the
+    // arrows immediately, before the pointer ever enters it). Pointer
+    // enter/down re-arbitrates from there.
+    lastPointedReel = scrollContainerRef.current;
     window.addEventListener("keydown", onKey);
     return () => {
-      document.body.style.overflow = prev;
       window.removeEventListener("keydown", onKey);
+      // Don't let an unmounted reel keep pointer focus.
+      if (lastPointedReel === scrollContainerRef.current) {
+        lastPointedReel = null;
+      }
     };
-  }, [open, onClose]);
+  }, []);
 
-  // Scroll the requested clip into view when the modal opens. We
-  // run this after a frame so the container has its final layout
-  // before scrollIntoView fires; without the delay the offset can
-  // land slightly off on first open.
+  // Scroll the requested clip into view on mount. We run this after a
+  // frame so the container has its final layout before scrollIntoView
+  // fires; without the delay the offset can land slightly off.
   useEffect(() => {
-    if (!open) return;
+    if (!initialClipId) return;
     const handle = window.setTimeout(() => {
       const container = scrollContainerRef.current;
       if (!container) return;
@@ -117,7 +223,77 @@ export function ClipViewerModal({
       }
     }, 30);
     return () => window.clearTimeout(handle);
-  }, [open, initialClipId]);
+  }, [initialClipId]);
+
+  return (
+    // Snap-scroll list — vertical, mandatory snap, native scrollbar
+    // hidden. `overscrollBehavior: contain` stops wheel events at the
+    // top/bottom from scrolling whatever hosts the reel.
+    <div
+      ref={scrollContainerRef}
+      className={cn("overflow-y-auto snap-y snap-mandatory", className)}
+      onPointerEnter={() => {
+        lastPointedReel = scrollContainerRef.current;
+      }}
+      onPointerDown={() => {
+        lastPointedReel = scrollContainerRef.current;
+      }}
+      style={
+        {
+          scrollbarWidth: "none",
+          msOverflowStyle: "none",
+          overscrollBehavior: "contain",
+        } as React.CSSProperties
+      }
+    >
+      {clips.map((clip) => (
+        <ClipViewerItem
+          key={clip.id}
+          clip={clip}
+          reel={clips}
+          overlayDepthRef={overlayDepthRef}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function ClipViewerModal({
+  open,
+  onClose,
+  clips,
+  initialClipId,
+}: Props) {
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => setMounted(true), []);
+
+  // Body scroll lock + Esc-to-close. Arrow-key navigation lives inside
+  // ClipReel, which is only mounted while the modal is open.
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    // This shell is `hidden lg:flex` — below the lg breakpoint the whole
+    // modal (close button included) disappears while the lock keeps the
+    // page unscrollable. Close on the breakpoint change so a resize or
+    // rotate can't strand the user behind an invisible modal.
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onBreakpoint = () => {
+      if (!mq.matches) onClose();
+    };
+    mq.addEventListener("change", onBreakpoint);
+    onBreakpoint();
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener("keydown", onKey);
+      mq.removeEventListener("change", onBreakpoint);
+    };
+  }, [open, onClose]);
 
   if (!mounted || !open) return null;
 
@@ -166,25 +342,11 @@ export function ClipViewerModal({
           <X size={16} />
         </button>
 
-        {/* Snap-scroll list — vertical, mandatory snap, native
-            scrollbar hidden. `overscrollBehavior: contain` stops
-            wheel events at the top/bottom from scrolling the
-            page beneath the modal. */}
-        <div
-          ref={scrollContainerRef}
-          className="absolute inset-0 overflow-y-auto snap-y snap-mandatory"
-          style={
-            {
-              scrollbarWidth: "none",
-              msOverflowStyle: "none",
-              overscrollBehavior: "contain",
-            } as React.CSSProperties
-          }
-        >
-          {clips.map((clip) => (
-            <ClipViewerItem key={clip.id} clip={clip} />
-          ))}
-        </div>
+        <ClipReel
+          clips={clips}
+          initialClipId={initialClipId}
+          className="absolute inset-0"
+        />
       </div>
     </div>,
     document.body
@@ -197,7 +359,18 @@ export function ClipViewerModal({
  * but adds the Create Clip CTA the modal needs.
  * ──────────────────────────────────────────────────────────────── */
 
-function ClipViewerItem({ clip }: { clip: MockClip }) {
+function ClipViewerItem({
+  clip,
+  reel,
+  overlayDepthRef,
+}: {
+  clip: MockClip;
+  /** The full reel — feeds the studio's reaction catalog. */
+  reel: MockClip[];
+  /** Shared with the parent modal — counts open overlays so the
+   *  arrow-key snap navigation stands down while one is layered. */
+  overlayDepthRef: React.MutableRefObject<number>;
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
@@ -209,17 +382,28 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
   const [chromeVisible, setChromeVisible] = useState(true);
   const idleTimerRef = useRef<number | null>(null);
 
-  // Mock engagement state — bumps locally on toggle so the UI
-  // feels real without a backend. The Heart toggles via short-tap
-  // (`liked`); `userReactions` is the TikTok-style stack of
-  // additional emojis the viewer picked from the long-press
+  // Engagement state. Clips backed by a timeline Post (`clip.postId`
+  // set — the feed's Clips tab) seed from the post's REAL counts +
+  // the viewer's persisted state, and the like/repost/bookmark
+  // toggles below persist through the same APIs PostCard uses. Mock
+  // fixtures / Clip-table reels have no Post row, so their toggles stay
+  // local-only and their counts fall back to `seededCount`. The Heart
+  // toggles via short-tap (`liked`); `userReactions` is the TikTok-style
+  // stack of additional emojis the viewer picked from the long-press
   // picker. The heart icon never gets replaced — picked emojis
   // accumulate as bubbles below the count.
-  const [liked, setLiked] = useState(false);
+  const [liked, setLiked] = useState(clip.viewer?.liked ?? false);
   const [userReactions, setUserReactions] = useState<string[]>([]);
-  const [bookmarked, setBookmarked] = useState(false);
-  const [reposted, setReposted] = useState(false);
-  const [repostCount, setRepostCount] = useState(12);
+  const [bookmarked, setBookmarked] = useState(
+    clip.viewer?.bookmarked ?? false
+  );
+  const [bookmarkCount, setBookmarkCount] = useState(
+    clip.bookmarks ?? seededCount(7)
+  );
+  const [reposted, setReposted] = useState(clip.viewer?.reposted ?? false);
+  const [repostCount, setRepostCount] = useState(
+    clip.reposts ?? seededCount(12)
+  );
   /** Quote composer open state. Opens when the user picks "Quote
    *  clip" from the repost menu; closes after they post or
    *  cancel. */
@@ -228,12 +412,67 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
 
   // Comment drawer (slides up from bottom of the item).
   const [commentsOpen, setCommentsOpen] = useState(false);
-  // CreateClipModal (opens layered above the viewer when user taps
-  // the Σ Create Clip CTA).
-  const [editorOpen, setEditorOpen] = useState(false);
+  // Clip Studio (opens layered above the viewer): "clip" = the Σ CTA
+  // (edit this clip's source), "react" = the rail's React action (this
+  // clip becomes the base layer, your camera composites over it).
+  const [editorMode, setEditorMode] = useState<null | "clip" | "react">(null);
+  // Real source duration measured off the reel's own <video> element at
+  // editor-open time. API rows can arrive with durationSec 0 (shapeClip's
+  // honest `?? 0` for unmeasured Clip rows) — without this the studio
+  // timeline falls back to its 4:32 placeholder and the trim window can
+  // exceed the real video length. The reel video has loaded metadata by
+  // the time either editor entry point is clickable.
+  const [measuredDurationSec, setMeasuredDurationSec] = useState<number | null>(
+    null
+  );
+  const openEditor = useCallback((mode: "clip" | "react") => {
+    const v = videoRef.current;
+    setMeasuredDurationSec(
+      v && Number.isFinite(v.duration) && v.duration > 0
+        ? Math.max(1, Math.round(v.duration))
+        : null
+    );
+    setEditorMode(mode);
+  }, []);
 
-  // Keep the live <video> mute property synced with state.
+  // Report this item's overlay state to the parent so arrow-key snap
+  // navigation stands down while the studio / comments / quote
+  // composer is layered above the reel.
+  const anyOverlayOpen = editorMode !== null || commentsOpen || quoteOpen;
   useEffect(() => {
+    if (!anyOverlayOpen) return;
+    overlayDepthRef.current += 1;
+    return () => {
+      overlayDepthRef.current -= 1;
+    };
+  }, [anyOverlayOpen, overlayDepthRef]);
+
+  // Stable identities — the studio's reset-on-open effect keys on the
+  // reactionTo reference, so it must NOT be rebuilt per render (the 5s
+  // chrome fade re-renders this item while the editor is open).
+  const reactionSource = useMemo(() => toReactionSource(clip), [clip]);
+  const reactionCatalog = useMemo(
+    () => reel.filter((c) => c.id !== clip.id).map(toReactionSource),
+    [reel, clip.id]
+  );
+
+  // Mirror of `muted` for the IntersectionObserver callback below — the
+  // observer mounts once ([] deps), so reading the state value there
+  // would freeze the initial `true` forever: scrolling away and back to
+  // an unmuted clip would force-mute the video while the toggle still
+  // showed unmuted.
+  const mutedRef = useRef(muted);
+  // Whether this item is currently the snapped-in-view one (written by
+  // the observer). Read by the comments-close effect below so it only
+  // resumes playback on the visible item — that effect runs on mount for
+  // EVERY item in the reel, and an unguarded play() would start (and
+  // fully fetch) all ~30 videos at once.
+  const visibleRef = useRef(false);
+
+  // Keep the live <video> mute property (and the observer's mirror)
+  // synced with state.
+  useEffect(() => {
+    mutedRef.current = muted;
     const v = videoRef.current;
     if (v) v.muted = muted;
   }, [muted]);
@@ -260,15 +499,17 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
       (entries) => {
         for (const entry of entries) {
           if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
+            visibleRef.current = true;
             const v = videoRef.current;
             if (v) {
-              v.muted = muted;
+              v.muted = mutedRef.current;
               v.play().catch(() => {
                 /* autoplay blocked — poster shows */
               });
             }
             bumpChrome();
           } else {
+            visibleRef.current = false;
             const v = videoRef.current;
             if (v && !v.paused) v.pause();
             if (idleTimerRef.current !== null) {
@@ -292,12 +533,15 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
   }, []);
 
   // Pause playback while the comment drawer is open so audio
-  // doesn't fight with reading.
+  // doesn't fight with reading. Resuming is gated on this item being
+  // the visible one — this effect also runs on mount (commentsOpen
+  // false) for every item in the reel, and only the snapped clip may
+  // play; off-screen items stay on preload="metadata".
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
     if (commentsOpen) v.pause();
-    else v.play().catch(() => {});
+    else if (visibleRef.current) v.play().catch(() => {});
   }, [commentsOpen]);
 
   return (
@@ -315,11 +559,31 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
       onMouseMove={bumpChrome}
       onClick={bumpChrome}
     >
+      {/* Poster layer — a real <img> with object-cover instead of the
+          native `poster` attribute: WebKit does NOT apply object-fit
+          to poster images, so Safari letterboxed the frame with black
+          bars while the video loads (or whenever it can't). An
+          unloaded <video> paints nothing, so this shows through
+          full-bleed until frames decode and cover it. */}
+      {/* Only when there IS a poster: timeline video posts without a
+          thumbnail arrive with thumbnailUrl "" (FeedTabs' toReelClip), and
+          an empty src resolves to the CURRENT DOCUMENT URL — the browser
+          refetches the page itself as an image. */}
+      {clip.thumbnailUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={clip.thumbnailUrl}
+          alt=""
+          aria-hidden
+          draggable={false}
+          className="absolute inset-0 w-full h-full object-cover select-none"
+        />
+      ) : null}
+
       {/* Full-bleed looping video. */}
       <video
         ref={videoRef}
         src={clip.videoUrl}
-        poster={clip.thumbnailUrl}
         loop
         playsInline
         preload="metadata"
@@ -343,6 +607,19 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
       >
         {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
       </button>
+
+      {/* "Rendering…" badge — shown while the encode worker still owes
+          this clip its final MP4 (renderStatus PENDING/RENDERING): what
+          plays underneath is the un-encoded master, without the studio's
+          filters/text/reaction composite. Same pill chrome as the mute
+          toggle beside it; always visible, like the toggle. */}
+      {(clip.renderStatus === "PENDING" ||
+        clip.renderStatus === "RENDERING") && (
+        <div className="absolute top-3 left-14 z-30 h-9 px-3 rounded-full bg-black/65 backdrop-blur border border-white/30 inline-flex items-center gap-1.5 text-white">
+          <Loader2 size={12} className="animate-spin" />
+          <span className="text-[11px] font-bold">Rendering…</span>
+        </div>
+      )}
 
       {/* Creator info — bottom-left, fades after 5s. */}
       <div
@@ -400,12 +677,27 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
             // count. Picked emojis stay in their stack — they're
             // independent of ❤️ so the user can keep an emoji
             // reaction without having "liked" the clip too.
-            setLiked((wasLiked) => {
-              setLikeCount((c) =>
-                wasLiked ? Math.max(0, c - 1) : c + 1
-              );
-              return !wasLiked;
-            });
+            // Optimistic toggle + rollback against the real like API
+            // when the clip is backed by a timeline Post (same
+            // grammar as the repost handler below — a bare POST
+            // lights a ❤️ server-side). Mock fixtures / Clip-table
+            // reels keep the local-only demo toggle.
+            const next = !liked;
+            setLiked(next);
+            setLikeCount((c) => (next ? c + 1 : Math.max(0, c - 1)));
+            if (!clip.postId) return;
+            fetch(`/api/posts/${clip.postId}/like`, {
+              method: next ? "POST" : "DELETE",
+            })
+              .then((res) => {
+                if (!res.ok) throw new Error();
+              })
+              .catch(() => {
+                setLiked(!next);
+                setLikeCount((c) =>
+                  next ? Math.max(0, c - 1) : c + 1
+                );
+              });
           }}
           onTogglePickedEmoji={(emoji: ReactionEmoji) => {
             // Add if not present, remove if it's already in the
@@ -420,7 +712,9 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
         />
         <ActionButton
           label="Comment"
-          count={42}
+          // Real count for Post-backed clips; the demo number only on
+          // mock fixtures (which have no backend to count against).
+          count={clip.comments ?? seededCount(42)}
           active={commentsOpen}
           onClick={() => setCommentsOpen(true)}
           icon={<MessageCircle size={22} />}
@@ -429,22 +723,63 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
           reposted={reposted}
           count={repostCount}
           onRepost={() => {
-            // Bare repost (no caption). Toggles state + bumps the
-            // count. Production posts to /api/posts with
-            // `repostedClipId` and no body.
-            setReposted((wasReposted) => {
-              setRepostCount((c) => c + (wasReposted ? -1 : 1));
-              return !wasReposted;
-            });
+            // Bare repost (no caption). Optimistic toggle + rollback
+            // against the real repost API when the clip is backed by a
+            // timeline Post (same grammar as PostCard.toggleRepost).
+            // Mock fixtures / Clip-table reels have no Post row, so
+            // they keep the local-only demo toggle.
+            const next = !reposted;
+            setReposted(next);
+            setRepostCount((c) => c + (next ? 1 : -1));
+            if (!clip.postId) return;
+            fetch(`/api/posts/${clip.postId}/repost`, {
+              method: next ? "POST" : "DELETE",
+            })
+              .then((res) => {
+                if (!res.ok) throw new Error();
+              })
+              .catch(() => {
+                setReposted(!next);
+                setRepostCount((c) => c - (next ? 1 : -1));
+              });
           }}
           onQuote={() => setQuoteOpen(true)}
+          onReact={() => openEditor("react")}
+        />
+        <ActionButton
+          label="React"
+          active={editorMode === "react"}
+          activeColor="text-green-300"
+          onClick={() => openEditor("react")}
+          icon={<PictureInPicture2 size={22} />}
         />
         <ActionButton
           label="Bookmark"
-          count={bookmarked ? 8 : 7}
+          count={bookmarkCount}
           active={bookmarked}
           activeColor="text-yellow-300"
-          onClick={() => setBookmarked((v) => !v)}
+          onClick={() => {
+            // Optimistic toggle + rollback against the real bookmarks
+            // API when the clip is backed by a timeline Post (same
+            // grammar as PostCard.toggleBookmark). Mock fixtures /
+            // Clip-table reels keep the local-only demo toggle.
+            const next = !bookmarked;
+            setBookmarked(next);
+            setBookmarkCount((c) => c + (next ? 1 : -1));
+            if (!clip.postId) return;
+            fetch("/api/bookmarks", {
+              method: next ? "POST" : "DELETE",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ postId: clip.postId }),
+            })
+              .then((res) => {
+                if (!res.ok) throw new Error();
+              })
+              .catch(() => {
+                setBookmarked(!next);
+                setBookmarkCount((c) => c - (next ? 1 : -1));
+              });
+          }}
           icon={
             <Bookmark
               size={22}
@@ -462,13 +797,20 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
           edge space see-through; `pointer-events-auto` on the
           pill itself re-enables clicks. */}
       <div className="absolute inset-x-0 bottom-5 z-30 flex justify-center pointer-events-none">
+        {/* Icon-only 52×52 Σ per the locked Clips-modal spec — the
+            glyph alone is the brand's "create" affordance here; the
+            label would fight the reel's full-bleed video. `compact`
+            drops the label; the className upsizes the square from the
+            compact default to the spec'd 52px tile (cn/twMerge lets
+            these later classes win). */}
         <CreateClipPill
           variant="blue"
+          compact
           aria-label="Create a clip from this video"
-          className="pointer-events-auto"
+          className="pointer-events-auto h-[52px] w-[52px] rounded-2xl"
           onClick={(e) => {
             e.stopPropagation();
-            setEditorOpen(true);
+            openEditor("clip");
           }}
         />
       </div>
@@ -515,19 +857,31 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
         />
       </div>
 
-      {/* CreateClipModal — opens above the viewer when the Σ CTA
-          is tapped. The MockClip is mapped into the SpaceForClip
-          shape the editor expects (id, title, backgroundUrl, mode,
-          durationSec, host, audioPreviewUrl, badges). */}
+      {/* Clip Studio — opens above the viewer from the Σ CTA (edit this
+          clip) or the rail's React action (react OVER this clip: it
+          becomes the base layer + the camera composites on top). The
+          MockClip is mapped into the SpaceForClip shape the editor
+          expects; reactionTo/reactionCatalog are memoized above so the
+          studio's reset-on-open never refires mid-session.
+
+          These are VIDEO clips, so the clip's video is handed to the
+          studio as `recordedVideoUrl` — the same recorded-clip path the
+          live room's Create Clip flow uses — making it the live base
+          layer (trim scrubs it, speed/filters preview for real). `mode:
+          "STAGE"` keeps the audio-space visuals (soundwave + host PFP)
+          off the canvas AND out of the export payload. */}
       <CreateClipModal
-        open={editorOpen}
-        onClose={() => setEditorOpen(false)}
+        open={editorMode !== null}
+        onClose={() => setEditorMode(null)}
         space={{
           id: clip.id,
           title: clip.title,
           backgroundUrl: clip.thumbnailUrl,
-          mode: "AUDIO",
-          durationSec: clip.durationSec,
+          mode: "STAGE",
+          durationSec:
+            clip.durationSec > 0
+              ? clip.durationSec
+              : (measuredDurationSec ?? undefined),
           audioPreviewUrl: clip.videoUrl,
           host: {
             username: clip.authorUsername,
@@ -536,14 +890,19 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
             badges: clip.authorBadges,
           },
         }}
+        recordedVideoUrl={clip.videoUrl}
+        reactionTo={editorMode === "react" ? reactionSource : null}
+        reactionCatalog={reactionCatalog}
       />
 
       {/* Quote composer — opens when the user picks "Quote clip"
-          from the rail's repost menu. Posting flips the local
-          `reposted` state to true + bumps the count so the
-          engagement rail reflects the action without a backend.
-          The composer itself handles its own caption state +
-          fake-network spinner. */}
+          from the rail's repost menu. The onSubmit here runs the
+          REAL quote-post (POST /api/posts with quotedPostId — the
+          same call CreatePostModal's quote flow makes); only after
+          it succeeds does the local `reposted` state flip + the
+          count bump. Mock fixtures / Clip-table reels have no Post
+          row to quote, so they reject honestly instead of faking a
+          publish (the composer surfaces the error inline). */}
       <ClipQuoteComposer
         open={quoteOpen}
         onClose={() => setQuoteOpen(false)}
@@ -556,7 +915,22 @@ function ClipViewerItem({ clip }: { clip: MockClip }) {
           authorAvatarUrl: clip.authorAvatarUrl,
           authorBadges: clip.authorBadges,
         }}
-        onSubmit={() => {
+        onSubmit={async (caption) => {
+          if (!clip.postId) {
+            throw new Error("This clip can't be quoted yet.");
+          }
+          const res = await fetch("/api/posts", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              body: caption || null,
+              quotedPostId: clip.postId,
+            }),
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            throw new Error(data.error ?? "Failed to post");
+          }
           if (!reposted) {
             setReposted(true);
             setRepostCount((c) => c + 1);
@@ -580,7 +954,9 @@ function ActionButton({
   onClick,
 }: {
   icon: React.ReactNode;
-  count: number;
+  /** Metric under the icon. Omit for verb actions (React) — the label
+   *  renders there instead, TikTok "Share"-style. */
+  count?: number;
   label: string;
   active: boolean;
   activeColor?: string;
@@ -612,7 +988,7 @@ function ActionButton({
         )}
         style={{ textShadow: "0 1px 3px rgba(0,0,0,0.7)" }}
       >
-        {formatViewCount(count)}
+        {typeof count === "number" ? formatViewCount(count) : label}
       </span>
     </button>
   );

@@ -15,7 +15,7 @@
 // build fail loud if any client component transitively pulls this in.
 import "server-only";
 import { prisma } from "@/lib/prisma";
-import type { NotificationType } from "@prisma/client";
+import type { NotificationType, Prisma } from "@prisma/client";
 import { supabaseAdmin } from "@/lib/supabase/server";
 
 interface CreateNotificationInput {
@@ -37,6 +37,10 @@ const PREF_COLUMN: Record<NotificationType, keyof PrefShape | null> = {
   MENTION: "notifMentions",
   FOLLOW_LIVE: "notifFollowsLive",
   NEW_FOLLOWER: "notifNewFollower",
+  // A user's OWN alert tripping has no global opt-out: they armed it
+  // explicitly, and muting lives on the Alert row (status DISABLED),
+  // not on a notification preference.
+  PRICE_ALERT: null,
   // Direct messages always notify (no global pref) — mirror CALLOUT.
   MESSAGE: null,
   // REMINDER_POST is gated by Follow.notifyOn, not a global pref — always on
@@ -61,9 +65,91 @@ type PrefShape = {
   notifNewFollower: boolean;
 };
 
+/** Rows per fan-out page. Followers are streamed in pages and each page costs
+ *  one preference query + one insert + one bounded burst of realtime sends —
+ *  a 10k-follower creator must never open 10k concurrent queries. */
+const FANOUT_PAGE = 500;
+
+/** How many realtime sends are in flight at once. The badge channel is
+ *  per-recipient, so a fan-out can't collapse into one send — but it can stay
+ *  off the "thousands of concurrent HTTP posts" cliff. */
+const BROADCAST_CONCURRENCY = 50;
+
+/**
+ * Ring one recipient's badge. `supabaseAdmin` is a module-level singleton, so
+ * the channel MUST be removed after the send or the client accumulates a
+ * RealtimeChannel per social write for the life of the process.
+ */
+export async function broadcastNotification(recipientId: string, notificationId: string) {
+  const ch = supabaseAdmin.channel(`notifications:${recipientId}`);
+  try {
+    await ch.send({ type: "broadcast", event: "new", payload: { id: notificationId } });
+  } catch {
+    // Best-effort — the bell polls too, so a dropped bump self-heals.
+  } finally {
+    void supabaseAdmin.removeChannel(ch);
+  }
+}
+
+async function broadcastNotifications(rows: { id: string; recipientId: string }[]) {
+  for (let i = 0; i < rows.length; i += BROADCAST_CONCURRENCY) {
+    await Promise.all(
+      rows
+        .slice(i, i + BROADCAST_CONCURRENCY)
+        .map((r) => broadcastNotification(r.recipientId, r.id))
+    );
+  }
+}
+
 export async function createNotification(input: CreateNotificationInput) {
   // Don't notify yourself.
   if (input.recipientId === input.actorId) return null;
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  A BLOCK STOPS EVERY NOTIFICATION, NOT THE FOUR THAT REMEMBERED TO CHECK.
+  // ══════════════════════════════════════════════════════════════════════════
+  // The block gate was enforced per-route, and only some routes enforced it:
+  // replies, likes, follows and DMs each ran their own bidirectional
+  // prisma.block lookup, while reposts (api/posts/[id]/repost), quote-posts
+  // (api/posts) and @-mention fan-out did not. A blocked account could
+  // therefore keep ringing the blocker's bell indefinitely — repost, un-repost,
+  // repost again — with its live handle and avatar rendered in the victim's
+  // notifications, and the only remedy was a global preference switch that
+  // mutes everyone.
+  //
+  // Enforcing it HERE rather than adding three more per-route checks is the
+  // point: this is the single funnel every notification passes through, so a
+  // route added next month inherits the rule instead of being the fourth one
+  // that forgot. It costs one indexed lookup per notification, on a path that
+  // already does a preference read and a write.
+  //
+  // Bidirectional, matching the sibling routes: neither party's block lets the
+  // other reach them. Degrades CLOSED — a lookup failure suppresses the
+  // notification rather than delivering one the block should have stopped;
+  // losing a bell row is recoverable, a harassment vector is what this exists
+  // to prevent.
+  if (input.actorId) {
+    const actorId = input.actorId;
+    try {
+      const blocked = await prisma.block.findFirst({
+        where: {
+          OR: [
+            { blockerId: input.recipientId, blockedId: actorId },
+            { blockerId: actorId, blockedId: input.recipientId },
+          ],
+        },
+        select: { id: true },
+      });
+      if (blocked) return null;
+    } catch (e) {
+      console.error(
+        `[notifications] block lookup failed for ${input.type} ` +
+          `${actorId} -> ${input.recipientId}; suppressing the notification`,
+        e
+      );
+      return null;
+    }
+  }
 
   const col = PREF_COLUMN[input.type];
   if (col) {
@@ -87,12 +173,115 @@ export async function createNotification(input: CreateNotificationInput) {
   });
 
   // Realtime broadcast so the bell badge bumps without a poll round-trip.
-  supabaseAdmin
-    .channel(`notifications:${input.recipientId}`)
-    .send({ type: "broadcast", event: "new", payload: { id: row.id } })
-    .catch(() => {});
+  // Fire-and-forget — broadcastNotification swallows its own failures.
+  void broadcastNotification(input.recipientId, row.id);
 
   return row;
+}
+
+/**
+ * Insert one notification per recipient in a single statement and bump every
+ * recipient's badge. Applies the same gates createNotification applies, but
+ * set-wise: one preference query and one insert for the whole page instead of
+ * one of each per recipient.
+ */
+async function createNotificationsBatch(args: {
+  recipientIds: string[];
+  actorId: string;
+  type: NotificationType;
+  postId?: string | null;
+  streamId?: string | null;
+  calloutId?: string | null;
+}) {
+  // Don't notify yourself; don't write two rows if a caller hands us a dupe.
+  const ids = [...new Set(args.recipientIds)].filter((id) => id !== args.actorId);
+  if (ids.length === 0) return;
+
+  // Same rule as createNotification, set-wise: one indexed lookup per page
+  // rather than one per recipient. A block severs follows in both directions,
+  // so this is belt-and-braces for the follower fan-outs — but fanoutCallout
+  // and any future set-wise caller do not necessarily start from a follow edge,
+  // and the whole point of the sibling change is that the gate lives with the
+  // write rather than with whoever remembered it. Degrades CLOSED.
+  let recipients = ids;
+  try {
+    const blocks = await prisma.block.findMany({
+      where: {
+        OR: [
+          { blockerId: { in: ids }, blockedId: args.actorId },
+          { blockerId: args.actorId, blockedId: { in: ids } },
+        ],
+      },
+      select: { blockerId: true, blockedId: true },
+    });
+    if (blocks.length > 0) {
+      const barred = new Set<string>();
+      for (const b of blocks) {
+        barred.add(b.blockerId === args.actorId ? b.blockedId : b.blockerId);
+      }
+      recipients = recipients.filter((id) => !barred.has(id));
+      if (recipients.length === 0) return;
+    }
+  } catch (e) {
+    console.error(
+      `[notifications] block lookup failed for a ${args.type} fan-out of ` +
+        `${ids.length} recipient(s); suppressing the batch`,
+      e
+    );
+    return;
+  }
+
+  const col = PREF_COLUMN[args.type];
+  if (col) {
+    // Pref columns are non-nullable booleans, so "opted in" is `true` — the
+    // same test createNotification makes one recipient at a time.
+    const optedIn = await prisma.user.findMany({
+      where: { id: { in: recipients }, [col]: true } as any,
+      select: { id: true },
+    });
+    recipients = optedIn.map((u) => u.id);
+  }
+  if (recipients.length === 0) return;
+
+  const rows = await prisma.notification.createManyAndReturn({
+    data: recipients.map((recipientId) => ({
+      recipientId,
+      actorId: args.actorId,
+      type: args.type,
+      postId: args.postId ?? null,
+      streamId: args.streamId ?? null,
+      calloutId: args.calloutId ?? null,
+    })),
+    select: { id: true, recipientId: true },
+  });
+
+  await broadcastNotifications(rows);
+}
+
+/**
+ * Stream a fan-out audience in id-ordered pages, handing each page to `onPage`.
+ * Cursor paging keeps a huge follower list off the heap and bounds how much
+ * notification work is in flight at once.
+ */
+async function forEachFollowerPage(
+  where: Prisma.FollowWhereInput,
+  onPage: (followerIds: string[]) => Promise<void>
+) {
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await prisma.follow.findMany({
+      where,
+      select: { id: true, followerId: true },
+      orderBy: { id: "asc" },
+      take: FANOUT_PAGE,
+      cursor: cursor ? { id: cursor } : undefined,
+      skip: cursor ? 1 : 0,
+    });
+    if (page.length === 0) return;
+    await onPage(page.map((f) => f.followerId));
+    if (page.length < FANOUT_PAGE) return;
+    cursor = page[page.length - 1].id;
+  }
 }
 
 /**
@@ -108,23 +297,72 @@ export async function fanoutNewPost(args: {
   // delivered separately to the parent author.
   if (args.isReply) return;
 
-  const reminders = await prisma.follow.findMany({
-    where: {
+  await forEachFollowerPage(
+    {
       followingId: args.authorId,
       notifyOn: { in: ["POSTS", "POSTS_AND_REPLIES"] },
     },
-    select: { followerId: true },
-  });
-
-  await Promise.all(
-    reminders.map((f) =>
-      createNotification({
-        recipientId: f.followerId,
+    (followerIds) =>
+      createNotificationsBatch({
+        recipientIds: followerIds,
         actorId: args.authorId,
         type: "REMINDER_POST",
         postId: args.postId,
       })
-    )
+  );
+}
+
+/** Handle grammar for @-mention parsing. Usernames are stored lowercase,
+ *  charset [a-z0-9_], max 20 chars (signup strips + slices in auth.ts;
+ *  /api/me enforces 3–20 on handle changes — but signup-generated handles
+ *  can be shorter, so no minimum here). Trailing (?![a-z0-9_]) stops the
+ *  match at the first non-handle char so "@maya's" resolves "maya";
+ *  non-existent handles are dropped by the DB lookup below. */
+/** The ONE mention parser — fan-out and the "Only mentioned" reply gate must
+ *  agree on what counts as a mention, or a user notified as mentioned could
+ *  still be refused a reply. */
+export const MENTION_RE = /@([a-z0-9_]{1,20})(?![a-z0-9_])/gi;
+
+/**
+ * Fan out MENTION notifications for every @handle named in a post or
+ * comment body. Recipients resolve against real usernames (unknown
+ * handles are silently dropped); per-recipient gating (notifMentions
+ * pref + self-suppression) happens inside createNotification.
+ */
+export async function fanoutMentions(args: {
+  actorId: string;
+  /** The post/comment the mention lives in — what the bell row links to. */
+  postId: string;
+  body: string | null | undefined;
+  /** Recipients already rung with a richer type for this same write
+   *  (REPLY to the parent author, QUOTE to the quoted author) — skipped
+   *  so one submit never double-notifies the same person. */
+  excludeIds?: string[];
+}) {
+  if (!args.body) return;
+  const handles = new Set<string>();
+  for (const m of args.body.matchAll(MENTION_RE)) {
+    handles.add(m[1].toLowerCase());
+  }
+  if (handles.size === 0) return;
+
+  const mentioned = await prisma.user.findMany({
+    where: { username: { in: [...handles] } },
+    select: { id: true },
+  });
+  const exclude = new Set(args.excludeIds ?? []);
+
+  await Promise.all(
+    mentioned
+      .filter((u) => !exclude.has(u.id))
+      .map((u) =>
+        createNotification({
+          recipientId: u.id,
+          actorId: args.actorId,
+          type: "MENTION",
+          postId: args.postId,
+        })
+      )
   );
 }
 
@@ -136,20 +374,13 @@ export async function fanoutGoLive(args: {
   creatorId: string;
   streamId: string;
 }) {
-  const followers = await prisma.follow.findMany({
-    where: { followingId: args.creatorId },
-    select: { followerId: true },
-  });
-
-  await Promise.all(
-    followers.map((f) =>
-      createNotification({
-        recipientId: f.followerId,
-        actorId: args.creatorId,
-        type: "FOLLOW_LIVE",
-        streamId: args.streamId,
-      })
-    )
+  await forEachFollowerPage({ followingId: args.creatorId }, (followerIds) =>
+    createNotificationsBatch({
+      recipientIds: followerIds,
+      actorId: args.creatorId,
+      type: "FOLLOW_LIVE",
+      streamId: args.streamId,
+    })
   );
 }
 
@@ -163,19 +394,12 @@ export async function fanoutCallout(args: {
   callerId: string;
   calloutId: string;
 }) {
-  const followers = await prisma.follow.findMany({
-    where: { followingId: args.callerId },
-    select: { followerId: true },
-  });
-
-  await Promise.all(
-    followers.map((f) =>
-      createNotification({
-        recipientId: f.followerId,
-        actorId: args.callerId,
-        type: "CALLOUT",
-        calloutId: args.calloutId,
-      })
-    )
+  await forEachFollowerPage({ followingId: args.callerId }, (followerIds) =>
+    createNotificationsBatch({
+      recipientIds: followerIds,
+      actorId: args.callerId,
+      type: "CALLOUT",
+      calloutId: args.calloutId,
+    })
   );
 }

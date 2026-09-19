@@ -6,6 +6,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 async function resolveTarget(username: string) {
   return prisma.user.findUnique({
@@ -31,6 +32,12 @@ export async function POST(
     return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
   if (target.id === me.id)
     return NextResponse.json({ error: "CANNOT_BLOCK_SELF" }, { status: 400 });
+
+  // Rate limit the block ACTION (shared with DELETE) — bounds rapid
+  // block/unblock flip-flop, never 429s an honest single toggle.
+  // After auth + cheap validation (target exists, not self), before writes.
+  const gate = rateLimit(`block:${me.id}`, SOCIAL_LIMITS.block);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   await prisma.$transaction([
     prisma.block.upsert({
@@ -68,6 +75,10 @@ export async function DELETE(
   const target = await resolveTarget(username);
   if (!target)
     return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
+
+  // Same action bucket as POST — unblock is the other half of the toggle.
+  const gate = rateLimit(`block:${me.id}`, SOCIAL_LIMITS.block);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   await prisma.block.deleteMany({
     where: { blockerId: me.id, blockedId: target.id },

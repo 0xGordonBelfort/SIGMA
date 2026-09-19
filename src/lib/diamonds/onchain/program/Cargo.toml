@@ -12,6 +12,11 @@
 resolver = "2"
 members = ["programs/*"]
 
+# platform-tools for `cargo build-sbf` / `anchor build` (mirrors the root
+# Cargo.toml). Without it Agave 4.0.0 falls back to its bundled default, v1.53.
+[workspace.metadata.solana]
+tools-version = "v1.57"
+
 # Mirror Fable 5's release profile (programs/../Cargo.toml) so the on-chain
 # binary optimizes identically.
 [profile.release]

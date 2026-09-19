@@ -39,7 +39,7 @@ export const DEFAULT_TRADE_FEE_BPS = 130;
 
 /* ── Snapshot types ──────────────────────────────────────────── */
 
-/** Full decode of the on-chain `Market` account (8 + 166 bytes).
+/** Full decode of the on-chain `Market` account (8 + 190 bytes).
  *  Field set mirrors state.rs; `launchType` is the app-facing
  *  two-value kind the DB/UI use (both presale modes → "pump_max"). */
 export interface SigmaMarketSnapshot {
@@ -65,6 +65,19 @@ export interface SigmaMarketSnapshot {
   totalContributed: bigint;
   /** PRESALE_WHITELIST merkle root; all-zero otherwise. */
   whitelistRoot: Uint8Array;
+  /** The 0.20% LP leg accrued across bonding (lamports). Held in the Market
+   *  PDA — NOT counted in realSolReserves, so it never moves the graduation
+   *  trigger — and folded into lpReservedSol by `graduate`. */
+  lpFeeReserve: bigint;
+  /** Unix seconds of the last trade (or creation, if none). The reference
+   *  point for `sweep_stalled_lp_reserve` — it measures STALENESS, not age, so
+   *  a market that is still trading can never be swept however old it is. */
+  lastActivityAt: bigint;
+  /** Referral + treasury legs accrued across bonding (lamports), HELD rather
+   *  than paid out. Released to the treasury at graduation; swept with the LP
+   *  reserve if the market stalls. The creator's leg is the only one paid in
+   *  real time during bonding. */
+  protocolFeeReserve: bigint;
   /** MarketStatus — Active=0, Graduated=1. */
   status: "active" | "graduated";
   /** True once the curve is locked (post-graduation). */
@@ -123,8 +136,20 @@ function toBuffer(data: Buffer | Uint8Array): Buffer {
 //   virtual_token[8] real_sol_reserves[8] real_token_reserves[8]
 //   lp_reserved_tokens[8] fixed_raise_target[8] total_contributed[8]
 //   whitelist_root[32] status[1] finalized[1] migrated[1]
-//   lp_reserved_sol[8] vault_bump[1] bump[1] = 8 + 166 bytes.
-const MARKET_ACCOUNT_LEN = 8 + 166;
+//   lp_reserved_sol[8] lp_fee_reserve[8] vault_bump[1] bump[1] created_at[8]
+//   protocol_fee_reserve[8] = 8 + 190 bytes.  (created_at was renamed
+//   last_activity_at; same slot, same width.)
+//
+// ⚠️ LAYOUT GREW on the 1.30%-split rewrite: `lp_fee_reserve` was inserted
+// after `lp_reserved_sol`, moving vault_bump 164->180 and bump 165->181. A
+// Market written by the previous program is 8 bytes shorter and now fails the
+// length check below, returning null rather than silently mis-reading
+// vault_bump as the high byte of a u64. (Offsets quoted here are
+// ACCOUNT-relative, i.e. they include the 8-byte discriminator, matching the
+// readBigUInt64LE calls below — not struct-relative.) That is the correct behaviour for a
+// devnet-only program being redeployed; it is NOT safe as an in-place upgrade
+// over live markets, which is why state.rs says so at the field.
+const MARKET_ACCOUNT_LEN = 8 + 190;
 
 export function decodeMarketAccount(
   data: Buffer | Uint8Array
@@ -152,8 +177,14 @@ export function decodeMarketAccount(
     finalized: bytes[162] === 1,
     migrated: bytes[163] === 1,
     lpReservedSol: bytes.readBigUInt64LE(164),
-    vaultBump: bytes[172]!,
-    bump: bytes[173]!,
+    lpFeeReserve: bytes.readBigUInt64LE(172),
+    vaultBump: bytes[180]!,
+    bump: bytes[181]!,
+    // APPENDED after bump, so every offset above is unchanged. The fork's Big
+    // Red fields sit after THIS one, which is what keeps one decoder valid for
+    // both programs — see verify-fork-parity.mjs.
+    lastActivityAt: bytes.readBigInt64LE(182),
+    protocolFeeReserve: bytes.readBigUInt64LE(190),
   };
 }
 
@@ -244,6 +275,52 @@ export function quoteBuyTokensOut(
   return out > 0n ? out : 0n;
 }
 
+/**
+ * The largest `solIn` that is NOT wasted on this curve — i.e. the fee-inclusive
+ * amount that exactly exhausts `realTokenReserves`.
+ *
+ * ── WHY CALLERS MUST CAP WITH THIS ──
+ * The on-chain buy clamps tokens_out to the remaining curve supply but, in the
+ * currently DEPLOYED bytecode, does NOT reduce the SOL leg: the fee is taken on
+ * the full sol_in and the whole remainder goes to the Market PDA, unrefunded.
+ * min_tokens_out cannot catch it because quoteBuyTokensOut above applies the
+ * identical clamp — the floor the client computes is already below the clamped
+ * fill, so the slippage check passes.
+ *
+ * That is deterministic on the graduating buy of EVERY FairLaunch, since the
+ * curve exhausts exactly at the graduation threshold. Measured against the real
+ * constants: a 5 SOL buy into a market at ~84.9 SOL received a fill worth
+ * 0.1067 SOL and paid all 5 — a 97.9% overcharge, once per market.
+ *
+ * programs/sigma-launchpad now charges only for the clamped fill, but that
+ * requires a REDEPLOY. Until it lands, capping here stops the app's own call
+ * sites from overpaying. It cannot protect a hand-built transaction, which is
+ * why the program fix is the real one.
+ *
+ * Returns null when the curve has room for any size (the normal case), so a
+ * caller can leave the user's amount alone.
+ */
+export function maxUsefulSolIn(
+  market: Pick<
+    SigmaMarketSnapshot,
+    "virtualSol" | "virtualToken" | "realTokenReserves"
+  >,
+  tradeFeeBps: number = DEFAULT_TRADE_FEE_BPS
+): bigint | null {
+  const { virtualSol: vs, virtualToken: vt, realTokenReserves: left } = market;
+  if (left <= 0n || left >= vt) return null;
+  // Inverse of the curve, ceiling-rounded so it can only ever buy slightly MORE
+  // than the remaining supply, never less. Mirrors curve::sol_in_for_tokens.
+  const targetVt = vt - left;
+  const k = vs * vt;
+  const needed = (k + targetVt - 1n) / targetVt - vs;
+  if (needed <= 0n) return null;
+  // Gross it back up: buy() is quoted fee-inclusive. Mirrors curve::gross_up.
+  const denom = BPS_DENOMINATOR - BigInt(tradeFeeBps);
+  if (denom <= 0n) return null;
+  return (needed * BPS_DENOMINATOR + denom - 1n) / denom;
+}
+
 /** Estimated SOL out (lamports, net of fee) for a sell of `tokensIn`,
  *  mirroring lib.rs::sell exactly:
  *    gross = vs - k/(vt + tokens_in); fee = fee_cut(gross);
@@ -264,6 +341,53 @@ export function quoteSellSolOut(
   const fee = feeCut(gross, tradeFeeBps);
   const out = gross - fee;
   return out > 0n ? out : 0n;
+}
+
+/** How many tokens must be sold to receive approximately `targetSolOut`
+ *  lamports NET of fee — the exact inverse of quoteSellSolOut.
+ *
+ *  Quick Sell needs this because the two halves of the feature are stated in
+ *  different units: the user sets ONE SOL amount for both modes, but the
+ *  on-chain `sell` takes a token amount. Something has to convert, and doing
+ *  it by binary-searching quoteSellSolOut would be both slower and less
+ *  accurate than inverting the curve, which is closed-form:
+ *
+ *    net   = gross - feeCut(gross)      ⇒  gross = ceil(net * 10000 / (10000 - bps))
+ *    gross = vs - (vs·vt)/(vt + t)      ⇒  t     = ceil((vs·vt)/(vs - gross)) - vt
+ *
+ *  Both divisions round UP so the result errs toward selling a hair MORE than
+ *  needed. That direction is deliberate: rounding down would land just under
+ *  the user's requested SOL, and the whole point of the feature is "give me
+ *  about this much SOL".
+ *
+ *  Returns 0n when the target is unreachable — `gross >= vs` means the curve
+ *  cannot pay out that much at any size, and a caller must treat 0n as
+ *  "impossible", never as "sell nothing". */
+export function quoteSellTokensForSol(
+  market: Pick<SigmaMarketSnapshot, "virtualSol" | "virtualToken">,
+  targetSolOutLamports: bigint,
+  tradeFeeBps: number = DEFAULT_TRADE_FEE_BPS
+): bigint {
+  if (targetSolOutLamports <= 0n) return 0n;
+  const vs = market.virtualSol;
+  const vt = market.virtualToken;
+  if (vs <= 0n || vt <= 0n) return 0n;
+
+  const bps = BigInt(Math.min(9999, Math.max(0, Math.round(tradeFeeBps))));
+  const denom = 10_000n - bps;
+  if (denom <= 0n) return 0n;
+
+  // gross = ceil(net * 10000 / (10000 - bps))
+  const gross = (targetSolOutLamports * 10_000n + denom - 1n) / denom;
+
+  // The curve's payout is bounded by vs; asking for more is unsatisfiable.
+  if (gross >= vs) return 0n;
+
+  // tokensIn = ceil((vs*vt)/(vs - gross)) - vt
+  const rem = vs - gross;
+  const newVt = (vs * vt + rem - 1n) / rem;
+  const tokensIn = newVt - vt;
+  return tokensIn > 0n ? tokensIn : 0n;
 }
 
 /** Scale a quoted output down by a slippage tolerance, floored —

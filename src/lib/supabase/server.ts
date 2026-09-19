@@ -43,8 +43,40 @@ export async function createClient() {
 
 // Service-role client for privileged server operations (webhooks, admin)
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
-export const supabaseAdmin = createSupabaseClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!,
-  { auth: { persistSession: false, autoRefreshToken: false } }
-);
+
+function createAdminClient() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !serviceRoleKey) {
+    throw new Error(
+      "SUPABASE_SERVICE_ROLE_KEY and NEXT_PUBLIC_SUPABASE_URL are required for privileged Supabase operations"
+    );
+  }
+  return createSupabaseClient(url, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
+type AdminClient = ReturnType<typeof createAdminClient>;
+let adminClient: AdminClient | null = null;
+
+// Built on FIRST USE, not at import. supabase-js throws "supabaseKey is
+// required." straight out of its constructor when the service-role key is
+// missing, and the cookie-based createClient above ships from this same
+// module — so an eager construction turned an admin-only env gap into a 500
+// on every authenticated route and page. Deferring it confines the failure to
+// the call sites that actually need service-role access (a deploy with only
+// the public keys still authenticates normally).
+//
+// It stays a client-SHAPED export rather than a getAdminClient() function
+// because ~20 modules already call `supabaseAdmin.from(...)` /
+// `.channel(...)` / `.auth.admin` directly; the proxy keeps every one of
+// those call sites — and the type — exactly as they were.
+export const supabaseAdmin: AdminClient = new Proxy({} as AdminClient, {
+  get(_target, prop) {
+    if (!adminClient) adminClient = createAdminClient();
+    const client = adminClient;
+    const value = Reflect.get(client, prop, client);
+    return typeof value === "function" ? value.bind(client) : value;
+  },
+});

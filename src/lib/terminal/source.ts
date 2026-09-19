@@ -4,10 +4,11 @@
 //
 // One switch decides where the board's data comes from:
 //
-//     NEXT_PUBLIC_TERMINAL_DATA_SOURCE = "mock" | "live"   (default "mock")
+//     NEXT_PUBLIC_TERMINAL_DATA_SOURCE = "mock" | "live"   (default "live")
 //
 //   • "mock" → the deterministic dev dataset in terminalData.ts. Keeps the
-//     UI fully populated while we build, with zero network calls.
+//     UI fully populated while we build, with zero network calls. EXPLICIT
+//     dev opt-in only — absence (or a typo'd value) resolves to "live".
 //   • "live" → fetch the real board feed (TERMINAL_ENDPOINTS.board) and run
 //     each token through `mapApiTokenToEntry()`, which yields the SAME
 //     `TerminalEntry` shape the cards already render. Flipping the flag is
@@ -25,21 +26,35 @@ import {
   type TerminalTab,
 } from "@/components/launchpad/terminalData";
 import { TERMINAL_ENDPOINTS } from "./fieldMap";
+import { rawToTokenAmount } from "@/lib/communities/format";
 
 export type TerminalDataSourceMode = "mock" | "live";
 
 /** The active data source. Reads the public env flag so it's available in
- *  the browser bundle; defaults to "mock" so nothing breaks pre-launch. */
+ *  the browser bundle. Defaults to "live": a deploy that forgets (or
+ *  typos) the var must serve the real feed — worst case an honest empty
+ *  board — never silently revert the primary DEX surface to the
+ *  fabricated fixtures. Mock is an explicit dev opt-in
+ *  (NEXT_PUBLIC_TERMINAL_DATA_SOURCE=mock). */
 export const TERMINAL_DATA_SOURCE: TerminalDataSourceMode =
   (process.env.NEXT_PUBLIC_TERMINAL_DATA_SOURCE as TerminalDataSourceMode) ===
-  "live"
-    ? "live"
-    : "mock";
+  "mock"
+    ? "mock"
+    : "live";
 
 export const isLiveTerminal = TERMINAL_DATA_SOURCE === "live";
 
-/** SOL/USD fallback used only when the price feed omits a SOL price. A
- *  real deployment should source this from the same oracle as priceUsd. */
+/** ⚠️ A FABRICATED RATE, AND THE USD-FIRST LAW FORBIDS ONE — usdDisplay.ts:
+ *  "Oracle down → the figure is WITHHELD ... NEVER fabricated". The board API
+ *  returns priceSol: null exactly when its oracle read is null
+ *  (api/terminal/board/route.ts), so this constant does not fill a gap in the
+ *  feed: it invents a price during an oracle outage.
+ *
+ *  It survives only because the value is never displayed — TerminalEntry
+ *  .priceSol is typed `number` (terminalData.ts) and, verified by grep, has no
+ *  reader anywhere; it is written and discarded. Do NOT copy this pattern, and
+ *  do NOT wire priceSol into a surface without FIRST making the field nullable
+ *  so an outage renders "—". */
 const SOL_USD_FALLBACK = 152;
 
 /* ── Canonical link builders ─────────────────────────────────────────
@@ -77,6 +92,11 @@ export const terminalLinks = {
 export interface TerminalApiToken {
   // identity / contract
   mintAddress: string;
+  /** Which chain the market lives on. Threaded end to end because the FEE
+   *  SCHEDULE depends on it: without this the live board's entries carried no
+   *  chain, toFeeChain() fell back to "solana" for every row, and a Robinhood
+   *  token was quoted Solana's split on the busiest surface in the app. */
+  chain?: "solana" | "robinhood";
   symbol: string;
   name: string;
   imageUrl: string | null;
@@ -95,7 +115,10 @@ export interface TerminalApiToken {
 
   // lifecycle / bonding curve
   lifecycle?: TerminalBucket | null;
-  bondingCurvePct: number; // 0-100
+  // 0-100, or NULL when the raise has not been indexed. Never 0 for unknown:
+  // a bar pinned at zero on a market that has raised money is a wrong number,
+  // and the chains have different denominators (85 SOL vs 4.2 ETH).
+  bondingCurvePct: number | null;
   graduated: boolean;
   graduationSol?: number | null;
 
@@ -153,7 +176,13 @@ export interface TerminalApiToken {
   // coin community (Pump.fun "Coin Communities" style)
   community?: {
     members: number;
-    /** Minimum token balance to join/chat; 0 = open to any holder. */
+    /** Minimum holding to join/chat, in RAW BASE UNITS (the launch's 6
+     *  decimals) exactly as /api/terminal/board serves it off
+     *  Community.minHoldRaw. 0 = open to any holder.
+     *
+     *  ⚠️ The VM field it maps to (`communityMinHold`) is whole tokens — the
+     *  mapper below divides. Reading this as a token balance is what published
+     *  "Hold >= 1B $TICKER" for a creator who asked for 1,000. */
     minHold?: number | null;
   } | null;
 
@@ -187,10 +216,17 @@ export function mapApiTokenToEntry(
   const graduated = api.graduated;
   const bucket: TerminalBucket =
     api.lifecycle ??
-    (graduated ? "graduated" : api.bondingCurvePct < 35 ? "new" : "mid");
+    (graduated
+      ? "graduated"
+      : api.bondingCurvePct === null || api.bondingCurvePct < 35
+        ? "new"
+        : "mid");
 
   const launch: FakeSigmaLaunch = {
     mint: api.mintAddress,
+    // Carried onto the launch object the cards actually read. Absent here it
+    // defaults to Solana downstream, which is silently wrong for Robinhood.
+    chain: api.chain ?? "solana",
     ticker: api.symbol,
     name: api.name,
     emoji: api.emoji ?? "🪙",
@@ -222,7 +258,10 @@ export function mapApiTokenToEntry(
   return {
     launch,
     bucket,
-    bondingPct: Math.max(0, Math.min(100, api.bondingCurvePct)),
+    bondingPct:
+      api.bondingCurvePct === null
+        ? null
+        : Math.max(0, Math.min(100, api.bondingCurvePct)),
     vol5mUsd: api.volumeUsd5m ?? 0,
     trades: api.tradeCount ?? 0,
     diamonds: api.engagement.diamonds,
@@ -246,7 +285,20 @@ export function mapApiTokenToEntry(
     devPositionAgoMin: api.dev.soldAgoMinutes ?? api.dev.lastActionAgoMinutes ?? 0,
     hasCommunity: api.community != null,
     communityMembers: api.community?.members ?? api.holderCount,
-    communityMinHold: api.community?.minHold ?? 0,
+    // ── RAW BASE UNITS IN, WHOLE TOKENS OUT ──
+    // Community.minHoldRaw is raw base units at the launch's 6 decimals, and
+    // /api/terminal/board hands it out unscaled. `communityMinHold` is declared
+    // in terminalData.ts as a token BALANCE, the mock generator emits whole
+    // tokens, and TerminalTokenRow renders it as "Hold >= N $TICKER" — so a
+    // creator asking for 1,000 tokens had the board tell every prospective
+    // buyer to hold 1,000,000,000, i.e. the entire supply. Display-only (the
+    // allow/deny decision runs on exact BigInt in checkCommunityGate), but it
+    // reads as an impossible gate on exactly the tokens whose creators bothered
+    // to configure one. /c/[mint] has always scaled it — CommunityPage uses
+    // formatTokenAmount on the same column.
+    communityMinHold: api.community?.minHold
+      ? rawToTokenAmount(BigInt(Math.trunc(api.community.minHold)))
+      : 0,
     priceSeries:
       api.priceSeries && api.priceSeries.length > 1
         ? api.priceSeries
@@ -270,42 +322,84 @@ const EMPTY_COLUMNS = (): Record<TerminalBucket, TerminalEntry[]> => ({
 
 /* ── Live fetcher ────────────────────────────────────────────────────
  * Hits the board endpoint, maps each token, and groups into the three
- * lifecycle columns. The endpoint doesn't exist yet, so a failed fetch
- * degrades to empty columns (with a console warning) rather than throwing
- * — the UI stays mounted and simply shows "Nothing here yet." */
+ * lifecycle columns. Failures THROW (they used to degrade silently to
+ * empty columns) so useTerminalColumns can distinguish "the feed is
+ * down" from "the market is genuinely empty" and offer a retry instead
+ * of rendering "Nothing here yet." over an outage. */
 export async function fetchLiveTerminalColumns(
   tab: TerminalTab,
   signal?: AbortSignal
 ): Promise<Record<TerminalBucket, TerminalEntry[]>> {
-  try {
-    const res = await fetch(`${TERMINAL_ENDPOINTS.board}?tab=${tab}`, {
-      signal,
-      headers: { accept: "application/json" },
-    });
-    if (!res.ok) throw new Error(`board ${res.status}`);
-    const data = (await res.json()) as TerminalBoardResponse;
+  const res = await fetch(`${TERMINAL_ENDPOINTS.board}?tab=${tab}`, {
+    signal,
+    headers: { accept: "application/json" },
+  });
+  if (!res.ok) throw new Error(`board ${res.status}`);
+  const data = (await res.json()) as TerminalBoardResponse;
 
-    const cols = EMPTY_COLUMNS();
-    if (data.columns) {
-      (Object.keys(cols) as TerminalBucket[]).forEach((b) => {
-        cols[b] = (data.columns?.[b] ?? []).map((t) =>
-          mapApiTokenToEntry(t, data.solUsd)
-        );
+  const cols = EMPTY_COLUMNS();
+  let seen = 0;
+  let dropped = 0;
+  const take = (t: TerminalApiToken): TerminalEntry | null => {
+    seen++;
+    const e = safeMapToken(t, data.solUsd);
+    if (!e) dropped++;
+    return e;
+  };
+
+  if (data.columns) {
+    (Object.keys(cols) as TerminalBucket[]).forEach((b) => {
+      cols[b] = (data.columns?.[b] ?? []).flatMap((t) => {
+        const e = take(t);
+        return e ? [e] : [];
       });
-    } else if (data.tokens) {
-      for (const t of data.tokens) {
-        const e = mapApiTokenToEntry(t, data.solUsd);
-        cols[e.bucket].push(e);
-      }
+    });
+  } else if (data.tokens) {
+    for (const t of data.tokens) {
+      const e = take(t);
+      if (e) cols[e.bucket].push(e);
     }
-    return cols;
+  }
+
+  // A response whose rows ALL failed to map is a broken feed, not an empty
+  // market — and the two render very differently ("stand-in for an outage"
+  // vs "the feed returned no tokens"). Throwing routes it to the outage
+  // state, which is the honest one. A PARTIAL drop keeps the survivors;
+  // the count is logged so the operator can see rows going missing.
+  if (seen > 0 && dropped === seen) {
+    throw new Error(`board: all ${seen} rows failed to map`);
+  }
+  if (dropped > 0) {
+    console.warn(`[terminal] dropped ${dropped}/${seen} malformed board rows`);
+  }
+  return cols;
+}
+
+/**
+ * Per-token guard around the mapper.
+ *
+ * `mapApiTokenToEntry` dereferences ~40 fields across six required nested
+ * objects (creator, dev, holders, risk, engagement, community) with no
+ * runtime validation. Until this endpoint returns rows, that code has never
+ * executed against a populated response — and an unguarded throw here
+ * propagates out of `fetchLiveTerminalColumns` and blanks ALL THREE columns.
+ * One bad row should cost that row, not the board. A whole-response failure
+ * (non-2xx, unparseable JSON) still throws, which is what the outage state
+ * is for.
+ */
+function safeMapToken(
+  t: TerminalApiToken,
+  solUsd?: number | null
+): TerminalEntry | null {
+  try {
+    return mapApiTokenToEntry(t, solUsd);
   } catch (err) {
-    if ((err as Error)?.name === "AbortError") throw err;
     console.warn(
-      "[terminal] live board fetch failed; rendering empty columns:",
+      "[terminal] dropped a malformed board token:",
+      (t as { mintAddress?: string })?.mintAddress ?? "(no mint)",
       err instanceof Error ? err.message : err
     );
-    return EMPTY_COLUMNS();
+    return null;
   }
 }
 

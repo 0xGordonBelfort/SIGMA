@@ -14,23 +14,37 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { USDC_MINT } from "@/lib/solanaConfig";
+import { SOLANA_NETWORK, USDC_MINT } from "@/lib/solanaConfig";
+import { pickProgramId } from "@/lib/solana/programIds";
 
 /* ── Program id + well-known accounts ───────────────────────────────────── */
 
-/** Devnet deploy keypair. Overridable via env for other clusters. */
+/** Devnet deploy keypair — devnet is the ONLY cluster this program lives on. */
+const DEVNET_PROGRAM_ID = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz";
+
+const ENV_PROGRAM_ID =
+  pickProgramId("NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID", process.env.NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID, process.env.NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID_MAINNET) ?? undefined; // pickProgramId already trims
+
 export const PREDICTION_ESCROW_PROGRAM_ID = new PublicKey(
-  process.env.NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID ??
-    "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1"
+  ENV_PROGRAM_ID || DEVNET_PROGRAM_ID
 );
+
+/** True only where the program is actually deployed: devnet (the default
+ *  above), or any cluster that names the id explicitly via env.
+ *
+ *  Do NOT reduce this back to a bare PublicKey.default comparison. The default
+ *  id is a REAL devnet deploy, so that check was true on every cluster — a
+ *  mainnet build with no env override presented escrow as live and every
+ *  bet/claim failed on-chain against a program that was never deployed there,
+ *  instead of the feature being gated off. */
+export function isEscrowConfigured(): boolean {
+  if (PREDICTION_ESCROW_PROGRAM_ID.equals(PublicKey.default)) return false;
+  return !!ENV_PROGRAM_ID || SOLANA_NETWORK === "devnet";
+}
 
 /** USDC mint (USDC markets only) — sourced from the centralized solanaConfig
  *  so app payments + escrow always agree on the active cluster's USDC. */
 export const ESCROW_USDC_MINT = USDC_MINT;
-
-export function isEscrowConfigured(): boolean {
-  return !PREDICTION_ESCROW_PROGRAM_ID.equals(PublicKey.default);
-}
 
 /* ── Enums (u8, IDL order) ──────────────────────────────────────────────── */
 
@@ -46,7 +60,7 @@ export type CurrencyStr = "SOL" | "USDC";
 
 /* ── Instruction discriminators (from IDL) ──────────────────────────────── */
 
-const IX = {
+export const IX = {
   initialize_config: [208, 127, 21, 1, 194, 190, 196, 70],
   update_config: [29, 158, 252, 191, 10, 83, 219, 99],
   create_market: [103, 226, 97, 235, 200, 188, 251, 254],
@@ -100,6 +114,23 @@ export function deriveVault(market: PublicKey): [PublicKey, number] {
     [VAULT_SEED, market.toBuffer()],
     PREDICTION_ESCROW_PROGRAM_ID
   );
+}
+
+/** The BPF upgradeable loader — owner of every upgradeable program's
+ *  ProgramData account. Not exported by @solana/web3.js's public surface, so
+ *  it is spelled out here exactly as scripts/devnet-smoke.ts does. */
+const BPF_LOADER_UPGRADEABLE = new PublicKey(
+  "BPFLoaderUpgradeab1e11111111111111111111111"
+);
+
+/** The program's own ProgramData account: PDA of [program_id] under the BPF
+ *  upgradeable loader. `initialize_config` reads it to prove the payer is the
+ *  program's UPGRADE AUTHORITY — see the account note on ixInitializeConfig. */
+export function deriveProgramData(): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [PREDICTION_ESCROW_PROGRAM_ID.toBuffer()],
+    BPF_LOADER_UPGRADEABLE
+  )[0];
 }
 
 function sideSeed(side: SideStr): Buffer {
@@ -187,7 +218,19 @@ export function ixInitializeConfig(a: InitializeConfigArgs): TransactionInstruct
   ]);
   return new TransactionInstruction({
     programId: PREDICTION_ESCROW_PROGRAM_ID,
-    keys: [mut(config), signerMut(a.payer), ro(SystemProgram.programId)],
+    // ⚠️ program_data is REQUIRED and its POSITION is load-bearing (index 2,
+    // between payer and system_program). The program gained it in 25f779a3 so
+    // that only the program's UPGRADE AUTHORITY can initialize the config —
+    // it reads program_data.upgrade_authority_address and requires it to equal
+    // payer. This is a hand-rolled keys[] array, so nothing auto-resolves it:
+    // omit it and system_program binds positionally onto the program_data slot
+    // and fails AccountOwnedByWrongProgram (3007), not a missing-account error.
+    keys: [
+      mut(config),
+      signerMut(a.payer),
+      ro(deriveProgramData()),
+      ro(SystemProgram.programId),
+    ],
     data,
   });
 }

@@ -11,10 +11,12 @@
 // token's market cap so the axis reads like Pump.fun's MCap view).
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   Crosshair,
   Eraser,
   Magnet,
@@ -86,7 +88,8 @@ const CHART_TYPE_OPTIONS: Array<{ id: ChartType; label: string }> = [
 // until the user opts in. Volume is intentionally absent — the
 // candle histogram is always on for the candle view, not user-
 // toggleable; see the showVolume derivation in the JSX below.
-const DEFAULT_INDICATORS_STATE: ChartIndicators = {
+// Exported so the live-room v2 ContentSlot chart reuses the same defaults.
+export const DEFAULT_INDICATORS_STATE: ChartIndicators = {
   rsi: false,
   ema21: false,
   ema50: false,
@@ -297,23 +300,130 @@ export function LaunchCandleChart({
 /** Compact Candles/Line dropdown pinned to the top-right of the chart
  *  area. Mirrors the styling of the timeframe dropdown so the two
  *  controls feel like siblings. */
-function ChartTypeSelector({
+// Exported for reuse by the live-room v2 ContentSlot chart.
+export function ChartTypeSelector({
   value,
   onChange,
   className,
+  openUp,
+  hideChevron,
+  timeframes,
+  timeframeValue,
+  onTimeframeChange,
+  triggerClassName,
+  menuClassName,
+  portalMenu = false,
 }: {
   value: ChartType;
   onChange: (t: ChartType) => void;
   className?: string;
+  /** Open the menu UPWARD (for a bottom-anchored placement). Default down. */
+  openUp?: boolean;
+  /** Hide the trailing dropdown-arrow glyph. Default shows it. */
+  hideChevron?: boolean;
+  /** When provided, the menu also offers a single timeframe + cycle arrow and
+   *  the chart-type picks no longer auto-close (so both can be set). */
+  timeframes?: { label: string; value: string }[];
+  timeframeValue?: string;
+  onTimeframeChange?: (value: string) => void;
+  /** Extra classes on the trigger button (e.g. opacity). */
+  triggerClassName?: string;
+  /** Extra classes on the popover menu (e.g. opacity). */
+  menuClassName?: string;
+  /** PORTAL the panel to <body> as `fixed z-[210]`, anchored to the trigger,
+   *  instead of leaving it in flow as `absolute z-30`.
+   *
+   *  For hosts where the in-flow panel is unreachable: the deck drawer's card
+   *  detail is a `flex-1 min-h-0 overflow-y-auto` chart region with the Buy CTA
+   *  as a `shrink-0` footer BELOW it, so the bottom of the menu falls outside
+   *  the scroll region (clipped) and under the footer (which paints later in
+   *  the same z-30 drawer context). At 1440x790 that put the timeframe row
+   *  under the Buy button — `elementFromPoint` on it returned "Buy $WIF", i.e.
+   *  a dead option sitting on top of a purchase CTA. z-index alone can never
+   *  fix an overflow clip; escaping to <body> does. Same recipe as
+   *  ItemActionsMenu / RepostEntryMenu / SigmaTopBar's panels.
+   *
+   *  Off by default — the room's own Chart mode has no clipping ancestor and
+   *  keeps the in-flow panel exactly as before. */
+  portalMenu?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  // The portaled panel. Its node is handed to the outside-click listener
+  // below — a portal escapes `ref`'s subtree, so without this the very first
+  // pointerdown ON an option would read as "outside", close the menu, and the
+  // option's click would never land (the classic dead-portaled-menu bug).
+  const menuRef = useRef<HTMLDivElement>(null);
+  // Portals need a DOM target, so only after mount.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  // Viewport-space anchor for the portaled panel. `scale` mirrors any ancestor
+  // transform — the docked live room is uniformly scaled, and a `fixed` child
+  // of <body> does NOT inherit that — so the panel keeps the chart's own size.
+  const [pos, setPos] = useState<{
+    left: number;
+    top: number;
+    scale: number;
+  } | null>(null);
+
+  /* Read the trigger (and, once it exists, the panel) and park the panel under
+     it — flipped ABOVE when it would spill past the bottom edge, clamped
+     inside the viewport. Layout READS only; `setPos` no-ops when nothing
+     moved, so this is safe to call every frame. */
+  const place = () => {
+    const el = ref.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const scale = el.offsetHeight ? r.height / el.offsetHeight : 1;
+    const menu = menuRef.current;
+    // offsetWidth/Height are UNSCALED layout px; the panel draws at `scale`.
+    const h = menu ? menu.offsetHeight * scale : 0;
+    const w = menu ? menu.offsetWidth * scale : 0;
+    const gap = 4 * scale;
+    // Before the panel exists (the click that opens it) there is nothing to
+    // measure, so start below the trigger and let the next frame correct it.
+    let top = openUp && h ? r.top - h - gap : r.bottom + gap;
+    if (h) {
+      if (!openUp && top + h > window.innerHeight - 8) top = r.top - h - gap;
+      if (top < 8)
+        top = Math.max(8, Math.min(r.bottom + gap, window.innerHeight - h - 8));
+    }
+    const left = w
+      ? Math.max(8, Math.min(r.left, window.innerWidth - w - 8))
+      : r.left;
+    setPos((p) =>
+      p && p.top === top && p.left === left && p.scale === scale
+        ? p
+        : { left, top, scale }
+    );
+  };
+
+  /* Keep the anchor honest while the panel is up. A `fixed` panel does not
+     follow its trigger the way the in-flow one did, and the trigger DOES move
+     under it — the room re-lays out (video board, super-chat rail) and the
+     docked room's scale changes with the window. One post-open measurement
+     left the panel stranded where the trigger used to be, so track per frame
+     instead. Bounded by the menu being open (a click closes it), and rAF is
+     already suspended while the tab is hidden — nothing runs at rest. */
+  useEffect(() => {
+    if (!portalMenu || !open) return;
+    let raf = 0;
+    const tick = () => {
+      place();
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [portalMenu, open, openUp]);
+
   useEffect(() => {
     if (!open) return;
     function onDocPointer(e: PointerEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+      const t = e.target as Node;
+      // Inside the trigger OR inside the portaled panel → not an outside click.
+      if (ref.current?.contains(t) || menuRef.current?.contains(t)) return;
+      setOpen(false);
     }
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") setOpen(false);
@@ -326,6 +436,29 @@ function ChartTypeSelector({
     };
   }, [open]);
 
+  // A viewport-anchored panel goes stale the moment its trigger moves, so
+  // close on resize / on a scroll that can actually move the trigger. The
+  // target guard is ItemActionsMenu's: this is a capture-phase window
+  // listener, so it also sees every unrelated scroller on the page (the live
+  // room's chat auto-scrolls on its own) and those must NOT close the menu.
+  useEffect(() => {
+    if (!portalMenu || !open) return;
+    const close = () => setOpen(false);
+    const onScroll = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target))
+        return;
+      const trigger = ref.current;
+      if (trigger && e.target instanceof Node && !e.target.contains(trigger)) return;
+      close();
+    };
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      window.removeEventListener("resize", close);
+    };
+  }, [portalMenu, open]);
+
   const activeLabel =
     CHART_TYPE_OPTIONS.find((o) => o.id === value)?.label ?? "Candles";
 
@@ -333,48 +466,145 @@ function ChartTypeSelector({
     <div ref={ref} className={cn("relative", className)}>
       <button
         type="button"
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          // Anchor BEFORE the first paint of the panel so it never flashes at
+          // a stale spot; the rAF loop refines it from the next frame on.
+          if (!open && portalMenu) place();
+          setOpen((o) => !o);
+        }}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`Chart type — ${activeLabel}`}
-        className="flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-ink-100 hover:border-white/30 transition"
+        className={cn(
+          "flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-ink-100 hover:border-white/30 transition",
+          triggerClassName
+        )}
       >
         {value === "candles" ? <CandlestickIcon /> : activeLabel}
-        <ChevronDown
-          className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
-        />
+        {!hideChevron && (
+          <ChevronDown
+            className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
+          />
+        )}
       </button>
-      {open && (
-        <div
-          role="listbox"
-          aria-label="Chart type"
-          className="absolute left-0 top-full mt-1 z-30 p-1 rounded-xl bg-black/90 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[96px]"
-        >
-          {CHART_TYPE_OPTIONS.map((opt) => {
-            const selected = opt.id === value;
+      {open &&
+        (() => {
+          // ONE panel, two placements. The options below are identical either
+          // way — only the box they sit in changes (in-flow absolute vs.
+          // portaled fixed), so a fix to a row can never drift between hosts.
+          const panel = (
+            <>
+              {CHART_TYPE_OPTIONS.map((opt) => {
+                const selected = opt.id === value;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    onClick={() => {
+                      onChange(opt.id);
+                      // In combined mode keep the menu open so the timeframe
+                      // can also be picked; otherwise close as before.
+                      if (!timeframes) setOpen(false);
+                    }}
+                    className={cn(
+                      "w-full text-left px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition",
+                      selected
+                        ? "bg-green-500/20 text-green-200"
+                        : "text-ink-400 hover:text-white hover:bg-ink-800"
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+              {timeframes && timeframes.length > 0 && (
+                <>
+                  <div
+                    className="my-1 mx-1 h-px bg-white/10"
+                    role="separator"
+                    aria-hidden
+                  />
+                  {/* Single timeframe + a small arrow — tap to CYCLE through
+                      the options (no big all-at-once list). */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const idx = timeframes.findIndex(
+                        (t) => t.value === timeframeValue
+                      );
+                      const next =
+                        timeframes[(idx + 1) % timeframes.length] ??
+                        timeframes[0];
+                      onTimeframeChange?.(next.value);
+                    }}
+                    aria-label={`Timeframe ${
+                      timeframes.find((t) => t.value === timeframeValue)
+                        ?.label ?? timeframes[0].label
+                    }, tap to cycle`}
+                    title="Cycle timeframe"
+                    className="w-full flex items-center gap-1 text-left px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider text-ink-200 hover:text-white hover:bg-ink-800 transition"
+                  >
+                    <span className="tabular-nums text-green-200">
+                      {timeframes.find((t) => t.value === timeframeValue)
+                        ?.label ?? timeframes[0].label}
+                    </span>
+                    <ChevronRight size={13} className="text-ink-400 shrink-0" />
+                  </button>
+                </>
+              )}
+            </>
+          );
+          const boxClass =
+            "p-1 rounded-xl bg-black/90 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[96px]";
+          if (!portalMenu) {
             return (
-              <button
-                key={opt.id}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                onClick={() => {
-                  onChange(opt.id);
-                  setOpen(false);
-                }}
+              <div
+                role="listbox"
+                aria-label="Chart type"
                 className={cn(
-                  "w-full text-left px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition",
-                  selected
-                    ? "bg-green-500/20 text-green-200"
-                    : "text-ink-400 hover:text-white hover:bg-ink-800"
+                  "absolute left-0 z-30",
+                  boxClass,
+                  openUp ? "bottom-full mb-1" : "top-full mt-1",
+                  menuClassName
                 )}
               >
-                {opt.label}
-              </button>
+                {panel}
+              </div>
             );
-          })}
-        </div>
-      )}
+          }
+          if (!mounted || !pos) return null;
+          return createPortal(
+            <div
+              ref={menuRef}
+              role="listbox"
+              aria-label="Chart type"
+              // z-[210] — the app's overlay tier (ItemActionsMenu,
+              // PostActionsMenu, SigmaTopBar panels). Above the drawer's z-30
+              // world and its Buy footer; still under the reward flyer.
+              //
+              // w-24 = the 96px this panel already renders at in flow. At
+              // <body> level the rows' `w-full` inside a shrink-to-fit box
+              // hits the cyclic-percentage fallback and stretches the panel
+              // (129px measured) — the same trap ItemActionsMenu documents.
+              // Pinning the width keeps the portaled panel pixel-identical to
+              // the one it replaces; the labels need 54px at most.
+              className={cn("fixed z-[210] w-24", boxClass, menuClassName)}
+              style={{
+                left: pos.left,
+                top: pos.top,
+                // Match the host's render scale (docked room), top-left so the
+                // panel still hangs off the trigger's own corner.
+                transform: pos.scale === 1 ? undefined : `scale(${pos.scale})`,
+                transformOrigin: "top left",
+              }}
+            >
+              {panel}
+            </div>,
+            document.body
+          );
+        })()}
     </div>
   );
 }
@@ -451,7 +681,7 @@ export interface Drawing {
   color: string;
 }
 
-const DEFAULT_DRAWING_COLOR = "#fde047"; // neon yellow
+export const DEFAULT_DRAWING_COLOR = "#fde047"; // neon yellow
 
 /** Five-swatch annotation palette surfaced in the Color popover.
  *  Chosen so each swatch reads against a dark chart canvas without
@@ -499,7 +729,8 @@ const DRAWING_TOOLS: Array<{
  *  annotation color when the user picks Color); the popover lists
  *  all shape tools + a Magnet toggle + a 5-swatch color row + a
  *  destructive "Clear all drawings" action. */
-function ChartDrawingToolsDropdown({
+// Exported for reuse by the live-room v2 ContentSlot chart.
+export function ChartDrawingToolsDropdown({
   activeTool,
   onSelectTool,
   magnet,
@@ -507,6 +738,11 @@ function ChartDrawingToolsDropdown({
   drawingColor,
   onChangeColor,
   onClearDrawings,
+  hideChevron,
+  triggerClassName,
+  menuClassName,
+  showTradeBubbles,
+  onToggleTradeBubbles,
 }: {
   activeTool: DrawingTool;
   onSelectTool: (tool: DrawingTool) => void;
@@ -515,6 +751,17 @@ function ChartDrawingToolsDropdown({
   drawingColor: string;
   onChangeColor: (color: string) => void;
   onClearDrawings: () => void;
+  /** Buy/Sell bubble overlay state. OPTIONAL: omit both and the toggle row
+   *  is not rendered at all, so every existing launchpad mount of this
+   *  dropdown is byte-identical to before. Only the live room passes them. */
+  showTradeBubbles?: boolean;
+  onToggleTradeBubbles?: () => void;
+  /** Hide the trailing dropdown-arrow glyph. Default shows it. */
+  hideChevron?: boolean;
+  /** Extra classes on the trigger button (e.g. opacity). */
+  triggerClassName?: string;
+  /** Extra classes on the popover menu (e.g. opacity). */
+  menuClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
@@ -552,7 +799,10 @@ function ChartDrawingToolsDropdown({
         aria-expanded={open}
         aria-label={`Drawing tool — ${triggerLabel}`}
         title="Drawing tools"
-        className="flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-ink-100 hover:border-white/30 transition"
+        className={cn(
+          "flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-ink-100 hover:border-white/30 transition",
+          triggerClassName
+        )}
       >
         <TriggerIcon
           size={12}
@@ -563,17 +813,59 @@ function ChartDrawingToolsDropdown({
               : undefined
           }
         />
-        <ChevronDown
-          className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
-        />
+        {!hideChevron && (
+          <ChevronDown
+            className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
+          />
+        )}
       </button>
       {open && (
         <div
           role="menu"
           aria-label="Drawing tools"
-          className="absolute left-0 top-full mt-1 z-30 p-0.5 rounded-xl bg-black/95 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[190px] max-h-[130px] overflow-y-auto"
+          className={cn(
+            "absolute left-0 top-full mt-1 z-30 p-0.5 rounded-xl bg-black/95 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[190px] max-h-[130px] overflow-y-auto",
+            menuClassName
+          )}
           onPointerDown={(e) => e.stopPropagation()}
         >
+          {/* ── Buy/Sell bubbles — FIRST ROW, above the shape tools. A
+              checkbox, not a radio: it is a persistent overlay, not one of
+              the mutually-exclusive drawing modes below, and the menu stays
+              OPEN on click so it can be toggled and seen. Rendered only when
+              the host wires it (live room). ── */}
+          {onToggleTradeBubbles && (
+            <>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={!!showTradeBubbles}
+                onClick={() => onToggleTradeBubbles()}
+                data-testid="chart-bubbles-toggle"
+                className={cn(
+                  "w-full flex items-center gap-2 px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition text-left",
+                  showTradeBubbles
+                    ? "bg-white/15 text-white"
+                    : "text-ink-300 hover:bg-white/10 hover:text-white"
+                )}
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border text-[9px] leading-none",
+                    showTradeBubbles
+                      ? "border-green-400 bg-green-400/20 text-green-300"
+                      : "border-ink-600 text-transparent"
+                  )}
+                >
+                  ✓
+                </span>
+                Show Buy/Sell Bubbles
+              </button>
+              <div className="my-0.5 h-px bg-white/10" />
+            </>
+          )}
+
           {/* Shape tools — radio-style: clicking selects + closes. */}
           {DRAWING_TOOLS.map(({ id, label, Icon }) => {
             const selected = id === activeTool;
@@ -715,7 +1007,8 @@ function ChartDrawingToolsDropdown({
  *  the click. The handler closes over an `activeToolRef` mirror
  *  of the prop so it always sees the LATEST tool without
  *  re-binding. */
-function ChartDrawingLayer({
+// Exported for reuse by the live-room v2 ContentSlot chart.
+export function ChartDrawingLayer({
   activeTool,
   drawingColor,
   magnet,
@@ -1100,14 +1393,24 @@ function ChartToolsIcon() {
  *  line colour the indicator will render as on the chart. The button
  *  itself is compact: icon + chevron, no text — sized to match
  *  CandlestickIcon for visual rhythm with its sibling trigger. */
-function ChartToolsSelector({
+// Exported for reuse by the live-room v2 ContentSlot chart.
+export function ChartToolsSelector({
   value,
   onChange,
   className,
+  hideChevron,
+  triggerClassName,
+  menuClassName,
 }: {
   value: ChartIndicators;
   onChange: (next: ChartIndicators) => void;
   className?: string;
+  /** Hide the trailing dropdown-arrow glyph. Default shows it. */
+  hideChevron?: boolean;
+  /** Extra classes on the trigger button (e.g. opacity). */
+  triggerClassName?: string;
+  /** Extra classes on the popover menu (e.g. opacity). */
+  menuClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -1137,19 +1440,27 @@ function ChartToolsSelector({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Chart tools"
-        className="flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-green-200 hover:border-green-400/50 transition"
+        className={cn(
+          "flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-green-200 hover:border-green-400/50 transition",
+          triggerClassName
+        )}
         style={{ textShadow: "0 0 4px rgba(74,222,128,0.4)" }}
       >
         <ChartToolsIcon />
-        <ChevronDown
-          className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
-        />
+        {!hideChevron && (
+          <ChevronDown
+            className={cn("w-3 h-3 transition-transform", open && "rotate-180")}
+          />
+        )}
       </button>
       {open && (
         <div
           role="menu"
           aria-label="Chart tools"
-          className="absolute left-0 top-full mt-1 z-30 p-1 rounded-xl bg-black/90 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[168px]"
+          className={cn(
+            "absolute left-0 top-full mt-1 z-30 p-1 rounded-xl bg-black/90 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[168px]",
+            menuClassName
+          )}
         >
           {CHART_TOOLS_OPTIONS.map((opt) => {
             const on = value[opt.id];

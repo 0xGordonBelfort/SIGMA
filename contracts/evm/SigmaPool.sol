@@ -1,0 +1,841 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
+/// @title SigmaPool
+/// @notice The post-graduation AMM for one Robinhood-chain token. Constant
+///         product over REAL reserves — the opposite of the bonding curve,
+///         which runs on virtual ones.
+///
+/// ============================================================================
+/// WHY A POOL EXISTS AT ALL, GIVEN THE CURVE
+/// ============================================================================
+/// During bonding THE CURVE IS THE LIQUIDITY: every buy is against virtual
+/// reserves, so there is nothing for a liquidity provider to provide and no
+/// pool to provide it to. That is why the 0.20% LP leg of the bonding fee is
+/// ACCRUED rather than paid out (SigmaBondingCurve.lpFeeReserve) — there is no
+/// recipient yet.
+///
+/// At graduation that accrued leg, plus the raise, plus the reserved token
+/// allocation, are handed here as the seed. From that moment liquidity is real,
+/// LPs can add to it, and they earn from the pool's own swap fee.
+///
+/// ============================================================================
+/// THE SEED IS LOCKED. LP-ADDED LIQUIDITY IS NOT.
+/// ============================================================================
+/// Seed shares are BURNED at seeding: counted in totalShares so every later LP
+/// dilutes correctly, but credited to no address, so there is no holder who
+/// could redeem them. That is the "locked pool at graduation" property, and it
+/// holds as a fact about the ledger rather than as an argument about which
+/// call paths are reachable — the launch's own liquidity cannot be pulled by
+/// anyone, including the authority, including the creator.
+///
+/// NO EXTERNAL SEED. The pool is built entirely from what the curve collected:
+/// the raise, the accrued LP leg, and the reserved token supply. There is no
+/// creator deposit and no protocol top-up, and no function accepts one.
+///
+/// Shares minted by `addLiquidity` are ordinary and fully redeemable. An LP who
+/// puts capital in after graduation is not donating it.
+///
+/// NO SUBSIDISED REWARDS. LPs earn the LP leg of the swap fee and nothing else.
+/// There is no emission, no protocol-margin top-up, and no function that can
+/// pay an LP out of the treasury's share — a reward funded from protocol margin
+/// is a promise the protocol has to keep making, and this contract deliberately
+/// cannot make it.
+///
+/// ============================================================================
+/// FEES — 1.30%, TIER 1 (PLATFORM-LAUNCHED)
+/// ============================================================================
+///     creator  0.60%  ( 60 bps) -> claimable, in ETH
+///     lp       0.20%  ( 20 bps) -> STAYS IN THE POOL, growing every share
+///     referral 0.10%  ( 10 bps) -> claimable by the referrer named per-swap
+///     house    0.40%  ( 40 bps) -> Sigma treasury
+///                        ------
+///     total    1.30%  (130 bps)
+///
+/// The referral leg is CARVED OUT OF THE CREATOR'S LEG, never added on top:
+/// the creator went 0.70% -> 0.60% to fund it, and house is whole at 0.40%.
+///
+/// ⚠️ THIS BLOCK PREVIOUSLY SAID THE OPPOSITE — that house went 0.65% -> 0.30%
+/// to fund the leg. That was the model this migration replaced. The trader's
+/// total is the one thing that did not move through either change.
+///
+/// The two unpayable cases no longer share a destination, which is the whole
+/// point of the change. With NO REFERRER the leg folds to house, which then
+/// takes 0.50% on that swap. On a SELF-REFERRAL it returns to the creator
+/// (0.70%) and house stays whole at 0.40% — so a trader passing their own
+/// address gains nothing. See _routeFee.
+///
+/// Solana's equivalent standard tier is 40 creator / 10 referral / 20 lp / 60
+/// house. Both chains now total 130 bps, both carry a 10 bps referral leg,
+/// both give LPs 20 bps, and on BOTH the referral is carved out of the
+/// creator's leg rather than Sigma's. Only the creator/house division differs,
+/// and it differs because the two chains started from different places: EVM's
+/// house was already 0.40% and never funded a referral, so it stays there and
+/// the 10 bps comes out of EVM's 0.70% creator leg. Solana's house had been
+/// funding the leg, so it returns to 0.60% as the creator drops to 0.40%.
+///
+/// ⚠️ DO NOT "HARMONIZE" THESE. The end states are 60/20/10/40 here and
+/// 40/20/10/60 there, on purpose. Total and LP share are what a trader and an
+/// LP actually compare, and those match across the two chains.
+///
+/// ⚠️ NO SNIPE TAX HERE. The Pons-style decaying tax is a BONDING-phase
+/// mechanism and lives in SigmaBondingCurve. Applying it to pool swaps would
+/// tax ordinary trading forever, which is not what it is for.
+contract SigmaPool {
+    error NotLaunchpad();
+    error AlreadySeeded();
+    error NotSeeded();
+    error ZeroAmount();
+    error SlippageExceeded();
+    error InsufficientShares();
+    error TransferFailed();
+    error Reentrancy();
+    error NothingToClaim();
+    error FeeSplitMismatch();
+
+    uint16 public constant BPS_DENOMINATOR = 10_000;
+    uint16 public constant SWAP_FEE_BPS = 130; // 1.30% total
+    uint16 public constant CREATOR_FEE_BPS = 60; // 0.60% — 70 less the 10 it funds
+    uint16 public constant LP_FEE_BPS = 20; // 0.20% — retained, grows every share
+    uint16 public constant REFERRAL_FEE_BPS = 10; // 0.10% — carved out of the CREATOR's leg
+    uint16 public constant HOUSE_FEE_BPS = 40; // 0.40% — Sigma's leg, whole
+
+    /// @notice The bonding curve that seeds this pool. Only it may call `seed`.
+    address public immutable launchpad;
+    address public immutable token;
+    /// @notice Provenance only — who launched this token. NOT the fee
+    ///         recipient; see creatorLegRecipient.
+    address public immutable creator;
+    /// @notice Sigma's fee destination.
+    ///
+    /// ⚠️ MUTABLE, BY THE LAUNCHPAD ONLY. The curve's treasury is rotatable
+    /// (setConfig), and a pool that pinned an immutable copy would strand every
+    /// house fee at the old address the moment that rotation happened — in
+    /// EVERY pool ever deployed, with no way to correct it. Only the launchpad
+    /// may move it, so a pool cannot be re-pointed by its creator or by anyone
+    /// who happens to hold the old key.
+    address public treasury;
+
+    /// @notice Who receives the 0.60% creator leg of every swap — and the
+    ///         referral's 0.10% on top of it when a trader self-refers.
+    ///
+    /// ⚠️ SET BY THE LAUNCHPAD AT SEED, NOT BY THE DEPLOYER. The curve knows
+    /// whether the market has a Big Red vault attached (Market.bigRed), and
+    /// that redirect has to survive graduation — otherwise the buyback a
+    /// creator advertised silently stops at exactly the moment volume moves to
+    /// the AMM. Taking it from an operator CLI flag instead made the immutable
+    /// on-chain redirect defeatable by a typo, and permanently: creator was
+    /// immutable, seed() is one-shot and migrate() is one-shot, so a wrong
+    /// value could never be corrected.
+    address public creatorLegRecipient;
+
+    bool public seeded;
+    /// @notice Real reserves. Tracked rather than read from balanceOf so a
+    ///         donated transfer cannot silently move the price — the classic
+    ///         way a naive AMM gets its first trade stolen.
+    uint256 public reserveQuote;
+    uint256 public reserveToken;
+
+    uint256 public totalShares;
+
+    /// @notice `reserveQuote` as it stood at the END of the previous block, for
+    ///         any caller that must not be fooled by same-block depth.
+    ///
+    /// ⚠️ SPOT DEPTH IS CALLER-INFLATABLE AND SigmaBigRed's MEV BOUND DEPENDS ON IT.
+    /// MAX_FIRE_BPS_OF_DEPTH caps a permissionless Big Red firing at 0.5% of
+    /// pool depth, which is only a bound if depth is honest. It is a spot
+    /// reserve, so an attacker can add JIT liquidity in the SAME transaction to
+    /// raise it arbitrarily: pump the price, add flash-loaned liquidity until
+    /// 0.5% of the inflated depth exceeds the vault's whole balance, fire, take
+    /// the other side as the majority LP, unwind. The size cap is what makes a
+    /// sandwich unprofitable, and inflating the denominator removes it.
+    ///
+    /// A snapshot cannot be manipulated by anything inside one block: the first
+    /// mutating call of a block records the reserve as it was BEFORE that
+    /// block's changes, and later calls in the same block do not move it.
+    uint256 private _prevBlockReserveQuote;
+    uint256 private _lastTouchBlock;
+
+    /// ⚠️ THE PRE-BLOCK SNAPSHOT IS SCOPED TO ONE BLOCK, AND THAT IS NOT ENOUGH.
+    /// The comment above is true as far as it goes — nothing inside a block can
+    /// move `_prevBlockReserveQuote`. But the snapshot is refreshed to the END
+    /// of the previous block, so it INHERITS any depth added in that block.
+    ///
+    /// Measured against the compiled bytecode: attacker adds 400 ETH of JIT
+    /// liquidity in block N (spot 4.209 -> 463.609 ETH; a same-block fire is
+    /// still clamped, which is the shipped fix working). In block N+1, nothing
+    /// has touched the pool, so reserveQuotePrevBlock() returns the LIVE,
+    /// inflated reserve — and if the attacker trades first instead, the
+    /// snapshot becomes the END of block N, also inflated. Either way a
+    /// permissionless AUTO firing then spends the vault's entire balance:
+    /// 1.994 ETH against an honest 0.021 ETH cap, 94.76x.
+    ///
+    /// So depth that is NEW does not count toward the bound at all until it has
+    /// survived LIQUIDITY_MATURITY_BLOCKS. `_preAddReserveQuote` is the reserve
+    /// as it stood before the most recent liquidity addition, and while that
+    /// addition is still maturing it is a third floor under the bound.
+    uint256 private _preAddReserveQuote;
+    uint256 private _lastAddBlock;
+    /// @dev The block at which `_preAddReserveQuote` was FIRST taken.
+    ///
+    /// ⚠️ WITHOUT THIS THE CARRY RENEWED ITSELF FOREVER. The anti-laundering
+    ///    rule kept the older, lower snapshot whenever the previous add was
+    ///    still maturing — and then reset `_lastAddBlock` to the current block,
+    ///    which re-opened a fresh window around the SAME old figure. There was
+    ///    no chain-length cap and no minimum add size, and `addLiquidity` mints
+    ///    on `min(byQuote, byToken)`, so `addLiquidity{value: 1}(6900, 0)`
+    ///    succeeds for gas plus dust and the wei is refunded on the same call.
+    ///    One dust add every 599 blocks (~60s) pinned the bound at the
+    ///    graduation seed permanently. Simulated against this exact arithmetic,
+    ///    seed 4.2 ETH with 100 ETH of real liquidity added and 80 dust adds:
+    ///
+    ///      unbounded carry : bound   4.20 ETH -> Big Red cap 0.0210 ETH
+    ///      bounded by age  : bound 104.20 ETH -> Big Red cap 0.5210 ETH
+    ///
+    ///    and the suppression grows without limit as the pool deepens. That is
+    ///    a gas-only throttle on every firing, and because `minAutoFire` scales
+    ///    off the SAME depth, `_autoFillIsReal` still passes — so the one-shot
+    ///    AUTO latch burns at an attacker-chosen size and `autoFired` is set
+    ///    permanently. The comment above says a wrong value "costs a
+    ///    conservative firing and never an oversized one"; that reasoning
+    ///    assumes the depression is transient, which is exactly what the
+    ///    unbounded chain defeated.
+    ///
+    ///    Measured from the FIRST snapshot in a chain and never renewed, so the
+    ///    carry expires after LIQUIDITY_MATURITY_BLOCKS however many adds land
+    ///    inside it. Laundering across tranches is still blocked within the
+    ///    window; past it, every tranche has served the full maturity the rule
+    ///    asks for, which is the property being bought.
+    uint256 private _preAddBlock;
+
+    /// @dev Quote put in by liquidity additions in the chain that began at
+    ///      `_preAddBlock`, in total and per provider.
+    ///
+    /// ⚠️ A RESTART USED TO PROMOTE THE EXPIRING CHAIN'S OWN TRANCHES. When a
+    ///    chain aged out, the next add snapshotted the LIVE reserve — every
+    ///    tranche the old chain had added included, one added a single block
+    ///    earlier among them. 400 ETH at chain-age 599 and a dust add at 600
+    ///    made the bound read 404.2 ETH: a permissionless AUTO firing could
+    ///    spend the vault's whole 1.994 ETH against an honest 0.021 ETH cap,
+    ///    ~95x, for ONE block of capital exposure. The restart now subtracts
+    ///    what the chain added while its newest addition is still maturing.
+    ///    The per-provider figure lets a withdrawal take its OWN tranche back
+    ///    out, so add-X-remove-X leaves nothing behind to throttle a restart.
+    uint256 private _chainAddedQuote;
+    mapping(address => uint256) private _chainAddedBy;
+    mapping(address => uint256) private _chainStartOf;
+
+    /// @notice Blocks a liquidity addition must survive before it counts toward
+    ///         the Big Red fire bound. ~60s at Robinhood's MEASURED 0.1009
+    ///         s/block (860,000 blocks = 24h, so 600 = 60.5s).
+    ///
+    /// @dev    This bounds SIZE, not correctness: it can only ever LOWER the
+    ///         cap, never raise it, so a wrong value costs a conservative
+    ///         firing and never an oversized one. A firing clamped to nothing
+    ///         REVERTS on the `_autoFillIsReal` floor with the latch still
+    ///         armed, so waiting is always available and nothing is burned.
+    uint256 public constant LIQUIDITY_MATURITY_BLOCKS = 600;
+    mapping(address => uint256) public shares;
+    /// @notice Shares minted for the seed and BURNED — counted in totalShares
+    ///         so later LPs dilute correctly, but credited to no address, so no
+    ///         party can ever redeem them.
+    uint256 public lockedShares;
+
+    mapping(address => uint256) public claimable;
+
+    /// @notice Sum of every open `claimable` balance.
+    ///
+    /// ⚠️ WITHOUT THIS, skim() COULD NOT TELL A DONATION FROM SOMEONE'S FEES.
+    /// The contract's ETH balance is reserveQuote PLUS every unclaimed fee leg,
+    /// so `balance - reserveQuote` is not surplus — it is surplus plus other
+    /// people's money. Tracking the total is what makes the surplus a real
+    /// figure rather than an over-estimate that would drain claim balances.
+    uint256 public totalClaimable;
+
+    /// @notice Token-denominated pull balances. Mirrors `claimable`, and exists
+    ///         for exactly one reason: skim() needs somewhere to put surplus
+    ///         TOKENS, and pushing them to the treasury would be a transfer to
+    ///         an address this contract cannot verify accepts them.
+    mapping(address => uint256) public claimableToken;
+
+    /// @notice Sum of every open `claimableToken` balance, for the same reason
+    ///         `totalClaimable` exists: without it skim() would re-credit a
+    ///         surplus it had already routed, on every call.
+    uint256 public totalClaimableToken;
+
+    uint256 private _lock = 1;
+
+    event Seeded(uint256 quote, uint256 tokens, uint256 lockedShares);
+    event Swap(address indexed trader, bool quoteIn, uint256 amountIn, uint256 amountOut, uint256 fee);
+    event LiquidityAdded(address indexed lp, uint256 quote, uint256 tokens, uint256 sharesMinted);
+    event LiquidityRemoved(address indexed lp, uint256 quote, uint256 tokens, uint256 sharesBurned);
+    event Claimed(address indexed who, uint256 amount);
+    event TokensClaimed(address indexed who, uint256 amount);
+    event Skimmed(uint256 surplusQuote, uint256 surplusToken);
+    event TreasuryUpdated(address treasury);
+
+    modifier nonReentrant() {
+        if (_lock != 1) revert Reentrancy();
+        _lock = 2;
+        _;
+        _lock = 1;
+    }
+
+    constructor(address launchpad_, address token_, address creator_, address treasury_) {
+        // FOUR terms since the referral became a real on-chain leg. At three it
+        // would revert here on every deploy: 60 + 20 + 40 = 120 != 130.
+        if (
+            CREATOR_FEE_BPS + LP_FEE_BPS + REFERRAL_FEE_BPS + HOUSE_FEE_BPS != SWAP_FEE_BPS
+        ) revert FeeSplitMismatch();
+        // ⚠️ "All four are immutable" WAS FALSE OF ONE OF THEM. `treasury` has a
+        // setter twelve lines below (setTreasury) and is reassigned there; the
+        // other three are. The sentence told the deploying operator this was
+        // their only chance to get all four right, which overstates the stakes
+        // for the one that can be corrected and understates nothing — but it is
+        // not true, and the operator acts on it.
+        // Three are immutable; seed() also routes the pre-seed donation
+        // excess to `treasury` as well — a zero there would burn it on top of
+        // every house fee. Deploy-time validation is the only chance to catch
+        // a mistyped or omitted address.
+        if (
+            launchpad_ == address(0) || token_ == address(0) ||
+            creator_ == address(0) || treasury_ == address(0)
+        ) revert ZeroAmount();
+        launchpad = launchpad_;
+        token = token_;
+        creator = creator_;
+        treasury = treasury_;
+    }
+
+    /// @notice Receive the graduation seed. One-shot, launchpad-only.
+    /// @dev    The launchpad transfers the tokens and the ETH BEFORE calling
+    ///         this, and then tells us HOW MUCH it sent. Reading the balance
+    ///         instead — which this used to do, and which the sentence here
+    ///         used to describe — let anyone set the opening price by donating
+    ///         to the address first. The balance is now only a floor.
+    /// @param expectedQuote  Quote the launchpad actually sent.
+    /// @param expectedTokens Tokens the launchpad actually sent.
+    /// @param creatorLegRecipient_ Where the 0.60% creator leg goes. The
+    ///        launchpad passes Market.bigRed when a vault is attached, else the
+    ///        creator's own address.
+    ///
+    /// ⚠️ RESERVES COME FROM THE ARGUMENTS, NOT FROM THE BALANCE.
+    /// This read `address(this).balance` and `balanceOf(address(this))`, so
+    /// ANYONE could set the market's opening price by sending assets to the
+    /// pool before migrate ran — and the address is derivable from the
+    /// deployer's nonce, so it could be funded before the pool even existed.
+    /// Private-relaying the migrate transaction would not have helped.
+    ///
+    /// Taking the amounts from the launchpad — which knows exactly what it
+    /// transferred — makes the opening price the one the curve produced, and a
+    /// donation cannot move it. The balance is still checked as a floor, so a
+    /// launchpad that under-delivers still fails loudly.
+    function seed(uint256 expectedQuote, uint256 expectedTokens, address creatorLegRecipient_)
+        external
+        nonReentrant
+    {
+        _touch();
+        if (msg.sender != launchpad) revert NotLaunchpad();
+        if (seeded) revert AlreadySeeded();
+        if (creatorLegRecipient_ == address(0)) revert ZeroAmount();
+        creatorLegRecipient = creatorLegRecipient_;
+        if (expectedQuote == 0 || expectedTokens == 0) revert ZeroAmount();
+        uint256 quoteBal = address(this).balance;
+        uint256 tokenBal = IERC20(token).balanceOf(address(this));
+        // ⚠️ WHAT IS ALREADY OWED IS NOT PART OF THE SEED, AND NOT SURPLUS.
+        // skim() is permissionless and has no `seeded` gate — deliberately, so a
+        // donation sent before migration still has an exit. That means a
+        // donation can ALREADY have been credited to claimable[treasury] by the
+        // time this runs, while still sitting in this contract's balance. The
+        // floor below used to compare the raw balance against expectedQuote, and
+        // the excess below used to be `quoteBal - expectedQuote` — so the same
+        // wei was credited twice, once by skim and once here.
+        //
+        // The result was insolvency, not merely double-counting: claimable would
+        // exceed the balance, claim() sends the full amount in one _send and
+        // would revert TransferFailed with no partial-claim path, and once the
+        // treasury did drain, every later removeLiquidity or large sell would
+        // revert too. Subtracting the open claims is what keeps
+        // `balance >= reserveQuote + totalClaimable` true from the first block.
+        uint256 owedQuote = totalClaimable;
+        uint256 owedToken = totalClaimableToken;
+        if (quoteBal < expectedQuote + owedQuote || tokenBal < expectedTokens + owedToken) {
+            revert ZeroAmount();
+        }
+
+        uint256 quote = expectedQuote;
+        uint256 tokens = expectedTokens;
+        // Anything above the seed was donated before we were called. It is NOT
+        // counted into the reserves — that is the whole point — but it is not
+        // left stranded either: the excess quote is credited to the treasury so
+        // it has an exit, per the standing rule that every bucket needs one.
+        //
+        // The excess TOKENS have one now too. This used to read "crediting them
+        // would need a token-claim path this contract deliberately does not
+        // have", which invoked the standing rule for one asset and created an
+        // exception to it for the other in the same breath. skim() routes both,
+        // permissionlessly, and claimTokens() pays the token side.
+        uint256 excessQuote = quoteBal - expectedQuote - owedQuote;
+        if (excessQuote > 0) {
+            claimable[treasury] += excessQuote;
+            totalClaimable += excessQuote;
+        }
+
+        reserveQuote = quote;
+        reserveToken = tokens;
+        // Geometric mean, the standard initial-share formula.
+        //
+        // BURNED, NOT HELD. The seed shares are counted in totalShares — so
+        // they dilute correctly and every later LP's share is right — but they
+        // are credited to NOBODY. An earlier version assigned them to
+        // address(this), which is unredeemable in practice because the pool
+        // cannot call removeLiquidity on itself; crediting no one removes even
+        // that theoretical holder and makes the lock a property of the ledger
+        // rather than of an argument about reachability.
+        //
+        // This is the pump.fun shape the seed rule names: the launch's own
+        // liquidity is permanently locked, and no party — creator, authority,
+        // or protocol — can withdraw it.
+        uint256 minted = _sqrt(quote * tokens);
+        lockedShares = minted;
+        totalShares = minted;
+        seeded = true;
+        emit Seeded(quote, tokens, minted);
+    }
+
+    /* ── Swaps ─────────────────────────────────────────────────────────── */
+
+    /// @notice Buy tokens with ETH.
+    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
+    ///        no referrer; the leg then folds to house. Passing your own
+    ///        address also folds — see `_routeFee`.
+    function swapQuoteForToken(uint256 minTokensOut, address referrer)
+        external
+        payable
+        nonReentrant
+        returns (uint256 out)
+    {
+        _touch();
+        if (!seeded) revert NotSeeded();
+        if (msg.value == 0) revert ZeroAmount();
+
+        uint256 fee = (msg.value * SWAP_FEE_BPS) / BPS_DENOMINATOR;
+        uint256 inAfterFee = msg.value - fee;
+        // x*y=k on real reserves. The LP leg is added to the reserve below, so
+        // k grows and every share is worth more — that is how an LP is paid,
+        // rather than by a transfer to them.
+        out = (reserveToken * inAfterFee) / (reserveQuote + inAfterFee);
+        if (out == 0) revert ZeroAmount();
+        if (out < minTokensOut) revert SlippageExceeded();
+
+        uint256 lpCut = _routeFee(fee, referrer);
+        reserveQuote += inAfterFee + lpCut;
+        reserveToken -= out;
+
+        if (!IERC20(token).transfer(msg.sender, out)) revert TransferFailed();
+        emit Swap(msg.sender, true, msg.value, out, fee);
+    }
+
+    /// @notice Sell tokens for ETH.
+    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
+    ///        no referrer; the leg then folds to house. Passing your own
+    ///        address also folds — see `_routeFee`.
+    function swapTokenForQuote(uint256 tokensIn, uint256 minQuoteOut, address referrer)
+        external
+        nonReentrant
+        returns (uint256 out)
+    {
+        _touch();
+        if (!seeded) revert NotSeeded();
+        if (tokensIn == 0) revert ZeroAmount();
+        if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
+
+        uint256 gross = (reserveQuote * tokensIn) / (reserveToken + tokensIn);
+        // ⚠️ REJECT A ZERO-OUTPUT SELL. The buy side has this
+        // (`if (out == 0) revert ZeroAmount();`) and the sell side did not, so a
+        // sell whose gross floors to 0 SUCCEEDED: the trader's tokens were
+        // absorbed into reserveToken and they received nothing, with
+        // minQuoteOut = 0 the default. Guarding `gross` rather than the
+        // post-fee `out` mirrors programs/sigma-dex/src/lib.rs:398
+        // (`require!(out_gross > 0, DexError::ZeroOutput)`).
+        //
+        // ⚠️ THE SECOND BENEFIT THIS USED TO CLAIM DESCRIBES AN EMPTY SET.
+        // It said guarding `gross` "also rejects a trade whose entire output is
+        // eaten by the fee". At SWAP_FEE_BPS = 130 with floor division,
+        // `gross - (gross * 130) / 10000` is zero for exactly one input: zero.
+        // That holds for ANY rate below 10000 — floor division cannot take the
+        // whole of a positive gross — so it survived the referral carve-out
+        // moving the legs, and it is a stronger statement than the hand-checked
+        // 1..200,000 range this used to cite, which was computed at the old 125
+        // and would have quietly gone stale. So the two guards are equivalent
+        // here and
+        // the sentence advertised a property that cannot occur, which reads as
+        // extra coverage the guard does not have. The mirror to the DEX is the
+        // real reason, and it is enough.
+        if (gross == 0) revert ZeroAmount();
+        uint256 fee = (gross * SWAP_FEE_BPS) / BPS_DENOMINATOR;
+        out = gross - fee;
+        if (out < minQuoteOut) revert SlippageExceeded();
+
+        uint256 lpCut = _routeFee(fee, referrer);
+        reserveToken += tokensIn;
+        // The pool gives up `gross` and keeps the LP leg, exactly mirroring the
+        // buy side.
+        reserveQuote = reserveQuote - gross + lpCut;
+
+        _send(msg.sender, out);
+        emit Swap(msg.sender, false, tokensIn, out, fee);
+    }
+
+    /* ── Liquidity ─────────────────────────────────────────────────────── */
+
+    /// @notice Add liquidity at the current ratio. Excess ETH is refunded, so a
+    ///         caller never has to compute the exact pair off-chain.
+    /// @notice Shares `addLiquidity` would mint for this pair right now.
+    /// @dev    Shares are the SMALLER of what each side entitles you to, so an
+    ///         unbalanced pair cannot mint against liquidity it did not supply.
+    ///
+    ///         ONE implementation of that rule, with two callers: addLiquidity
+    ///         itself and anyone deriving a `minShares` floor before calling it.
+    ///         A caller that re-implemented the formula would drift from the
+    ///         one that executes, and a floor derived from a stale copy of the
+    ///         rule is worse than no floor — it reads as protection.
+    function quoteAddLiquidity(uint256 quoteIn, uint256 tokensIn)
+        public
+        view
+        returns (uint256 minted)
+    {
+        if (!seeded || quoteIn == 0 || tokensIn == 0) return 0;
+        if (reserveQuote == 0 || reserveToken == 0 || totalShares == 0) return 0;
+        uint256 byQuote = (quoteIn * totalShares) / reserveQuote;
+        uint256 byToken = (tokensIn * totalShares) / reserveToken;
+        minted = byQuote < byToken ? byQuote : byToken;
+    }
+
+    function addLiquidity(uint256 tokensIn, uint256 minShares) external payable nonReentrant returns (uint256 minted) {
+        _touch();
+        if (!seeded) revert NotSeeded();
+        if (tokensIn == 0 || msg.value == 0) revert ZeroAmount();
+
+        minted = quoteAddLiquidity(msg.value, tokensIn);
+        if (minted == 0) revert ZeroAmount();
+        if (minted < minShares) revert SlippageExceeded();
+
+        // Take only the matching amounts; refund the rest of the ETH.
+        uint256 quoteUsed = (minted * reserveQuote) / totalShares;
+        uint256 tokensUsed = (minted * reserveToken) / totalShares;
+        if (!IERC20(token).transferFrom(msg.sender, address(this), tokensUsed)) revert TransferFailed();
+
+        // ── RECORD THE PRE-ADD DEPTH, AND DO NOT LET TRANCHES LAUNDER IT ──
+        // Taken BEFORE the reserve grows. If an addition is already maturing,
+        // the OLDER (lower) figure is kept: otherwise an attacker splits the
+        // add in two and the second tranche's "pre-add" snapshot already
+        // contains the first, which is the same laundering one level down.
+        {
+            uint256 preAdd = reserveQuote;
+            // Carry the older, lower figure only while THAT SNAPSHOT is itself
+            // still inside the maturity window. Keying this on _lastAddBlock
+            // let each new add re-arm the window around the same old figure,
+            // which made the carry unbounded — see _preAddBlock above.
+            if (
+                _preAddBlock != 0 &&
+                block.number - _preAddBlock < LIQUIDITY_MATURITY_BLOCKS &&
+                _preAddReserveQuote < preAdd
+            ) {
+                preAdd = _preAddReserveQuote;
+                // _preAddBlock deliberately NOT touched: the carry does not
+                // renew itself. This is the whole fix.
+            } else {
+                // Exclude what the expiring chain added while its newest
+                // addition is still maturing. Conservative — an early tranche
+                // may already have served its window — and a MINIMUM, so it can
+                // only lower the bound. Once the newest is mature, all are.
+                uint256 immature =
+                    _preAddBlock != 0 && block.number - _lastAddBlock < LIQUIDITY_MATURITY_BLOCKS
+                        ? _chainAddedQuote
+                        : 0;
+                preAdd = preAdd > immature ? preAdd - immature : 0;
+                _preAddBlock = block.number;
+                _chainAddedQuote = 0;
+            }
+            _preAddReserveQuote = preAdd;
+            _lastAddBlock = block.number;
+            _chainAddedQuote += quoteUsed;
+            if (_chainStartOf[msg.sender] != _preAddBlock) {
+                _chainStartOf[msg.sender] = _preAddBlock;
+                _chainAddedBy[msg.sender] = 0;
+            }
+            _chainAddedBy[msg.sender] += quoteUsed;
+        }
+
+        shares[msg.sender] += minted;
+        totalShares += minted;
+        reserveQuote += quoteUsed;
+        reserveToken += tokensUsed;
+
+        if (msg.value > quoteUsed) _send(msg.sender, msg.value - quoteUsed);
+        emit LiquidityAdded(msg.sender, quoteUsed, tokensUsed, minted);
+    }
+
+    /// @notice Burn shares and take back the underlying pair.
+    /// @dev    Seed shares have no holder, so the launch's own liquidity can
+    ///         never be redeemed through here by anyone.
+    /// @param minQuoteOut  Floor on the ETH leg. `remove_liquidity` in
+    ///        programs/sigma-dex takes `min_sol_out` and `min_token_out` and
+    ///        enforces both; the port took neither, so a burn was priced at
+    ///        whatever ratio the pool happened to be in when the call landed.
+    ///        A swap earlier in the same block skews it and the withdrawal
+    ///        returns an arbitrarily different composition with no way to say
+    ///        no. Pro-rata redemption is close to value-neutral, so this is a
+    ///        composition guard rather than a theft guard — but it is a
+    ///        `require!` the Rust has and the port did not.
+    /// @param minTokensOut Floor on the token leg.
+    function removeLiquidity(uint256 shareAmount, uint256 minQuoteOut, uint256 minTokensOut)
+        external
+        nonReentrant
+        returns (uint256 quoteOut, uint256 tokensOut)
+    {
+        _touch();
+        if (shareAmount == 0) revert ZeroAmount();
+        if (shares[msg.sender] < shareAmount) revert InsufficientShares();
+
+        quoteOut = (shareAmount * reserveQuote) / totalShares;
+        tokensOut = (shareAmount * reserveToken) / totalShares;
+        if (quoteOut < minQuoteOut || tokensOut < minTokensOut) revert SlippageExceeded();
+
+        // A provider withdrawing inside the chain their tranche was added in
+        // takes it back out of the chain's immature total — never more than
+        // they put in, and never another provider's. See _chainAddedQuote.
+        if (_preAddBlock != 0 && _chainStartOf[msg.sender] == _preAddBlock) {
+            uint256 mine = _chainAddedBy[msg.sender];
+            uint256 taken = quoteOut < mine ? quoteOut : mine;
+            _chainAddedBy[msg.sender] = mine - taken;
+            _chainAddedQuote = _chainAddedQuote > taken ? _chainAddedQuote - taken : 0;
+        }
+
+        shares[msg.sender] -= shareAmount;
+        totalShares -= shareAmount;
+        reserveQuote -= quoteOut;
+        reserveToken -= tokensOut;
+
+        if (!IERC20(token).transfer(msg.sender, tokensOut)) revert TransferFailed();
+        _send(msg.sender, quoteOut);
+        emit LiquidityRemoved(msg.sender, quoteOut, tokensOut, shareAmount);
+    }
+
+    /// @notice Withdraw accrued creator / treasury fees. Pull, not push.
+    /// @notice Follow the launchpad's treasury rotation.
+    function setTreasury(address treasury_) external {
+        if (msg.sender != launchpad) revert NotLaunchpad();
+        if (treasury_ == address(0)) revert ZeroAmount();
+        treasury = treasury_;
+        emit TreasuryUpdated(treasury_);
+    }
+
+    function claim() external nonReentrant {
+        uint256 amount = claimable[msg.sender];
+        if (amount == 0) revert NothingToClaim();
+        claimable[msg.sender] = 0;
+        totalClaimable -= amount;
+        _send(msg.sender, amount);
+        emit Claimed(msg.sender, amount);
+    }
+
+    /// @notice Claim token-denominated balances (surplus routed by `skim`).
+    function claimTokens() external nonReentrant {
+        uint256 amount = claimableToken[msg.sender];
+        if (amount == 0) revert NothingToClaim();
+        claimableToken[msg.sender] = 0;
+        totalClaimableToken -= amount;
+        if (!IERC20(token).transfer(msg.sender, amount)) revert TransferFailed();
+        emit TokensClaimed(msg.sender, amount);
+    }
+
+    /// @notice Route anything this contract holds beyond its tracked reserves
+    ///         and open claims to the treasury's pull balance. Permissionless.
+    ///
+    /// ⚠️ THIS IS THE EXIT THE DONATED ASSETS DID NOT HAVE.
+    /// `seed()` takes its reserves from the launchpad's ARGUMENTS, not from the
+    /// balance, which is what stops a pre-seed donation setting the opening
+    /// price. The cost of that is a surplus the reserves do not account for:
+    ///   • tokens sent to this address before seeding — the pool address is
+    ///     derivable from the deployer's nonce, so anyone could park them there;
+    ///   • ETH sent to `receive()` at any time after seeding.
+    /// Neither could leave. Not through a swap (bounded by the reserves), not
+    /// through removeLiquidity (pro-rata of the reserves), not through claim()
+    /// (which pays only credited legs). seed()'s own comment credited the excess
+    /// QUOTE to the treasury "per the standing rule that every bucket needs an
+    /// exit" and in the same breath left the TOKEN side with none.
+    ///
+    /// It does NOT fold the surplus into the reserves. That would move the
+    /// price — a token donation down, an ETH donation up — which is the exact
+    /// vector seed() was rewritten to close, and re-opening it after graduation
+    /// is no better than before it.
+    ///
+    /// PULL, NOT PUSH, on both legs: the treasury is an operator-set address
+    /// this contract cannot verify will accept a transfer, and a push that
+    /// reverts would make the surplus unrecoverable a second time.
+    function skim() external nonReentrant {
+        // `totalClaimable` is what makes this subtraction honest: the ETH here
+        // is the reserve PLUS everyone's unclaimed fees, and without the second
+        // term "surplus" would include other people's money.
+        uint256 quoteHeld = address(this).balance;
+        uint256 quoteOwed = reserveQuote + totalClaimable;
+        uint256 surplusQuote = quoteHeld > quoteOwed ? quoteHeld - quoteOwed : 0;
+
+        uint256 tokenHeld = IERC20(token).balanceOf(address(this));
+        uint256 tokenOwed = reserveToken + totalClaimableToken;
+        uint256 surplusToken = tokenHeld > tokenOwed ? tokenHeld - tokenOwed : 0;
+
+        if (surplusQuote == 0 && surplusToken == 0) revert NothingToClaim();
+        if (surplusQuote > 0) {
+            claimable[treasury] += surplusQuote;
+            totalClaimable += surplusQuote;
+        }
+        if (surplusToken > 0) {
+            claimableToken[treasury] += surplusToken;
+            totalClaimableToken += surplusToken;
+        }
+        emit Skimmed(surplusQuote, surplusToken);
+    }
+
+    /// @notice Depth as of the end of the previous block.
+    /// @dev    If nothing has mutated the pool in THIS block, the live reserve
+    ///         already IS last block's value — returning the stored snapshot
+    ///         unconditionally would freeze a quiet pool at whatever it held the
+    ///         last time anyone traded, and a Big Red vault could then never
+    ///         fire against it.
+    function reserveQuotePrevBlock() public view returns (uint256) {
+        return block.number == _lastTouchBlock ? _prevBlockReserveQuote : reserveQuote;
+    }
+
+    /// @notice The depth a size bound may be taken against: the smallest of the
+    ///         spot reserve, the pre-block snapshot, and — while any liquidity
+    ///         addition is still maturing — the reserve as it stood BEFORE that
+    ///         addition.
+    ///
+    /// ⚠️ THIS IS THE ONLY DEPTH A PERMISSIONLESS CALLER'S SIZE MAY BE DERIVED
+    /// FROM. min(spot, prevBlock) resists liquidity added inside the firing
+    /// block and nothing more; JIT depth added ONE BLOCK EARLIER was laundered
+    /// straight into the "honest" denominator. Excluding immature depth is what
+    /// makes the bound hold across blocks: an attacker must leave the liquidity
+    /// in place for LIQUIDITY_MATURITY_BLOCKS, in public, exposed to everyone
+    /// else's trades, before it raises anyone's firing cap.
+    ///
+    /// Every term is a MINIMUM, so this can only shrink the cap. Draining depth
+    /// is therefore already safe and needs no separate handling.
+    function reserveQuoteForSizeBound() public view returns (uint256) {
+        uint256 depth = reserveQuote;
+        uint256 prev = reserveQuotePrevBlock();
+        if (prev < depth) depth = prev;
+        if (_lastAddBlock != 0 && block.number - _lastAddBlock < LIQUIDITY_MATURITY_BLOCKS) {
+            if (_preAddReserveQuote < depth) depth = _preAddReserveQuote;
+        }
+        return depth;
+    }
+
+    /* ── Views ─────────────────────────────────────────────────────────── */
+
+    function quoteSwapQuoteForToken(uint256 quoteIn) external view returns (uint256 out, uint256 fee) {
+        fee = (quoteIn * SWAP_FEE_BPS) / BPS_DENOMINATOR;
+        uint256 inAfterFee = quoteIn - fee;
+        out = (reserveToken * inAfterFee) / (reserveQuote + inAfterFee);
+    }
+
+    function quoteSwapTokenForQuote(uint256 tokensIn) external view returns (uint256 out, uint256 fee) {
+        uint256 gross = (reserveQuote * tokensIn) / (reserveToken + tokensIn);
+        fee = (gross * SWAP_FEE_BPS) / BPS_DENOMINATOR;
+        out = gross - fee;
+    }
+
+    /* ── Internals ─────────────────────────────────────────────────────── */
+
+    /// @dev Credits the creator and house legs and RETURNS the LP leg, which
+    ///      the caller folds back into the reserve. House takes the remainder
+    ///      so integer division cannot strand wei in a contract nobody can
+    ///      sweep — the lesson from the bonding curve's stalled LP reserve.
+    function _routeFee(uint256 fee, address referrer) private returns (uint256 lpCut) {
+        if (fee == 0) return 0;
+        uint256 creatorCut = (fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS;
+        lpCut = (fee * LP_FEE_BPS) / SWAP_FEE_BPS;
+        uint256 referralCut = (fee * REFERRAL_FEE_BPS) / SWAP_FEE_BPS;
+        // TWO DESTINATIONS, NOT ONE — this block used to fold both cases to
+        // house under a single condition. Under creator-pays the 10 bps is
+        // carved out of the CREATOR's leg, so where it lands when it cannot be
+        // paid is a real economic choice, not bookkeeping:
+        //   · msg.sender — a trader self-referring to dodge their own fee. The
+        //     leg returns to the creator it was carved from, so the trader
+        //     gains nothing and Sigma is untouched. Removing the incentive is
+        //     what makes this safe, rather than a guard that can be evaded.
+        //   · address(0) — nobody to attribute it to, so house takes it via the
+        //     remainder below.
+        // Mirrors sigma-dex's `Referrer` enum, which had to stop being a bool
+        // for exactly this reason: two cases, two destinations.
+        //
+        // Neither catches a second wallet the trader controls. No chain can,
+        // short of a server-signed attestation. That forged case takes the leg
+        // that would otherwise have folded to house — so Sigma bears it, not
+        // the creator, and the exposure is bounded to one trade's own fee.
+        if (referrer == msg.sender) {
+            creatorCut += referralCut;
+            referralCut = 0;
+        } else if (referrer == address(0)) {
+            referralCut = 0;
+        }
+        // House takes the REMAINDER so integer division cannot strand wei in a
+        // contract nobody can sweep. A folded referral therefore lands in house
+        // by construction rather than through a second addition that could
+        // drift out of step with the subtraction above.
+        uint256 houseCut = fee - creatorCut - lpCut - referralCut;
+        claimable[creatorLegRecipient] += creatorCut;
+        claimable[treasury] += houseCut;
+        if (referralCut > 0) {
+            claimable[referrer] += referralCut;
+        }
+        // ONE accumulator site, not one per leg. Every wei of the fee except
+        // the LP's stays claimable, and house is the remainder, so this total
+        // is exact in every branch — including a folded referral, which is
+        // already zero by the time it is added. A second `totalClaimable +=`
+        // inside the branch above would be a fourth credit site, and the
+        // solvency invariant is easier to hold to when there is only one.
+        totalClaimable += creatorCut + houseCut + referralCut;
+    }
+
+    /// @dev Record the pre-block reserve on the FIRST mutating call of a block.
+    ///      Called before any reserve write, so the snapshot is the value as of
+    ///      the end of the previous block.
+    function _touch() private {
+        if (block.number != _lastTouchBlock) {
+            _prevBlockReserveQuote = reserveQuote;
+            _lastTouchBlock = block.number;
+        }
+    }
+
+    function _send(address to, uint256 amount) private {
+        (bool ok,) = payable(to).call{value: amount}("");
+        if (!ok) revert TransferFailed();
+    }
+
+    function _sqrt(uint256 y) private pure returns (uint256 z) {
+        if (y > 3) {
+            z = y;
+            uint256 x = y / 2 + 1;
+            while (x < z) {
+                z = x;
+                x = (y / x + x) / 2;
+            }
+        } else if (y != 0) {
+            z = 1;
+        }
+    }
+
+    /// @dev The launchpad sends the seed ETH with a plain transfer before
+    ///      calling seed(), so this must accept it. It deliberately does NOT
+    ///      credit reserves — a donation after seeding must not move the price.
+    ///      "Not credited" used to mean "stranded forever", which is a different
+    ///      thing and a worse one; skim() gives it an exit without giving it
+    ///      influence over the price.
+    receive() external payable {}
+}

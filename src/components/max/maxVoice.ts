@@ -34,6 +34,17 @@
 //   - `isVoiceAvailable()` — true iff the browser exposes the
 //      Web Speech API. Kept for backward compatibility with the
 //      existing modal mic-toggle gate.
+//   - `setVoiceGate({ muted, privateMode })` — push the authoritative
+//      silence state IN. See "THE SILENCE GATE" below: `speakText`
+//      and `prewarmSpeech` consult it, so no caller can make Max
+//      talk while he is muted or in private mode.
+//   - `isVoiceSilenced()` / `getVoiceGate()` — read it back.
+//
+// NOTE ON LOGGING. This module used to print a build banner on
+// import plus ~15 lines per utterance, including the FULL TEXT
+// being spoken. That was debugging scaffolding for the ElevenLabs
+// bring-up; it shipped. It is gone — errors now degrade silently
+// to the browser-TTS fallback, which is what the fallback is for.
 
 /** Lifecycle callbacks supplied by the caller. All optional. */
 export interface VoiceEvents {
@@ -66,17 +77,62 @@ export function isVoiceAvailable(): boolean {
 
 const ELEVENLABS_ENDPOINT = "/api/max/speak";
 
-// Module-load marker. Fires ONCE when this file is first imported
-// by the browser. If you don't see this in the console after a
-// fresh reload, you're running stale code — hard-reload the page
-// (Cmd+Shift+R / Ctrl+Shift+F5) and/or restart the dev server.
-const MAXVOICE_BUILD_ID = "elevenlabs-v7-clean-quiet";
-// eslint-disable-next-line no-console
-if (typeof window !== "undefined") {
-  console.log(
-    `%c[maxVoice] MODULE LOADED — build: ${MAXVOICE_BUILD_ID}`,
-    "color: #10b981; font-weight: bold;"
-  );
+// ─── THE SILENCE GATE ───────────────────────────────────────
+// WHY THIS LIVES HERE. Until now this module was a pure imperative
+// speaker: hand it text and it talks, with no idea whether Max is
+// muted or in private mode. Every call site was therefore trusted
+// to check first — and one of them (the Super Chat read-aloud
+// path) did not, so Max read super chats out loud while muted.
+//
+// A shared capability whose RULE lives in its callers only holds
+// until someone adds a caller. Same class of bug as a reward bus
+// that trusts each card to check a cooldown. So the gate is HERE:
+// `speakText` consults it, and nothing that goes through this
+// module can bypass it — including code written later.
+//
+// The UI does not ASK this module whether to speak; it TELLS this
+// module the current state via `setVoiceGate`, and then speaks
+// freely. That is the difference between "wiring the authoritative
+// state in once" and "patching every caller with an if".
+
+export interface VoiceGateState {
+  /** Max's voice is muted — the room mute, or voice mode off. */
+  muted: boolean;
+  /** Private mode: the message is stage-only, so Max stays silent
+   *  (he also must not REPLY to it, which the chat layer enforces —
+   *  this is the belt to that braces). */
+  privateMode: boolean;
+}
+
+const voiceGate: VoiceGateState = { muted: false, privateMode: false };
+
+/** True when Max must stay silent right now. */
+export function isVoiceSilenced(): boolean {
+  return voiceGate.muted || voiceGate.privateMode;
+}
+
+/** Read the current gate (for a UI that wants to reflect it). */
+export function getVoiceGate(): Readonly<VoiceGateState> {
+  return { ...voiceGate };
+}
+
+/** Push the authoritative mute / private state into the voice layer.
+ *
+ *  Partial so a caller can own ONE axis without knowing the other:
+ *  the room's mute button sets `muted`, the stage-chat visibility
+ *  control sets `privateMode`, and neither has to know about the
+ *  other's state.
+ *
+ *  ⚠️ TRANSITIONING INTO SILENCE CANCELS IN-FLIGHT SPEECH. Muting
+ *  mid-sentence has to cut Max off, not let him finish the line —
+ *  a mute that only prevents the NEXT utterance is not a mute. */
+export function setVoiceGate(patch: Partial<VoiceGateState>): void {
+  const wasSilenced = isVoiceSilenced();
+  if (typeof patch.muted === "boolean") voiceGate.muted = patch.muted;
+  if (typeof patch.privateMode === "boolean") {
+    voiceGate.privateMode = patch.privateMode;
+  }
+  if (!wasSilenced && isVoiceSilenced()) cancelSpeech();
 }
 
 /** Playback gain applied to the decoded ElevenLabs audio. 1.0 =
@@ -127,99 +183,53 @@ function getAudioContext(): AudioContext | null {
 const decodedCache = new Map<string, AudioBuffer>();
 const inflightFetches = new Map<string, Promise<AudioBuffer | null>>();
 
+/** Cap on decoded lines held at once. Decoded PCM is BIG — roughly
+ *  hundreds of KB per ten seconds of speech — and a voice-mode session
+ *  is mostly unique replies, so an uncapped map grows for the life of
+ *  the tab. This keeps the instant-replay win for the lines that
+ *  actually repeat (the awakening greeting, canned responses) while
+ *  bounding the heap. LRU, not FIFO: a hit re-inserts the key so a
+ *  frequently replayed line is never the eviction victim. */
+const MAX_DECODED_LINES = 24;
+
 async function fetchAndDecode(
   cleaned: string
 ): Promise<AudioBuffer | null> {
-  // eslint-disable-next-line no-console
-  console.log("[maxVoice] fetchAndDecode entered", {
-    chars: cleaned.length,
-    origin: typeof window !== "undefined" ? window.location.origin : "(no window)",
-    endpoint: ELEVENLABS_ENDPOINT,
-    resolvedUrl:
-      typeof window !== "undefined"
-        ? new URL(ELEVENLABS_ENDPOINT, window.location.origin).toString()
-        : "(no window)",
-  });
   const cached = decodedCache.get(cleaned);
   if (cached) {
-    // eslint-disable-next-line no-console
-    console.log("[maxVoice] cache hit", { chars: cleaned.length });
+    // Re-inserting moves the key to the end of the Map's insertion
+    // order — that ordering IS the recency list the eviction reads.
+    decodedCache.delete(cleaned);
+    decodedCache.set(cleaned, cached);
     return cached;
   }
   const inflight = inflightFetches.get(cleaned);
-  if (inflight) {
-    // eslint-disable-next-line no-console
-    console.log("[maxVoice] joining inflight fetch", {
-      chars: cleaned.length,
-    });
-    return inflight;
-  }
+  if (inflight) return inflight;
   const ctx = getAudioContext();
-  if (!ctx) {
-    // eslint-disable-next-line no-console
-    console.log(
-      "[maxVoice] fetchAndDecode aborting — no AudioContext available. " +
-        "This happens before the fetch goes out, so the server won't see a request."
-    );
-    return null;
-  }
+  // No Web Audio in this environment → the caller falls back to browser TTS.
+  if (!ctx) return null;
 
   const promise = (async (): Promise<AudioBuffer | null> => {
     try {
-      // eslint-disable-next-line no-console
-      console.log("[maxVoice] fetching from ElevenLabs proxy", {
-        url: ELEVENLABS_ENDPOINT,
-        chars: cleaned.length,
-      });
       const res = await fetch(ELEVENLABS_ENDPOINT, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: cleaned }),
       });
-      if (!res.ok) {
-        // Try to extract a useful error body from the proxy so
-        // we can see whether the failure was: missing env var
-        // (503), upstream ElevenLabs error (502, with detail),
-        // bad input (400), text too long (413), or a route-not-
-        // found (404 — would mean the API route didn't compile
-        // or the dev server didn't pick it up).
-        let bodyText = "";
-        try {
-          bodyText = await res.text();
-        } catch {
-          /* ignore — best-effort error context */
-        }
-        // eslint-disable-next-line no-console
-        console.log("[maxVoice] proxy non-OK — falling back", {
-          status: res.status,
-          statusText: res.statusText,
-          contentType: res.headers.get("content-type"),
-          body: bodyText.slice(0, 500),
-        });
-        return null;
-      }
+      // Any non-OK (503 no key, 502 upstream, 400/413 bad input, 404 route
+      // missing) resolves to null so the caller falls back to browser TTS.
+      if (!res.ok) return null;
       const data = await res.arrayBuffer();
-      // eslint-disable-next-line no-console
-      console.log("[maxVoice] decoding proxy response", {
-        bytes: data.byteLength,
-        contentType: res.headers.get("content-type"),
-        cacheStatus: res.headers.get("x-voice-cache"),
-      });
       const buffer = await ctx.decodeAudioData(data);
       decodedCache.set(cleaned, buffer);
-      // eslint-disable-next-line no-console
-      console.log("[maxVoice] decoded + cached", {
-        duration: buffer.duration,
-        sampleRate: buffer.sampleRate,
-        channels: buffer.numberOfChannels,
-      });
+      while (decodedCache.size > MAX_DECODED_LINES) {
+        const lru = decodedCache.keys().next().value;
+        if (lru === undefined) break;
+        decodedCache.delete(lru);
+      }
       return buffer;
-    } catch (e) {
-      // eslint-disable-next-line no-console
-      console.log("[maxVoice] fetch/decode threw — falling back", {
-        error: e instanceof Error ? e.message : String(e),
-        name: e instanceof Error ? e.name : undefined,
-      });
+    } catch {
+      // Network / decode failure — fall back rather than go mute.
       return null;
     } finally {
       inflightFetches.delete(cleaned);
@@ -251,6 +261,12 @@ let currentDispatchEnd: (() => void) | null = null;
  *  and `speakText` will fetch on demand or fall back). */
 export function prewarmSpeech(text: string): void {
   if (typeof window === "undefined") return;
+  // Gated too, for two reasons. The weak one: there is no point paying for a
+  // synthesis that cannot play. The REAL one: prewarming POSTs the text to the
+  // ElevenLabs proxy, and a private note is stage-only by definition — it must
+  // not leave the app to be synthesized by a third party just because someone
+  // might unmute later.
+  if (isVoiceSilenced()) return;
   const cleaned = cleanForSpeech(text);
   if (cleaned.length === 0) return;
   // Fire-and-forget. fetchAndDecode handles all errors internally.
@@ -264,25 +280,18 @@ export async function speakText(
   text: string,
   events: VoiceEvents = {}
 ): Promise<void> {
-  // BRIGHT, IMPOSSIBLE-TO-MISS log at the first line of speakText.
-  // If you don't see this when the modal speaks, the function
-  // isn't being called at all — bug is upstream in MaxAIModal.
-  // eslint-disable-next-line no-console
-  console.log(
-    `%c[maxVoice] ▶ speakText ENTERED  (build: ${MAXVOICE_BUILD_ID})`,
-    "color: white; background: #059669; font-weight: bold; padding: 2px 6px; border-radius: 3px;",
-    { text }
-  );
+  // ⚠️ THE GATE — first thing, before any work. Muted or private →
+  // Max stays silent. `onEnd` still fires so a caller that flips an
+  // orb into "talking" on start and back on end does not get stuck
+  // in the talking state; from the caller's point of view the
+  // utterance simply completed instantly.
+  if (isVoiceSilenced()) {
+    events.onEnd?.();
+    return;
+  }
+
   const cleaned = cleanForSpeech(text);
-  // eslint-disable-next-line no-console
-  console.log("[maxVoice] cleaned text", {
-    raw: text,
-    cleaned,
-    cleanedLength: cleaned.length,
-  });
   if (cleaned.length === 0) {
-    // eslint-disable-next-line no-console
-    console.log("[maxVoice] EXITING EARLY — cleaned text is empty");
     events.onEnd?.();
     return;
   }
@@ -290,20 +299,21 @@ export async function speakText(
   // Cancel anything already playing so a rapid sequence of
   // speaks gracefully replaces rather than queues.
   cancelSpeech();
-  // eslint-disable-next-line no-console
-  console.log(
-    "[maxVoice] about to call fetchAndDecode → expecting next log to be " +
-      "'[maxVoice] fetchAndDecode entered'. If you don't see it, this " +
-      "module's fetchAndDecode reference is somehow broken."
-  );
 
   // Primary path: ElevenLabs via Web Audio.
   const buffer = await fetchAndDecode(cleaned);
-  // eslint-disable-next-line no-console
-  console.log("[maxVoice] fetchAndDecode returned", {
-    bufferReceived: buffer !== null,
-    bufferDuration: buffer?.duration,
-  });
+
+  // ⚠️ RE-CHECK AFTER THE AWAIT. The fetch + decode is a network
+  // round-trip, so the host can hit mute WHILE it is in flight. The
+  // gate at the top was true-when-asked but stale by now, and
+  // `cancelSpeech()` from setVoiceGate cannot stop playback that has
+  // not started yet — so without this, muting during the fetch still
+  // produces a sentence a moment later.
+  if (isVoiceSilenced()) {
+    events.onEnd?.();
+    return;
+  }
+
   if (buffer) {
     const ctx = getAudioContext();
     if (ctx) {
@@ -335,16 +345,6 @@ export async function speakText(
       source.connect(gainNode);
       gainNode.connect(ctx.destination);
 
-      // eslint-disable-next-line no-console
-      console.log("[maxVoice] playback graph built", {
-        VOICE_GAIN,
-        chain: "source → gain → destination",
-        ctxState: ctx.state,
-        ctxSampleRate: ctx.sampleRate,
-        bufferDurationSec: buffer.duration,
-        bufferNumChannels: buffer.numberOfChannels,
-      });
-
       // Single-fire onEnd guard — protects against the rare
       // case where both `onended` and `cancelSpeech` fire.
       let ended = false;
@@ -368,33 +368,17 @@ export async function speakText(
       currentGain = gainNode;
       currentDispatchEnd = dispatchEnd;
 
-      // eslint-disable-next-line no-console
-      console.log("[maxVoice] starting ElevenLabs playback", {
-        duration: buffer.duration,
-        gainValueRightBeforeStart: gainNode.gain.value,
-      });
       // `onStart` fires synchronously here — Web Audio playback
       // is essentially immediate (sample-accurate), so there's
       // no warm-up gap to wait through like with browser TTS.
       events.onStart?.();
       try {
         source.start(0);
-        // Read gain again 50ms after starting — by then the
-        // 8ms ramp should be complete and gain should equal
-        // VOICE_GAIN. If it doesn't, automation didn't apply.
-        window.setTimeout(() => {
-          // eslint-disable-next-line no-console
-          console.log("[maxVoice] gain value 50ms after start", {
-            value: gainNode.gain.value,
-            expected: VOICE_GAIN,
-          });
-        }, 50);
-      } catch (e) {
-        // eslint-disable-next-line no-console
-        console.log("[maxVoice] source.start threw", e);
+      } catch {
         ended = true;
         if (currentSource === source) {
           currentSource = null;
+          currentGain = null;
           currentDispatchEnd = null;
         }
         events.onError?.();
@@ -403,16 +387,8 @@ export async function speakText(
     }
   }
 
-  // Fallback: browser TTS.
-  // eslint-disable-next-line no-console
-  console.log(
-    "[maxVoice] falling back to browser TTS — ElevenLabs path " +
-      "returned no buffer. Look ABOVE this log in the console for " +
-      "the actual reason: 'proxy non-OK' (server returned an error), " +
-      "'fetch/decode threw' (network or decode error), 'no AudioContext " +
-      "available' (env can't host Web Audio), or absence of " +
-      "'fetchAndDecode entered' entirely (speakText never called us)."
-  );
+  // Fallback: browser TTS (ElevenLabs unreachable — no key, upstream
+  // error, offline, or no Web Audio in this environment).
   await speakViaBrowserTTS(cleaned, events);
 }
 
@@ -624,6 +600,17 @@ async function speakViaBrowserTTS(
   await new Promise<void>((r) => setTimeout(r, 50));
 
   const voices = cachedVoices ?? (await loadVoices());
+
+  // ⚠️ LAST GATE CHECK. Getting here costs a 50ms settle plus, on a cold
+  // browser, up to 600ms inside loadVoices() waiting for `voiceschanged`.
+  // That is a wide window for the host to hit mute, and unlike the
+  // ElevenLabs path there is no started node for cancelSpeech() to stop —
+  // the utterance does not exist yet. So check immediately before speaking.
+  if (isVoiceSilenced()) {
+    events.onEnd?.();
+    return;
+  }
+
   const voice = pickVoice(voices);
 
   const utterance = new SpeechSynthesisUtterance(cleaned);

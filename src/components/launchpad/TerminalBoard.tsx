@@ -9,11 +9,13 @@
 // Toolbar wiring: the quick-buy amount is column state threaded down to
 // every row's Fast Buy button, and P1/P2/P3 read/write the shared
 // tradePresets store (whose active slippage the Fast Buy path applies).
-// Filters / sound alerts / exit strategy remain client-side UI stubs.
+// Filters are APPLIED to the column's row list (bundled/dev-sold/pro data
+// all live on TerminalEntry); sound alerts + exit strategy have no engine
+// yet and say so honestly (house toast / coming-soon caption).
 // The trending cue rail is owned by the parent (pinned above the board),
 // not rendered here.
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import {
   Coins,
@@ -21,13 +23,13 @@ import {
   Search,
   Zap,
   SlidersHorizontal,
-  Bell,
   BellOff,
   LogOut,
   ListChecks,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { flashItemToast } from "./standardItemActions";
 import { TerminalTokenRow } from "./TerminalTokenRow";
 import {
   TERMINAL_BUCKET_LABELS,
@@ -69,35 +71,97 @@ const COLUMN_META: Record<
 
 const ORDER: TerminalBucket[] = ["new", "mid", "graduated"];
 
-const QUICK_BUY_PRESETS = [0.5, 1, 2, 5];
+// DOLLARS (USD-first 2026-08-23).
+const QUICK_BUY_PRESETS = [50, 100, 250, 500];
+
+/** Column row filters (the sliders panel). Applied in BoardColumn's row
+ *  list — thresholds mirror the safety popover's own warn cutoffs
+ *  (TerminalTokenRow's KV rows: Bundled warns > 12%). */
+interface ColumnFilters {
+  hideBundled: boolean;
+  hideDevSold: boolean;
+  proOnly: boolean;
+}
+const BUNDLED_WARN_PCT = 12;
 
 export function TerminalBoard({
   tab,
   searchQuery,
   onOpen,
   onFastBuy,
+  columnsOverride,
 }: {
   tab: TerminalTab;
   searchQuery: string;
   onOpen: (entry: TerminalEntry) => void;
-  /** Fast Buy — receives the column toolbar's active quick-buy amount. */
-  onFastBuy: (entry: TerminalEntry, solAmount: number) => void;
+  /** Fast Buy — receives the column toolbar's active quick-buy amount,
+   *  in DOLLARS (USD-first 2026-08-23). */
+  onFastBuy: (entry: TerminalEntry, usdAmount: number) => void;
+  /** REVIEW-ONLY injection seam: when provided, render these columns
+   *  instead of the env-selected mock/live feed (the /trenches-preview
+   *  route feeds a deterministic dataset through here). Omitted →
+   *  behavior is exactly as before. */
+  columnsOverride?: Record<TerminalBucket, TerminalEntry[]>;
 }) {
   // Data source is resolved here via the env-flag-aware hook: "mock"
   // returns the dev dataset synchronously, "live" fetches the real board
   // feed. Both yield the identical column shape, so this component never
   // changes when we flip NEXT_PUBLIC_TERMINAL_DATA_SOURCE to "live".
-  const { columns: cols, loading } = useTerminalColumns(tab);
+  const fetched = useTerminalColumns(tab);
+  const cols = columnsOverride ?? fetched.columns;
+  const loading = columnsOverride ? false : fetched.loading;
+  const error = columnsOverride ? false : fetched.error;
   const globalQ = searchQuery.trim().toLowerCase();
 
+  // Provenance chip. Only meaningful for the LIVE source — the pure-mock
+  // source is mock on purpose and says so via `source`, and an explicit
+  // columnsOverride (deterministic preview routes) is not a data state.
+  const dataState =
+    columnsOverride || fetched.source !== "live" ? null : fetched.dataState;
+  const standIn = dataState === "demo-outage" || dataState === "demo-empty";
+
+  // The columns' own error+Retry row stays for the production posture (no
+  // stand-in, nothing to show). When the stand-in IS showing rows, the chip
+  // below owns the message instead — otherwise a bucket that happens to be
+  // empty in the demo set would shout "couldn't load" beside two full ones.
+  const columnError = error && dataState !== "demo-outage";
+
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 gap-3 lg:grid-cols-3">
+    // Natural-height columns — the PAGE scrolls (user review 2026-07-17);
+    // items-start lets each column grow to its own content height.
+    <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-3">
+      {standIn && (
+        <div
+          role="status"
+          className="lg:col-span-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-[11px] font-semibold text-amber-200"
+        >
+          <span className="rounded-md bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider">
+            Demo data
+          </span>
+          <span className="text-amber-100/90">
+            {dataState === "demo-outage"
+              ? "The live token feed didn't respond — these rows are a stand-in, not the market."
+              : "The live token feed returned no tokens — these rows are a stand-in, not the market."}
+          </span>
+          {dataState === "demo-outage" && (
+            <button
+              type="button"
+              onClick={fetched.refresh}
+              className="ml-auto h-6 rounded-lg border border-amber-400/40 px-2 text-[11px] font-bold text-amber-100 transition hover:bg-amber-400/15"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
       {ORDER.map((bucket) => (
         <BoardColumn
           key={bucket}
           bucket={bucket}
           entries={cols[bucket]}
           loading={loading}
+          error={columnError}
+          onRetry={fetched.refresh}
           globalQ={globalQ}
           onOpen={onOpen}
           onFastBuy={onFastBuy}
@@ -111,6 +175,8 @@ function BoardColumn({
   bucket,
   entries,
   loading,
+  error,
+  onRetry,
   globalQ,
   onOpen,
   onFastBuy,
@@ -118,29 +184,71 @@ function BoardColumn({
   bucket: TerminalBucket;
   entries: TerminalEntry[];
   loading: boolean;
+  /** Live feed fetch failed (see useTerminalColumns) — render the error +
+   *  retry row instead of the ambiguous "Nothing here yet." empty state. */
+  error: boolean;
+  onRetry: () => void;
   globalQ: string;
   onOpen: (entry: TerminalEntry) => void;
-  onFastBuy: (entry: TerminalEntry, solAmount: number) => void;
+  onFastBuy: (entry: TerminalEntry, usdAmount: number) => void;
 }) {
   const meta = COLUMN_META[bucket];
   const [colQ, setColQ] = useState("");
-  // Quick-buy amount lives at the column level so the toolbar control and
-  // every row's Fast Buy button share the same value.
-  const [quickBuy, setQuickBuy] = useState(1);
+  // Quick-buy amount (DOLLARS) lives at the column level so the toolbar
+  // control and every row's Fast Buy button share the same value.
+  const [quickBuy, setQuickBuy] = useState(100);
+  // Row filters live at the column level too (same pattern as quickBuy) so
+  // the toolbar's checkboxes actually filter THIS list, not dead local state.
+  const [filters, setFilters] = useState<ColumnFilters>({
+    hideBundled: false,
+    hideDevSold: false,
+    proOnly: false,
+  });
+
+  // Pinned row callbacks — TerminalTokenRow is memoized, so its props
+  // must be referentially stable across search keystrokes. The refs track
+  // the parent's latest handlers without widening the identity deps;
+  // handleFastBuy re-pins only when quickBuy changes (the rows re-render
+  // then anyway — the pill shows the amount).
+  const onOpenRef = useRef(onOpen);
+  onOpenRef.current = onOpen;
+  const onFastBuyRef = useRef(onFastBuy);
+  onFastBuyRef.current = onFastBuy;
+  const handleOpen = useCallback(
+    (entry: TerminalEntry) => onOpenRef.current(entry),
+    []
+  );
+  const handleFastBuy = useCallback(
+    (entry: TerminalEntry) => onFastBuyRef.current(entry, quickBuy),
+    [quickBuy]
+  );
 
   const q = `${globalQ} ${colQ.trim().toLowerCase()}`.trim();
   const terms = q.split(/\s+/).filter(Boolean);
-  const items = terms.length
+  const searched = terms.length
     ? entries.filter((e) => {
         const hay =
           `${e.launch.ticker} ${e.launch.name} ${e.launch.creator}`.toLowerCase();
         return terms.every((t) => hay.includes(t));
       })
     : entries;
+  // Filters — the same fields the row's T10 safety popover reads:
+  //   • Hide bundled  → bundlePct above the popover's warn cutoff (12%).
+  //   • Hide dev-sold → devSoldAgoMin set (the row shows "Sold Xm ago").
+  //   • Pro only      → at least one pro trader holding.
+  const items = searched.filter(
+    (e) =>
+      !(filters.hideBundled && e.bundlePct > BUNDLED_WARN_PCT) &&
+      !(filters.hideDevSold && e.devSoldAgoMin != null) &&
+      !(filters.proOnly && e.proHolders <= 0)
+  );
+  const filtersActive =
+    filters.hideBundled || filters.hideDevSold || filters.proOnly;
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-white/10 bg-ink-900/40">
-      {/* Header — fixed; the list below scrolls. */}
+    <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-white/10 bg-ink-900/40">
+      {/* Header — toolbar at the top of the column; the column grows to
+          its content and the PAGE scrolls (user review 2026-07-17). */}
       <div className="shrink-0 border-b border-white/10 bg-ink-900/80 px-2.5 py-2 backdrop-blur-sm">
         <div className="flex items-center justify-between gap-2">
           <div
@@ -182,23 +290,48 @@ function BoardColumn({
               </button>
             )}
           </div>
-          <ColumnToolbar bucket={bucket} quickBuy={quickBuy} onQuickBuy={setQuickBuy} />
+          <ColumnToolbar
+            bucket={bucket}
+            quickBuy={quickBuy}
+            onQuickBuy={setQuickBuy}
+            filters={filters}
+            onFilters={setFilters}
+          />
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
+      <div className="flex flex-col gap-2 p-2">
         {items.length === 0 ? (
-          <div className="py-10 text-center text-[12px] text-ink-500">
-            {loading ? "Loading live tokens…" : q ? "No matches." : "Nothing here yet."}
-          </div>
+          error && !loading && !q && !filtersActive ? (
+            // Feed outage ≠ empty market. Button grammar copies the deep-link
+            // gate's "Back to the board" (LaunchpadPageLayout), column-sized.
+            <div className="flex flex-col items-center gap-2 py-10 text-center text-[12px] text-ink-500">
+              <span>Couldn&apos;t load live tokens.</span>
+              <button
+                type="button"
+                onClick={onRetry}
+                className="h-8 rounded-xl border border-ink-600 bg-ink-800 px-4 text-[12px] font-bold text-white transition hover:bg-ink-700"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            <div className="py-10 text-center text-[12px] text-ink-500">
+              {loading
+                ? "Loading live tokens…"
+                : q || filtersActive
+                  ? "No matches."
+                  : "Nothing here yet."}
+            </div>
+          )
         ) : (
           items.map((entry) => (
             <TerminalTokenRow
               key={entry.launch.mint}
               entry={entry}
-              quickBuySol={quickBuy}
-              onOpen={onOpen}
-              onFastBuy={(e) => onFastBuy(e, quickBuy)}
+              quickBuyUsd={quickBuy}
+              onOpen={handleOpen}
+              onFastBuy={handleFastBuy}
             />
           ))
         )}
@@ -207,17 +340,23 @@ function BoardColumn({
   );
 }
 
-/* ── Per-column trade controls (interactive UI stubs) ───────────────── */
+/* ── Per-column trade controls ──────────────────────────────────────── */
 
 function ColumnToolbar({
   quickBuy,
   onQuickBuy,
+  filters,
+  onFilters,
 }: {
   bucket: TerminalBucket;
   /** Active quick-buy amount (SOL) — owned by the column so the rows'
    *  Fast Buy buttons read the same value. */
   quickBuy: number;
   onQuickBuy: (v: number) => void;
+  /** Row filters — owned by the column (same lift as quickBuy) so the
+   *  checkboxes drive the actual row list. */
+  filters: ColumnFilters;
+  onFilters: (next: ColumnFilters) => void;
 }) {
   // Each control's state is held here and persists for the session.
   const [open, setOpen] = useState<null | "buy" | "presets" | "filters" | "exit">(
@@ -226,12 +365,6 @@ function ColumnToolbar({
   // P1/P2/P3 read + write the shared tradePresets store, so the active
   // preset's slippage is what the Fast Buy path applies as min_tokens_out.
   const { active: preset, presets } = useTradePresets();
-  const [soundOn, setSoundOn] = useState(false);
-  const [filters, setFilters] = useState({
-    hideBundled: false,
-    hideDevSold: false,
-    proOnly: false,
-  });
   const [exit, setExit] = useState({ takeProfit: 100, stopLoss: 30 });
 
   const toggle = (k: typeof open) => setOpen((cur) => (cur === k ? null : k));
@@ -262,7 +395,7 @@ function ColumnToolbar({
     <div ref={barRef} className="relative flex shrink-0 items-center gap-1">
       {/* Quick buy amount */}
       <ToolButton
-        label={`Quick buy ${quickBuy} SOL`}
+        label={`Quick buy $${quickBuy}`}
         active={open === "buy"}
         onClick={() => toggle("buy")}
       >
@@ -289,17 +422,14 @@ function ColumnToolbar({
         <SlidersHorizontal size={12} />
       </ToolButton>
 
-      {/* Sound alerts (toggle) */}
+      {/* Sound alerts — no alert engine exists yet, so this is an honest
+          "coming soon" (the house toast the board's unwired ⋮ actions use)
+          rather than a toggle that flips on and never plays a sound. */}
       <ToolButton
-        label={soundOn ? "Sound alerts on" : "Sound alerts off"}
-        active={soundOn}
-        onClick={() => setSoundOn((v) => !v)}
+        label="Sound alerts — coming soon"
+        onClick={() => flashItemToast("Sound alerts — coming soon")}
       >
-        {soundOn ? (
-          <Bell size={12} className="text-green-300" />
-        ) : (
-          <BellOff size={12} />
-        )}
+        <BellOff size={12} />
       </ToolButton>
 
       {/* Exit strategy */}
@@ -357,12 +487,12 @@ function ColumnToolbar({
                   <input
                     type="number"
                     min={0}
-                    step={0.1}
+                    step={5}
                     value={quickBuy}
                     onChange={(e) => onQuickBuy(Number(e.target.value) || 0)}
                     className="w-full rounded-md border border-ink-700 bg-ink-800 px-2 py-1 text-[11px] tabular-nums text-white focus:border-green-400/55 focus:outline-none"
                   />
-                  <span className="text-[10px] font-bold text-ink-300">SOL</span>
+                  <span className="text-[10px] font-bold text-ink-300">USD</span>
                 </label>
               </ToolPanel>
             )}
@@ -384,7 +514,7 @@ function ColumnToolbar({
                     >
                       <span>{p}</span>
                       <span className="text-[9px] tabular-nums text-ink-500">
-                        {`${presets[p].amountSol} SOL · ${presets[p].slippagePct}% slip`}
+                        {`$${presets[p].amountUsd} · ${presets[p].slippagePct}% slip`}
                       </span>
                     </button>
                   ))}
@@ -397,17 +527,17 @@ function ColumnToolbar({
                 <CheckRow
                   label="Hide bundled launches"
                   checked={filters.hideBundled}
-                  onChange={(v) => setFilters((f) => ({ ...f, hideBundled: v }))}
+                  onChange={(v) => onFilters({ ...filters, hideBundled: v })}
                 />
                 <CheckRow
                   label="Hide dev-sold"
                   checked={filters.hideDevSold}
-                  onChange={(v) => setFilters((f) => ({ ...f, hideDevSold: v }))}
+                  onChange={(v) => onFilters({ ...filters, hideDevSold: v })}
                 />
                 <CheckRow
                   label="Pro holders only"
                   checked={filters.proOnly}
-                  onChange={(v) => setFilters((f) => ({ ...f, proOnly: v }))}
+                  onChange={(v) => onFilters({ ...filters, proOnly: v })}
                 />
               </ToolPanel>
             )}
@@ -426,6 +556,12 @@ function ColumnToolbar({
                   suffix="%"
                   onChange={(v) => setExit((e) => ({ ...e, stopLoss: v }))}
                 />
+                {/* No exit-order engine exists yet — say so (caption grammar
+                    from TokenTradingView's TradeSettingsMenu explainer). */}
+                <p className="mt-1 text-[9.5px] leading-snug text-ink-500">
+                  Coming soon — saved here, but exit orders aren&apos;t placed
+                  yet.
+                </p>
               </ToolPanel>
             )}
             </div>

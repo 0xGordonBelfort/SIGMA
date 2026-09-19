@@ -1,3 +1,11 @@
+// ⚠️ DEAD CODE — NOT MOUNTED ANYWHERE (verified 2026-07-27: no importer).
+// Kept because it is a working reference implementation of the bet:created
+// feed. If you revive it, note it shares the `prediction-market:<slug>`
+// topic with MarketEngagementRow and supabase hands BOTH the same channel
+// instance — it already routes through the refcounted bus in
+// src/lib/prediction-markets/marketChannelBus.ts, so keep it that way or a
+// single unmount will kill realtime for every engagement row on the page.
+
 "use client";
 
 // PredictionActivityStream — bet-derived comments feed below the
@@ -20,6 +28,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { subscribeMarketChannel } from "@/lib/prediction-markets/marketChannelBus";
 import { createClient } from "@/lib/supabase/client";
 
 interface ActivityItem {
@@ -93,27 +102,24 @@ export function PredictionActivityStream({
   // Realtime subscription — replaces the prior 20s poll.
   const supabase = useMemo(() => createClient(), []);
   useEffect(() => {
-    const channel = supabase
-      .channel(`prediction-market:${slug}`)
-      .on("broadcast", { event: "bet:created" }, ({ payload }) => {
-        const next = payload as ActivityItem;
-        if (!next || typeof next !== "object" || !next.betId) return;
-        setItems((prev) => {
-          const base = prev ?? [];
-          // Dedup — if the initial fetch raced ahead of the
-          // broadcast and already included this bet, no-op.
-          if (base.some((p) => p.betId === next.betId)) return base;
-          const updated = [next, ...base].slice(0, MAX_ITEMS);
-          // Fire the parent callback off the latest list so the
-          // chart-marker overlay re-renders in the same tick.
-          onItemsRef.current?.(updated);
-          return updated;
-        });
-      })
-      .subscribe();
-    return () => {
-      supabase.removeChannel(channel);
-    };
+    // Shared refcounted channel — this topic is also used by
+    // MarketEngagementRow, and supabase hands both the SAME instance, so a
+    // direct removeChannel here would kill their realtime too.
+    return subscribeMarketChannel(supabase, slug, "bet:created", (payload) => {
+      const next = payload as ActivityItem;
+      if (!next || typeof next !== "object" || !next.betId) return;
+      setItems((prev) => {
+        const base = prev ?? [];
+        // Dedup — if the initial fetch raced ahead of the
+        // broadcast and already included this bet, no-op.
+        if (base.some((p) => p.betId === next.betId)) return base;
+        const updated = [next, ...base].slice(0, MAX_ITEMS);
+        // Fire the parent callback off the latest list so the
+        // chart-marker overlay re-renders in the same tick.
+        onItemsRef.current?.(updated);
+        return updated;
+      });
+    });
   }, [slug, supabase]);
 
   if (items === null) {

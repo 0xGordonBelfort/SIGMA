@@ -15,17 +15,35 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Quote, Repeat2 } from "lucide-react";
+import { PictureInPicture2, Quote, Repeat2 } from "lucide-react";
 
 export function RepostEntryMenu({
   label,
   onRepost,
   onQuote,
+  onReact,
+  triggerClassName,
+  active,
+  triggerTitle,
+  iconSize = 15,
 }: {
   /** Describes the entry for a11y, e.g. "@nightshade" or "holder #3". */
   label: string;
   onRepost: () => void;
   onQuote: () => void;
+  /** Opens the Clip Studio in reaction mode over this entry's token
+   *  (camera green-screen/PiP — same system as clip reactions). */
+  onReact?: () => void;
+  /** Additive (dock semi round 33): the host's own trigger chrome — the
+   *  semi-expanded modal's header wants a hollow rounded-square border.
+   *  Omit → the shipped borderless round trigger, byte-identical. */
+  triggerClassName?: string;
+  /** Persistent "already reposted" state for the trigger (aria-pressed +
+   *  the host's active classes); omit → no pressed semantics. */
+  active?: boolean;
+  triggerTitle?: string;
+  /** Trigger glyph size; default 15 = the shipped rows. */
+  iconSize?: number;
 }) {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -54,10 +72,14 @@ export function RepostEntryMenu({
           else openMenu();
         }}
         aria-label={`Repost ${label}`}
-        title="Repost"
-        className="shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 hover:text-emerald-300 hover:bg-white/5 transition"
+        aria-pressed={active}
+        title={triggerTitle ?? "Repost"}
+        className={
+          triggerClassName ??
+          "shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 hover:text-emerald-300 hover:bg-white/5 transition"
+        }
       >
-        <Repeat2 size={15} />
+        <Repeat2 size={iconSize} />
       </button>
       {mounted &&
         open &&
@@ -75,7 +97,12 @@ export function RepostEntryMenu({
             <div
               role="menu"
               aria-label="Repost options"
-              className="fixed z-[210] min-w-[170px] rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1"
+              // w-max + block-level `flex` items (dock semi round 35): the
+              // items were `inline-flex w-full`, so the intrinsic pass laid
+              // the three side by side (~295px) and each then stretched to
+              // that — a ~300px menu for ~95px of content. Width is now the
+              // widest label, floored at 170px (the ⋮ menu's family).
+              className="fixed z-[210] w-max min-w-[170px] rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1"
               style={{ top: pos.top, right: pos.right }}
               onClick={(e) => e.stopPropagation()}
             >
@@ -87,7 +114,7 @@ export function RepostEntryMenu({
                   onRepost();
                   setOpen(false);
                 }}
-                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 flex items-center gap-2"
               >
                 <Repeat2 size={14} />
                 Repost
@@ -100,11 +127,26 @@ export function RepostEntryMenu({
                   onQuote();
                   setOpen(false);
                 }}
-                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 flex items-center gap-2"
               >
                 <Quote size={14} />
-                Quote post
+                Quote Post
               </button>
+              {onReact && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onReact();
+                    setOpen(false);
+                  }}
+                  className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 flex items-center gap-2"
+                >
+                  <PictureInPicture2 size={14} />
+                  React
+                </button>
+              )}
             </div>
           </>,
           document.body

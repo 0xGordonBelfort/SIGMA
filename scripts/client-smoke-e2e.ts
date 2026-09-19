@@ -34,7 +34,7 @@ import {
 const RPC = process.env.SOLANA_RPC_URL ?? "http://127.0.0.1:8899";
 process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID =
   process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID ??
-  "3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN";
+  "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE";
 
 let failures = 0;
 function ok(label: string, cond: boolean, detail = "") {
@@ -114,6 +114,10 @@ async function main() {
         user: payer.publicKey,
         userToken,
         treasury: new PublicKey(config.platformTreasury),
+        // Pinned on chain to `market.creator`; read from the decoded market
+        // rather than assuming it is the payer, so this smoke test would catch
+        // a create_launch that recorded a different creator.
+        creator: new PublicKey(market.creator),
         solIn,
         minTokensOut: expectedTokens,
       })
@@ -140,6 +144,7 @@ async function main() {
       user: payer.publicKey,
       userToken,
       treasury: new PublicKey(config.platformTreasury),
+      creator: new PublicKey(market.creator),
       tokensIn,
       minSolOut: expectedSol,
     })

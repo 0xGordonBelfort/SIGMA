@@ -16,6 +16,14 @@
 //      for posts quoting a mint the viewer holds/traded. Anonymous
 //      viewers get the base ranking.
 //
+// TWO READS, ON PURPOSE. The candidate window is fetched with a LIGHT
+// select (feedScoringSelect — the four counts plus the five scalars the
+// ranking pass reads); the full feedPostInclude shape is fetched only for
+// the rows that survive to the requested page. This cannot move a row
+// between pages: page composition is decided entirely by `ranked`, which
+// is computed from the light fields alone, and the page is re-assembled by
+// walking `pageEntries`, not the shaping query's result order.
+//
 // The builder also merges reposts-by-followed-accounts as attributed
 // feed entries and injects discovery cards (token / prediction-market /
 // live-space) every few organic items. It serves page-index pagination
@@ -27,6 +35,7 @@ import {
   blockedAuthorIdsFor,
   feedPostInclude,
   shapePosts,
+  visibleAuthorWhere,
   type RepostedBy,
   type ShapedFeedPost,
 } from "@/lib/posts";
@@ -36,6 +45,8 @@ import {
   type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
 import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
+// DEMO_MODE-ONLY: one identity per @handle across every live surface.
+import { canonicalDemoHost } from "@/lib/streams/demoHosts";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import type { LiveSpaceCardData } from "@/components/feed/LiveSpacesGrid";
 
@@ -115,9 +126,35 @@ type PostRow = {
     replies?: number;
     bookmarks?: number;
   };
-  // shapePosts consumes the rest (author/media/viewer rows) untyped.
+  // The ranking pass reads ONLY the fields above, and the rows held here
+  // now carry only those (feedScoringSelect). The author / media / viewer
+  // rows shapePosts needs are NOT on them — they are read separately, for
+  // the surviving page only (see the shaping read in buildForYouPage).
+  // The index signature is what keeps the cast sites below cheap.
   [key: string]: unknown;
 };
+
+/** The only columns the ranking pass reads: the five scalars PostRow names
+ *  plus the four counts computeFeedScore weighs.
+ *
+ *  Deliberately NOT feedPostInclude. The candidate window is
+ *  CANDIDATE_WINDOW + RECENCY_TAIL + FOLLOWED_REPOSTS_WINDOW rows and all
+ *  but `limit` of them are discarded before anything is shaped, so pulling
+ *  the author join, the ordered media rows and three viewer-filtered
+ *  relation loads for every one of them is work thrown away.
+ *
+ *  Keep in sync with PostRow / rankScoreOf: anything added to the ranking
+ *  must be added here, or it silently reads as undefined. */
+const feedScoringSelect = {
+  id: true,
+  authorId: true,
+  createdAt: true,
+  promotionalLabel: true,
+  quotedLaunchMint: true,
+  _count: {
+    select: { likes: true, bookmarks: true, reposts: true, replies: true },
+  },
+} as const;
 
 export async function buildForYouPage({
   viewer,
@@ -131,35 +168,48 @@ export async function buildForYouPage({
   const now = Date.now();
   const since = new Date(now - FEED_SCORE_WINDOW_DAYS * 86_400_000);
   const blockedIds = viewer ? await blockedAuthorIdsFor(viewer.id) : [];
+
+  // ── PROTECTED ACCOUNTS ARE FILTERED HERE, NOT ONLY BY ID ──
+  // `viewerMaySeePostsOf` gates the by-id surfaces and its docblock scopes
+  // itself to them — but this builder serves the SAME rows on the home page
+  // and to anonymous callers, so before this filter a private account's post
+  // reached strangers the moment it ranked. Same rule, as a query clause.
+  //
+  // The follow read moves OUT of the Promise.all because the filter needs it:
+  // an author the viewer already follows stays visible, so the candidate
+  // queries cannot start until the follow rows are in hand. One indexed
+  // select on the viewer's own rows ahead of two heavier ones.
+  const followingIds = viewer
+    ? (
+        await prisma.follow.findMany({
+          where: { followerId: viewer.id },
+          select: { followingId: true },
+        })
+      ).map((f) => f.followingId)
+    : [];
+  const followingSet = new Set(followingIds);
   const baseWhere = {
     parentPostId: null,
     createdAt: { gte: since },
     ...(blockedIds.length ? { authorId: { notIn: blockedIds } } : {}),
+    ...visibleAuthorWhere(viewer?.id ?? null, followingIds),
   };
   const include = feedPostInclude(viewer?.id ?? null);
 
-  const [topByScore, recencyTail, followingRows] = await Promise.all([
+  const [topByScore, recencyTail] = await Promise.all([
     prisma.post.findMany({
       where: baseWhere,
       orderBy: [{ feedScore: "desc" }, { createdAt: "desc" }],
       take: CANDIDATE_WINDOW,
-      include,
+      select: feedScoringSelect,
     }),
     prisma.post.findMany({
       where: baseWhere,
       orderBy: { createdAt: "desc" },
       take: RECENCY_TAIL,
-      include,
+      select: feedScoringSelect,
     }),
-    viewer
-      ? prisma.follow.findMany({
-          where: { followerId: viewer.id },
-          select: { followingId: true },
-        })
-      : Promise.resolve([] as { followingId: string }[]),
   ]);
-  const followingIds = followingRows.map((f) => f.followingId);
-  const followingSet = new Set(followingIds);
 
   const candidates = new Map<string, PostRow>();
   for (const p of [...topByScore, ...recencyTail]) {
@@ -178,13 +228,17 @@ export async function buildForYouPage({
             ...(blockedIds.length
               ? { authorId: { notIn: blockedIds } }
               : {}),
+            // Mirrors `baseWhere`. A followed account reposting a PROTECTED
+            // account's post is the obvious way back around the filter above:
+            // the repost passes, and without this the original rides in on it.
+            ...visibleAuthorWhere(viewer?.id ?? null, followingIds),
           },
         },
         orderBy: { createdAt: "desc" },
         take: FOLLOWED_REPOSTS_WINDOW,
         include: {
           user: { select: { id: true, username: true, displayName: true } },
-          post: { include },
+          post: { select: feedScoringSelect },
         },
       })
     : [];
@@ -312,10 +366,37 @@ export async function buildForYouPage({
 
   const start = page * limit;
   const pageEntries = ranked.slice(start, start + limit);
-  const shaped = await shapePosts(
-    pageEntries.map((e) => e.post),
-    viewer
-  );
+
+  // ── SHAPING READ ──────────────────────────────────────────────────
+  // Ranking above ran on feedScoringSelect rows, which do not carry the
+  // author / media / viewer relations shapePosts requires. Re-read exactly
+  // the entries that survived to this page with the full feedPostInclude.
+  //
+  // This cannot change the page: its composition and order were already
+  // fixed by `ranked` and `pageEntries`, and the loop below walks
+  // `pageEntries` and looks each id up in `shapedById`, so the order this
+  // query returns rows in is never read. `pageEntries` is deduped by post
+  // id, so `pageIds` holds no duplicates. Filtering by id alone is
+  // sufficient — every id here already passed the same top-level and author
+  // filters in the query that produced it: `baseWhere` for the scored and
+  // recency candidates, the mirrored `post:` filter for repost-derived ids.
+  //
+  // ONE CLAUSE IS NOT SHARED, and re-imposing it here would be a bug:
+  // `baseWhere`'s `createdAt: { gte: since }` window. `followedReposts`
+  // applies that window to the REPOST row, not to the post it surfaces, so a
+  // repost made this week of a month-old post is in `pageEntries` by design —
+  // the repost is the event being ranked. This read must stay id-only.
+  //
+  // FAILURE DIRECTION: a post deleted between the two reads misses
+  // `shapedById` and drops out of this page, where before it would have
+  // rendered from the already-fetched stale row. That costs one card, not
+  // money or access, and nextCursor is derived from pageEntries.length and
+  // ranked.length, so pagination is identical either way.
+  const pageIds = pageEntries.map((e) => e.post.id);
+  const fullRows = pageIds.length
+    ? await prisma.post.findMany({ where: { id: { in: pageIds } }, include })
+    : [];
+  const shaped = await shapePosts(fullRows, viewer);
   const shapedById = new Map(shaped.map((p) => [p.id, p]));
   const organic: ForYouFeedItem[] = [];
   for (const e of pageEntries) {
@@ -555,8 +636,21 @@ async function fetchDiscoverySpaces(): Promise<LiveSpaceCardData[]> {
     mode: f.mode,
     backgroundUrl: f.backgroundUrl,
     startedAt: f.startedAt,
-    creator: f.creator,
-    hosts: f.hosts,
+    // Same identity resolution the live endpoint and the /streams assembler
+    // apply: the fixture's canonical @handles get the cohort's face, name and
+    // id, so this rail agrees with the Live page and the dock module.
+    creator: canonicalDemoHost(f.creator.username, {
+      id: f.creator.id,
+      displayName: f.creator.displayName,
+      avatarUrl: f.creator.avatarUrl,
+    }),
+    hosts: f.hosts.map((h) =>
+      canonicalDemoHost(h.username, {
+        id: h.id,
+        displayName: h.displayName,
+        avatarUrl: h.avatarUrl,
+      })
+    ),
     listenerEstimate: f.listenerCount,
   }));
 }

@@ -82,16 +82,18 @@ import {
   type LaunchPipelineStep,
 } from "@/lib/solana/launchPipeline";
 import {
-  TRADE_FEE_LABEL,
-  CREATOR_FEE_LABEL,
-  PLATFORM_FEE_LABEL,
+  creatorFeeLabelFor,
+  platformFeeLabelFor,
+  tradeFeeLabelFor,
 } from "@/lib/launchpad/fees";
+import { useEvmLaunch } from "@/lib/evm/useEvmLaunch";
 import {
   DEFAULT_BONDING_MAX_DAYS,
   isValidHandle,
   normalizeHandle,
 } from "@/lib/launchpad/whitelist";
 import { LaunchPreview } from "./LaunchPreview";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 export interface LaunchCreateSubmitPayload {
   mint: string;
@@ -148,6 +150,15 @@ export interface LaunchCreateSubmitPayload {
   };
 }
 
+/** One row of GET /api/launchpad/chains. */
+type LaunchChainOption = {
+  chain: "solana" | "robinhood";
+  label: string;
+  available: boolean;
+  reason: string | null;
+  fees: { total: string; creator: string; platform: string };
+};
+
 interface LaunchCreateInlineProps {
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
   onClose: () => void;
@@ -160,13 +171,92 @@ const DESCRIPTION_MAX = 400;
 const IMAGE_MAX_BYTES = 15 * 1024 * 1024;
 const VIDEO_MAX_BYTES = 30 * 1024 * 1024;
 
+// NOTE: there is no creation fee. The constant that used to live here (3 SOL)
+// was rendered as a dollar figure and gated submit behind a non-refundable
+// acknowledgement, while create_launch charges nothing at all — see the notice
+// in the form and src/lib/pump-max.ts:18-20 ("don't reintroduce one").
+const PRESALE_GRADUATION_SOL = 1000;
+
+// Community-gate bounds: the launch mints a fixed 1B supply at 6 decimals,
+// so a min-hold is capped at 1B whole tokens (raw = tokens × 10^6).
+const TOTAL_SUPPLY_TOKENS = 1_000_000_000;
+const TOKEN_RAW_PER_WHOLE = 1_000_000n;
+
+// Launch-timer choices, in hours (0 = none; 24 = hard cap).
+const LAUNCH_TIMER_CHOICES = [0, 1, 3, 6, 12, 24] as const;
+
 export function LaunchCreateInline({
   kind,
   onClose,
   onSubmit,
 }: LaunchCreateInlineProps) {
   const sigma = useSigma();
+  // USD-first: presale fee/graduation figures are stated in dollars at
+  // the live rate (the program charges SOL); withheld when the rate is
+  // down — never a hardcoded conversion.
+  const { price: createSolUsd } = useSolUsd();
+  const gradTargetUsd =
+    createSolUsd != null
+      ? `$${Math.round(PRESALE_GRADUATION_SOL * createSolUsd).toLocaleString()}`
+      : null;
   const isPresale = kind === "PUMP_MAX";
+
+  /** Which chain this launch's curve, fees and treasury will live on.
+   *
+   *  Defaults to Solana: that is where every launch has been created until now,
+   *  and a default that silently moved a creator's market to another chain
+   *  would be the worst possible way to introduce this. */
+  const [launchChain, setLaunchChain] = useState<"solana" | "robinhood">("solana");
+  const [chainOptions, setChainOptions] = useState<LaunchChainOption[] | null>(null);
+  /** Progress copy for the EVM path. Deliberately NOT `currentStep`: that is a
+   *  typed union of the Solana pipeline's stages, and widening it to a free
+   *  string would let any stage label typo through on both paths. */
+  const [evmStep, setEvmStep] = useState<string | null>(null);
+  const evmLaunch = useEvmLaunch();
+
+  // Availability and the PER-CHAIN fee copy come from the server together.
+  // Fetching only availability would leave the screen quoting Solana's 0.50%
+  // creator share above a Robinhood button — the 20 bps understatement this
+  // whole path exists to remove.
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/launchpad/chains", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (alive && j?.chains) setChainOptions(j.chains as LaunchChainOption[]);
+      })
+      .catch(() => {
+        /* leave null — renders Solana-only, which is fail-closed */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const chainOption = useMemo(
+    () => chainOptions?.find((c) => c.chain === launchChain) ?? null,
+    [chainOptions, launchChain]
+  );
+  // If the picked chain turns out to be unavailable, fall back rather than
+  // letting a submit fail at signing time.
+  useEffect(() => {
+    if (chainOption && !chainOption.available) setLaunchChain("solana");
+  }, [chainOption]);
+
+  // ⚠️ CHAIN-AWARE, NOT MODULE CONSTANTS. The bare CREATOR_FEE_LABEL /
+  // PLATFORM_FEE_LABEL are the SOLANA numbers; rendering them on a screen that
+  // can pick Robinhood understates the creator by 20 bps on their own launch —
+  // the exact defect the bonding_evm tier was added to remove. Deriving them
+  // from `launchChain` is what makes the tier reach the user.
+  const creatorFeeLabel = creatorFeeLabelFor(launchChain);
+  const platformFeeLabel = platformFeeLabelFor(launchChain);
+  const tradeFeeLabel = tradeFeeLabelFor(launchChain);
+
+  // Robinhood runs a different program. These options exist only in the Solana
+  // launchpad, and the EVM path does not carry them — so they are DISABLED
+  // rather than silently dropped at submit, which is what happened before.
+  const isRobinhood = launchChain === "robinhood";
+
   const A = isPresale ? PRESALE_ACCENT : FAIR_ACCENT;
   const inputFocus = `focus:ring-2 ${A.ring} ${A.border}`;
 
@@ -209,6 +299,19 @@ export function LaunchCreateInline({
     "MANUAL"
   );
   const [bigRedTargetMcap, setBigRedTargetMcap] = useState("");
+  /** Big Red's own buyback/liquidity split, in PERCENT.
+   *
+   * ⚠️ ITS OWN FIELD, DELIBERATELY. This was briefly wired to
+   * `revenueSharePct` — the Tokenized Agent's "Buyback & burn %" input, a
+   * different feature on a different card. On Robinhood that number becomes
+   * SigmaBigRed.buybackBps, which is `immutable`: a creator who never opened
+   * the Agent card would have had their permanent on-chain split set by a
+   * control they never saw, and a stale 0 there produced a market with no vault
+   * at all while the toggle read on.
+   *
+   * 100 = spend every firing on an outright buyback, which is what "buyback
+   * vault" means; the remainder seeds liquidity. */
+  const [bigRedBuybackPct, setBigRedBuybackPct] = useState("100");
   const [goldenHour, setGoldenHour] = useState(false);
 
   // ── Whitelist-Only Bonding Curve (Presale only) ──────────────
@@ -236,6 +339,18 @@ export function LaunchCreateInline({
   const [telegram, setTelegram] = useState("");
   const [website, setWebsite] = useState("");
 
+  // ── Community gate (collapsible) ─────────────────────────────
+  // Whole tokens required to enter the coin's community chat; "" or "0"
+  // = open to any holder (the server-side Community default).
+  const [communityGateOpen, setCommunityGateOpen] = useState(false);
+  const [communityMinHold, setCommunityMinHold] = useState("");
+
+  // ── Launch timer (collapsible) ───────────────────────────────
+  // Hours until Sigma surfaces allow buys (0 = trading opens
+  // immediately). App-layer policy — the program has no time logic.
+  const [timerOpen, setTimerOpen] = useState(false);
+  const [launchTimerHours, setLaunchTimerHours] = useState(0);
+
   // ── Required presale ack ─────────────────────────────────────
   const [acknowledgeFee, setAcknowledgeFee] = useState(false);
 
@@ -247,6 +362,7 @@ export function LaunchCreateInline({
   const [success, setSuccess] = useState<{
     mint: string;
     signature: string;
+    metadataFailed?: string | null;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -362,6 +478,8 @@ export function LaunchCreateInline({
   const descriptionValid = description.length <= DESCRIPTION_MAX;
 
   const revenuePctNum = Number(revenueSharePct);
+  /** Big Red's split as basis points, from its OWN control. */
+  const bigRedBuybackBps = Math.round(Number(bigRedBuybackPct) * 100);
   const revenuePctValid =
     Number.isFinite(revenuePctNum) &&
     revenuePctNum >= 0 &&
@@ -376,6 +494,15 @@ export function LaunchCreateInline({
       agentPersonalityValid &&
       agentSkillsValid &&
       revenuePctValid);
+
+  // Community gate: the input only admits digits, so this just bounds it
+  // at the fixed 1B total supply. Empty = 0 = open to any holder.
+  const communityMinHoldNum =
+    communityMinHold === "" ? 0 : Number(communityMinHold);
+  const communityMinHoldValid =
+    Number.isInteger(communityMinHoldNum) &&
+    communityMinHoldNum >= 0 &&
+    communityMinHoldNum <= TOTAL_SUPPLY_TOKENS;
 
   // Whitelist curve, when on (Presale only), needs at least one handle —
   // either already added or a valid one sitting in the input.
@@ -392,10 +519,19 @@ export function LaunchCreateInline({
     descriptionValid &&
     agentValid &&
     whitelistValid &&
-    // Whitelist Only Bonding Curve waives the 3 SOL creation fee (we earn
+    communityMinHoldValid &&
+    // ⚠️ GATED BEFORE THE CHAIN, NOT AFTER IT. Both images are required by
+    // POST /api/launchpad/metadata — but that POST runs AFTER the mint has
+    // confirmed, so a launch missing one would be minted, paid for, and then
+    // rejected: live on chain and invisible in Sigma, with no row, no art, and
+    // (on a whitelist presale) an on-chain root no buyer can prove against.
+    // Refusing at submit is what makes the server requirement safe to have.
+    !!mediaFile &&
+    !!bannerFile &&
+    // Whitelist Only Bonding Curve (there is no creation fee to waive — we earn
     // from trading fees instead), so the non-refundable ack only gates a
     // plain fixed presale.
-    (!isPresale || whitelistCurve || acknowledgeFee);
+    true /* fee ack removed: no creation fee is charged — see the notice above */;
 
   // Add one-or-more @handles from the current input (supports comma- or
   // space-separated paste). Normalizes, validates, de-dupes against the
@@ -422,9 +558,151 @@ export function LaunchCreateInline({
     setWhitelistHandles((prev) => prev.filter((h) => h !== handle));
   }
 
+  /**
+   * The Robinhood launch, end to end.
+   *
+   * Kept out of handleSubmit's Solana gates on purpose: `sigma.configured` and
+   * `sigma.ready` are about the Solana program id and a connected Solana
+   * wallet, and a Robinhood launch needs neither.
+   */
+  async function submitRobinhood() {
+    setSubmitting(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      // Upload the art FIRST. The record route requires both URLs, and a
+      // market that is already on chain with no profile page to link is the
+      // one outcome worth an extra round trip to avoid.
+      setEvmStep("Uploading your artwork…");
+      const uploadOne = async (file: File | null, what: string): Promise<string> => {
+        if (!file) throw new Error(`A ${what} is required.`);
+        const form = new FormData();
+        form.append("file", file);
+        const r = await fetch("/api/launchpad/upload", { method: "POST", body: form });
+        if (!r.ok) throw new Error(`${what} upload failed.`);
+        const j = (await r.json()) as { publicUrl?: string };
+        if (!j.publicUrl) throw new Error(`${what} upload returned no URL.`);
+        return j.publicUrl;
+      };
+      const uploadedImageUrl = await uploadOne(mediaFile, "main graphic");
+      const uploadedBannerUrl = await uploadOne(bannerFile, "banner");
+
+      setEvmStep("Deploying your market on Robinhood…");
+      // Big Red rides along in the SAME transaction: the curve deploys the
+      // vault and pins Market.bigRed, so the creator's 0.70% leg is redirected
+      // from the first trade and keeps flowing after graduation (migrate hands
+      // the recipient to the pool). One wallet, one transaction.
+      const res = await evmLaunch.createLaunch(name.trim(), ticker.toUpperCase(), {
+        buybackBps: bigRedButton ? bigRedBuybackBps : 0,
+        // Manual only on this chain — see the refusal above.
+        autoTriggerMcapWei: 0n,
+      });
+      setEvmStep("Recording your launch…");
+      const saved = await fetch("/api/launchpad/evm/record", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          chain: "robinhood",
+          contractAddress: res.token,
+          creatorAddress: res.creator,
+          txHash: res.txHash,
+          name: name.trim(),
+          ticker: ticker.toUpperCase(),
+          tagline: tagline.trim(),
+          description: description.trim(),
+          imageUrl: uploadedImageUrl,
+          bannerUrl: uploadedBannerUrl,
+          launchTimerHours,
+        }),
+      });
+      if (!saved.ok) {
+        const body = (await saved.json().catch(() => null)) as { error?: string } | null;
+        // The market EXISTS on chain at this point. Say so, and give the
+        // address — telling a creator their launch "failed" when it is live
+        // and taking trades would be the worse error by far.
+        throw new Error(
+          `Your market is live at ${res.token}, but Sigma could not record it` +
+            `${body?.error ? ` (${body.error})` : ""}. Save that address.`
+        );
+      }
+      // `mint` carries the market's identity on whichever chain it lives on:
+      // a base58 mint on Solana, the ERC-20 address on Robinhood. Same field,
+      // same meaning — the success pane needs no chain branch.
+      setSuccess({ mint: res.token, signature: res.txHash });
+      setEvmStep(null);
+      } catch (err) {
+      setError(err instanceof Error ? err.message : "Robinhood launch failed.");
+      setEvmStep(null);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!valid) return;
+    // ⚠️ CHAIN BRANCH BEFORE THE SOLANA GATES. `sigma.configured` and
+    // `sigma.ready` are about the SOLANA program id and a connected Solana
+    // wallet; a Robinhood launch needs neither. Leaving the branch below them
+    // meant a deployment without the Solana env — or a user with only an EVM
+    // wallet — could never create a Robinhood token, and the error message
+    // named Solana env vars that had nothing to do with what they picked.
+    // ⚠️ CASHBACK IS REFUSED ON BOTH CHAINS, BECAUSE NO PROGRAM IMPLEMENTS IT.
+    // The refusal used to sit inside the Robinhood branch below, so a SOLANA
+    // launch with cashback on went through — and computeTradeFeesForTier then
+    // zeroes the creator leg and renders that share as "cashback to traders"
+    // (computeTradeFeesForTier, which no longer does — see the CASHBACK IS NOT
+    // PAID note there; the old comment cited fees.ts:633-636, which is the
+    // REFERRAL fold, not this) while `split_trade_fee` pays market.creator their full
+    // 0.50% on every trade. A repo-wide grep of programs/ for "cashback"
+    // returns nothing: no Solana program has ever paid one.
+    //
+    // So the screen promised traders a rebate nobody sends, and told the
+    // creator they had given up a fee they were still being paid. Fail closed
+    // until a program implements it — an unhonoured promise about money is
+    // worse than a missing feature.
+    if (cashback) {
+      setError(
+        "Cashback isn't available yet — no launchpad program pays it on either chain. " +
+          "Turn it off to continue."
+      );
+      return;
+    }
+
+    if (isRobinhood) {
+      // Refuse rather than drop. submitRobinhood() carries only the fields the
+      // EVM contract has; a presale, Big Red, Cashback or a Tokenized Agent
+      // picked here would vanish at submit and the creator would never be told.
+      const unsupported: string[] = [];
+      if (isPresale) unsupported.push("presale mode");
+      // Big Red IS supported on Robinhood now — the curve deploys the vault in
+      // the same transaction. Only the auto-trigger is not: its threshold is a
+      // market cap in ETH wei, and converting a USD target needs an ETH/USD
+      // rate this screen does not have. Refusing beats inventing a conversion,
+      // which is the fail-closed rule applied to a config value.
+      if (bigRedButton && bigRedMode === "TARGET_MCAP") {
+        unsupported.push("Big Red auto-trigger (use Manual on Robinhood)");
+      }
+      // buybackBps is IMMUTABLE on chain. A bad value here is not a validation
+      // nit — it is permanent, so refuse rather than round it into something
+      // the creator did not choose.
+      if (bigRedButton && !(bigRedBuybackBps > 0 && bigRedBuybackBps <= 10_000)) {
+        setError("Big Red buyback split must be between 1% and 100%.");
+        return;
+      }
+      if (agentEnabled) unsupported.push("Tokenized Agent");
+      if (degen) unsupported.push("Degen Mode");
+      if (unsupported.length > 0) {
+        setError(
+          `Not available on Robinhood yet: ${unsupported.join(", ")}. ` +
+            `Turn them off, or switch the chain back to Solana.`
+        );
+        return;
+      }
+      await submitRobinhood();
+      return;
+    }
     if (!sigma.configured) {
       setError(
         `Launchpad not configured in this environment. Set ${sigma.missingEnvKeys.join(
@@ -450,6 +728,7 @@ export function LaunchCreateInline({
     setError(null);
     setSuccess(null);
     setCurrentStep(null);
+
 
     // Normalize Big Red config once — present only when the toggle is
     // on; targetMcapUsd is set only in TARGET_MCAP mode with a positive
@@ -486,6 +765,26 @@ export function LaunchCreateInline({
         ? { handles: allHandles, customGraduationAt: customGradIso }
         : undefined;
 
+    // Agent persona — built once for both the pipeline's metadata write
+    // (the persisted copy; launch metadata is frozen after creation) and
+    // the onSubmit callback payload.
+    const agentConfig = agentEnabled
+      ? {
+          name: agentName.trim(),
+          personality: agentPersonality.trim(),
+          skills: agentSkills.trim(),
+          revenueSharePct: revenuePctNum,
+        }
+      : undefined;
+
+    // Community gate: whole tokens → raw base units (6 decimals) as a
+    // decimal STRING — JSON can't carry BigInt. 0/empty → undefined so
+    // the server keeps its open-to-any-holder default.
+    const communityMinHoldRaw =
+      communityMinHoldValid && communityMinHoldNum > 0
+        ? (BigInt(communityMinHoldNum) * TOKEN_RAW_PER_WHOLE).toString()
+        : undefined;
+
     try {
       const result = await runFairLaunchPipeline(
         {
@@ -513,12 +812,22 @@ export function LaunchCreateInline({
           },
           bigRed: bigRedConfig,
           whitelist: whitelistConfig,
+          agent: agentConfig,
+          communityMinHoldRaw,
+          launchTimerHours: launchTimerHours > 0 ? launchTimerHours : undefined,
         },
         sigma,
         setCurrentStep
       );
 
-      setSuccess({ mint: result.mint, signature: result.signature });
+      setSuccess({
+        mint: result.mint,
+        signature: result.signature,
+        // Chain-first: the coin is on chain even when the metadata POST
+        // failed. Say so, rather than reporting a failed launch that
+        // succeeded — the indexer fills the row in from MarketCreated.
+        metadataFailed: result.metadataFailed ?? null,
+      });
 
       if (onSubmit) {
         try {
@@ -548,14 +857,7 @@ export function LaunchCreateInline({
             whitelist: whitelistConfig,
             // Degen is "Coming soon" (disabled), so there's no window yet.
             degenUntil: null,
-            agent: agentEnabled
-              ? {
-                  name: agentName.trim(),
-                  personality: agentPersonality.trim(),
-                  skills: agentSkills.trim(),
-                  revenueSharePct: revenuePctNum,
-                }
-              : undefined,
+            agent: agentConfig,
           });
         } catch (cbErr) {
           // eslint-disable-next-line no-console
@@ -677,14 +979,23 @@ export function LaunchCreateInline({
                 has no curve fees, so these stay hidden there. */}
             {isCurveToken && (
               <>
+                {/* ⚠️ THE SUBTITLE AND INFO PROMISED THE REDIRECT AS A LIVE
+                    BEHAVIOUR, 320 lines after handleSubmit in this same file
+                    started refusing the feature for the reason that it does not
+                    exist. A creator read "Your 0.50% creator fee goes to
+                    traders", switched it on, and met the refusal only at
+                    submit. Disabled at the control instead: failing closed at
+                    the point of choice beats failing closed at the end of a
+                    form the user has already filled in. */}
                 <FeatureToggleCard
                   icon={<HandCoins size={18} />}
                   tone="green"
                   title="Cash back"
-                  subtitle={`Your ${CREATOR_FEE_LABEL} creator fee goes to traders.`}
-                  info={`Redirects your ${CREATOR_FEE_LABEL} creator fee — your share of the ${TRADE_FEE_LABEL} trading fee — back to traders as cashback instead of paying it to you. The ${PLATFORM_FEE_LABEL} platform fee is unchanged.`}
-                  on={cashback}
-                  onToggle={() => setCashback((v) => !v)}
+                  subtitle="Not available yet — no program pays it."
+                  info={`No launchpad program on either chain pays cashback, so your ${creatorFeeLabel} creator fee is paid to you on every trade exactly as it is with this off. The toggle stays here, disabled, so the intent is not lost — it will do something when a program implements it.`}
+                  on={false}
+                  onToggle={() => {}}
+                  disabled
                   accent={A}
                 />
                 <FeatureToggleCard
@@ -725,6 +1036,32 @@ export function LaunchCreateInline({
                     setTargetMcap={setBigRedTargetMcap}
                     accent={A}
                   />
+                  {/* The split is IMMUTABLE once the market exists, so it is
+                      asked for here rather than inferred from another card's
+                      field. */}
+                  <div className="mt-3">
+                    <label className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-ink-400">
+                      Buyback share
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        min={1}
+                        max={100}
+                        step={1}
+                        value={bigRedBuybackPct}
+                        onChange={(e) => setBigRedBuybackPct(e.target.value)}
+                        className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-ink-700 accent-red-400"
+                      />
+                      <span className="w-12 text-right text-[12px] font-bold tabular-nums text-ink-200">
+                        {bigRedBuybackPct}%
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] leading-snug text-ink-500">
+                      Share of each firing spent buying your token back; the rest adds
+                      liquidity. Fixed permanently when the market is created.
+                    </p>
+                  </div>
                 </FeatureToggleCard>
                 <FeatureToggleCard
                   icon={<AlarmClock size={18} />}
@@ -800,6 +1137,18 @@ export function LaunchCreateInline({
       pairUsdc,
       bigRedButton,
       bigRedMode,
+      // ⚠️ THIS WAS MISSING, AND IT SETS AN IMMUTABLE ON-CHAIN VALUE.
+      // The Buyback share slider and its `{bigRedBuybackPct}%` readout are both
+      // inside this memo. Without the dep the memo returned the SAME element
+      // object when the split changed, the effect below (deps
+      // [setRightRail, previewNode]) did not re-run, and the rail kept the
+      // stale node — so the label froze at whatever the value was the last time
+      // some OTHER dep changed. The native range thumb still moved, so the
+      // creator saw the thumb at 40 and the label at 100%, state was "40", and
+      // bigRedBuybackBps = 4000 went to createLaunch and became SigmaBigRed's
+      // `immutable buybackBps`. No setter, no migration. Touching any other
+      // listed dep healed the label, which made it intermittent.
+      bigRedBuybackPct,
       bigRedTargetMcap,
       goldenHour,
       isPresale,
@@ -877,6 +1226,63 @@ export function LaunchCreateInline({
           accent={A}
         >
           <div className="space-y-4">
+            {/* CHAIN FIRST. The curve, the fee split and the treasury all follow
+                from this choice, so it is asked before anything it changes —
+                not buried under the fields it silently re-prices. */}
+            <FieldGroup label="Chain">
+              <div className="flex flex-wrap gap-2">
+                {(chainOptions ?? [
+                  {
+                    chain: "solana" as const,
+                    label: "Solana",
+                    available: true,
+                    reason: null,
+                    fees: { total: "", creator: "", platform: "" },
+                  },
+                ]).map((c) => {
+                  const disabled = !c.available;
+                  return (
+                    <button
+                      key={c.chain}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setLaunchChain(c.chain)}
+                      className={cn(
+                        "h-10 rounded-xl border px-4 text-[13px] font-bold transition-colors",
+                        disabled && "cursor-not-allowed opacity-40",
+                        launchChain === c.chain
+                          ? `${A.border} ${A.text} bg-white/5`
+                          : "border-ink-700 bg-ink-900 text-ink-400",
+                        !disabled && launchChain !== c.chain && "hover:text-white"
+                      )}
+                    >
+                      Create {c.label} Token
+                    </button>
+                  );
+                })}
+              </div>
+              {/* The fee copy is per-chain and comes from the server with the
+                  option, so a Robinhood creator is never shown Solana's split. */}
+              {chainOption && chainOption.fees.total ? (
+                <p className="mt-2 text-[11px] leading-relaxed text-ink-500">
+                  {chainOption.fees.total} trading fee —{" "}
+                  <span className="font-bold text-ink-300">
+                    {chainOption.fees.creator} to you
+                  </span>
+                  , {chainOption.fees.platform} to Sigma.
+                  {chainOption.chain === "robinhood"
+                    ? " Your share is paid in ETH, never in your own token."
+                    : ""}
+                </p>
+              ) : null}
+              {chainOptions
+                ?.filter((c) => !c.available && c.reason)
+                .map((c) => (
+                  <p key={c.chain} className="mt-1 text-[11px] leading-snug text-ink-500">
+                    <span className="font-bold text-ink-400">{c.label}</span> — {c.reason}
+                  </p>
+                ))}
+            </FieldGroup>
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_170px] gap-3.5">
               <FieldGroup label="Coin name">
                 <ModernInput
@@ -961,6 +1367,73 @@ export function LaunchCreateInline({
                   ariaLabel="Website URL"
                   accent={A}
                 />
+              </div>
+            </Collapsible>
+
+            {/* Community gate — collapsible */}
+            <Collapsible
+              open={communityGateOpen}
+              onToggle={() => setCommunityGateOpen((v) => !v)}
+              label="Community gate"
+              optional
+            >
+              <div className="space-y-2">
+                <FieldGroup
+                  label="Minimum hold to enter the community chat"
+                  hint="whole tokens"
+                >
+                  <ModernInput
+                    value={communityMinHold}
+                    onChange={(v) =>
+                      // Digits only, capped at the 1B supply's 10 digits.
+                      setCommunityMinHold(v.replace(/\D/g, "").slice(0, 10))
+                    }
+                    placeholder="0"
+                    mono
+                    invalid={!!communityMinHold && !communityMinHoldValid}
+                    focus={inputFocus}
+                  />
+                </FieldGroup>
+                <p className="text-[11px] text-ink-500 leading-snug">
+                  Default: hold any amount.
+                </p>
+              </div>
+            </Collapsible>
+
+            {/* Launch timer — collapsible */}
+            <Collapsible
+              open={timerOpen}
+              onToggle={() => setTimerOpen((v) => !v)}
+              label="Launch timer"
+              optional
+            >
+              <div className="space-y-2">
+                <FieldGroup label="Open trading in">
+                  <select
+                    value={launchTimerHours}
+                    onChange={(e) =>
+                      setLaunchTimerHours(Number(e.target.value))
+                    }
+                    aria-label="Open trading in"
+                    className={cn(
+                      "w-full h-12 rounded-2xl bg-ink-800/60 border px-4 text-[14.5px] text-white",
+                      "transition-all duration-150 focus:outline-none focus:bg-ink-800 [color-scheme:dark]",
+                      inputFocus,
+                      "border-ink-700/70 hover:border-ink-600"
+                    )}
+                  >
+                    {LAUNCH_TIMER_CHOICES.map((h) => (
+                      <option key={h} value={h}>
+                        {h === 0 ? "None — opens immediately" : `${h}h`}
+                      </option>
+                    ))}
+                  </select>
+                </FieldGroup>
+                <p className="text-[11px] text-ink-500 leading-snug">
+                  Sigma won&apos;t allow buys until the timer ends. This is
+                  app-layer policy — buys sent directly on-chain aren&apos;t
+                  blocked.
+                </p>
               </div>
             </Collapsible>
           </div>
@@ -1320,24 +1793,30 @@ export function LaunchCreateInline({
           </p>
         </div>
 
-        {/* Presale-only non-refundable fee ack — hidden once Whitelist is
-            on, since that waives the 3 SOL creation fee entirely. */}
-        {isPresale && !whitelistCurve && (
-          <label className="flex items-center gap-3 px-4 py-3 rounded-2xl bg-ink-800 border border-ink-700 cursor-pointer hover:border-blue-400/40 transition">
-            <input
-              type="checkbox"
-              checked={acknowledgeFee}
-              onChange={(e) => setAcknowledgeFee(e.target.checked)}
-              className="h-4 w-4 accent-blue-500 cursor-pointer shrink-0"
-            />
-            <span className="text-[12px] text-ink-200 leading-snug">
-              I understand the{" "}
-              <span className="font-extrabold text-white">
-                3 SOL fee is non-refundable
-              </span>
-              .
-            </span>
-          </label>
+        {/* NO CREATION FEE IS CHARGED (verified 2026-08-30).
+            This was a checkbox making the creator agree that a
+            "~$X creation fee is non-refundable" before submit was enabled.
+            Nothing takes it: create_launch's accounts struct
+            (programs/sigma-launchpad/src/lib.rs:657-692) has no treasury
+            account and the handler performs no system_program::transfer —
+            compare Buy, which does carry `#[account(mut, address =
+            config.platform_treasury)]`. src/lib/pump-max.ts:18-20 says so
+            outright, and says "don't reintroduce one"; this UI had.
+
+            The acknowledgement is gone rather than reworded, because there is
+            nothing to acknowledge — and it was gating submit, so it also
+            blocked launches over a charge that never happens. The creator
+            still pays Solana rent for the market/mint/vault accounts, which
+            is what this now says. */}
+        {isPresale && (
+          <div className="flex items-start gap-3 px-4 py-3 rounded-2xl bg-ink-800 border border-ink-700">
+            <Info size={14} className="mt-0.5 shrink-0 text-ink-400" />
+            <p className="text-[12px] text-ink-300 leading-snug">
+              Sigma charges{" "}
+              <span className="font-bold text-white">no creation fee</span>. You
+              pay only the Solana network rent for the accounts your coin needs.
+            </p>
+          </div>
         )}
 
         {/* ── Banners (error / progress / success) ───────────── */}
@@ -1345,6 +1824,19 @@ export function LaunchCreateInline({
           <div className="rounded-2xl border border-rose-400/45 bg-rose-500/10 px-4 py-3 text-[12.5px] text-rose-200 font-semibold inline-flex items-start gap-2 w-full">
             <AlertTriangle size={13} className="mt-0.5 shrink-0" />
             <span>{error}</span>
+          </div>
+        )}
+        {submitting && evmStep && (
+          <div
+            className={cn(
+              "rounded-2xl border px-4 py-3 text-[12.5px] font-semibold inline-flex items-center gap-2 w-full",
+              isPresale
+                ? "border-blue-400/35 bg-blue-500/[0.06] text-blue-200"
+                : "border-green-400/35 bg-green-500/[0.06] text-green-200"
+            )}
+          >
+            <Loader2 size={13} className="animate-spin" />
+            {evmStep}
           </div>
         )}
         {submitting && currentStep && (
@@ -1378,8 +1870,21 @@ export function LaunchCreateInline({
                 isPresale ? "text-blue-200" : "text-green-200"
               )}
             >
-              <Sparkles size={13} /> Coin created. Curve is live.
+              <Sparkles size={13} />{" "}
+              {/* PresaleFixed has no curve — lib.rs:218-252 returns before any
+                  curve code and sell() is disabled for it — so the old
+                  "Curve is live" copy was wrong for exactly half the launches
+                  this component creates. */}
+              {isPresale ? "Presale created." : "Coin created. Curve is live."}
             </div>
+            {success.metadataFailed && (
+              <div className="text-[11px] leading-relaxed text-amber-200">
+                Your coin is on chain and its transaction confirmed — but its
+                name, art and links didn&apos;t save. Don&apos;t re-create it;
+                the coin exists. Send this mint to support to have the details
+                attached.
+              </div>
+            )}
             <div className="text-[10.5px] font-mono text-white/80 break-all">
               mint: {success.mint}
             </div>
@@ -1408,9 +1913,11 @@ export function LaunchCreateInline({
               <span className="truncate">
                 {isPresale
                   ? whitelistCurve
-                    ? `No creation fee · gated curve · earn from ${TRADE_FEE_LABEL} trade fee`
-                    : "3 SOL fee · graduates at 1000 SOL · 10 / 21 / 69 split"
-                  : `No creation fee · ${TRADE_FEE_LABEL} trade fee · graduates at ~$69K MC`}
+                    ? `No creation fee · gated curve · earn from ${tradeFeeLabel} trade fee`
+                    : gradTargetUsd != null
+                      ? `No creation fee · graduates at ~${gradTargetUsd} · 10 / 21 / 69 split`
+                      : "No creation fee · fixed graduation target · 10 / 21 / 69 split"
+                  : `No creation fee · ${tradeFeeLabel} trade fee · graduates at ~$69K MC`}
               </span>
             </span>
             <button

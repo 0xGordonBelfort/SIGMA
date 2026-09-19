@@ -63,6 +63,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { useSigma } from "@/lib/solana/useSigma";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 import {
@@ -128,6 +129,7 @@ import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { PinnedItemsProvider, type PinnedItem } from "./pinnedItems";
+import { flashItemToast } from "./standardItemActions";
 import { OverlayItemsProvider, useOverlayItems } from "./overlayItems";
 import { useOverlayDrag, type OverlayPos } from "./useOverlayDrag";
 import {
@@ -137,13 +139,15 @@ import {
   PinnedTokenCard,
 } from "./PinnedItemsBar";
 import { AgentDashboardModal } from "./AgentDashboardModal";
+import { PresaleProgressRing } from "./PresaleProgressRing";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
-// Clip editor — same lazy-loaded modal the live room uses (large
-// module, only fetched when the user actually opens the clip flow).
+// Clip editor — the V2 Clip Studio (drop-in prop superset of the legacy
+// CreateClipModal; large module, only fetched when the clip flow opens).
 const CreateClipModal = lazy(() =>
-  import("@/components/post/CreateClipModal").then((m) => ({
-    default: m.CreateClipModal,
+  import("@/components/clips/editor/CreateClipStudio").then((m) => ({
+    default: m.CreateClipStudio,
   }))
 );
 
@@ -302,6 +306,9 @@ export function LaunchDetailModal({
   // its width by ~30% (520 → 676px). Toggled via the "Expand
   // Modal" item inside the layout dropdown. Resets on close.
   const [widened, setWidened] = useState(false);
+  // Uniform scale-to-fit factor for narrow viewports (see the effect just
+  // above the render return). 1 = no-op, which is every desktop width.
+  const [fitScale, setFitScale] = useState(1);
   useEffect(() => {
     if (!open) setWidened(false);
   }, [open]);
@@ -370,6 +377,7 @@ export function LaunchDetailModal({
   // views (Voice/Studio get their own composer from the embedded
   // live room). Reset whenever the modal closes or swaps view.
   const [superChatOpen, setSuperChatOpen] = useState(false);
+  const liveStreamId = realStreamId(launch);
   useEffect(() => {
     if (!open) setSuperChatOpen(false);
   }, [open]);
@@ -452,8 +460,11 @@ export function LaunchDetailModal({
   // the host can exercise Accept/Decline) + the guests already promoted
   // onto the stage (drives the dynamic video split). The Requests modal
   // is opened from the title-bar 3-dot menu.
+  // seedJoinRequests invents pending "let me on stage" requests from mock
+  // viewers so the host can exercise Accept/Decline. Demo seam only — a real
+  // creator must never see requests from people who never asked.
   const [joinRequests, setJoinRequests] = useState<SpeakRequest[]>(() =>
-    seedJoinRequests(launch?.mint ?? "")
+    DEMO_MODE ? seedJoinRequests(launch?.mint ?? "") : []
   );
   const [stageGuests, setStageGuests] = useState<StageGuest[]>([]);
   const [requestsModalOpen, setRequestsModalOpen] = useState(false);
@@ -931,6 +942,7 @@ export function LaunchDetailModal({
     showAgent && launch ? (
       <AgentPinnedBubble
         ticker={launch.ticker}
+        creator={launch.creator}
         onClick={() => setAgentDashOpen(true)}
       />
     ) : undefined;
@@ -944,6 +956,28 @@ export function LaunchDetailModal({
     if (!open) return;
     setViewMode(initialViewMode);
   }, [open, initialViewMode]);
+
+  // ── Scale-to-fit for narrow viewports ──────────────────────────
+  // The frame's composition is AUTHORED at 520 (676 widened) × 920 and
+  // must never be reflowed. But the overlay is `fixed inset-0 flex
+  // items-center justify-center px-4` with NO scroll, so at 375 the
+  // 520px frame was clipped ~88px on BOTH edges — taking the
+  // `absolute top-3 right-3` header cluster, which owns the only close
+  // path (the ⋯ menu's "Close Modal"), completely off-screen with no
+  // way to dismiss the modal. Fix is the live-room idiom: measure and
+  // apply ONE uniform scale, never above 1, never a re-layout.
+  // Transform only — the frame keeps its authored layout box, and a
+  // fixed-position ancestor's overflow does not extend document scroll.
+  const frameW = widened ? 676 : 520;
+  useEffect(() => {
+    if (!open) return;
+    const fit = () =>
+      // 32 = the overlay's px-4 on both edges.
+      setFitScale(Math.min(1, (window.innerWidth - 32) / frameW));
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [open, frameW]);
 
   if (!open || !launch || !mounted) return null;
 
@@ -974,7 +1008,18 @@ export function LaunchDetailModal({
           main modal centers on its own. */}
       <PinnedItemsProvider value={pinnedApi}>
       <OverlayItemsProvider value={overlayApi}>
-      <div className="relative flex items-stretch justify-center gap-3 max-w-full">
+      <div
+        className="relative flex items-stretch justify-center gap-3 max-w-full"
+        // Uniform scale-to-fit — applied to the PAIR wrapper, not the frame,
+        // so the authored 520/676 composition inside is untouched. The frame
+        // keeps its own translateZ(0), so it is still the containing block
+        // for the drawers that portal into it. No-op (scale(1)) at >=568px.
+        style={
+          fitScale < 1
+            ? { transform: `scale(${fitScale})`, transformOrigin: "center" }
+            : undefined
+        }
+      >
 
       {/* Left column — only mounted in Voice Chat mode. Carries the
           full-height Live Chat with a chat-STYLE dropdown
@@ -982,7 +1027,9 @@ export function LaunchDetailModal({
           is gone — Recent Calls now lives in the right column's
           data-view dropdown. Trading and Full Video keep the
           original 2-column layout (main + right). */}
-      {viewMode === "voice" && <ModalLeftColumn launch={launch} />}
+      {viewMode === "voice" && (
+        <ModalLeftColumn launch={launch} widened={widened} />
+      )}
 
       {/* Frame — matches the live audio space modal envelope:
           520px wide × 920px tall phone-shape. Keeps the
@@ -1001,8 +1048,10 @@ export function LaunchDetailModal({
           // pinned to the companion's 920px. width transition
           // smooths the expand/collapse so internal content
           // (chart, video, ATH bar, etc.) reflows in step.
-          width: widened ? 676 : 520,
-          height: "min(920px, 96vh)",
+          width: frameW,
+          // dvh, not vh: on mobile browsers 96vh measures the LARGE viewport,
+          // so the frame's bottom sat under the retracted URL bar.
+          height: "min(920px, 96dvh)",
           transition: "width 220ms ease-out",
           transform: "translateZ(0)",
           // `layout style` (NOT `paint`): paint containment forced the
@@ -1128,6 +1177,7 @@ export function LaunchDetailModal({
             <PinnedTokenDrawer
               launch={launch}
               fill
+              isCreator={isCreator}
               agentSlide={agentSlide}
               onActivateItem={activateItem}
               pendingRequestsCount={joinRequests.length}
@@ -1219,6 +1269,7 @@ export function LaunchDetailModal({
               <div className="shrink-0 px-4 pt-2 pb-1">
                 <PinnedTokenDrawer
                   launch={launch}
+                  isCreator={isCreator}
                   compact
                   headerTitle={launch.name}
                   agentSlide={agentSlide}
@@ -1405,7 +1456,13 @@ export function LaunchDetailModal({
               // Callouts) in the same container chrome as the non-live
               // data panel.
               liveDataView === "chart" ? (
-                <div className="shrink-0 px-4 pt-1 pb-2">
+                // Default-shrink + own scroll (NOT shrink-0): every other
+                // section in the fixed-height column is rigid, so on short
+                // viewports (96vh < ~865px of stacked content) this branch
+                // absorbs the deficit and scrolls instead of the chart's
+                // bottom being clipped with no scrollbar. With room to
+                // spare it lays out at natural height — wide is unchanged.
+                <div className="min-h-0 overflow-y-auto px-4 pt-1 pb-2">
                   <LaunchCandleChart
                     // Main chart follows the DEX selection: when the user
                     // picks a token in the Sigma DEX drawer (sets
@@ -1442,7 +1499,8 @@ export function LaunchDetailModal({
             ) : (
               // ── PRESALE ──
               // Chart in its normal lower position, beneath the video.
-              <div className="shrink-0 px-4 pt-1 pb-2">
+              // Same short-viewport rule as the live chart branch above.
+              <div className="min-h-0 overflow-y-auto px-4 pt-1 pb-2">
                 <LaunchCandleChart
                   mint={launch.mint}
                   height={280}
@@ -1488,6 +1546,15 @@ export function LaunchDetailModal({
               // Chat for hosts, Sigma DEX for viewers). Clip/emoji/presale
               // stay stubbed pending the methodical wiring pass.
               isHost={isCreator}
+              // No view in this modal has a mic session behind the bar —
+              // Trading / Full Video have no live session at all, and
+              // Voice Chat is the self-contained SigmaVoiceCenter (its
+              // LiveKit wrapper is remote-audio playback only, never
+              // publish). So the creator's Mute/Unmute would be a MicOff
+              // wired to nothing: hide the slot for hosts rather than
+              // fake a mic state. The audience keeps the request-to-speak
+              // toggle below, same as the live room.
+              hideMic={isCreator}
               micOn={false}
               toggleMic={() => {}}
               myRequestPending={liveRequestPending}
@@ -1523,16 +1590,50 @@ export function LaunchDetailModal({
               }}
               anyDrawerOpen={superChatOpen || chatOpen || presaleOpen}
             />
-            {superChatOpen && (
-              <SuperChatComposer
-                streamId={
-                  launch.activeStreamId ?? `sigma-live-${launch.mint}`
-                }
-                hostUsername={launch.creator}
-                hostWalletAddress={launch.creatorWallet ?? null}
-                onClose={() => setSuperChatOpen(false)}
-              />
-            )}
+            {/* Super Chat is the real two-phase USDC rail. It only mounts
+                against a REAL stream row — see `liveStreamId`. Without one
+                the tip has nowhere to land, so say that instead of taking
+                the money and posting it to a synthesized id. */}
+            {superChatOpen &&
+              (liveStreamId ? (
+                <SuperChatComposer
+                  streamId={liveStreamId}
+                  hostUsername={launch.creator}
+                  hostWalletAddress={launch.creatorWallet ?? null}
+                  onClose={() => setSuperChatOpen(false)}
+                />
+              ) : (
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Super Chat unavailable"
+                  className="absolute inset-0 z-[60] flex items-center justify-center bg-black/70 px-6 backdrop-blur-sm"
+                  onClick={() => setSuperChatOpen(false)}
+                >
+                  <div
+                    className="w-full max-w-[320px] rounded-2xl border border-ink-600 bg-ink-900 px-5 py-5 text-center"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="mx-auto mb-3 inline-flex h-11 w-11 items-center justify-center rounded-full border-2 border-green-400/60 text-[20px] font-extrabold leading-none text-green-400">
+                      Σ
+                    </div>
+                    <h3 className="text-[15px] font-extrabold text-white">
+                      No live room to tip
+                    </h3>
+                    <p className="mt-1.5 text-[12px] leading-relaxed text-ink-400">
+                      There&apos;s no live room attached to {launch.ticker} to
+                      send a tip to. Nothing has been charged.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setSuperChatOpen(false)}
+                      className="mt-4 h-9 w-full rounded-xl bg-ink-800 text-[13px] font-extrabold text-white transition hover:bg-ink-700"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              ))}
             {/* Tokenized Agent dashboard — creator-only (gated by showAgent
                 on the bubble that opens it; the API re-checks ownership). */}
             {showAgent && (
@@ -1568,6 +1669,9 @@ export function LaunchDetailModal({
                   setChatOpen(false);
                   setSwapToken(null);
                 }}
+                // NON-MONEY: chat channel key. Still falls back to the
+                // synthesized id — a token with no live row gets its own
+                // client-side chat namespace rather than a payment target.
                 streamId={launch.activeStreamId ?? `sigma-live-${launch.mint}`}
                 currentUser={currentUser}
                 // Render the signed-in user's own messages with their avatar
@@ -1575,13 +1679,13 @@ export function LaunchDetailModal({
                 selfBadge
                 // Host-side request-to-join flow: the next pending request
                 // shows as a compact bubble at the top of the chat (Accept
-                // → Speaker / Co-host, or Decline). Forced host mode (like
-                // the title-bar menu + Host Info panel in this view) so the
-                // request affordances render in the preview regardless of
-                // the wallet-level creator check. (Inviting audience members
-                // to the stage happens from the Live Chat, not here — stage-
-                // chat members are already speakers / co-hosts.)
-                isHost
+                // → Speaker / Co-host, or Decline). This used to force host
+                // mode "regardless of the wallet-level creator check", which
+                // handed stage-moderation controls to every viewer. Gated on
+                // the real creator check now — deny by default, same rule the
+                // live room's audience follows. (Inviting audience members to
+                // the stage happens from the Live Chat, not here.)
+                isHost={isCreator}
                 joinRequests={joinRequests}
                 onAcceptRequest={acceptJoinRequest}
                 onDeclineRequest={declineJoinRequest}
@@ -1630,6 +1734,7 @@ export function LaunchDetailModal({
                     setRecordedVideoUrl(null);
                   }}
                   space={{
+                    // NON-MONEY: clip-studio space identity.
                     id: launch.activeStreamId ?? `sigma-live-${launch.mint}`,
                     title: launch.name,
                     backgroundUrl: null,
@@ -1646,6 +1751,16 @@ export function LaunchDetailModal({
                   }}
                   viewerAvatarUrl={null}
                   recordedVideoUrl={recordedVideoUrl}
+                  // Real token context — the launch IS the room's token, so
+                  // the editor gets the $TICK bonding chip + payload mint.
+                  token={{
+                    mint: launch.mint,
+                    ticker: launch.ticker,
+                    marketCapUsd: launch.marketCapUsd,
+                    priceUsd: launch.priceUsd,
+                    change24h: launch.change24h,
+                    phase: launch.phase,
+                  }}
                 />
               </Suspense>
             )}
@@ -1784,10 +1899,13 @@ function LiveHeroBlock({
 }) {
   const ath = resolveAth(launch);
   const athPct =
-    ath > 0 ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100)) : 0;
-  const athMcap = launch.priceUsd > 0
-    ? launch.marketCapUsd * (ath / launch.priceUsd)
-    : launch.marketCapUsd;
+    ath !== null && ath > 0 && launch.priceUsd > 0
+      ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100))
+      : null;
+  const athMcap =
+    ath !== null && ath > 0 && launch.priceUsd > 0
+      ? launch.marketCapUsd * (ath / launch.priceUsd)
+      : null;
   return (
     <div className="flex items-end justify-between gap-3">
       <div className="min-w-0">
@@ -1827,17 +1945,21 @@ function LiveHeroBlock({
       <div className="shrink-0 text-right">
         <div className="flex items-baseline justify-end gap-1.5">
           <span className="text-[15px] font-extrabold tabular-nums text-white">
-            ${formatCompact(athMcap)}
+            {athMcap === null ? "—" : `$${formatCompact(athMcap)}`}
           </span>
           <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
             ATH
           </span>
         </div>
-        <div className="mt-1.5 w-[140px] h-1.5 rounded-full bg-ink-800 overflow-hidden border border-ink-700/80">
+        <div
+          className={`mt-1.5 w-[140px] h-1.5 rounded-full bg-ink-800 overflow-hidden border ${
+            athPct === null ? "border-dashed border-ink-600/70" : "border-ink-700/80"
+          }`}
+        >
           <div
             className="h-full rounded-full transition-all duration-500"
             style={{
-              width: `${athPct}%`,
+              width: `${athPct ?? 0}%`,
               background:
                 "linear-gradient(90deg, rgba(74,222,128,0.9), rgba(74,222,128,0.55))",
               boxShadow: "0 0 8px rgba(74,222,128,0.55)",
@@ -1850,6 +1972,8 @@ function LiveHeroBlock({
 }
 
 function PresaleHeroBlock({ launch }: { launch: FakeSigmaLaunch }) {
+  // USD-first: the raise is stated in dollars at the live rate.
+  const { price: heroSolUsd } = useSolUsd();
   const raised = launch.raisedSol ?? 0;
   const target = launch.graduationSol;
   const pct = Math.min(100, Math.max(0, (raised / target) * 100));
@@ -1861,10 +1985,12 @@ function PresaleHeroBlock({ launch }: { launch: FakeSigmaLaunch }) {
             className="text-[30px] font-extrabold tabular-nums text-white leading-none"
             style={{ textShadow: "0 0 18px rgba(59,130,246,0.4)" }}
           >
-            {raised.toFixed(0)}
+            {heroSolUsd != null
+              ? `$${Math.round(raised * heroSolUsd).toLocaleString()}`
+              : "—"}
           </span>
           <span className="text-[11px] uppercase font-extrabold tracking-wider text-blue-300">
-            SOL raised
+            raised
           </span>
         </div>
         <div className="mt-1.5 flex items-center gap-1.5 text-[13px] tabular-nums">
@@ -1892,76 +2018,13 @@ function PresaleHeroBlock({ launch }: { launch: FakeSigmaLaunch }) {
   );
 }
 
-/** Circular progress ring for the Presale modal header.
- *  • 100×100 SVG with an ink-800 background track and a blue
- *    progress arc that sweeps clockwise from the top.
- *  • Center holds the big WHITE percentage (text-[22px]) with a
- *    blue glow text-shadow so it pops against the dark modal
- *    chrome while still tracking the presale color story.
- *  • A small "of N SOL" caption sits directly below the ring
- *    so the absolute target stays legible at a glance. */
-function PresaleProgressRing({ pct, target }: { pct: number; target: number }) {
-  // Sized 88 (was 100, ~12% smaller) per the right-column
-  // density rebalance — the center percentage also reads in
-  // white now (was blue) so the number pops against the dark
-  // modal chrome more clearly.
-  const size = 88;
-  const strokeWidth = 8;
-  const r = (size - strokeWidth) / 2;
-  const circumference = 2 * Math.PI * r;
-  const dashOffset = circumference * (1 - pct / 100);
-  return (
-    <div className="shrink-0 flex flex-col items-center gap-1">
-      <div
-        className="relative"
-        style={{ width: size, height: size }}
-        aria-label={`Presale curve ${pct.toFixed(0)}% filled`}
-      >
-        <svg
-          viewBox={`0 0 ${size} ${size}`}
-          className="absolute inset-0 -rotate-90"
-        >
-          {/* Track */}
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke="rgb(26,26,32)"
-            strokeWidth={strokeWidth}
-          />
-          {/* Progress arc */}
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke="rgb(59,130,246)"
-            strokeWidth={strokeWidth}
-            strokeLinecap="round"
-            strokeDasharray={circumference}
-            strokeDashoffset={dashOffset}
-            style={{
-              transition: "stroke-dashoffset 500ms ease-out",
-              filter: "drop-shadow(0 0 8px rgba(59,130,246,0.55))",
-            }}
-          />
-        </svg>
-        <div className="absolute inset-0 flex items-center justify-center">
-          <span
-            className="text-[22px] font-extrabold tabular-nums text-white leading-none"
-            style={{ textShadow: "0 0 12px rgba(59,130,246,0.7)" }}
-          >
-            {pct.toFixed(0)}%
-          </span>
-        </div>
-      </div>
-      <span className="text-[9px] uppercase font-extrabold tracking-wider text-ink-500 tabular-nums">
-        of {target} SOL
-      </span>
-    </div>
-  );
-}
+// NOTE — the ring itself now lives in ./PresaleProgressRing (imported
+// above). It was duplicated verbatim in SharedLaunchRightRail and needed a
+// third consumer (the Docking Station's semi-expanded pre-sale view), so it
+// was lifted into its own module. The defaults of that component ARE this
+// modal's numbers — size 88 / stroke 8 / 8px arc glow / 22px centre type
+// with a 12px @0.7 blue text-shadow — so `<PresaleProgressRing pct target />`
+// above renders exactly what the inline copy rendered.
 
 /** Inline financial readout for the compact header — replaces
  *  the prior PresaleHeroBlock / LiveHeroBlock that lived on a
@@ -1979,6 +2042,8 @@ function CompactFinancialReadout({
   isPresale: boolean;
   up: boolean;
 }) {
+  // USD-first: presale raise/goal stated in dollars at the live rate.
+  const { price: cfrSolUsd } = useSolUsd();
   if (isPresale) {
     const raised = launch.raisedSol ?? 0;
     const target = launch.graduationSol;
@@ -1986,7 +2051,11 @@ function CompactFinancialReadout({
     return (
       <>
         <span className="text-[11px] font-extrabold tabular-nums text-white">
-          {raised.toFixed(0)}/{target} SOL
+          {cfrSolUsd != null
+            ? `$${Math.round(raised * cfrSolUsd).toLocaleString()} / $${Math.round(
+                target * cfrSolUsd
+              ).toLocaleString()}`
+            : "— / —"}
         </span>
         <span
           className="text-[11px] font-extrabold tabular-nums text-blue-300"
@@ -2110,11 +2179,13 @@ function FullVideoMetricStrip({
 }) {
   const ath = resolveAth(launch);
   const athPct =
-    ath > 0 ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100)) : 0;
+    ath !== null && ath > 0 && launch.priceUsd > 0
+      ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100))
+      : null;
   const athMcap =
-    launch.priceUsd > 0
+    ath !== null && ath > 0 && launch.priceUsd > 0
       ? launch.marketCapUsd * (ath / launch.priceUsd)
-      : launch.marketCapUsd;
+      : null;
   return (
     <div className="shrink-0 mb-2 flex items-center justify-center gap-5">
       {/* ATH cell — label + dollar amount + ratio percent */}
@@ -2126,13 +2197,13 @@ function FullVideoMetricStrip({
           className="text-[16px] font-extrabold tabular-nums text-white"
           style={{ textShadow: "0 0 10px rgba(74,222,128,0.35)" }}
         >
-          ${formatCompact(athMcap)}
+          {athMcap === null ? "—" : `$${formatCompact(athMcap)}`}
         </span>
         <span
           className="text-[13px] font-extrabold tabular-nums text-green-300"
           style={{ textShadow: "0 0 6px rgba(74,222,128,0.55)" }}
         >
-          {athPct.toFixed(0)}%
+          {athPct === null ? "—" : `${athPct.toFixed(0)}%`}
         </span>
       </div>
       {/* Divider so the two cells read as a paired band, not a
@@ -2174,11 +2245,13 @@ function FullVideoMetricStrip({
 function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
   const ath = resolveAth(launch);
   const athPct =
-    ath > 0 ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100)) : 0;
+    ath !== null && ath > 0 && launch.priceUsd > 0
+      ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100))
+      : null;
   const athMcap =
-    launch.priceUsd > 0
+    ath !== null && ath > 0 && launch.priceUsd > 0
       ? launch.marketCapUsd * (ath / launch.priceUsd)
-      : launch.marketCapUsd;
+      : null;
   return (
     <div className="flex items-center gap-3 px-3 py-2 rounded-xl bg-ink-800 border border-ink-700">
       <span className="text-[11px] uppercase font-extrabold tracking-[0.12em] text-ink-400 shrink-0">
@@ -2188,13 +2261,17 @@ function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
         className="text-[15px] font-extrabold tabular-nums text-white shrink-0 leading-none"
         style={{ textShadow: "0 0 8px rgba(74,222,128,0.35)" }}
       >
-        ${formatCompact(athMcap)}
+        {athMcap === null ? "—" : `$${formatCompact(athMcap)}`}
       </span>
-      <div className="flex-1 h-2 rounded-full bg-ink-800 overflow-hidden border border-ink-700/80">
+      <div
+        className={`flex-1 h-2 rounded-full bg-ink-800 overflow-hidden border ${
+          athPct === null ? "border-dashed border-ink-600/70" : "border-ink-700/80"
+        }`}
+      >
         <div
           className="h-full rounded-full transition-all duration-500"
           style={{
-            width: `${athPct}%`,
+            width: `${athPct ?? 0}%`,
             background:
               "linear-gradient(90deg, rgba(74,222,128,1), rgba(74,222,128,0.6))",
             boxShadow:
@@ -2206,7 +2283,7 @@ function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
         className="text-[14px] font-extrabold tabular-nums text-green-300 shrink-0 leading-none"
         style={{ textShadow: "0 0 6px rgba(74,222,128,0.6)" }}
       >
-        {athPct.toFixed(0)}%
+        {athPct === null ? "—" : `${athPct.toFixed(0)}%`}
       </span>
     </div>
   );
@@ -2234,13 +2311,19 @@ function ChartTimeframeDropdown({
       }
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        // Capture phase + stopImmediatePropagation: the modal's own
+        // document-level Escape closes the WHOLE modal — one press must
+        // dismiss just this dropdown, not both layers.
+        e.stopImmediatePropagation();
+        setOpen(false);
+      }
     }
     document.addEventListener("pointerdown", onDocPointer);
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, { capture: true });
     return () => {
       document.removeEventListener("pointerdown", onDocPointer);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, { capture: true });
     };
   }, [open]);
 
@@ -2318,6 +2401,8 @@ function CompactDetailHeader({
   isPresale: boolean;
   up: boolean;
 }) {
+  // USD-first: presale raise stated in dollars at the live rate.
+  const { price: cdhSolUsd } = useSolUsd();
   // ── PRESALE branch ────────────────────────────────────────
   if (isPresale) {
     const raised = launch.raisedSol ?? 0;
@@ -2360,10 +2445,12 @@ function CompactDetailHeader({
                 className="text-[28px] font-extrabold tabular-nums text-white"
                 style={{ textShadow: "0 0 14px rgba(59,130,246,0.35)" }}
               >
-                {raised.toFixed(0)}
+                {cdhSolUsd != null
+                  ? `$${Math.round(raised * cdhSolUsd).toLocaleString()}`
+                  : "—"}
               </span>
               <span className="text-[10px] uppercase font-extrabold tracking-wider text-blue-300">
-                SOL
+                raised
               </span>
             </div>
             <div className="flex items-center justify-end gap-1.5 text-[10px] tabular-nums mt-1">
@@ -2441,7 +2528,11 @@ function CompactDetailHeader({
 
 
 
-function resolveAth(launch: FakeSigmaLaunch): number {
+/** All-time-high price, or null when nobody measured one. A REAL row's
+ *  `athUsd: null` is hidden, never derived — see SharedLaunchRightRail's
+ *  resolveAth for the 95%-bar-on-every-token defect this closed. */
+function resolveAth(launch: FakeSigmaLaunch): number | null {
+  if (launch.athUsd === null) return null;
   if (launch.athUsd && launch.athUsd > 0) return launch.athUsd;
   if (launch.priceUsd <= 0) return 0;
   if (launch.change24h >= 0) return launch.priceUsd * 1.05;
@@ -3086,6 +3177,27 @@ function mockViewerCount(seed: string): number {
  *  reappear with the normal fade transitions. */
 const PinnedDrawerOpenContext = createContext(false);
 
+/**
+ * The REAL stream row backing a token's live session, or null.
+ *
+ * TWO ways this used to be fake, both of which reached the money rail:
+ *   1. a synthesized `sigma-live-${mint}` fallback when the field was unset;
+ *   2. the field ITSELF — every producer in the codebase writes a
+ *      `sigma-live-*` fixture (fakeLaunches.ts:225/309/457 and
+ *      demoLaunches.ts:267/298), and `GET /api/streams/sigma-live-goat` 404s.
+ *      So a null-check alone passes exactly the tokens that render a LIVE
+ *      pill, which is the worst possible set to let through.
+ *
+ * Real Stream ids are cuids and never carry that prefix, so rejecting the
+ * namespace is safe once the indexer produces genuine rows.
+ */
+function realStreamId(
+  launch: { activeStreamId?: string | null } | null | undefined
+): string | null {
+  const id = launch?.activeStreamId;
+  return id && !id.startsWith("sigma-live-") ? id : null;
+}
+
 function PinnedTokenDrawer({
   launch,
   fill = false,
@@ -3096,9 +3208,15 @@ function PinnedTokenDrawer({
   onActivateItem,
   pendingRequestsCount,
   onOpenRequests,
+  isCreator = false,
   children,
 }: {
   launch: FakeSigmaLaunch;
+  /** Whether the VIEWER is this launch's creator (wallet match). Host-only
+   *  chrome — the title-row host menu, join-request accept/decline — is
+   *  gated on this. Defaults to false: deny by default, matching the live
+   *  room's audience rule. */
+  isCreator?: boolean;
   /** Creator-only Tokenized Agent bubble, pinned at the FRONT of the
    *  carousel. Supplied by the modal only when the viewer is the creator
    *  and the launch opted into the agent. undefined → no agent slide. */
@@ -3129,6 +3247,9 @@ function PinnedTokenDrawer({
   onOpenRequests?: () => void;
   children: ReactNode;
 }) {
+  // Same rule as the modal above: the charity editor PATCHes
+  // /api/streams/{id}, so it needs a REAL stream row, not a fixture id.
+  const liveStreamId = realStreamId(launch);
   const [expanded, setExpanded] = useState(false);
   // Whether the launch is currently pinned in the drawer, and
   // whether it's overlaid on the video. Reset whenever the modal
@@ -3242,11 +3363,15 @@ function PinnedTokenDrawer({
                   are local mock handlers for now. Keeps the existing
                   bordered ⋯ button via the trigger overrides. */}
               <FixedTitleRowMenu
-                isCreator
-                isCurrentHost
-                isHost
+                // Was hardcoded true, which handed the host menu (end space,
+                // moderation) to EVERY viewer of a live token modal. Gated
+                // on the real wallet-level creator check now.
+                isCreator={isCreator}
+                isCurrentHost={isCreator}
+                isHost={isCreator}
                 viewMode={launch.liveMode === "audio" ? "AUDIO" : "STAGE"}
                 endSpace={() => {}}
+                // NON-MONEY: live-room chrome identity.
                 streamId={launch.activeStreamId ?? `sigma-live-${launch.mint}`}
                 title={launch.name}
                 onTapHostInfo={() => setHostInfoOpen(true)}
@@ -3588,7 +3713,13 @@ function PinnedTokenDrawer({
               open
               onOpenChange={setHostInfoOpen}
               showTrigger={false}
-              streamId={launch.activeStreamId ?? `sigma-live-${launch.mint}`}
+              // streamId here drives saveCharity()'s PATCH /api/streams/{id},
+              // not a read. Handing it a fixture id made Save fail with a
+              // visible 404; handing it `undefined` made Save do nothing at
+              // all (its body opens `if (!streamId) return;`). Pass the real
+              // id or nothing, and gate the editor on the same condition so
+              // no control renders that cannot act.
+              streamId={liveStreamId ?? undefined}
               username={launch.creator}
               displayName={launch.mockHost?.displayName ?? launch.creator}
               avatarUrl={
@@ -3608,7 +3739,9 @@ function PinnedTokenDrawer({
               // Host mode so the full panel renders like the other live
               // modals: the charity-wallet editor + the HOST CONTROLS
               // section (Transfer Host / Hand Off & Leave) at the bottom.
-              isCreator
+              // The charity editor is gated on a real stream id — its Save
+              // PATCHes /api/streams/{id} and cannot work without one.
+              isCreator={liveStreamId != null}
               isCurrentHost
               onOpenTransferHost={() => setTransferPickerMode("transfer")}
               onOpenHandOffLeave={() => setTransferPickerMode("handoff")}
@@ -4201,7 +4334,7 @@ function LayoutMenu({
         <div
           role="menu"
           aria-label="Layout options"
-          className="absolute top-full right-0 mt-1.5 z-50 w-52 rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in"
+          className="absolute top-full right-0 mt-1.5 z-50 w-52 rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-pop-in"
         >
           {/* Action item — Expand / Collapse modal width */}
           <button
@@ -4916,7 +5049,13 @@ const SigmaVoiceSuperChatsStrip = memo(function SigmaVoiceSuperChatsStrip({
             type="button"
             aria-label="Super chat options"
             className="absolute bottom-1 right-1 h-7 w-7 inline-flex items-center justify-center text-white/85 hover:text-white transition"
-            onClick={(e) => e.preventDefault()}
+            // The live room's SuperChatActionsMenu isn't mounted in this
+            // modal preview — say so rather than opening nothing (the
+            // affordance stays so the card keeps its locked composition).
+            onClick={(e) => {
+              e.preventDefault();
+              flashItemToast("Super Chat actions — open the live room");
+            }}
           >
             <span className="text-[18px] leading-none font-bold">⋯</span>
           </button>
@@ -4996,7 +5135,13 @@ const SigmaVoicePinnedPostsStrip = memo(function SigmaVoicePinnedPostsStrip({
             type="button"
             aria-label="Pinned post options"
             className="absolute top-2 right-2 h-7 w-7 inline-flex items-center justify-center text-white/85 hover:text-white transition z-10"
-            onClick={(e) => e.preventDefault()}
+            // Same as the super-chat strip above: the room's pinned-post
+            // menu isn't mounted here, so the button says so instead of
+            // being an inert affordance.
+            onClick={(e) => {
+              e.preventDefault();
+              flashItemToast("Pinned post actions — open the live room");
+            }}
           >
             <span className="text-[18px] leading-none font-bold">⋯</span>
           </button>
@@ -5251,13 +5396,19 @@ function SigmaVoiceTileMenu({
       }
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        // Capture phase + stopImmediatePropagation: the modal's own
+        // document-level Escape closes the WHOLE modal — one press must
+        // dismiss just this dropdown, not both layers.
+        e.stopImmediatePropagation();
+        setOpen(false);
+      }
     }
     document.addEventListener("pointerdown", onDocPointer);
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, { capture: true });
     return () => {
       document.removeEventListener("pointerdown", onDocPointer);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, { capture: true });
     };
   }, [open]);
 

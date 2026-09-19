@@ -158,6 +158,26 @@ export async function loadStreamRoomData(
   }
   if (!stream) return null;
 
+  // ── NO PAGE-LEVEL ACCESS GATE HERE, DELIBERATELY ──
+  // I added `checkStreamAccess(id, user)` + `return null` here earlier today
+  // and it was WRONG, so this note stands in its place.
+  //
+  // The leak was the two PENDING rosters below, and scoping them (see there)
+  // fixes it at the source. A gate here does something entirely different:
+  // this loader's only caller does `if (!data) notFound()`
+  // (app/(app)/streams/[id]/page.tsx:34), so denying turns every gated room
+  // into a bare 404 for exactly the visitors it exists to convert.
+  //
+  // StreamRoom.tsx:196-205 contains a purpose-built screen for
+  // SUBSCRIBER_ONLY / ACCESS_REQUEST_REQUIRED / TOKEN_GATE_FAILED — added by
+  // an earlier commit whose comment says the alternative is "no explanation
+  // and no way forward". A non-subscriber opening a shared link is supposed to
+  // reach the room shell and be offered the subscription; the token route's
+  // 403 drives that. Returning null here bypasses it entirely.
+  //
+  // The rest of this payload is room metadata and public host fields; there is
+  // no transcript or private message in it. If something room-private is added
+  // later, scope THAT field — do not reinstate a gate that 404s the room.
   const isHost =
     stream.creatorId === user.id ||
     stream.hosts.some((h) => h.userId === user.id);
@@ -202,20 +222,35 @@ export async function loadStreamRoomData(
         ]
       : realHosts;
 
-  const initialPendingInvites = stream.coHostInvites.map((i) => ({
-    id: i.id,
-    userId: i.invitedUser.id,
-    username: i.invitedUser.username,
-    displayName: i.invitedUser.displayName,
-    avatarUrl: i.invitedUser.avatarUrl,
-  }));
+  // ── THESE TWO ARE THE HOST'S MODERATION QUEUE ──
+  // Unscoped, they put every PENDING requester's id/username/displayName/
+  // avatar and every unanswered co-host invitee into the RSC flight payload
+  // for ANY viewer. In a requestAccessRequired room those PENDING rows ARE the
+  // pending access requests — who is trying to get into a private space.
+  //
+  // Scoped to match what GET /api/streams/[id] already returns: the full
+  // rosters for a host, and only your own row otherwise. No UI change —
+  // AudioSpaceLayout.refetch() already replaces this state with the filtered
+  // rows on its first poll, so this only aligns the SSR seed with what the
+  // client converges to a moment later.
+  const initialPendingInvites = stream.coHostInvites
+    .filter((i) => isHost || i.invitedUser.id === user.id)
+    .map((i) => ({
+      id: i.id,
+      userId: i.invitedUser.id,
+      username: i.invitedUser.username,
+      displayName: i.invitedUser.displayName,
+      avatarUrl: i.invitedUser.avatarUrl,
+    }));
 
-  const initialSpeakRequests = stream.speakRequests.map((r) => ({
-    id: r.id,
-    kind: r.kind as "HAND" | "SPEAK",
-    user: r.user,
-    isMine: r.userId === user.id,
-  }));
+  const initialSpeakRequests = stream.speakRequests
+    .filter((r) => isHost || r.userId === user.id)
+    .map((r) => ({
+      id: r.id,
+      kind: r.kind as "HAND" | "SPEAK",
+      user: r.user,
+      isMine: r.userId === user.id,
+    }));
 
   const initialPinnedState = parsePinnedState(
     (stream as any).pinnedState ?? null

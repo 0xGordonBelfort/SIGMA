@@ -16,6 +16,7 @@ import { Gem, Heart } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { cohortIdentity, demoDiamondHolding } from "@/lib/diamonds/demoCohort";
 import { formatCount } from "@/lib/streams/format";
 
 const VERIFIED_BADGES: UserBadge[] = [
@@ -43,6 +44,7 @@ export function DiamondProfileCard({
   className,
   onOpenChange,
   openOn = "hover",
+  demo = false,
   children,
 }: {
   handle: string;
@@ -55,10 +57,24 @@ export function DiamondProfileCard({
   /** How the card opens: "hover" (Top-10 leaderboard) or "click" (Recent Reveals,
    *  where the row/avatar must be clicked to reveal the card). */
   openOn?: "hover" | "click";
+  /** Demo/fixture handle — no real user row exists, so /profile/<handle> would
+   *  land on the app's 404. When set, clicks never navigate (the popover still
+   *  opens; hearts celebrate locally like every demo surface). */
+  demo?: boolean;
   children: ReactNode;
 }) {
   const router = useRouter();
-  const diamondCount = diamonds ?? seed(handle, 17, 800, 40000);
+  // Who this handle actually is, when it belongs to the shared demo cohort
+  // (null off-cohort and always null with DEMO_MODE off, so a real account
+  // that happens to share a name never inherits a fixture identity).
+  //
+  // WHY: this popover used to derive EVERYTHING from a hash of the handle — a
+  // different avatar, different follower counts and a different diamond
+  // balance than the very row it opened off. Hovering @tobimakes on the Top-10
+  // rail showed one face at 48,920 diamonds and a stranger's face at some
+  // other number inside the card.
+  const identity = cohortIdentity(handle);
+  const diamondCount = diamonds ?? demoDiamondHolding(handle) ?? seed(handle, 17, 800, 40000);
   const rewards = useDiamondRewards();
   const triggerRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -103,8 +119,12 @@ export function DiamondProfileCard({
     setPos(null);
   };
   // Navigate to the user's profile (click on the card body, or on the trigger in
-  // hover mode). Front-end route is /profile/<handle>.
-  const goToProfile = () => router.push(`/profile/${handle}`);
+  // hover mode). Front-end route is /profile/<handle>. Demo handles have no real
+  // profile row — navigating would 404, so the gate no-ops for them.
+  const goToProfile = () => {
+    if (demo) return;
+    router.push(`/profile/${handle}`);
+  };
 
   const open = pos !== null;
 
@@ -159,7 +179,12 @@ export function DiamondProfileCard({
     });
   };
 
-  const avatarSrc = `https://picsum.photos/seed/${handle}-pfp/120/120`;
+  const avatarSrc = identity?.avatarUrl ?? `https://picsum.photos/seed/${handle}-pfp/120/120`;
+  // Published follower/following counts for the eight hero personas; the
+  // handle-seeded filler for everyone else (the audience extras publish none).
+  const followerCount = identity?.followers ?? seed(handle, 7, 200, 9000);
+  const followingCount = identity?.following ?? seed(handle, 11, 40, 900);
+  const cardBadges = identity?.badges ?? VERIFIED_BADGES;
   const [h1, h2] = hues(handle);
 
   return (
@@ -179,7 +204,7 @@ export function DiamondProfileCard({
             onMouseLeave={openOn === "hover" ? hide : undefined}
             onClick={goToProfile}
             style={{ position: "fixed", left: pos.left, top: pos.top, width: PW }}
-            className="z-[200] animate-sigma-pop-in cursor-pointer overflow-hidden rounded-xl border border-ink-700 bg-ink-950/95 p-3 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)] backdrop-blur-md"
+            className={`z-[200] animate-sigma-pop-in ${demo ? "" : "cursor-pointer "}overflow-hidden rounded-xl border border-ink-700 bg-ink-950/95 p-3 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)] backdrop-blur-md`}
           >
             {/* gradient banner */}
             <div
@@ -197,14 +222,14 @@ export function DiamondProfileCard({
               <div className="min-w-0 flex-1 pb-0.5">
                 <div className="flex items-center text-[13px] font-extrabold leading-none text-white">
                   <span className="truncate">@{handle}</span>
-                  {verified && <BadgeRow badges={VERIFIED_BADGES} size={13} max={2} />}
+                  {verified && <BadgeRow badges={cardBadges} size={13} max={2} />}
                 </div>
                 <div className="mt-1.5 flex items-center gap-3 text-[10px] leading-none text-ink-400">
                   <span>
-                    <b className="font-extrabold text-white">{formatCount(seed(handle, 7, 200, 9000))}</b> followers
+                    <b className="font-extrabold text-white">{formatCount(followerCount)}</b> followers
                   </span>
                   <span>
-                    <b className="font-extrabold text-white">{formatCount(seed(handle, 11, 40, 900))}</b> following
+                    <b className="font-extrabold text-white">{formatCount(followingCount)}</b> following
                   </span>
                 </div>
               </div>

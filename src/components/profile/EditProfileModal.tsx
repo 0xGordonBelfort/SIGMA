@@ -15,12 +15,72 @@
 //     sentinel (coerced to null server-side). displayName has no null
 //     coercion on the API, so a blank name is rejected client-side
 //     instead of saving as "".
+//
+// ── THE ONBOARDING GATE IS THE OTHER HALF OF THIS CONTRACT ───────────
+// src/app/(app)/layout.tsx redirects any user missing handle / avatar /
+// banner / bio to /onboarding, on the SERVER, at layout render. So the
+// four gate fields are not ordinary optional profile fields: emptying one
+// of them here does not just blank a row, it evicts the account from the
+// whole app on its next full page load.
+//
+// This editor used to hand out two ways to do that — the "Remove banner"
+// button (staged as "" → coerced to null by PATCH) and simply clearing the
+// bio textarea (bio is NOT in that route's ""→null coercion list, so ""
+// was written verbatim, and `filled()` rejects "" exactly like null). Both
+// looked like they worked; the eviction landed later, on the next full
+// load, with no connection to the edit that caused it.
+//
+// So the rule here is: a gate field that is ALREADY satisfied can be
+// CHANGED but never EMPTIED. That is not this file inventing a validation
+// rule — the product rule already exists, it just only existed on the
+// server, and the two disagreeing is what produced the lockout. The lock
+// is asked of missingOnboardingFields(), THE predicate the layout
+// redirects on, so "filled" cannot drift between the two.
+//   · Only fields the account already satisfies are locked, mirroring the
+//     displayName rule below: you can only be stopped from UNDOING
+//     something, never from finishing a profile that was already partial
+//     (reachable when the ops kill switch SIGMA_ONBOARDING_GATE=off lets a
+//     half-filled account past the gate).
+//   · That switch is server-only and unreadable from here, so this editor
+//     assumes the gate is ON — the conservative direction, since the cost
+//     of assuming wrong is one unavailable "remove", not a lockout.
+//   · The AVATAR needs no lock: it has no remove control at all (only
+//     "Change profile picture"), and avatarUrl is only ever assigned an
+//     uploaded publicUrl, so it cannot be staged empty once set.
+//   · The HANDLE needs no lock either, and deliberately gets none — see
+//     the handle note below for why no validation lives on this client.
+//     PatchSchema's username.min(3) means a blank handle can never be
+//     written, so there is no lockout path through it.
+//
+// Handle (@username) rename:
+//   - There is NO client-side validator here on purpose. Every verdict
+//     — format, reserved list, admin blacklist, uniqueness — comes from
+//     GET /api/users/check-handle (debounced) and, authoritatively, from
+//     PATCH /api/me. A client copy of those rules would drift from the
+//     server and eventually let a blocked handle through the UI.
+//   - check-handle is ADVISORY. It answers a moment before Save, so the
+//     server can still reject (someone claims the handle in between); a
+//     server rejection is mirrored back into the field verbatim.
+//   - A successful rename hard-navigates. The current URL is
+//     /profile/<old handle>, which 404s the instant the rename lands, so
+//     a soft router.refresh() would re-render a dead route — and a full
+//     load is also the only thing that refreshes every cached copy of the
+//     old handle in the shell (top bar, left nav, wallet panel).
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
 import { Avatar } from "@/components/ui/Avatar";
-import { Camera, Loader2, Trash2, X } from "lucide-react";
+import { missingOnboardingFields } from "@/app/onboarding/onboarding-state";
+import {
+  AlertCircle,
+  Camera,
+  Check,
+  Loader2,
+  Lock,
+  Trash2,
+  X,
+} from "lucide-react";
 
 export interface EditableProfile {
   displayName: string | null;
@@ -31,6 +91,18 @@ export interface EditableProfile {
 }
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // mirrors the upload routes' cap
+
+/** Live availability verdict for the handle field. Every "not OK" state
+ *  carries the SERVER's own message — we never author validation copy
+ *  here. `code` is the check-handle category, used only to pick an icon. */
+type HandleState =
+  | { kind: "unchanged" } // their current handle — fine, not an error
+  | { kind: "checking" }
+  | { kind: "available" }
+  | { kind: "unavailable"; code: string; reason: string }
+  | { kind: "unknown" }; // check-handle unreachable — Save asks the server
+
+const HANDLE_DEBOUNCE_MS = 400;
 
 export function EditProfileModal({
   username,
@@ -44,6 +116,14 @@ export function EditProfileModal({
   onSaved: (next: EditableProfile) => void;
 }) {
   const [mounted, setMounted] = useState(false);
+  // Handles are stored lowercase server-side (auth.ts provisioning, the
+  // signup form and PATCH /api/me all lowercase), so the baseline is too —
+  // otherwise a purely cosmetic case difference would read as a change.
+  const initialHandle = username.trim().toLowerCase();
+  const [handle, setHandle] = useState(initialHandle);
+  const [handleState, setHandleState] = useState<HandleState>({
+    kind: "unchanged",
+  });
   const [displayName, setDisplayName] = useState(initial.displayName ?? "");
   const [bio, setBio] = useState(initial.bio ?? "");
   const [website, setWebsite] = useState(initial.websiteUrl ?? "");
@@ -71,13 +151,91 @@ export function EditProfileModal({
     };
   }, [onClose]);
 
+  const handleChanged = handle !== initialHandle;
+
+  // ── Gate locks ─────────────────────────────────────────────────────
+  // Which gate fields this account ALREADY satisfies, asked of the same
+  // predicate the (app) layout redirects on so the two can never disagree
+  // about what counts as filled (whitespace-only is not filled, there and
+  // therefore here). Derived from `initial`, never from the staged edit:
+  // the lock is on undoing what the account has, not on the value being
+  // typed. See the gate note at the top of this file.
+  const gateMissing = missingOnboardingFields({
+    username,
+    bio: initial.bio,
+    avatarUrl: initial.avatarUrl,
+    bannerUrl: initial.bannerUrl,
+  });
+  const bannerLocked = !gateMissing.includes("banner");
+  const bioLocked = !gateMissing.includes("bio");
+  // The bio is a textarea, so unlike the banner it cannot be locked by
+  // withholding a control — it is warned live here and refused at Save.
+  const bioCleared = bioLocked && bio.trim().length === 0;
+
+  // Debounced availability probe. The cleanup aborts the in-flight request
+  // on every keystroke, which is also what keeps a slow early response from
+  // landing on top of a fast later one (the classic autocomplete race).
+  useEffect(() => {
+    if (!handleChanged) {
+      setHandleState({ kind: "unchanged" });
+      return;
+    }
+    setHandleState({ kind: "checking" });
+    const ctrl = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/users/check-handle?q=${encodeURIComponent(handle)}`,
+          { signal: ctrl.signal }
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (ctrl.signal.aborted) return;
+        if (data?.available) {
+          // reason:"current" is the route telling us this is the signed-in
+          // user's OWN handle — that is a fine state, never an error.
+          setHandleState(
+            data.reason === "current"
+              ? { kind: "unchanged" }
+              : { kind: "available" }
+          );
+          return;
+        }
+        setHandleState({
+          kind: "unavailable",
+          code: typeof data?.code === "string" ? data.code : "",
+          reason:
+            typeof data?.reason === "string" && data.reason
+              ? data.reason
+              : "That handle isn’t available.",
+        });
+      } catch {
+        if (ctrl.signal.aborted) return;
+        setHandleState({ kind: "unknown" });
+      }
+    }, HANDLE_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [handle, handleChanged]);
+
   const normalizedSite = (() => {
     const s = website.trim();
     if (!s) return "";
     return /^https?:\/\//i.test(s) ? s : `https://${s}`;
   })();
 
+  // Save waits for the advisory check to settle, and stays shut while the
+  // server-supplied verdict is negative. An unreachable check ("unknown")
+  // does NOT block — PATCH re-validates anyway, and a Save that can never
+  // be pressed would be a dead control.
+  const handleBlocksSave =
+    handleChanged &&
+    (handleState.kind === "checking" || handleState.kind === "unavailable");
+
   const hasChanges =
+    handleChanged ||
     displayName.trim() !== (initial.displayName ?? "") ||
     bio.trim() !== (initial.bio ?? "") ||
     normalizedSite !== (initial.websiteUrl ?? "") ||
@@ -122,15 +280,40 @@ export function EditProfileModal({
   }
 
   async function handleSave() {
-    if (saving || uploading) return;
+    if (saving || uploading || handleBlocksSave) return;
     setError(null);
     const name = displayName.trim();
-    if (!name) {
+    // Only reject a blank name when the user actually CLEARED an existing
+    // one — new accounts start with displayName = null (auth.ts sets none),
+    // so an untouched empty field must not block avatar/bio/banner saves
+    // (an unchanged name is never sent in the payload anyway).
+    if (!name && (initial.displayName ?? "") !== "") {
       setError("Display name can’t be blank.");
+      return;
+    }
+    // Same shape as the rule above — refuse only the UNDO — but for the two
+    // gate fields the cost of letting it through is the account being
+    // redirected out of the app, so the message says so instead of just
+    // "can't be blank". The payload below can therefore never carry
+    // bio:"" or bannerUrl:"" for an account that satisfies the gate.
+    if (bioCleared) {
+      setError(
+        "Your bio is required — saving it empty would send you back to profile setup. Add a bio to continue."
+      );
+      return;
+    }
+    // Backstop, not a live path: the remove control is withheld while the
+    // banner is locked, so nothing can stage "" today. It stands guard over
+    // the invariant if another clear path is ever added above.
+    if (bannerLocked && !bannerUrl) {
+      setError(
+        "Your banner is required — saving without one would send you back to profile setup. Choose a banner to continue."
+      );
       return;
     }
 
     const payload: Record<string, string> = {};
+    if (handleChanged) payload.username = handle;
     if (name !== (initial.displayName ?? "")) payload.displayName = name;
     if (bio.trim() !== (initial.bio ?? "")) payload.bio = bio.trim();
     if (normalizedSite !== (initial.websiteUrl ?? ""))
@@ -153,13 +336,37 @@ export function EditProfileModal({
       if (!res.ok) {
         // Handle-validation style errors arrive as human-readable strings;
         // codes (INVALID_BODY / UNAUTHORIZED) get a friendly fallback.
-        const msg =
-          typeof data.error === "string" && /[a-z] /i.test(data.error)
-            ? data.error
-            : "Couldn’t save changes — try again.";
+        const human =
+          typeof data.error === "string" && /[a-z] /i.test(data.error);
+        const msg = human ? data.error : "Couldn’t save changes — try again.";
+        // Every human-readable 400/409 PATCH /api/me can return is a handle
+        // verdict — validateHandleFull's message (400) or "already taken"
+        // (409). Everything else it rejects is an opaque code. So when we
+        // sent a username, mirror that verdict into the field verbatim: it
+        // shows where the problem is and re-disables Save, instead of
+        // leaving a stale green "available" over a rejected handle.
+        if (handleChanged && human && (res.status === 400 || res.status === 409)) {
+          setHandleState({
+            kind: "unavailable",
+            code: res.status === 409 ? "TAKEN" : "",
+            reason: data.error,
+          });
+        }
         throw new Error(msg);
       }
       const u = data.user ?? {};
+      if (handleChanged) {
+        // Renamed — leave `saving` true (Save stays busy/disabled) and do a
+        // full load of the new profile URL. See the header note: the current
+        // /profile/<old handle> URL is dead the moment this lands.
+        const savedHandle =
+          typeof u.username === "string" && u.username ? u.username : handle;
+        const path = window.location.pathname;
+        window.location.assign(
+          /^\/profile\//i.test(path) ? `/profile/${savedHandle}` : path
+        );
+        return;
+      }
       onSaved({
         displayName: u.displayName ?? name,
         bio: u.bio ?? bio.trim(),
@@ -207,7 +414,9 @@ export function EditProfileModal({
           <button
             type="button"
             onClick={handleSave}
-            disabled={saving || uploading !== null || !hasChanges}
+            disabled={
+              saving || uploading !== null || !hasChanges || handleBlocksSave
+            }
             className="inline-flex h-8 items-center gap-2 rounded-full bg-green-500 px-4 text-sm font-bold text-green-950 transition hover:bg-green-400 active:scale-[0.98] disabled:opacity-60"
           >
             {saving && <Loader2 size={14} className="animate-spin" />}
@@ -244,7 +453,13 @@ export function EditProfileModal({
                   <Camera size={17} />
                 )}
               </button>
-              {bannerUrl && (
+              {/* Remove is offered only when clearing cannot empty a
+                  satisfied gate field. When the banner IS the gate's
+                  banner, the button is withheld rather than shown-and-
+                  refused (a control that never does what it says is a dead
+                  control) — and its absence is explained in the note below
+                  the avatar, so nothing goes missing silently. */}
+              {bannerUrl && !bannerLocked && (
                 <button
                   type="button"
                   aria-label="Remove banner"
@@ -274,7 +489,11 @@ export function EditProfileModal({
                 aria-label="Change profile picture"
                 onClick={() => avatarInputRef.current?.click()}
                 disabled={uploading !== null}
-                className="absolute inset-0 grid place-items-center rounded-2xl bg-black/40 text-white opacity-0 transition hover:opacity-100 focus-visible:opacity-100 disabled:opacity-60"
+                // Hover-reveal is DESKTOP-ONLY. This is the only avatar-edit
+                // affordance (the banner has always-visible buttons above), so
+                // on touch `opacity-0` left it invisible-but-hit-testable —
+                // an unreachable control. Mobile shows it outright.
+                className="absolute inset-0 grid place-items-center rounded-2xl bg-black/40 text-white opacity-100 md:opacity-0 transition md:hover:opacity-100 md:focus-visible:opacity-100 disabled:opacity-60"
               >
                 {uploading === "avatar" ? (
                   <Loader2 size={16} className="animate-spin" />
@@ -285,6 +504,15 @@ export function EditProfileModal({
             </div>
           </div>
 
+          {/* Why there is no remove button on the banner. Sits directly
+              under the banner/avatar block, where the missing control was. */}
+          {bannerLocked && (
+            <p className="px-4 pt-3 text-[11px] leading-snug text-ink-400">
+              Your banner is required — you can swap it for another, but
+              removing it would send you back to profile setup.
+            </p>
+          )}
+
           {error && (
             <p className="px-4 pt-3 text-[12px] text-red-400" role="alert">
               {error}
@@ -292,6 +520,134 @@ export function EditProfileModal({
           )}
 
           <div className="space-y-4 px-4 py-4">
+            {/* Handle — free rename, gated only by live server availability. */}
+            <div>
+              <label htmlFor="edit-handle" className="block">
+                <span className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-400">
+                  Handle
+                  <span className="tabular-nums normal-case tracking-normal text-ink-500">
+                    {handle.length}/20
+                  </span>
+                </span>
+              </label>
+              <div
+                className={`flex items-center rounded-xl border bg-ink-800 transition focus-within:border-white ${
+                  handleState.kind === "unavailable"
+                    ? "border-red-500/60"
+                    : handleState.kind === "available"
+                      ? "border-green-500/60"
+                      : "border-ink-700"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="pl-3 pr-0.5 text-sm font-semibold text-ink-400"
+                >
+                  @
+                </span>
+                <input
+                  id="edit-handle"
+                  type="text"
+                  value={handle}
+                  // Normalization only — the same trim/lowercase PATCH /api/me
+                  // and check-handle both apply, plus a stripped "@" since the
+                  // prefix is rendered. No validation happens here.
+                  onChange={(e) =>
+                    setHandle(
+                      e.target.value.trim().replace(/^@+/, "").toLowerCase()
+                    )
+                  }
+                  maxLength={20}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  aria-invalid={handleState.kind === "unavailable"}
+                  aria-describedby="edit-handle-status"
+                  placeholder="yourhandle"
+                  className="min-w-0 flex-1 bg-transparent py-2 pr-3 text-sm text-white placeholder:text-ink-400 focus:outline-none"
+                />
+                {handleState.kind === "checking" && (
+                  <Loader2
+                    size={14}
+                    aria-hidden="true"
+                    className="mr-3 shrink-0 animate-spin text-ink-400"
+                  />
+                )}
+              </div>
+              {/* One status line, driven entirely by the server's verdict. */}
+              <p
+                id="edit-handle-status"
+                aria-live="polite"
+                className="mt-1.5 flex items-start gap-1.5 text-[12px] leading-snug"
+              >
+                {handleState.kind === "unchanged" && (
+                  <span className="text-ink-400">
+                    This is your current handle.
+                  </span>
+                )}
+                {handleState.kind === "checking" && (
+                  <span className="text-ink-400">Checking availability…</span>
+                )}
+                {handleState.kind === "available" && (
+                  <>
+                    <Check
+                      size={14}
+                      aria-hidden="true"
+                      className="mt-px shrink-0 text-green-400"
+                    />
+                    <span className="text-green-400">
+                      @{handle} is available.
+                    </span>
+                  </>
+                )}
+                {handleState.kind === "unavailable" && (
+                  <>
+                    {handleState.code === "RESERVED" ||
+                    handleState.code === "BLACKLISTED" ? (
+                      <Lock
+                        size={14}
+                        aria-hidden="true"
+                        className="mt-px shrink-0 text-red-400"
+                      />
+                    ) : handleState.code === "TAKEN" ? (
+                      <X
+                        size={14}
+                        aria-hidden="true"
+                        className="mt-px shrink-0 text-red-400"
+                      />
+                    ) : (
+                      <AlertCircle
+                        size={14}
+                        aria-hidden="true"
+                        className="mt-px shrink-0 text-red-400"
+                      />
+                    )}
+                    {/* Server copy, verbatim — never re-worded client-side. */}
+                    <span className="text-red-400">{handleState.reason}</span>
+                  </>
+                )}
+                {handleState.kind === "unknown" && (
+                  <>
+                    <AlertCircle
+                      size={14}
+                      aria-hidden="true"
+                      className="mt-px shrink-0 text-amber-400"
+                    />
+                    <span className="text-amber-400">
+                      Couldn’t check availability — Save will confirm with the
+                      server.
+                    </span>
+                  </>
+                )}
+              </p>
+              {handleState.kind === "available" && (
+                <p className="mt-1 text-[11px] leading-snug text-ink-500">
+                  Your profile moves to /profile/{handle}. Existing links and
+                  @mentions of @{initialHandle} won’t follow you.
+                </p>
+              )}
+            </div>
+
             <label className="block">
               <span className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-400">
                 Display name
@@ -309,22 +665,63 @@ export function EditProfileModal({
               />
             </label>
 
-            <label className="block">
-              <span className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-400">
-                Bio
-                <span className="tabular-nums normal-case tracking-normal text-ink-500">
-                  {bio.length}/280
+            {/* Bio — a gate field. Labelled required up front, and warned
+                the moment it goes empty rather than only at Save, so the
+                consequence lands at the point of clearing. The status line
+                is a SIBLING of the label, not a child: a button or a second
+                control inside a label is a nested-interactive trap. */}
+            <div>
+              <label htmlFor="edit-bio" className="block">
+                <span className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-400">
+                  <span className="flex items-center gap-1.5">
+                    Bio
+                    {bioLocked && (
+                      <span className="font-semibold normal-case tracking-normal text-ink-500">
+                        · required
+                      </span>
+                    )}
+                  </span>
+                  <span className="tabular-nums normal-case tracking-normal text-ink-500">
+                    {bio.length}/280
+                  </span>
                 </span>
-              </span>
-              <textarea
-                value={bio}
-                onChange={(e) => setBio(e.target.value)}
-                maxLength={280}
-                rows={3}
-                placeholder="Tell people about yourself"
-                className="w-full resize-none rounded-xl border border-ink-700 bg-ink-800 px-3 py-2 text-sm text-white placeholder:text-ink-400 focus:border-white focus:outline-none"
-              />
-            </label>
+                <textarea
+                  id="edit-bio"
+                  value={bio}
+                  onChange={(e) => setBio(e.target.value)}
+                  maxLength={280}
+                  rows={3}
+                  aria-invalid={bioCleared}
+                  aria-describedby={bioLocked ? "edit-bio-status" : undefined}
+                  placeholder="Tell people about yourself"
+                  className={`w-full resize-none rounded-xl border bg-ink-800 px-3 py-2 text-sm text-white placeholder:text-ink-400 focus:border-white focus:outline-none ${
+                    bioCleared ? "border-red-500/60" : "border-ink-700"
+                  }`}
+                />
+              </label>
+              {bioLocked && (
+                <p
+                  id="edit-bio-status"
+                  aria-live="polite"
+                  className={`mt-1.5 flex items-start gap-1.5 text-[11px] leading-snug ${
+                    bioCleared ? "text-red-400" : "text-ink-400"
+                  }`}
+                >
+                  {bioCleared && (
+                    <AlertCircle
+                      size={13}
+                      aria-hidden="true"
+                      className="mt-px shrink-0"
+                    />
+                  )}
+                  <span>
+                    {bioCleared
+                      ? "Your bio is required — saving it empty would send you back to profile setup. Add a bio to continue."
+                      : "Your bio is required — you can rewrite it, but it can’t be saved empty."}
+                  </span>
+                </p>
+              )}
+            </div>
 
             <label className="block">
               <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-ink-400">

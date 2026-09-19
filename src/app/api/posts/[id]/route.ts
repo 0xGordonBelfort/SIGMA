@@ -4,7 +4,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/auth";
+import { getCurrentUser, requireUser } from "@/lib/auth";
+import { resolvePostGates } from "@/lib/creatorSubs";
+import { viewerMaySeePostsOf } from "@/lib/posts";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 // Edit window for the body — server-side guard. The 3-dot menu also hides the
 // option past this window, but never trust the client.
@@ -25,7 +28,49 @@ export async function GET(
     },
   });
   if (!post) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
-  return NextResponse.json({ post });
+
+  // Subscriber-only redaction — this raw-row endpoint must not leak a
+  // locked post's body/media urls either (same fetch-layer rule as
+  // shapePosts, applied to the bespoke serialization).
+  const viewer = await getCurrentUser();
+
+  // Protected-account gate — `isPrivate` is a CONTENT toggle, and this
+  // endpoint is the same content addressed by id. Answering 404 rather
+  // than an empty post keeps the refusal indistinguishable from a
+  // deleted row and needs no new client branch: the only GET consumer,
+  // drafts/DraftsList.tsx:48-53, already treats !res.ok by leaving the
+  // quote unresolved. The author and existing followers are unaffected.
+  if (!(await viewerMaySeePostsOf(post.authorId, viewer?.id ?? null))) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+
+  const { gatedIds, locked } = await resolvePostGates({
+    viewerId: viewer?.id ?? null,
+    posts: [{ id: post.id, authorId: post.authorId }],
+  });
+  const gate = locked.get(post.id);
+  return NextResponse.json({
+    post: {
+      ...post,
+      body: gate ? null : post.body,
+      media: gate
+        ? post.media.map((m) => ({
+            ...m,
+            url: "",
+            thumbnailUrl: null,
+            placeholder: true,
+          }))
+        : post.media,
+      audience: gatedIds.has(post.id) ? "SUBSCRIBERS" : "PUBLIC",
+      gated: !!gate,
+      gate: gate
+        ? {
+            priceUsd:
+              gate.priceUsdCents != null ? gate.priceUsdCents / 100 : null,
+          }
+        : null,
+    },
+  });
 }
 
 const PatchSchema = z.object({
@@ -77,6 +122,13 @@ export async function PATCH(
 
   switch (body.action) {
     case "edit": {
+      // Rate limit durable body edits — replayable spam vector, direct
+      // analog to postCreate. Distinct `post:edit:` prefix so it never
+      // collides with the create bucket. Menu-toggle actions below
+      // (pin/highlight/etc.) are idempotent state flips, not covered.
+      const gate = rateLimit(`post:edit:${user.id}`, SOCIAL_LIMITS.postEdit);
+      if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
       const age = Date.now() - post.createdAt.getTime();
       if (age > EDIT_WINDOW_MS) {
         return NextResponse.json(
@@ -97,15 +149,20 @@ export async function PATCH(
       return NextResponse.json({ post: updated });
     }
     case "pin": {
-      // Only one pinned post per profile — clear any existing pin first.
-      await prisma.post.updateMany({
-        where: { authorId: user.id, pinnedAt: { not: null } },
-        data: { pinnedAt: null },
-      });
-      const updated = await prisma.post.update({
-        where: { id },
-        data: { pinnedAt: new Date() },
-      });
+      // Only one pinned post per profile. These two writes must be ATOMIC:
+      // done separately, a failure on the second (deleted post, dropped
+      // connection) left the profile with the old pin already cleared and no
+      // new one set — the user silently lost their pin and had to re-pin.
+      const [, updated] = await prisma.$transaction([
+        prisma.post.updateMany({
+          where: { authorId: user.id, pinnedAt: { not: null } },
+          data: { pinnedAt: null },
+        }),
+        prisma.post.update({
+          where: { id },
+          data: { pinnedAt: new Date() },
+        }),
+      ]);
       return NextResponse.json({ post: updated });
     }
     case "unpin": {
@@ -181,15 +238,18 @@ export async function DELETE(
   try {
     await prisma.post.delete({ where: { id } });
   } catch (e: any) {
-    // Surface a readable reason instead of a 500 stack trace. Common
-    // cause: a related row whose foreign key isn't ON DELETE CASCADE.
+    // Classify instead of echoing the driver's message: a Prisma error names
+    // the table, column and constraint it tripped on, and this body goes
+    // straight to the client. The full error stays in the server log, which is
+    // where the debugging detail belongs. Common cause of a failure here: a
+    // related row whose foreign key isn't ON DELETE CASCADE.
     console.error("[posts/delete] failed", e);
     return NextResponse.json(
       {
         error:
           e?.code === "P2003"
             ? "DELETE_BLOCKED_BY_RELATION"
-            : `DELETE_FAILED: ${e?.message ?? "unknown error"}`,
+            : "DELETE_FAILED",
       },
       { status: 500 }
     );

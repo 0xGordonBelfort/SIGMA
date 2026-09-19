@@ -33,8 +33,8 @@ const RPC = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
 const repo = path.resolve(__dirname, "..");
 const connection = new Connection(RPC, "confirmed");
 const prisma = new PrismaClient();
-const TREASURY = new PublicKey("62A2G4cXpUvoTPaxSyPNnNouMGuR3T7mDVz5tu1uGPEf");
-const LAUNCHPAD_ID = new PublicKey("3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN");
+const TREASURY = new PublicKey("3ZjdGtXAhygDtqgkK21bbbScjV7QRGsEGJifM298ukDa");
+const LAUNCHPAD_ID = new PublicKey("FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE");
 const sol = (n: number) => Math.round(n * LAMPORTS_PER_SOL);
 
 // The launch to seed.
@@ -108,7 +108,7 @@ async function main() {
       .buy(new anchor.BN(sol(amtSol)), new anchor.BN(0), [])
       .accounts({
         config: lpConfig, market, vaultToken, vault: vaultAuth, user: payer.publicKey, userToken: buyerToken,
-        treasury: TREASURY, contribution, tokenProgram: TOKEN_PROGRAM_ID, systemProgram: SystemProgram.programId,
+        treasury: TREASURY, creator: payer.publicKey, contribution, tokenProgram: TOKEN_PROGRAM_ID, systemProgram: SystemProgram.programId,
       })
       .rpc();
     console.log(`  ✓ buy ${amtSol} SOL`);
@@ -122,7 +122,7 @@ async function main() {
     .sell(new anchor.BN(Math.floor(bal * 0.2)), new anchor.BN(0))
     .accounts({
       config: lpConfig, market, vaultToken, user: payer.publicKey, userToken: buyerToken,
-      treasury: TREASURY, tokenProgram: TOKEN_PROGRAM_ID,
+      treasury: TREASURY, creator: payer.publicKey, tokenProgram: TOKEN_PROGRAM_ID,
     })
     .rpc();
   console.log("  ✓ sell 20%");

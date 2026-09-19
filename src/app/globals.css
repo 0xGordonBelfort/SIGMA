@@ -6,10 +6,11 @@
   color-scheme: dark;
 }
 
-html, body {
-  background: #1E1E22;
+html,
+body {
+  background: #1e1e22;
   color: #fff;
-  font-family: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   /* Body text weight — bumped from the browser-default 400 to 500
      ("Medium") so smaller paragraphs and chrome feel more solid on
@@ -26,7 +27,9 @@ html, body {
 }
 
 /* X-style hairline borders */
-.hairline { border-color: #2F3336; }
+.hairline {
+  border-color: #2f3336;
+}
 
 /* Pump.Max — Max Feed scroll container.
    Hides the WebKit scrollbar so the snap-feed reads as a media surface
@@ -35,13 +38,17 @@ html, body {
    globals.css (rather than `<style jsx>`) because Next 15's compiler
    chokes when styled-jsx tries to splice its class hash into a multi-
    line className string. */
-.pump-max-feed::-webkit-scrollbar { display: none; }
+.pump-max-feed::-webkit-scrollbar {
+  display: none;
+}
 
 /* Generic scrollbar-hide — pair with inline scrollbarWidth:"none" for
    Firefox/IE. Used by the pinned-items carousel (one bubble at a time,
    swipe/drag to advance) so the snap strip reads as a carousel, not a
    scroll box. */
-.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
 
 /* Square avatar styling — rounded corners, not full circle */
 .avatar-square {
@@ -50,10 +57,20 @@ html, body {
 }
 
 /* Scrollbar styling for chat */
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #2F3336; border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: #536471; }
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #2f3336;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #536471;
+}
 
 /* TradingView Lightweight Charts attribution logo — REQUIRED by the
    Lightweight Charts license and RESTORED. This block previously
@@ -65,10 +82,22 @@ html, body {
 
 /* Floating emoji reaction animation — used on profile tiles in live spaces */
 @keyframes sigma-float-up {
-  0%   { transform: translate(-50%, 0)    scale(0.6);  opacity: 0; }
-  15%  { transform: translate(-50%, -10px) scale(1.15); opacity: 1; }
-  60%  { transform: translate(-50%, -50px) scale(1);    opacity: 1; }
-  100% { transform: translate(-50%, -110px) scale(0.9); opacity: 0; }
+  0% {
+    transform: translate(-50%, 0) scale(0.6);
+    opacity: 0;
+  }
+  15% {
+    transform: translate(-50%, -10px) scale(1.15);
+    opacity: 1;
+  }
+  60% {
+    transform: translate(-50%, -50px) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -110px) scale(0.9);
+    opacity: 0;
+  }
 }
 .animate-sigma-float-up {
   animation: sigma-float-up 2400ms ease-out forwards;
@@ -77,10 +106,22 @@ html, body {
 /* Floor-of-the-room floating hearts for Podcast view — start near the
    bottom controls, drift upward with a slight horizontal sway. */
 @keyframes sigma-room-heart {
-  0%   { transform: translate(0, 0)     scale(0.6); opacity: 0; }
-  10%  { transform: translate(0, -20px) scale(1);   opacity: 1; }
-  60%  { transform: translate(40px, -45vh) scale(1.05); opacity: 1; }
-  100% { transform: translate(-20px, -85vh) scale(0.7); opacity: 0; }
+  0% {
+    transform: translate(0, 0) scale(0.6);
+    opacity: 0;
+  }
+  10% {
+    transform: translate(0, -20px) scale(1);
+    opacity: 1;
+  }
+  60% {
+    transform: translate(40px, -45vh) scale(1.05);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-20px, -85vh) scale(0.7);
+    opacity: 0;
+  }
 }
 .animate-sigma-room-heart {
   animation: sigma-room-heart 2800ms ease-out forwards;
@@ -92,8 +133,14 @@ html, body {
    horizontally centered against its `left-1/2 -translate-x-1/2` anchor
    while it animates in. */
 @keyframes sigma-fade-in {
-  0%   { transform: translate(-50%, 4px) scale(0.92); opacity: 0; }
-  100% { transform: translate(-50%, 0)   scale(1);    opacity: 1; }
+  0% {
+    transform: translate(-50%, 4px) scale(0.92);
+    opacity: 0;
+  }
+  100% {
+    transform: translate(-50%, 0) scale(1);
+    opacity: 1;
+  }
 }
 .animate-sigma-fade-in {
   animation: sigma-fade-in 140ms ease-out forwards;
@@ -103,8 +150,12 @@ html, body {
    sigma-fade-in's translate(-50%) is for `left-1/2`-centred popovers and would
    shift an inset-0 backdrop half its width off to the left. */
 @keyframes sigma-overlay-in {
-  from { opacity: 0; }
-  to   { opacity: 1; }
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 .animate-sigma-overlay-in {
   animation: sigma-overlay-in 140ms ease-out forwards;
@@ -114,18 +165,72 @@ html, body {
    flex-centered container (the centered callout popup) without the
    keyframe's transform fighting the centering. */
 @keyframes sigma-pop-in {
-  0%   { transform: scale(0.92); opacity: 0; }
-  100% { transform: scale(1);    opacity: 1; }
+  0% {
+    transform: scale(0.92);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
 }
 .animate-sigma-pop-in {
   animation: sigma-pop-in 140ms ease-out forwards;
 }
 
+/* Count-up bump — a quick scale pop on the heart/diamond counter each time it
+   ticks so rapid spamming reads as "counting up" even between digit changes. */
+@keyframes sigma-count-bump {
+  0% {
+    transform: scale(1);
+  }
+  32% {
+    transform: scale(1.3);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.animate-sigma-count-bump {
+  animation: sigma-count-bump 320ms cubic-bezier(0.2, 1.1, 0.4, 1);
+  will-change: transform;
+}
+
+/* Incoming Super Chat notification (someone ELSE sent one) — slides in from the
+   right across the top of the video, holds, then shrinks up-and-right INTO the
+   drawer (the content drawer + its toggle live at the top). One-shot. */
+@keyframes sigma-superchat-notif {
+  0% {
+    transform: translateX(115%);
+    opacity: 0;
+  }
+  9% {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  64% {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(42%, -150%) scale(0.3);
+    opacity: 0;
+  }
+}
+.animate-sigma-superchat-notif {
+  animation: sigma-superchat-notif 4400ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  will-change: transform, opacity;
+}
+
 /* Plain opacity fade — used when the Stage Chat drawer swaps to its DEX
    view so the content eases in instead of popping. */
 @keyframes dex-view-in {
-  from { opacity: 0; }
-  to   { opacity: 1; }
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 .animate-dex-view-in {
   animation: dex-view-in 180ms ease-out;
@@ -135,8 +240,15 @@ html, body {
    boosted project's name clearly breathes in the DEX table without being
    noisy. The glow does the heavy lifting (it reads on small text). */
 @keyframes sigma-boost-name-pulse {
-  0%, 100% { opacity: 0.72; text-shadow: 0 0 2px rgba(251, 191, 36, 0.25); }
-  50%      { opacity: 1;    text-shadow: 0 0 12px rgba(251, 191, 36, 0.9); }
+  0%,
+  100% {
+    opacity: 0.72;
+    text-shadow: 0 0 2px rgba(251, 191, 36, 0.25);
+  }
+  50% {
+    opacity: 1;
+    text-shadow: 0 0 12px rgba(251, 191, 36, 0.9);
+  }
 }
 .animate-boost-name {
   animation: sigma-boost-name-pulse 2s ease-in-out infinite;
@@ -152,8 +264,12 @@ html, body {
    the rotation to render in 3D (we apply it inline on the cube
    scene wrapper). */
 @keyframes sigma-cube-spin {
-  from { transform: rotateX(-18deg) rotateY(0deg); }
-  to   { transform: rotateX(-18deg) rotateY(360deg); }
+  from {
+    transform: rotateX(-18deg) rotateY(0deg);
+  }
+  to {
+    transform: rotateX(-18deg) rotateY(360deg);
+  }
 }
 .animate-sigma-cube-spin {
   animation: sigma-cube-spin 12s linear infinite;
@@ -166,8 +282,15 @@ html, body {
    bubble has a continuous loop of motion. Loop is infinite — caller
    removes the indicator from the DOM when the reply lands. */
 @keyframes max-think {
-  0%, 100% { opacity: 0.25; transform: translateY(0); }
-  50%      { opacity: 1;    transform: translateY(-1px); }
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-1px);
+  }
 }
 /* Branded "is thinking" dot. Three of these in a row, each
    delayed 150-180ms after the previous, produces the staggered
@@ -187,18 +310,21 @@ html, body {
    shift on the halo is what catches the peripheral eye. 4-second
    cycle is slow enough to feel ambient, not anxious. */
 @keyframes max-breathe {
-  0%, 100% {
+  0%,
+  100% {
     transform: scale(1);
     filter: drop-shadow(0 0 6px rgba(74, 222, 128, 0.45))
-            drop-shadow(0 0 14px rgba(74, 222, 128, 0.20));
+      drop-shadow(0 0 14px rgba(74, 222, 128, 0.2));
   }
   50% {
     transform: scale(1.04);
     filter: drop-shadow(0 0 10px rgba(74, 222, 128, 0.85))
-            drop-shadow(0 0 22px rgba(74, 222, 128, 0.45));
+      drop-shadow(0 0 22px rgba(74, 222, 128, 0.45));
   }
 }
-.animate-max-breathe { animation: max-breathe 4s ease-in-out infinite; }
+.animate-max-breathe {
+  animation: max-breathe 4s ease-in-out infinite;
+}
 
 /* Subtle "breathing" pulse for the framed diamond on the Diamond Exchange
    (marketplace cards + hero). Gentle scale (1 → 1.05) plus a green glow that
@@ -206,29 +332,33 @@ html, body {
    from a grid of cards. 3.8s cycle reads as ambient. Pair with the diamond
    glyph at glow={false} so this filter is the sole glow source. */
 @keyframes sigma-diamond-breathe {
-  0%, 100% {
+  0%,
+  100% {
     transform: scale(1);
     filter: drop-shadow(0 0 5px rgba(74, 222, 128, 0.4))
-            drop-shadow(0 0 16px rgba(74, 222, 128, 0.16));
+      drop-shadow(0 0 16px rgba(74, 222, 128, 0.16));
   }
   50% {
     transform: scale(1.05);
     filter: drop-shadow(0 0 11px rgba(74, 222, 128, 0.8))
-            drop-shadow(0 0 26px rgba(74, 222, 128, 0.34));
+      drop-shadow(0 0 26px rgba(74, 222, 128, 0.34));
   }
 }
 .animate-diamond-breathe {
   animation: sigma-diamond-breathe 3.8s ease-in-out infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  .animate-diamond-breathe { animation: none; }
+  .animate-diamond-breathe {
+    animation: none;
+  }
 }
 
 /* Online status dot pulse — green dot that glows and shrinks on a
    1.6s loop. Used in the Max AI modal header to communicate the
    "live" state alongside the rotating subtitle line. */
 @keyframes max-status-pulse {
-  0%, 100% {
+  0%,
+  100% {
     box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.75);
     transform: scale(1);
   }
@@ -237,7 +367,9 @@ html, body {
     transform: scale(0.92);
   }
 }
-.animate-max-status-pulse { animation: max-status-pulse 1.6s ease-out infinite; }
+.animate-max-status-pulse {
+  animation: max-status-pulse 1.6s ease-out infinite;
+}
 
 /* Message-in animation — chat bubble fades up and softly scales
    from 96% to 100% on mount. Short (260ms) so rapid replies don't
@@ -245,8 +377,14 @@ html, body {
    sense of bubbles "rising" into the conversation rather than
    popping in place. */
 @keyframes max-message-in {
-  0%   { opacity: 0; transform: translateY(8px) scale(0.96); }
-  100% { opacity: 1; transform: translateY(0) scale(1); }
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 .animate-max-message-in {
   animation: max-message-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
@@ -257,8 +395,14 @@ html, body {
    host accepts/declines the previous one. Mirrors the pinned-carousel
    "advance to the next card" motion: enter from the left edge + fade. */
 @keyframes request-bubble-in {
-  0%   { opacity: 0; transform: translateX(-24px); }
-  100% { opacity: 1; transform: translateX(0); }
+  0% {
+    opacity: 0;
+    transform: translateX(-24px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 .animate-request-bubble-in {
   animation: request-bubble-in 280ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
@@ -272,7 +416,8 @@ html, body {
    messages. The 0.9s cycle + 180ms stagger lands closer to what
    modern chat apps use — feels alive without looking jittery. */
 @keyframes max-stage-dot {
-  0%, 100% {
+  0%,
+  100% {
     opacity: 0.28;
     transform: scale(0.7);
   }
@@ -290,8 +435,14 @@ html, body {
    open. Used by the suggestion cards in the empty state so they
    read as "presented" rather than just rendered. */
 @keyframes max-card-in {
-  0%   { opacity: 0; transform: translateY(10px); }
-  100% { opacity: 1; transform: translateY(0); }
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 .animate-max-card-in {
   animation: max-card-in 380ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
@@ -340,8 +491,15 @@ html, body {
    the awakening completes. Replaces the previous orb breathing
    animation. */
 @keyframes max-disc-breathe {
-  0%, 100% { opacity: 0.92; transform: scale(1);    }
-  50%      { opacity: 1;    transform: scale(1.03); }
+  0%,
+  100% {
+    opacity: 0.92;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
 }
 .animate-max-disc-breathe {
   animation: max-disc-breathe 5s ease-in-out infinite;
@@ -371,11 +529,18 @@ html, body {
    sync makes the greeting feel like a direct consequence of the
    orb's energy peak rather than a delayed afterthought. */
 @keyframes max-awaken-greeting-in {
-  0%   { opacity: 0; transform: translateY(12px); }
-  100% { opacity: 1; transform: translateY(0); }
+  0% {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 .animate-max-awaken-greeting-in {
-  animation: max-awaken-greeting-in 1100ms cubic-bezier(0.2, 0.8, 0.2, 1) 3000ms forwards;
+  animation: max-awaken-greeting-in 1100ms cubic-bezier(0.2, 0.8, 0.2, 1) 3000ms
+    forwards;
   opacity: 0;
   transform: translateY(12px);
 }
@@ -386,11 +551,18 @@ html, body {
    of the modal." 200ms after greeting ends (3000+1100=4100 →
    4300). */
 @keyframes max-awaken-chrome-in {
-  0%   { opacity: 0; transform: translateY(8px); }
-  100% { opacity: 1; transform: translateY(0); }
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 .animate-max-awaken-chrome-in {
-  animation: max-awaken-chrome-in 1000ms cubic-bezier(0.2, 0.8, 0.2, 1) 4300ms forwards;
+  animation: max-awaken-chrome-in 1000ms cubic-bezier(0.2, 0.8, 0.2, 1) 4300ms
+    forwards;
   opacity: 0;
   transform: translateY(8px);
 }
@@ -413,15 +585,33 @@ html, body {
    1400ms cycle so the rhythm matches typical syllable pace at
    normal speech rate. */
 @keyframes max-voice-pulse {
-  0%   { transform: scale(1);    }
-  12%  { transform: scale(1.07); }
-  22%  { transform: scale(1.02); }
-  35%  { transform: scale(1.10); }
-  48%  { transform: scale(1.04); }
-  62%  { transform: scale(1.13); }
-  76%  { transform: scale(1.03); }
-  90%  { transform: scale(1.06); }
-  100% { transform: scale(1);    }
+  0% {
+    transform: scale(1);
+  }
+  12% {
+    transform: scale(1.07);
+  }
+  22% {
+    transform: scale(1.02);
+  }
+  35% {
+    transform: scale(1.1);
+  }
+  48% {
+    transform: scale(1.04);
+  }
+  62% {
+    transform: scale(1.13);
+  }
+  76% {
+    transform: scale(1.03);
+  }
+  90% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
 }
 .animate-max-voice-pulse {
   animation: max-voice-pulse 1400ms ease-in-out infinite;
@@ -433,9 +623,17 @@ html, body {
    appears to roll outward continuously. Border-only ring so it
    doesn't dim the orb behind it. */
 @keyframes max-voice-ripple {
-  0%   { transform: scale(0.85); opacity: 0; }
-  10%  { opacity: 0.7; }
-  100% { transform: scale(2.0);  opacity: 0; }
+  0% {
+    transform: scale(0.85);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(2);
+    opacity: 0;
+  }
 }
 .animate-max-voice-ripple {
   animation: max-voice-ripple 1800ms ease-out infinite;
@@ -449,11 +647,26 @@ html, body {
    through the middle of the 1500ms window, and fades back out at the
    end so there's no abrupt unmount. */
 @keyframes sigma-tile-emoji-pop {
-  0%   { transform: scale(0.55); opacity: 0; }
-  18%  { transform: scale(1.08); opacity: 1; }
-  35%  { transform: scale(1);    opacity: 1; }
-  75%  { transform: scale(1);    opacity: 1; }
-  100% { transform: scale(0.92); opacity: 0; }
+  0% {
+    transform: scale(0.55);
+    opacity: 0;
+  }
+  18% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  35% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  75% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(0.92);
+    opacity: 0;
+  }
 }
 
 /* Super Chat Celebration — unified premium overlay. Two timing
@@ -474,10 +687,22 @@ html, body {
    the diamond burst's 6s window so the glow leaves the screen
    when the diamonds do. */
 @keyframes sigma-celebrate-glow {
-  0%   { opacity: 0;   transform: scale(0.6); }
-  6%   { opacity: 1;   transform: scale(1.1); }
-  88%  { opacity: 0.85; transform: scale(1.0); }
-  100% { opacity: 0;   transform: scale(1.35); }
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  6% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+  88% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.35);
+  }
 }
 .sigma-celebrate-glow {
   animation: sigma-celebrate-glow 6000ms ease-out both;
@@ -487,11 +712,26 @@ html, body {
    through ~88% of the 6s window, then fade out at the same time
    as the diamonds. */
 @keyframes sigma-celebrate-center {
-  0%   { transform: scale(0.4);  opacity: 0; }
-  7%   { transform: scale(1.12); opacity: 1; }
-  13%  { transform: scale(1);    opacity: 1; }
-  88%  { transform: scale(1);    opacity: 1; }
-  100% { transform: scale(1.06); opacity: 0; }
+  0% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  7% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+  13% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  88% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1.06);
+    opacity: 0;
+  }
 }
 .sigma-celebrate-center {
   animation: sigma-celebrate-center 6000ms cubic-bezier(0.2, 1.2, 0.4, 1) both;
@@ -502,10 +742,22 @@ html, body {
    the very end (a beat after the diamonds + points number have
    left). */
 @keyframes sigma-celebrate-bar {
-  0%   { transform: translateX(-110%); opacity: 0; }
-  6%   { transform: translateX(0);     opacity: 1; }
-  91%  { transform: translateX(0);     opacity: 1; }
-  100% { transform: translateX(0);     opacity: 0; }
+  0% {
+    transform: translateX(-110%);
+    opacity: 0;
+  }
+  6% {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  91% {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(0);
+    opacity: 0;
+  }
 }
 .sigma-celebrate-bar {
   animation: sigma-celebrate-bar 7000ms cubic-bezier(0.18, 0.7, 0.25, 1) both;
@@ -526,29 +778,23 @@ html, body {
   }
   7% {
     transform: translate(-50%, -50%) translate(0, 0)
-      rotate(calc(var(--rot, 0deg) * 0.1))
-      scale(var(--scale, 1));
+      rotate(calc(var(--rot, 0deg) * 0.1)) scale(var(--scale, 1));
     opacity: 1;
   }
   55% {
     transform: translate(-50%, -50%)
       translate(calc(var(--tx, 0) * 0.85), calc(var(--ty, 0) * 0.85))
-      rotate(calc(var(--rot, 0deg) * 0.6))
-      scale(var(--scale, 1));
+      rotate(calc(var(--rot, 0deg) * 0.6)) scale(var(--scale, 1));
     opacity: 1;
   }
   88% {
-    transform: translate(-50%, -50%)
-      translate(var(--tx, 0), var(--ty, 0))
-      rotate(var(--rot, 0deg))
-      scale(var(--scale, 1));
+    transform: translate(-50%, -50%) translate(var(--tx, 0), var(--ty, 0))
+      rotate(var(--rot, 0deg)) scale(var(--scale, 1));
     opacity: 1;
   }
   100% {
-    transform: translate(-50%, -50%)
-      translate(var(--tx, 0), var(--ty, 0))
-      rotate(var(--rot, 0deg))
-      scale(calc(var(--scale, 1) * 0.85));
+    transform: translate(-50%, -50%) translate(var(--tx, 0), var(--ty, 0))
+      rotate(var(--rot, 0deg)) scale(calc(var(--scale, 1) * 0.85));
     opacity: 0;
   }
 }
@@ -570,10 +816,20 @@ html, body {
    • reward — the "+N 💎" milestone chip: pops up off the bar, holds,
      then floats up + fades. ~2.4s one-shot keyed per milestone. */
 @keyframes sigma-bond-shimmer {
-  0%   { transform: translateX(-130%) skewX(-18deg); opacity: 0; }
-  18%  { opacity: 1; }
-  82%  { opacity: 1; }
-  100% { transform: translateX(130%) skewX(-18deg); opacity: 0; }
+  0% {
+    transform: translateX(-130%) skewX(-18deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(130%) skewX(-18deg);
+    opacity: 0;
+  }
 }
 .sigma-bond-shimmer {
   animation: sigma-bond-shimmer 2800ms ease-in-out infinite;
@@ -581,14 +837,129 @@ html, body {
 }
 @media (prefers-reduced-motion: reduce) {
   /* purely decorative "live" sweep (bonding-curve bar + Vault hold-potential meter) */
-  .sigma-bond-shimmer { animation: none; opacity: 0; }
+  .sigma-bond-shimmer {
+    animation: none;
+    opacity: 0;
+  }
+}
+/* ─── Bonding-bar running sparks — bright green dots streaming L→R
+   across the fill toward the leading edge (clipped to the filled
+   portion), underneath the leading-edge burst emitter. */
+@keyframes sigma-bond-spark-run {
+  0% {
+    left: -3px;
+    opacity: 0;
+    transform: translateY(-50%) scale(0.4);
+  }
+  14% {
+    opacity: 1;
+    transform: translateY(-50%) scale(1);
+  }
+  85% {
+    opacity: 0.9;
+  }
+  100% {
+    left: 100%;
+    opacity: 0;
+    transform: translateY(-50%) scale(0.35);
+  }
+}
+.sigma-bond-spark-run {
+  position: absolute;
+  width: 3px;
+  height: 3px;
+  border-radius: 9999px;
+  background: rgb(205, 255, 219);
+  box-shadow: 0 0 5px 1px rgba(134, 239, 172, 0.95);
+  animation-name: sigma-bond-spark-run;
+  animation-timing-function: ease-out;
+  animation-iteration-count: infinite;
+  will-change: left, opacity, transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sigma-bond-spark-run {
+    animation: none;
+    opacity: 0;
+  }
+}
+/* ─── Bonding-bar sparkler — bright green sparks (and occasional
+   diamonds) burst from the fill's leading edge in all directions and
+   fade. Spawn rate + diamond chance scale with fill % in JS so it
+   "heats up" toward the end (live-room `sparkler` mode). */
+@keyframes sigma-spark-fly {
+  0% {
+    transform: translate(-50%, -50%) scale(0.3);
+    opacity: 0;
+  }
+  12% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(
+        calc(-50% + var(--dx, 0px)),
+        calc(-50% + var(--dy, -16px))
+      )
+      scale(0.15);
+    opacity: 0;
+  }
+}
+.sigma-spark-fly {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  border-radius: 9999px;
+  background: rgb(205, 255, 219);
+  box-shadow: 0 0 5px 1px rgba(134, 239, 172, 0.95);
+  animation-name: sigma-spark-fly;
+  animation-timing-function: ease-out;
+  animation-fill-mode: forwards;
+  will-change: transform, opacity;
+}
+@keyframes sigma-spark-fly-d {
+  0% {
+    transform: translate(-50%, -50%) scale(0.3) rotate(0deg);
+    opacity: 0;
+  }
+  16% {
+    transform: translate(-50%, -50%) scale(1)
+      rotate(calc(var(--rot, 0deg) * 0.25));
+    opacity: 1;
+  }
+  100% {
+    transform: translate(
+        calc(-50% + var(--dx, 0px)),
+        calc(-50% + var(--dy, -26px))
+      )
+      scale(0.55) rotate(var(--rot, 0deg));
+    opacity: 0;
+  }
+}
+.sigma-spark-fly-d {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  animation-name: sigma-spark-fly-d;
+  animation-timing-function: ease-out;
+  animation-fill-mode: forwards;
+  will-change: transform, opacity;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sigma-spark-fly,
+  .sigma-spark-fly-d {
+    animation: none;
+    opacity: 0;
+  }
 }
 /* ─── Points figure shimmer (Diamond Leaderboard standing card) ────
    Slow green glow pulse on the big points figure so the number reads
    as "alive" next to the halving countdown. Referenced by the
    .points-shimmer class on /leaderboard's StandingCard. */
 @keyframes points-shimmer {
-  0%, 100% { text-shadow: 0 0 8px rgba(74, 222, 128, 0.35); }
+  0%,
+  100% {
+    text-shadow: 0 0 8px rgba(74, 222, 128, 0.35);
+  }
   50% {
     text-shadow:
       0 0 18px rgba(74, 222, 128, 0.85),
@@ -600,14 +971,31 @@ html, body {
 }
 @media (prefers-reduced-motion: reduce) {
   /* purely decorative glow pulse — the static shadow keeps the look */
-  .points-shimmer { animation: none; }
+  .points-shimmer {
+    animation: none;
+  }
 }
 @keyframes sigma-bond-reward {
-  0%   { transform: translateY(6px) scale(0.6); opacity: 0; }
-  14%  { transform: translateY(0) scale(1.12);  opacity: 1; }
-  24%  { transform: translateY(0) scale(1);     opacity: 1; }
-  72%  { transform: translateY(-2px) scale(1);  opacity: 1; }
-  100% { transform: translateY(-22px) scale(0.92); opacity: 0; }
+  0% {
+    transform: translateY(6px) scale(0.6);
+    opacity: 0;
+  }
+  14% {
+    transform: translateY(0) scale(1.12);
+    opacity: 1;
+  }
+  24% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+  72% {
+    transform: translateY(-2px) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-22px) scale(0.92);
+    opacity: 0;
+  }
 }
 .sigma-bond-reward {
   animation: sigma-bond-reward 2400ms cubic-bezier(0.2, 1.1, 0.4, 1) both;
@@ -617,7 +1005,8 @@ html, body {
    animation DURATION is set inline by the component and shortens as the
    curve nears 100K, so the pulse visibly speeds up on approach. */
 @keyframes sigma-bond-target-pulse {
-  0%, 100% {
+  0%,
+  100% {
     opacity: 0.55;
     transform: scale(1);
     text-shadow: 0 0 4px rgba(74, 222, 128, 0.45);
@@ -633,19 +1022,39 @@ html, body {
 /* Counter roll-up pop — the diamond/heart counter scales up briefly
    when its value jumps (re-keyed per change so it replays each time). */
 @keyframes sigma-count-pop {
-  0%   { transform: scale(1); }
-  35%  { transform: scale(1.32); }
-  100% { transform: scale(1); }
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.32);
+  }
+  100% {
+    transform: scale(1);
+  }
 }
 .sigma-count-pop {
-  animation: sigma-count-pop 460ms cubic-bezier(0.2, 1.1, 0.4, 1) both;
+  /* Round 38 (perf): no fill mode — the pop starts AND ends at scale(1)
+     (the element's natural state), so `both` only kept every finished
+     one-shot "relevant" forever: 100+ filling animations lingered in the
+     effect stack per page (For You measured 121 at rest), taxing style
+     recalc for zero visual difference. Finished pops now get removed. */
+  animation: sigma-count-pop 460ms cubic-bezier(0.2, 1.1, 0.4, 1);
 }
 /* Grand-finale radial flash — fires once behind the 100K graduation
    burst (centered on the bar). Scales up + fades. */
 @keyframes sigma-bond-grand-glow {
-  0%   { opacity: 0;    transform: translate(-50%, -50%) scale(0.35); }
-  22%  { opacity: 1;    transform: translate(-50%, -50%) scale(1); }
-  100% { opacity: 0;    transform: translate(-50%, -50%) scale(1.7); }
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.35);
+  }
+  22% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.7);
+  }
 }
 .sigma-bond-grand-glow {
   animation: sigma-bond-grand-glow 2400ms ease-out both;
@@ -658,8 +1067,13 @@ html, body {
    on the Y axis between 0.4 and 1.5 — different per-bar delays
    produce the staggered "speaker animation" feel. */
 @keyframes sigma-clip-wave {
-  0%, 100% { transform: scaleY(0.4); }
-  50%      { transform: scaleY(1.5); }
+  0%,
+  100% {
+    transform: scaleY(0.4);
+  }
+  50% {
+    transform: scaleY(1.5);
+  }
 }
 .sigma-clip-wave-bar {
   animation: sigma-clip-wave 1.2s ease-in-out infinite;
@@ -719,42 +1133,98 @@ html, body {
  * ───────────────────────────────────────────────────────────────────── */
 
 /* text */
-.liquidity-theme .text-green-200 { color: #bae6fd; }
-.liquidity-theme .text-green-300 { color: #7dd3fc; }
-.liquidity-theme .text-green-400 { color: #38bdf8; }
-.liquidity-theme .hover\:text-green-200:hover { color: #bae6fd; }
-.liquidity-theme .hover\:text-green-300:hover { color: #7dd3fc; }
+.liquidity-theme .text-green-200 {
+  color: #bae6fd;
+}
+.liquidity-theme .text-green-300 {
+  color: #7dd3fc;
+}
+.liquidity-theme .text-green-400 {
+  color: #38bdf8;
+}
+.liquidity-theme .hover\:text-green-200:hover {
+  color: #bae6fd;
+}
+.liquidity-theme .hover\:text-green-300:hover {
+  color: #7dd3fc;
+}
 
 /* background — solid */
-.liquidity-theme .bg-green-400 { background-color: #38bdf8; }
-.liquidity-theme .bg-green-500 { background-color: #0ea5e9; }
+.liquidity-theme .bg-green-400 {
+  background-color: #38bdf8;
+}
+.liquidity-theme .bg-green-500 {
+  background-color: #0ea5e9;
+}
 /* background — tints */
-.liquidity-theme .bg-green-400\/5  { background-color: rgb(56 189 248 / 0.05); }
-.liquidity-theme .bg-green-400\/10 { background-color: rgb(56 189 248 / 0.10); }
-.liquidity-theme .bg-green-400\/15 { background-color: rgb(56 189 248 / 0.15); }
-.liquidity-theme .bg-green-400\/20 { background-color: rgb(56 189 248 / 0.20); }
-.liquidity-theme .bg-green-500\/10 { background-color: rgb(14 165 233 / 0.10); }
-.liquidity-theme .bg-green-500\/15 { background-color: rgb(14 165 233 / 0.15); }
-.liquidity-theme .bg-green-500\/20 { background-color: rgb(14 165 233 / 0.20); }
+.liquidity-theme .bg-green-400\/5 {
+  background-color: rgb(56 189 248 / 0.05);
+}
+.liquidity-theme .bg-green-400\/10 {
+  background-color: rgb(56 189 248 / 0.1);
+}
+.liquidity-theme .bg-green-400\/15 {
+  background-color: rgb(56 189 248 / 0.15);
+}
+.liquidity-theme .bg-green-400\/20 {
+  background-color: rgb(56 189 248 / 0.2);
+}
+.liquidity-theme .bg-green-500\/10 {
+  background-color: rgb(14 165 233 / 0.1);
+}
+.liquidity-theme .bg-green-500\/15 {
+  background-color: rgb(14 165 233 / 0.15);
+}
+.liquidity-theme .bg-green-500\/20 {
+  background-color: rgb(14 165 233 / 0.2);
+}
 /* background — hover */
-.liquidity-theme .hover\:bg-green-400:hover      { background-color: #38bdf8; }
-.liquidity-theme .hover\:bg-green-400\/10:hover  { background-color: rgb(56 189 248 / 0.10); }
-.liquidity-theme .hover\:bg-green-400\/20:hover  { background-color: rgb(56 189 248 / 0.20); }
-.liquidity-theme .hover\:bg-green-500\/10:hover  { background-color: rgb(14 165 233 / 0.10); }
-.liquidity-theme .hover\:bg-green-500\/25:hover  { background-color: rgb(14 165 233 / 0.25); }
-.liquidity-theme .hover\:bg-green-500\/30:hover  { background-color: rgb(14 165 233 / 0.30); }
+.liquidity-theme .hover\:bg-green-400:hover {
+  background-color: #38bdf8;
+}
+.liquidity-theme .hover\:bg-green-400\/10:hover {
+  background-color: rgb(56 189 248 / 0.1);
+}
+.liquidity-theme .hover\:bg-green-400\/20:hover {
+  background-color: rgb(56 189 248 / 0.2);
+}
+.liquidity-theme .hover\:bg-green-500\/10:hover {
+  background-color: rgb(14 165 233 / 0.1);
+}
+.liquidity-theme .hover\:bg-green-500\/25:hover {
+  background-color: rgb(14 165 233 / 0.25);
+}
+.liquidity-theme .hover\:bg-green-500\/30:hover {
+  background-color: rgb(14 165 233 / 0.3);
+}
 
 /* borders */
-.liquidity-theme .border-green-300    { border-color: #7dd3fc; }
-.liquidity-theme .border-green-400    { border-color: #38bdf8; }
-.liquidity-theme .border-green-400\/50 { border-color: rgb(56 189 248 / 0.50); }
-.liquidity-theme .border-green-400\/60 { border-color: rgb(56 189 248 / 0.60); }
-.liquidity-theme .hover\:border-green-300:hover    { border-color: #7dd3fc; }
-.liquidity-theme .hover\:border-green-400\/40:hover { border-color: rgb(56 189 248 / 0.40); }
+.liquidity-theme .border-green-300 {
+  border-color: #7dd3fc;
+}
+.liquidity-theme .border-green-400 {
+  border-color: #38bdf8;
+}
+.liquidity-theme .border-green-400\/50 {
+  border-color: rgb(56 189 248 / 0.5);
+}
+.liquidity-theme .border-green-400\/60 {
+  border-color: rgb(56 189 248 / 0.6);
+}
+.liquidity-theme .hover\:border-green-300:hover {
+  border-color: #7dd3fc;
+}
+.liquidity-theme .hover\:border-green-400\/40:hover {
+  border-color: rgb(56 189 248 / 0.4);
+}
 
 /* rings */
-.liquidity-theme .ring-green-400\/25 { --tw-ring-color: rgb(56 189 248 / 0.25); }
-.liquidity-theme .ring-green-400\/30 { --tw-ring-color: rgb(56 189 248 / 0.30); }
+.liquidity-theme .ring-green-400\/25 {
+  --tw-ring-color: rgb(56 189 248 / 0.25);
+}
+.liquidity-theme .ring-green-400\/30 {
+  --tw-ring-color: rgb(56 189 248 / 0.3);
+}
 
 /* ===== ATH meter — green sparkler + glowing tip (token header) =====
    CSS-only. Each spark bursts from the bar's leading tip and fans out
@@ -797,13 +1267,15 @@ html, body {
   background: #86efac; /* green-300 */
   box-shadow: 0 0 4px 1px rgba(74, 222, 128, 0.95); /* green-400 glow */
   transform-origin: center;
-  animation: sigma-ath-spark var(--dur, 1000ms) ease-out var(--delay, 0ms) infinite;
+  animation: sigma-ath-spark var(--dur, 1000ms) ease-out var(--delay, 0ms)
+    infinite;
   will-change: transform, opacity;
 }
 
 /* Glowing bar tip — soft green halo that breathes when near ATH. */
 @keyframes sigma-ath-tip {
-  0%, 100% {
+  0%,
+  100% {
     box-shadow: 0 0 6px 1px rgba(74, 222, 128, 0.65);
     transform: translateY(-50%) translateX(50%) scale(1);
   }
@@ -817,77 +1289,207 @@ html, body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sigma-ath-spark { animation: none; opacity: 0.85; }
-  .sigma-ath-tip { animation: none; }
+  .sigma-ath-spark {
+    animation: none;
+    opacity: 0.85;
+  }
+  .sigma-ath-tip {
+    animation: none;
+  }
 }
 
 /* "Creator is Live" pill — an expanding red ring that radiates outward on a
    loop so the gateway-to-the-live-room button reads as actively broadcasting.
    Box-shadow only (no layout/paint thrash); pairs with the inner ping dot. */
 @keyframes sigma-live-pulse {
-  0%   { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.55); }
-  70%  { box-shadow: 0 0 0 9px rgba(244, 63, 94, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0); }
+  0% {
+    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 9px rgba(244, 63, 94, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0);
+  }
 }
 .sigma-live-pulse {
   animation: sigma-live-pulse 1.8s ease-out infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  .sigma-live-pulse { animation: none; }
+  .sigma-live-pulse {
+    animation: none;
+  }
+}
+
+/* ── SHARED GREEN PULSE ────────────────────────────────────────────────
+   The app-wide "this is live / this wants you" ring: a green halo that
+   expands out of the element's OWN border-radius on a 1.8s loop.
+   Box-shadow only — no layout, no paint thrash, no transform, so it can
+   sit on an avatar, a status dot, a nav notification badge or a count
+   chip without disturbing anything around it.
+
+   Deliberately STANDALONE: it names no surface, assumes no size and has
+   no Live-Spaces (or any other) parent selector, so a second consumer can
+   just add the class. Give the element a border-radius (or a ring) and
+   the halo follows it.
+
+   Consumers today:
+     • LiveSpaceBubble host avatars (drawer + Docking Station module)
+     • LiveSpaceCard host avatar (feed grid + timeline embeds)
+   Intended next: the left-nav notification badge.
+
+   NOTE: this is the GREEN sibling of `.sigma-live-pulse` above, which is
+   ROSE and belongs to the "Creator is Live" pill. They are separate on
+   purpose — do not merge or recolour either one. */
+@keyframes sigma-live-pulse-green {
+  0% {
+    box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 9px rgba(74, 222, 128, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(74, 222, 128, 0);
+  }
+}
+.sigma-live-pulse-green {
+  animation: sigma-live-pulse-green 1.8s ease-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sigma-live-pulse-green {
+    animation: none;
+  }
 }
 
 @keyframes sigma-diamond-float {
-  0%, 100% { transform: translateY(0) rotate(-3deg); filter: drop-shadow(0 0 5px rgba(74, 222, 128, 0.4)) drop-shadow(0 0 16px rgba(74, 222, 128, 0.16)); }
-  50% { transform: translateY(-4px) rotate(3deg); filter: drop-shadow(0 0 11px rgba(74, 222, 128, 0.75)) drop-shadow(0 0 26px rgba(74, 222, 128, 0.34)); }
+  0%,
+  100% {
+    transform: translateY(0) rotate(-3deg);
+    filter: drop-shadow(0 0 5px rgba(74, 222, 128, 0.4))
+      drop-shadow(0 0 16px rgba(74, 222, 128, 0.16));
+  }
+  50% {
+    transform: translateY(-4px) rotate(3deg);
+    filter: drop-shadow(0 0 11px rgba(74, 222, 128, 0.75))
+      drop-shadow(0 0 26px rgba(74, 222, 128, 0.34));
+  }
 }
-.animate-diamond-float { animation: sigma-diamond-float 4.5s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .animate-diamond-float { animation: none; } }
+.animate-diamond-float {
+  animation: sigma-diamond-float 4.5s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-diamond-float {
+    animation: none;
+  }
+}
 
 /* Diamond Marketplace — purchase reward burst (DiamondExplosion). Gems fly out
    from center via per-particle --tx/--ty/--rot/--sc; sparkles twinkle in place. */
 @keyframes sigma-diamond-burst {
-  0%   { opacity: 0; transform: translate(0px, 0px) rotate(0deg) scale(0.2); }
-  12%  { opacity: 1; transform: translate(calc(var(--tx) * 0.12), calc(var(--ty) * 0.12)) rotate(calc(var(--rot) * 0.12)) scale(var(--sc)); }
-  100% { opacity: 0; transform: translate(var(--tx), var(--ty)) rotate(var(--rot)) scale(calc(var(--sc) * 0.8)); }
+  0% {
+    opacity: 0;
+    transform: translate(0px, 0px) rotate(0deg) scale(0.2);
+  }
+  12% {
+    opacity: 1;
+    transform: translate(calc(var(--tx) * 0.12), calc(var(--ty) * 0.12))
+      rotate(calc(var(--rot) * 0.12)) scale(var(--sc));
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--tx), var(--ty)) rotate(var(--rot))
+      scale(calc(var(--sc) * 0.8));
+  }
 }
-.animate-sigma-diamond-burst { animation: sigma-diamond-burst 1.15s cubic-bezier(0.16, 0.7, 0.28, 1) forwards; }
+.animate-sigma-diamond-burst {
+  animation: sigma-diamond-burst 1.15s cubic-bezier(0.16, 0.7, 0.28, 1) forwards;
+}
 
 @keyframes sigma-spark {
-  0%   { opacity: 0; transform: scale(0); }
-  40%  { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: scale(0.25); }
+  0% {
+    opacity: 0;
+    transform: scale(0);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.25);
+  }
 }
-.animate-sigma-spark { animation: sigma-spark 0.85s ease-out forwards; }
+.animate-sigma-spark {
+  animation: sigma-spark 0.85s ease-out forwards;
+}
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-sigma-diamond-burst, .animate-sigma-spark { animation: none; opacity: 0; }
+  .animate-sigma-diamond-burst,
+  .animate-sigma-spark {
+    animation: none;
+    opacity: 0;
+  }
 }
 
 /* The Vault scanner — beam sweep, reveal flash + pop, and the HUD progress bar. */
 @keyframes sigma-vault-beam {
-  0%   { transform: translateY(0); opacity: 0.85; }
-  50%  { transform: translateY(var(--vault-beam-travel, 290px)); opacity: 1; }
-  100% { transform: translateY(0); opacity: 0.85; }
+  0% {
+    transform: translateY(0);
+    opacity: 0.85;
+  }
+  50% {
+    transform: translateY(var(--vault-beam-travel, 290px));
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 0.85;
+  }
 }
-.animate-vault-beam { animation: sigma-vault-beam 2.3s ease-in-out infinite; }
+.animate-vault-beam {
+  animation: sigma-vault-beam 2.3s ease-in-out infinite;
+}
 
 @keyframes sigma-vault-flash {
-  0%   { opacity: 0; }
-  18%  { opacity: 0.9; }
-  100% { opacity: 0; }
+  0% {
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
 }
-.animate-vault-flash { animation: sigma-vault-flash 0.7s ease-out forwards; }
+.animate-vault-flash {
+  animation: sigma-vault-flash 0.7s ease-out forwards;
+}
 
 @keyframes sigma-vault-reveal {
-  0%   { transform: scale(0.4); opacity: 0; }
-  60%  { transform: scale(1.12); opacity: 1; }
-  100% { transform: scale(1); opacity: 1; }
+  0% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
 }
-.animate-vault-reveal { animation: sigma-vault-reveal 0.6s cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
+.animate-vault-reveal {
+  animation: sigma-vault-reveal 0.6s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
 
 @keyframes sigma-vault-progress {
-  from { transform: scaleX(0); }
-  to   { transform: scaleX(1); }
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
 }
 
 /* ── Vault scanner visual-polish pass ─────────────────────────────
@@ -895,107 +1497,218 @@ html, body {
    ambient motes, rail-tick flicker, and the loss power-down pulse.
    Every one is guarded for reduced motion in the block below. */
 @keyframes sigma-vault-grid-drift {
-  from { transform: translateY(0); }
-  to   { transform: translateY(30px); }
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(30px);
+  }
 }
-.animate-vault-grid { animation: sigma-vault-grid-drift 6s linear infinite; }
+.animate-vault-grid {
+  animation: sigma-vault-grid-drift 6s linear infinite;
+}
 
 @keyframes sigma-vault-radar {
-  from { transform: rotate(0deg); }
-  to   { transform: rotate(360deg); }
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
-.animate-vault-radar { animation: sigma-vault-radar 3.6s linear infinite; }
+.animate-vault-radar {
+  animation: sigma-vault-radar 3.6s linear infinite;
+}
 
 @keyframes sigma-vault-shockwave {
-  0%   { transform: scale(0.25); opacity: 0.7; }
-  100% { transform: scale(1.7); opacity: 0; }
+  0% {
+    transform: scale(0.25);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.7);
+    opacity: 0;
+  }
 }
-.animate-vault-shockwave { animation: sigma-vault-shockwave 0.85s cubic-bezier(0.2, 0.7, 0.3, 1) forwards; }
+.animate-vault-shockwave {
+  animation: sigma-vault-shockwave 0.85s cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
+}
 
 @keyframes sigma-vault-rays {
-  0%   { transform: scale(0.6) rotate(0deg); opacity: 0; }
-  30%  { opacity: 0.85; }
-  100% { transform: scale(1) rotate(24deg); opacity: 0.5; }
+  0% {
+    transform: scale(0.6) rotate(0deg);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1) rotate(24deg);
+    opacity: 0.5;
+  }
 }
-.animate-vault-rays { animation: sigma-vault-rays 1.1s ease-out both; }
+.animate-vault-rays {
+  animation: sigma-vault-rays 1.1s ease-out both;
+}
 
 @keyframes sigma-vault-mote {
-  0%   { transform: translateY(8px); opacity: 0; }
-  30%  { opacity: 0.65; }
-  70%  { opacity: 0.65; }
-  100% { transform: translateY(-16px); opacity: 0; }
+  0% {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.65;
+  }
+  70% {
+    opacity: 0.65;
+  }
+  100% {
+    transform: translateY(-16px);
+    opacity: 0;
+  }
 }
-.animate-vault-mote { animation: sigma-vault-mote linear infinite; }
+.animate-vault-mote {
+  animation: sigma-vault-mote linear infinite;
+}
 
 @keyframes sigma-vault-tick {
-  0%, 100% { opacity: 0.22; }
-  50%      { opacity: 0.9; }
+  0%,
+  100% {
+    opacity: 0.22;
+  }
+  50% {
+    opacity: 0.9;
+  }
 }
-.animate-vault-tick { animation: sigma-vault-tick 1.5s ease-in-out infinite; }
+.animate-vault-tick {
+  animation: sigma-vault-tick 1.5s ease-in-out infinite;
+}
 
 @keyframes sigma-vault-deenergize {
-  0%   { transform: scale(1); opacity: 0.55; }
-  100% { transform: scale(1.5); opacity: 0; }
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.5);
+    opacity: 0;
+  }
 }
-.animate-vault-deenergize { animation: sigma-vault-deenergize 0.7s ease-out forwards; }
+.animate-vault-deenergize {
+  animation: sigma-vault-deenergize 0.7s ease-out forwards;
+}
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-vault-beam, .animate-vault-reveal { animation: none; }
+  .animate-vault-beam,
+  .animate-vault-reveal {
+    animation: none;
+  }
   /* the flash's resting state is invisible — keep it that way (animation:none
      alone would revert it to opacity 1, leaving a permanent tint). */
-  .animate-vault-flash { animation: none; opacity: 0; }
+  .animate-vault-flash {
+    animation: none;
+    opacity: 0;
+  }
   /* Polish-pass motion: looping ambience simply stops; one-shot bursts (which
      rest at opacity 0) are held invisible so they don't flash a static frame. */
-  .animate-vault-grid, .animate-vault-radar, .animate-vault-mote,
-  .animate-vault-tick { animation: none; }
-  .animate-vault-shockwave, .animate-vault-rays,
-  .animate-vault-deenergize { animation: none; opacity: 0; }
+  .animate-vault-grid,
+  .animate-vault-radar,
+  .animate-vault-mote,
+  .animate-vault-tick {
+    animation: none;
+  }
+  .animate-vault-shockwave,
+  .animate-vault-rays,
+  .animate-vault-deenergize {
+    animation: none;
+    opacity: 0;
+  }
 }
 
 /* Vault scan terminal: typewriter caret blink, verdict fade-up, and the footer's
    indeterminate "working" sweep. */
 @keyframes sigma-caret {
-  0%, 49%   { opacity: 1; }
-  50%, 100% { opacity: 0; }
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
 }
-.animate-sigma-caret { animation: sigma-caret 1.05s steps(1, end) infinite; }
+.animate-sigma-caret {
+  animation: sigma-caret 1.05s steps(1, end) infinite;
+}
 
 @keyframes sigma-fade-up {
-  from { opacity: 0; transform: translateY(6px); }
-  to   { opacity: 1; transform: none; }
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
-.animate-sigma-fade-up { animation: sigma-fade-up 0.45s ease-out both; }
+.animate-sigma-fade-up {
+  animation: sigma-fade-up 0.45s ease-out both;
+}
 
 @keyframes sigma-scan-indeterminate {
-  0%   { transform: translateX(-120%); }
-  100% { transform: translateX(360%); }
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(360%);
+  }
 }
 
 /* Cross-fade out (terminal log, then the verdict). A CSS animation (not a
    transition) so it actually plays in a background/hidden tab. Duration kept in
    sync with FADE_MS in lib/diamonds/vault.ts. */
 @keyframes sigma-fade-out {
-  from { opacity: 1; }
-  to   { opacity: 0; }
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
 }
-.animate-sigma-fade-out { animation: sigma-fade-out 1.05s ease forwards; }
+.animate-sigma-fade-out {
+  animation: sigma-fade-out 1.05s ease forwards;
+}
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-sigma-caret { animation: none; }
-  .animate-sigma-fade-up { animation: none; }
+  .animate-sigma-caret {
+    animation: none;
+  }
+  .animate-sigma-fade-up {
+    animation: none;
+  }
   /* skip the fade — just hide it (the phase still advances on its timer) */
-  .animate-sigma-fade-out { animation: none; opacity: 0; }
+  .animate-sigma-fade-out {
+    animation: none;
+    opacity: 0;
+  }
 }
 
 /* Diamond Point Holders leaderboard — seamless marquee (doubled track → -50%). */
 @keyframes sigma-diamond-marquee {
-  from { transform: translateX(0); }
-  to   { transform: translateX(-50%); }
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
 }
 /* The marquee is applied inline (so an `animation: none` rule can't override it).
    Neutralise the keyframe itself under reduced motion → the strip sits still. */
 @media (prefers-reduced-motion: reduce) {
   @keyframes sigma-diamond-marquee {
-    from, to { transform: none; }
+    from,
+    to {
+      transform: none;
+    }
   }
 }

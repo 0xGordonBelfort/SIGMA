@@ -127,12 +127,31 @@ export function LiveHero({
             </h1>
 
             <div className="flex items-center gap-2.5">
-              <Avatar
-                src={host.avatarUrl}
-                alt={host.username}
-                size={44}
-                className="shrink-0 ring-2 ring-white/15"
-              />
+              {/* Live host — green ring + the SHARED green pulse primitive
+                  (.sigma-live-pulse-green, globals.css), the same signal the
+                  Live Spaces drawer/grid avatars carry. Halo on the WRAPPER,
+                  ring on the Avatar: `ring-*` and the pulse are both box-shadow,
+                  so on one element the keyframes would win and erase the ring.
+                  Gated on the SAME predicate as the LIVE/REPLAY badge above — a
+                  replay in the featured set keeps the neutral white ring, since
+                  a green pulse on a finished stream would be a lie. */}
+              <span
+                className={cn(
+                  "inline-flex shrink-0 rounded-lg",
+                  active.isLive !== false && "sigma-live-pulse-green"
+                )}
+              >
+                <Avatar
+                  src={host.avatarUrl}
+                  alt={host.username}
+                  size={44}
+                  className={
+                    active.isLive !== false
+                      ? "ring-2 ring-green-400/80"
+                      : "ring-2 ring-white/15"
+                  }
+                />
+              </span>
               <div className="flex min-w-0 flex-col gap-0.5">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                   <span className="truncate text-base font-bold text-white lg:text-lg">

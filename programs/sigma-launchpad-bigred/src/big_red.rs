@@ -51,8 +51,12 @@ pub fn expected_buy_out(
     sol_res: u64,
     token_res: u64,
     large_cap: bool,
+    graduated: bool,
 ) -> Result<u64> {
-    let total_bps = fee_split(large_cap).total;
+    // `graduated` is threaded from the live pool rather than hardcoded: a
+    // Tier 2 pool charges 0.70% and a Tier 1 pool 1.30%/0.30%, so hardcoding
+    // either would make this floor wrong at some market cap.
+    let total_bps = fee_split(large_cap, graduated).total;
     let fee = bps_cut(sol_in, total_bps)?;
     let principal = sol_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
     dex_math::swap_out(sol_res, token_res, principal, 0).map_err(|_| LaunchpadError::MathOverflow.into())

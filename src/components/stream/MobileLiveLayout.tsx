@@ -33,6 +33,7 @@
 // shell, different body component. They aren't the focus of this rebuild
 // but they still mount + run.
 
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   lazy,
   Suspense,
@@ -66,9 +67,11 @@ import {
   Hand,
   Headphones,
   Heart,
+  Check,
   Info,
   LayoutGrid,
   LineChart,
+  Loader2,
   Maximize2,
   MessageCircle,
   Mic,
@@ -95,10 +98,10 @@ import { ViewModeSelector, type ViewMode } from "./ViewModeSelector";
 import { CandlestickChart } from "./TradeViewLayout";
 import { generateCandles } from "@/lib/charts/generateCandles";
 import { SuperChatComposer } from "./SuperChatComposer";
-import { PumpMaxCard } from "@/app/(app)/pump-max/PumpMaxCard";
+import { PumpMaxCard } from "@/components/pump-max/PumpMaxCard";
 // Lazy-loaded modals — these are gated by state flags inside the
 // live room (clipPhase, postComposerOpen, presaleModalLaunch,
-// createPresaleOpen, etc.) and only mount when the host opens them.
+// etc.) and only mount when the host opens them.
 // Static imports parsed every modal's bundle on initial mount of
 // MobileLiveLayout; React.lazy fetches each chunk on first use
 // instead. Total saved on initial parse: ~150KB across these four.
@@ -113,18 +116,14 @@ const CreatePostModal = lazy(() =>
     default: m.CreatePostModal,
   }))
 );
+// V2 Clip Studio (drop-in prop superset of the legacy CreateClipModal).
 const CreateClipModal = lazy(() =>
-  import("@/components/post/CreateClipModal").then((m) => ({
-    default: m.CreateClipModal,
-  }))
-);
-const CreatePresaleModal = lazy(() =>
-  import("@/app/(app)/pump-max/CreatePresaleModal").then((m) => ({
-    default: m.CreatePresaleModal,
+  import("@/components/clips/editor/CreateClipStudio").then((m) => ({
+    default: m.CreateClipStudio,
   }))
 );
 const PumpMaxActionModal = lazy(() =>
-  import("@/app/(app)/pump-max/PumpMaxActionModal").then((m) => ({
+  import("@/components/pump-max/PumpMaxActionModal").then((m) => ({
     default: m.PumpMaxActionModal,
   }))
 );
@@ -134,7 +133,22 @@ import {
 } from "@/lib/fake-pump-max";
 import { FloatingReactionsOverlay, HostInfoPanel } from "./AudioSpaceLayout";
 import type { FakePumpFunToken } from "@/lib/fake-pumpfun-tokens";
-import { searchFakePumpFunTokens } from "@/lib/fake-pumpfun-tokens";
+// Real trade wiring for the drawer's Buy/Sell surface — the SAME hook
+// stack the desktop swap panels use (SimpleSwapPanel / DexPageRightRail):
+// useTokenTrade routes curve ↔ AMM by phase, useReferrerWallet resolves
+// the AMM referral payout, useSigmaWallet is the Privy-backed wallet
+// snapshot, and tradePresets supplies the shared slippage default.
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { NoWalletError, TxError } from "@/lib/solana/useSigma";
+import { useTokenTrade } from "@/lib/solana/useTokenTrade";
+import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
+import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { resolveSniperPlan } from "@/lib/launchpad/sniperMode";
+import { ASSUMED_COMPUTE_UNITS } from "@/lib/priorityFee";
+import { EXPLORER_CLUSTER_PARAM, getConnection } from "@/lib/solanaConfig";
+import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import type { LaunchCardData } from "@/lib/launchpad/serialize";
 import {
   searchMagicEdenCollections,
   type MagicEdenCollection,
@@ -169,6 +183,7 @@ import { MaxOrb } from "@/components/max/MaxOrb";
 import { isMaxAI } from "@/lib/max/identity";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   DecksDrawer,
   type DeckLoadTarget,
@@ -529,6 +544,11 @@ export interface MobileLiveLayoutProps {
   /** Host-only setter for pinned posts array in live space. */
   setPinnedPosts?: (next: SpoofPinnedPost[]) => void;
 
+  /** Host-only setter for the pinned super-chats array — powers the
+   *  bubble menu's Unpin item (same owner-state pattern as
+   *  setPinnedPosts). When absent the Unpin item is hidden. */
+  setPinnedSuperChats?: (next: SpoofSuperChat[]) => void;
+
   hostUsername: string;
   hostReferralCode: string;
   hostWalletAddress: string | null;
@@ -863,9 +883,9 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
   // When the host taps a pinned-presale card in the drawer or the
   // on-video presale overlay bubble, we open `PumpMaxActionModal`
   // for that launch. Lifting the modal state here (vs each
-  // PumpMaxCard owning its own) lets multiple surfaces — the main
-  // /pump-max feed, the drawer, the on-video bubble — all open
-  // the same modal type without duplicating render trees.
+  // PumpMaxCard owning its own) lets multiple surfaces — the
+  // drawer, the on-video bubble — all open the same modal type
+  // without duplicating render trees.
   const [presaleModalLaunch, setPresaleModalLaunch] =
     useState<FakePumpMaxLaunch | null>(null);
 
@@ -987,9 +1007,14 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
   //                            directly (logic inlined here so
   //                            the closure always reads current
   //                            props.viewMode).
-  //   • Unpin                → STUB until `setPinnedSuperChats` is
-  //                            threaded through.
-  //   • Report               → STUB until moderation API ships.
+  //   • Unpin                → REAL: filters the chat out of the
+  //                            owner's pinned array via the threaded
+  //                            `setPinnedSuperChats` (same pattern as
+  //                            handleUnpinPost). Hidden when the
+  //                            owner didn't thread a setter.
+  //   • Report               → HIDDEN until the moderation API ships
+  //                            (was a console stub that looked like a
+  //                            working action and did nothing).
   const pinnedSuperChatActions = {
     // Top-pinned slot is gone; keep `topPinnedSuperChatId: null`
     // for prop-shape compatibility with PinnedSuperChats / the
@@ -999,12 +1024,18 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
     // since the handler is undefined.
     topPinnedSuperChatId: null as string | null,
     onTogglePinTop: undefined as ((sc: SpoofSuperChat) => void) | undefined,
-    onUnpin: (sc: SpoofSuperChat) => {
-      console.warn(
-        "[live-room] Unpin super chat — wiring stub:",
-        sc.id
-      );
-    },
+    onUnpin: props.setPinnedSuperChats
+      ? (sc: SpoofSuperChat) => {
+          props.setPinnedSuperChats!(
+            (props.spoof?.pinnedSuperChats ?? []).filter(
+              (p) => p.id !== sc.id
+            )
+          );
+          // If this chat is currently overlaid on the video, clear the
+          // overlay too — an unpinned chat shouldn't linger on screen.
+          setOverlaySuperChat((cur) => (cur?.id === sc.id ? null : cur));
+        }
+      : undefined,
     onOverlayOnVideo: (sc: SpoofSuperChat) => {
       // Mounts the WHOLE bubble as a floating card on top of the
       // video (state read by VideoView and rendered there). Used
@@ -1017,12 +1048,11 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
       }
       setOverlaySuperChat(sc);
     },
-    onReport: (sc: SpoofSuperChat) => {
-      console.info(
-        "[live-room] Report super chat — wiring stub:",
-        sc.id
-      );
-    },
+    // Report — intentionally NOT wired: there's no moderation endpoint
+    // yet, and a menu item that silently console.logs reads as a working
+    // action that ate the report. The viewer menu falls back to its
+    // existing "No actions available" state until the pipeline ships.
+    onReport: undefined as ((sc: SpoofSuperChat) => void) | undefined,
     onTextReadout: (sc: SpoofSuperChat) => {
       // Fires the existing tickerBanner typewriter for this
       // super chat. Used to be the Overlay menu's behavior;
@@ -2089,9 +2119,9 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
       )}
 
       {/* Presale contribute modal — opened from on-video presale
-          overlay bubble taps. Same `PumpMaxActionModal` the main
-          /pump-max feed uses; renders at the live-room root so
-          it portals over the room without unmounting anything. */}
+          overlay bubble taps. Same `PumpMaxActionModal` the drawer
+          cards use; renders at the live-room root so it portals
+          over the room without unmounting anything. */}
       {presaleModalLaunch && (
         <Suspense fallback={null}>
           <PumpMaxActionModal
@@ -2990,6 +3020,7 @@ export function ActionBar({
   myRequestPending,
   toggleSpeakRequest,
   busy,
+  hideMic,
   viewMode,
   onOpenChat,
   onOpenSuperChat,
@@ -3007,6 +3038,12 @@ export function ActionBar({
   myRequestPending: boolean;
   toggleSpeakRequest: () => void | Promise<void>;
   busy?: boolean;
+  /** Hide the mic / request-to-speak button but keep its slot as an
+   *  invisible spacer, so the other four buttons don't redistribute
+   *  across the justify-between row. For surfaces with NO live mic
+   *  session behind the bar (e.g. LaunchDetailModal for the token's
+   *  creator) — without this the host sees a MicOff wired to a no-op. */
+  hideMic?: boolean;
   /** Active room view mode — drives the listener's middle-button
    *  label: Audio → "Request to Speak", Video → "Request Video".
    *  Hosts ignore this and stay on Mute / Unmute. */
@@ -3197,13 +3234,18 @@ export function ActionBar({
           />
         </span>
 
-        {/* Mic — between Chat and Σ. */}
+        {/* Mic — between Chat and Σ. `hideMic` keeps the slot as an
+            invisible spacer (visibility, not display, so the flex
+            geometry is untouched) instead of rendering a button that
+            has no session to act on. */}
         <span
           className={cn(
             "transition-opacity duration-300",
-            controlsVisible
-              ? "opacity-100"
-              : "opacity-0 pointer-events-none"
+            hideMic
+              ? "invisible pointer-events-none"
+              : controlsVisible
+                ? "opacity-100"
+                : "opacity-0 pointer-events-none"
           )}
         >
           <button
@@ -3217,8 +3259,13 @@ export function ActionBar({
               "h-9 w-9 rounded-full inline-flex items-center justify-center transition border",
               isHost
                 ? micOn
-                  ? "bg-white text-black border-white"
-                  : "bg-red-500 text-white border-red-400 shadow-[0_0_10px_rgba(239,68,68,0.5)]"
+                  ? // Green outline = live — the v2 bar's BAR_ACTIVE recipe
+                    // (founder 2026-08-10: this LEGACY bar still ships in
+                    // production via LaunchDetailModal + /streams/[id] and
+                    // never got the 97d7b16 green pass; white-active and
+                    // solid-red-muted here were the "old red buttons").
+                    "bg-ink-800 text-white border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.35)]"
+                  : "bg-ink-800 text-ink-200 border-ink-700 hover:bg-ink-700"
                 : // Listeners "request to join" — never the muted-mic
                   // slash. A pending request lights the button green
                   // (request is live); resting is a neutral ink chip.
@@ -3800,12 +3847,6 @@ export function PresalePanel({
 }) {
   const [tab, setTab] = useState<"presale" | "predictions">("presale");
 
-  // CreatePresaleModal mount state — opened when any card's Rocket
-  // FAB is tapped. Lives at the drawer level (not per-card) so only
-  // ONE modal can be open at a time and dismissing it returns the
-  // user to the same drawer scroll position they left.
-  const [createPresaleOpen, setCreatePresaleOpen] = useState(false);
-
   // Search query for the Pump.Max Feed tab. Filters the feed by
   // ticker, name, or description (case-insensitive substring match).
   // Empty string = show everything. Trimmed before matching so a
@@ -3866,9 +3907,12 @@ export function PresalePanel({
   // placeholder until that wire-up lands. Filtering keeps this
   // tab focused on actively-raising launches (live launches show
   // on the main /pump-max feed).
-  const presaleLaunches = FAKE_PUMP_MAX.filter(
-    (l) => l.phase === "presale"
-  );
+  // FAKE_PUMP_MAX is the documented placeholder until /api/pump-max is wired
+  // — demo seam only, so a real room never advertises presales that don't
+  // exist.
+  const presaleLaunches = DEMO_MODE
+    ? FAKE_PUMP_MAX.filter((l) => l.phase === "presale")
+    : [];
 
   // Search-filtered list — case-insensitive substring across
   // ticker / name / description. When the query is empty we hand
@@ -3953,9 +3997,9 @@ export function PresalePanel({
         </button>
       </div>
       {/* Content — branched by tab.
-          • Pump.Max Feed tab renders the SAME card design used on
-            the main /pump-max page (we import the real PumpMaxCard
-            so visuals stay byte-identical) inside a VERTICAL scroll
+          • Pump.Max Feed tab renders the real PumpMaxCard (the one
+            canonical card component, shared with the cue-card
+            review catalog) inside a VERTICAL scroll
             list. Each card takes the full drawer width minus a
             comfortable gutter. A search input sits above the list
             and filters by ticker / name / description live as the
@@ -4045,12 +4089,12 @@ export function PresalePanel({
                 >
                   <PumpMaxCard
                     launch={launch}
-                    // Rocket FAB now SHOWS in the drawer — but
-                    // routed through onCreatePresale so it opens
-                    // the modal instead of navigating away from
-                    // the live room. CreatePresaleModal mounts
-                    // below at the PresalePanel root.
-                    onCreatePresale={() => setCreatePresaleOpen(true)}
+                    // No Rocket FAB in the drawer — the in-room
+                    // create-presale flow was retired with the
+                    // legacy /pump-max surface, and the FAB's
+                    // launchpad deep link would navigate the user
+                    // out of the live room.
+                    hideRocketCta
                     onTogglePin={
                       canPin ? () => togglePin(launch) : undefined
                     }
@@ -4118,22 +4162,6 @@ export function PresalePanel({
           }
         />
       )}
-      {/* Create Presale modal — single instance shared by every
-          card's Rocket FAB. Lives at the PresalePanel root so
-          opening / closing doesn't reflow the underlying drawer
-          scroll position. Portals over the live room (z-[210])
-          via the modal's own portal target.
-          Gated on `createPresaleOpen` so the lazy chunk is only
-          fetched once the host actually taps a Rocket FAB; the
-          PresalePanel itself doesn't carry the modal's bundle. */}
-      {createPresaleOpen && (
-        <Suspense fallback={null}>
-          <CreatePresaleModal
-            open
-            onClose={() => setCreatePresaleOpen(false)}
-          />
-        </Suspense>
-      )}
     </div>
   );
 }
@@ -4169,7 +4197,10 @@ function RoundIconButton({
         "rounded-full inline-flex items-center justify-center transition border",
         dim,
         active
-          ? "bg-white text-black border-white"
+          ? // Green outline = engaged, matching the v2 bar's BAR_ACTIVE
+            // (the white fill was the pre-97d7b16 look this legacy bar
+            // kept shipping through LaunchDetailModal + /streams/[id]).
+            "bg-ink-800 text-white border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.35)]"
           : "bg-ink-800 text-ink-200 border-ink-600 hover:bg-ink-700",
         disabled && "opacity-40 cursor-not-allowed"
       )}
@@ -4879,6 +4910,8 @@ function VideoView({
    *  in-drawer pinned-presale chip taps. */
   onOpenPresaleModal?: (launch: FakePumpMaxLaunch) => void;
 }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: chipSolUsd } = useSolUsd();
   const handleUnpinPost = setPinnedPosts && spoof?.pinnedPosts
     ? (postId: string) =>
         setPinnedPosts!(
@@ -5425,7 +5458,9 @@ function VideoView({
                         </span>
                       </div>
                       <div className="text-[11px] text-blue-200/90 leading-snug tabular-nums font-semibold">
-                        {launch.raisedSol.toFixed(1)} / 60 SOL
+                        {chipSolUsd != null
+                          ? `$${Math.round(launch.raisedSol * chipSolUsd).toLocaleString()} / $${Math.round(60 * chipSolUsd).toLocaleString()}`
+                          : "— / —"}
                         <span className="text-ink-500 font-normal mx-1.5">·</span>
                         <span className="text-blue-300">{pct}%</span>
                       </div>
@@ -6506,7 +6541,9 @@ export const TIMEFRAME_CANDLE_COUNT: Record<Timeframe, number> = {
    one coherent floating control rather than loose buttons.
    pointer-events-auto so taps don't bubble to the heart-spam
    handler underneath the video. */
-function TAToolsPanel({
+// Exported so the live-room v2 ContentSlot chart reuses this exact tools
+// palette (drawing tools + timeframe) verbatim — no re-implementation.
+export function TAToolsPanel({
   active,
   onToggle,
   timeframe,
@@ -6629,6 +6666,8 @@ type LiveTrade = {
 const TRADE_FEED_CAP = 8;
 
 function LiveTradeFeed({ token }: { token: FakePumpFunToken }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: tapeSolUsd } = useSolUsd();
   const [trades, setTrades] = useState<LiveTrade[]>(() =>
     seedTrades(token.address, TRADE_FEED_CAP)
   );
@@ -6724,7 +6763,7 @@ function LiveTradeFeed({ token }: { token: FakePumpFunToken }) {
               }}
             >
               {isBuy ? "+" : "-"}
-              {t.amount.toFixed(2)} SOL
+              {tapeSolUsd != null ? `$${(t.amount * tapeSolUsd).toFixed(0)}` : "—"}
             </span>
           );
         })}
@@ -6879,12 +6918,16 @@ function VideoTickerOverlay({
   // ATH market cap, computed deterministically from the token's ATH
   // price (priceUsd → marketCapUsd is a known ratio for fixed-supply
   // tokens, so scaling MC by athUsd / priceUsd gives a believable
-  // peak-MC number). Falls back to the current MC when athUsd is
-  // missing. Used by both pill modes.
+  // peak-MC number). `null` when the token has no ATH source — real
+  // Sigma launches carry athUsd: null (nothing indexes their price
+  // history yet), and create-stream's tagged-token seed uses athUsd: 0.
+  // On `null` both pill modes HIDE their ATH stat entirely rather
+  // than present the current MC as a fake peak (same policy as
+  // LaunchCueCard hiding its ATH readout on athUsd: null).
   const athMarketCap =
     token.athUsd && token.priceUsd
       ? token.marketCapUsd * (token.athUsd / token.priceUsd)
-      : token.marketCapUsd;
+      : null;
   // Neon-green palette for the TA-open tab's live stats (MC, ATH,
   // change%). Independent of TADrawingLayer's per-tool palette —
   // the ticker tab is its own UI element and stays a single
@@ -7156,7 +7199,9 @@ function VideoTickerOverlay({
                   </span>
                 </div>
               ) : isTop ? (
-                /* Compact row — $TICKER • MC … • ATH … • change% */
+                /* Compact row — $TICKER • MC … [• ATH …] • change%
+                   (ATH segment omitted when the token has no ATH
+                   source — see athMarketCap above) */
                 <div className="flex items-baseline gap-2 leading-none whitespace-nowrap">
                   <span className="text-[14px] font-extrabold text-white tracking-tight">
                     ${token.ticker}
@@ -7176,21 +7221,32 @@ function VideoTickerOverlay({
                   >
                     MC ${formatCompactUsd(token.marketCapUsd)}
                   </span>
-                  <span
-                    className="text-white/35 text-[10px]"
-                    aria-hidden
-                  >
-                    •
-                  </span>
-                  <span
-                    className="text-[10px] font-bold tabular-nums"
-                    style={{
-                      color: TICKER_NEON,
-                      textShadow: TICKER_NEON_GLOW,
-                    }}
-                  >
-                    ATH ${formatCompactUsd(athMarketCap)}
-                  </span>
+                  {/* ATH segment only when the token actually HAS an
+                      ATH source — real Sigma launches don't (athUsd
+                      null → athMarketCap null), and rendering the
+                      current MC under an "ATH" label would be a
+                      fabricated stat. Separator bullet lives inside
+                      the conditional so the row reads $TICKER • MC •
+                      change% with no dangling dot when hidden. */}
+                  {athMarketCap !== null && (
+                    <>
+                      <span
+                        className="text-white/35 text-[10px]"
+                        aria-hidden
+                      >
+                        •
+                      </span>
+                      <span
+                        className="text-[10px] font-bold tabular-nums"
+                        style={{
+                          color: TICKER_NEON,
+                          textShadow: TICKER_NEON_GLOW,
+                        }}
+                      >
+                        ATH ${formatCompactUsd(athMarketCap)}
+                      </span>
+                    </>
+                  )}
                   <span
                     className="text-white/35 text-[10px]"
                     aria-hidden
@@ -7243,10 +7299,17 @@ function VideoTickerOverlay({
                   </div>
                   <div className="mt-0.5 flex items-baseline gap-1 text-[11px] text-white/85 tabular-nums">
                     <span>MC ${formatCompactUsd(token.marketCapUsd)}</span>
-                    <span className="text-white/40">·</span>
-                    <span>
-                      ATH MC ${formatCompactUsd(athMarketCap)}
-                    </span>
+                    {/* ATH MC only when an ATH source exists — same
+                        hide-on-null policy as the compact row above;
+                        real Sigma launches have no indexed ATH. */}
+                    {athMarketCap !== null && (
+                      <>
+                        <span className="text-white/40">·</span>
+                        <span>
+                          ATH MC ${formatCompactUsd(athMarketCap)}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </>
               )}
@@ -7382,7 +7445,9 @@ function VideoTickerOverlay({
    real, deterministic, candle-aligned annotation rather than a
    visual placeholder — toggling buttons immediately flips the
    matching layer on/off over the live candles. */
-function TADrawingLayer({
+// Exported so the live-room v2 ContentSlot chart reuses the exact same
+// candle-aligned TA overlay verbatim.
+export function TADrawingLayer({
   seed,
   up,
   activeTools,
@@ -9965,7 +10030,12 @@ function UserProfileSheet({
                 don't 404 against fake post ids. */}
             <div className="px-4 pt-3 pb-4">
               {profile ? (
-                profile.posts.length === 0 ? (
+                // The MOCK_PROFILE_POSTS fallback attributes invented posts
+                // (with invented like/reply/repost counts) to whoever's PFP
+                // was tapped — including REAL accounts that simply have no
+                // posts yet. That puts words in a real user's mouth, so it is
+                // demo-only; a real empty profile now says it's empty.
+                profile.posts.length === 0 && DEMO_MODE ? (
                   <div className="space-y-2">
                     {MOCK_PROFILE_POSTS.map((p) => (
                       <SheetPostCard
@@ -9984,6 +10054,12 @@ function UserProfileSheet({
                         forceProfileNav
                       />
                     ))}
+                  </div>
+                ) : profile.posts.length === 0 ? (
+                  // Real account with nothing posted yet — say so rather than
+                  // render an empty slab (or, as before, invented posts).
+                  <div className="rounded-xl border border-ink-700 bg-ink-800/60 px-3 py-6 text-center text-[12px] text-ink-400">
+                    No posts yet.
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -11114,6 +11190,14 @@ function SuperChatActionsMenu({
                     >
                       Unpin
                     </button>
+                  )}
+                  {/* Host with neither Overlay (audio view) nor Unpin (no
+                      owner setter threaded) — don't render an empty
+                      popover; reuse the viewer fallback copy. */}
+                  {!showOverlay && !onUnpin && (
+                    <div className="px-3 py-2 text-[12px] text-green-300/70 italic">
+                      No actions available
+                    </div>
                   )}
                 </>
               ) : onReport ? (
@@ -12327,6 +12411,8 @@ function PinnedPresaleChipCard({
    *  omitted (audio surface). */
   onOverlay?: (launch: FakePumpMaxLaunch) => void;
 }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: pmSolUsd } = useSolUsd();
   const pct = Math.min(
     100,
     (launch.raisedSol / PUMP_MAX_MAX_RAISE_SOL) * 100
@@ -12384,7 +12470,9 @@ function PinnedPresaleChipCard({
               </span>
             </div>
             <div className="text-[11px] text-blue-200/90 leading-snug tabular-nums font-semibold">
-              {launch.raisedSol.toFixed(1)} / {PUMP_MAX_MAX_RAISE_SOL} SOL
+              {pmSolUsd != null
+                ? `$${Math.round(launch.raisedSol * pmSolUsd).toLocaleString()} / $${Math.round(PUMP_MAX_MAX_RAISE_SOL * pmSolUsd).toLocaleString()}`
+                : "— / —"}
               <span className="text-ink-500 font-normal mx-1.5">·</span>
               <span className="text-blue-300">{Math.round(pct)}%</span>
             </div>
@@ -13454,26 +13542,185 @@ function TokenChip({
   );
 }
 
+/* ── Real Sigma launch directory (trade-surface data source) ────────
+   The room's tradable-token searches used to run over the DEV-ONLY
+   FAKE_PUMPFUN_TOKENS fixture list. Only REAL Sigma launches are
+   tradable through our on-chain programs (arbitrary SPL mints have no
+   curve Market or DEX Pool), so both searches in this file now run
+   over /api/launchpad/live — the same Prisma-backed feed /dex uses —
+   filtered to LIVE (bonding curve) + GRADUATED (AMM) launches. */
+
+/** A tradable drawer token = a REAL Sigma launch, shaped as the
+ *  FakePumpFunToken the room's pin/overlay/chart plumbing already
+ *  speaks, plus the phase the trade sheet needs to route curve ↔ AMM. */
+interface SigmaTradableToken extends FakePumpFunToken {
+  phase: "live" | "graduated";
+  imageUrl: string | null;
+}
+
+// Short module-level cache so TokenSearch + the chat drawer's Ticker
+// tab (which can both be mounted in one room) share a single fetch,
+// while a reopen after the TTL still refreshes prices. Same pattern as
+// useSigma's Config cache.
+const TRADABLE_CACHE_TTL_MS = 60_000;
+let tradableCache: {
+  promise: Promise<SigmaTradableToken[]>;
+  fetchedAt: number;
+} | null = null;
+
+// Mounted useSigmaTradableTokens instances, notified when the cache is
+// force-invalidated so they re-fetch IN PLACE (their fetch effect runs
+// once per mount otherwise). Used after an on-chain trade rejection on
+// a phase:"live" launch — the likeliest cause is that the token
+// graduated while we were holding a ≤60s-stale snapshot, so a fresh
+// fetch lets the retry route to the AMM instead of the closed curve.
+const tradableCacheListeners = new Set<() => void>();
+
+/** Drop the cached launch feed and tell every mounted hook to re-fetch. */
+function invalidateTradableCache() {
+  tradableCache = null;
+  tradableCacheListeners.forEach((notify) => notify());
+}
+
+async function fetchSigmaTradableTokens(): Promise<SigmaTradableToken[]> {
+  const res = await fetch("/api/launchpad/live", { cache: "no-store" });
+  if (!res.ok) throw new Error(`launchpad feed ${res.status}`);
+  const body = (await res.json()) as { launches?: LaunchCardData[] };
+  return (body.launches ?? [])
+    .filter((l) => l.phase === "live" || l.phase === "graduated")
+    .map((l) => ({
+      ticker: l.ticker,
+      name: l.name,
+      address: l.mint,
+      priceUsd: l.priceUsd,
+      change24h: l.change24h,
+      marketCapUsd: l.marketCapUsd,
+      // The feed doesn't index an all-time-high yet. `null` — NOT the
+      // current price — so the chart pill hides its ATH stat instead
+      // of rendering the current market cap under an "ATH" label
+      // (anchoring at the current price would falsely claim every
+      // retraced token is trading at its peak). Mirrors the
+      // serializeForCard treatment: athUsd null → hide the readout.
+      athUsd: null,
+      phase: l.phase as "live" | "graduated",
+      imageUrl: l.imageUrl,
+    }));
+}
+
+/** Load the tradable Sigma launches. `tokens` is null while loading;
+ *  `error` is true when the feed request failed (callers render an
+ *  honest error row, never a fixture fallback). */
+function useSigmaTradableTokens(): {
+  tokens: SigmaTradableToken[] | null;
+  error: boolean;
+} {
+  const [tokens, setTokens] = useState<SigmaTradableToken[] | null>(null);
+  const [error, setError] = useState(false);
+  // Bumped by invalidateTradableCache() so the fetch effect re-runs
+  // in place (previous tokens stay rendered until the refresh lands —
+  // no loading flash on an invalidation-driven refetch).
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    const bump = () => setVersion((v) => v + 1);
+    tradableCacheListeners.add(bump);
+    return () => {
+      tradableCacheListeners.delete(bump);
+    };
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    setError(false);
+    if (
+      !tradableCache ||
+      Date.now() - tradableCache.fetchedAt > TRADABLE_CACHE_TTL_MS
+    ) {
+      tradableCache = {
+        promise: fetchSigmaTradableTokens(),
+        fetchedAt: Date.now(),
+      };
+    }
+    tradableCache.promise
+      .then((list) => {
+        if (!cancelled) setTokens(list);
+      })
+      .catch(() => {
+        // Drop the failed fetch from the cache so the next mount retries.
+        tradableCache = null;
+        if (!cancelled) setError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [version]);
+  return { tokens, error };
+}
+
+/** Search the real launch list. Same priority order the old fixture
+ *  search used: exact ticker → ticker prefix → ticker contains →
+ *  mint address contains. Also matches the display name so "sigma"
+ *  finds "$SGMA · Sigma Reserve"-style launches. */
+function searchSigmaTokens(
+  tokens: SigmaTradableToken[],
+  query: string,
+  limit: number
+): SigmaTradableToken[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const exact: SigmaTradableToken[] = [];
+  const prefix: SigmaTradableToken[] = [];
+  const contains: SigmaTradableToken[] = [];
+  const byAddress: SigmaTradableToken[] = [];
+  for (const t of tokens) {
+    const tk = t.ticker.toLowerCase();
+    const nm = t.name.toLowerCase();
+    const ad = t.address.toLowerCase();
+    if (tk === q) exact.push(t);
+    else if (tk.startsWith(q)) prefix.push(t);
+    else if (tk.includes(q) || nm.includes(q)) contains.push(t);
+    else if (ad.includes(q)) byAddress.push(t);
+  }
+  return [...exact, ...prefix, ...contains, ...byAddress].slice(0, limit);
+}
+
 function TokenSearch({
   onSelect,
 }: {
   onSelect: (t: FakePumpFunToken) => void;
 }) {
   const [query, setQuery] = useState("");
-  const results = useMemo(() => searchFakePumpFunTokens(query, 5), [query]);
+  // Real Sigma launches (LIVE + GRADUATED) — no fixture fallback, and
+  // no silent-empty either: loading / feed-failure states render
+  // honest rows below (mirrors TickerMode's dropdown treatment).
+  const { tokens, error } = useSigmaTradableTokens();
+  const results = useMemo(
+    () => searchSigmaTokens(tokens ?? [], query, 5),
+    [tokens, query]
+  );
   return (
     <div>
       <input
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        placeholder="Search Pump.fun ticker or address"
+        placeholder="Search Sigma launches (ticker or mint)"
         autoCapitalize="off"
         autoCorrect="off"
         spellCheck={false}
         className="h-11 w-full rounded-2xl bg-ink-900 border border-ink-600 px-4 text-white text-sm placeholder:text-ink-500 focus:outline-none focus:border-blue-400/70 transition font-mono"
       />
-      {query.trim() !== "" && results.length > 0 && (
+      {query.trim() !== "" && (results.length > 0 || tokens === null || error) && (
         <ul className="mt-2 rounded-2xl border border-ink-700 bg-ink-800 overflow-hidden">
+          {/* Honest feed states — a query against a still-loading or
+              failed feed is NOT the same as "no match". */}
+          {tokens === null && !error && (
+            <li className="px-3 py-2 text-[11px] text-ink-400">
+              Loading Sigma launches…
+            </li>
+          )}
+          {error && (
+            <li className="px-3 py-2 text-[11px] text-rose-300">
+              Couldn&apos;t load Sigma launches — try again shortly.
+            </li>
+          )}
           {results.map((t) => (
             <li key={t.address}>
               <button
@@ -13840,22 +14087,43 @@ export function ChatDrawer({
     const supabase = createSupabaseClient();
     const channel = supabase
       .channel(`chat:${streamId}`)
+      // ── THE BROADCAST IS A SIGNAL; THE MESSAGE COMES FROM THE GATED GET ──
+      // This channel is default-public, so casting its payload meant anyone
+      // with the bundled anon key could render a line under the creator's
+      // handle — or, via isSystemAI, as Max AI with the orb and green name —
+      // in a room they had no access to, persisted nowhere so it never reached
+      // the moderator transcript. The server now sends {messageId} only.
+      //
+      // Everything below this point is unchanged: the same dedupe and the same
+      // optimistic-row reconciliation, just fed from server-authored state
+      // instead of from whatever arrived on the wire.
       .on("broadcast", { event: "message" }, (payload) => {
-        // Server-side payload shape (matches the chat route's
-        // include): { id, body, createdAt, streamId, userId, user: { id, username, displayName, avatarUrl, isSystemAI } }
-        const m = payload.payload as {
-          id?: string;
-          body?: string;
-          userId?: string;
-          user?: {
+        const sig = payload.payload as { messageId?: string };
+        if (!sig?.messageId) return;
+        void (async () => {
+          let m: {
             id?: string;
-            username?: string;
-            displayName?: string | null;
-            avatarUrl?: string | null;
-            isSystemAI?: boolean | null;
-          };
-        };
-        if (!m?.id || !m?.body || !m?.user?.username) return;
+            body?: string;
+            userId?: string;
+            user?: {
+              id?: string;
+              username?: string;
+              displayName?: string | null;
+              avatarUrl?: string | null;
+              isSystemAI?: boolean | null;
+            };
+          } | undefined;
+          try {
+            const res = await fetch(`/api/streams/${streamId}/chat`);
+            if (!res.ok) return;
+            const d = await res.json();
+            m = (Array.isArray(d?.messages) ? d.messages : []).find(
+              (x: { id?: string }) => x?.id === sig.messageId
+            );
+          } catch {
+            return; // a failed refetch just means this tick shows nothing new
+          }
+          if (!m?.id || !m?.body || !m?.user?.username) return;
         const incoming: SpoofChatMessage = {
           id: m.id,
           username: m.user.username,
@@ -13891,6 +14159,7 @@ export function ChatDrawer({
           // or another participant's chat).
           return [...prev, incoming];
         });
+              })();
       })
       .subscribe();
     return () => {
@@ -14349,11 +14618,18 @@ function TickerMode({
   /** Active view mode — drives which action buttons render. */
   viewMode: ViewMode;
 }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: nftSolUsd } = useSolUsd();
   const [query, setQuery] = useState("");
   const [showResults, setShowResults] = useState(false);
+  // Real Sigma launches (LIVE curve + GRADUATED AMM) — the only mints
+  // tradable through our programs. The search runs locally over the
+  // fetched feed; sigmaTokens === null means the feed is still loading.
+  const { tokens: sigmaTokens, error: sigmaTokensError } =
+    useSigmaTradableTokens();
   const results = useMemo(
-    () => searchFakePumpFunTokens(query, 6),
-    [query]
+    () => searchSigmaTokens(sigmaTokens ?? [], query, 6),
+    [sigmaTokens, query]
   );
 
   // Magic Eden collection search. Debounced + cancellable so we don't
@@ -14482,7 +14758,9 @@ function TickerMode({
                 {selectedCollection.name}
               </span>
               <span className="text-[11px] text-ink-200/80 tabular-nums shrink-0 ml-auto">
-                ◎ {selectedCollection.floorPriceSol.toFixed(2)}
+                {nftSolUsd != null
+                  ? `$${(selectedCollection.floorPriceSol * nftSolUsd).toFixed(2)}`
+                  : "—"}
               </span>
             </div>
             <button
@@ -14509,7 +14787,7 @@ function TickerMode({
               }}
               onFocus={() => setShowResults(true)}
               onBlur={() => setTimeout(() => setShowResults(false), 120)}
-              placeholder="Search ticker or NFT collection (BONK, degods…)"
+              placeholder="Search Sigma launches or NFT collections…"
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}
@@ -14518,10 +14796,24 @@ function TickerMode({
             {showResults &&
               query.trim() !== "" &&
               (results.length > 0 ||
+                sigmaTokens === null ||
+                sigmaTokensError ||
                 collectionResults.length > 0 ||
                 collectionsLoading) && (
                 <div className="absolute z-10 mt-1 left-0 right-0 rounded-2xl border border-white/15 bg-black/80 backdrop-blur-md shadow-2xl max-h-72 overflow-y-auto">
-                  {/* Token results — existing Pump.fun search. */}
+                  {/* Token results — real Sigma launches from
+                      /api/launchpad/live. Honest loading / error rows
+                      while the feed resolves; no fixture fallback. */}
+                  {sigmaTokens === null && !sigmaTokensError && (
+                    <div className="px-3 py-2 text-[11px] text-ink-400">
+                      Loading Sigma launches…
+                    </div>
+                  )}
+                  {sigmaTokensError && (
+                    <div className="px-3 py-2 text-[11px] text-rose-300">
+                      Couldn&apos;t load Sigma launches — try again shortly.
+                    </div>
+                  )}
                   {results.length > 0 && (
                     <>
                       <div className="px-3 pt-2 pb-1 text-[10px] uppercase tracking-widest font-bold text-ink-400">
@@ -14608,7 +14900,9 @@ function TickerMode({
                                 {c.name}
                               </span>
                               <span className="text-[11px] text-ink-300 tabular-nums shrink-0">
-                                ◎ {c.floorPriceSol.toFixed(2)}
+                                {nftSolUsd != null
+                                  ? `$${(c.floorPriceSol * nftSolUsd).toFixed(2)}`
+                                  : "—"}
                               </span>
                             </button>
                           </li>
@@ -14935,7 +15229,9 @@ function TickerMode({
                     Floor
                   </div>
                   <div className="text-[13px] font-extrabold text-white tabular-nums">
-                    ◎ {selectedCollection.floorPriceSol.toFixed(2)}
+                    {nftSolUsd != null
+                      ? `$${(selectedCollection.floorPriceSol * nftSolUsd).toFixed(2)}`
+                      : "—"}
                   </div>
                 </div>
                 <div>
@@ -14943,7 +15239,9 @@ function TickerMode({
                     Vol All
                   </div>
                   <div className="text-[13px] font-extrabold text-white tabular-nums">
-                    ◎ {formatCompactUsd(selectedCollection.volumeAllSol)}
+                    {nftSolUsd != null
+                      ? `$${formatCompactUsd(selectedCollection.volumeAllSol * nftSolUsd).replace(/^\$/, "")}`
+                      : "—"}
                   </div>
                 </div>
                 <div>
@@ -14967,106 +15265,299 @@ function TickerMode({
         </div>
       </div>
 
-      {/* Buy / Sell button. Works for any Solana token —
-          pre-bonding-curve Pump.fun tokens, post-bond Pump.fun
-          tokens, or any other SPL. Label flips to "Sell" (red)
-          when the user already owns the token; otherwise shows
-          "Buy" (green). Ownership is stubbed to false for now;
-          wire to a real on-chain SPL balance lookup when wallet
-          integration is hooked up. onClick is a console.log
-          placeholder; the trade modal lands in a follow-up. */}
+      {/* Buy / Sell surface. Only REAL Sigma launches trade here —
+          a LIVE launch routes to the bonding curve (useSigma buy/
+          sell), a GRADUATED one to the AMM (useSigmaDex swap), both
+          via the shared useTokenTrade router the desktop swap panels
+          use. `launch` is the selected token matched against the
+          real feed; null (after load) renders an honest "not
+          tradable" state — non-Sigma SPL mints have no on-chain
+          Market/Pool in our programs, so we never pretend. */}
       {selected && (
         <div className="shrink-0 px-3 pb-3">
-          <BuySellButton token={selected} />
+          <BuySellButton
+            token={selected}
+            launch={
+              sigmaTokens?.find((t) => t.address === selected.address) ?? null
+            }
+            launchesLoading={sigmaTokens === null && !sigmaTokensError}
+          />
         </div>
       )}
     </div>
   );
 }
 
-function BuySellButton({ token }: { token: FakePumpFunToken }) {
-  // Three-state CTA:
-  //   1. No wallet connected         → "Connect Wallet" (single, neutral white)
-  //   2. Wallet connected, 0 balance → "Buy $TICKER"   (single, green)
-  //   3. Wallet connected, > 0 held  → Buy + Sell side-by-side
-  //                                    (green Buy left, red Sell right)
-  // The order of checks matters: the connection state gates
-  // everything, then ownership decides whether to show Sell.
-  //
-  // ── Demo / test wiring ──
-  // Until the real wallet adapter + SPL balance lookup lands,
-  // these flags live in component state so the test page can
-  // exercise all three layouts. Tapping "Connect Wallet" flips
-  // BOTH flags so the user immediately lands in State 3 (Buy +
-  // Sell pair) — that's the layout we most need to review.
-  // Production: replace these with hooks that read from the real
-  // wallet provider + an SPL balance fetch keyed on token.address.
-  const [walletConnected, setWalletConnected] = useState(false);
-  const [ownedAmount, setOwnedAmount] = useState(0);
+/** The connected wallet's SPL position in the selected mint. Raw is
+ *  the exact on-chain amount (what a full-balance sell submits);
+ *  ui/decimals drive display + typed-amount → raw conversion. */
+interface SplPosition {
+  raw: bigint;
+  ui: number;
+  decimals: number;
+}
 
-  // Disconnected — single "Connect Wallet" button. Different color
-  // (white-on-black) so the user reads it as a setup step, not a
-  // trade action. Tapping it locally simulates a successful
-  // connection AND seeds a non-zero balance so the next render
-  // jumps straight to State 3.
-  if (!walletConnected) {
+/** Strip non-numerics AND collapse to a single decimal point (so
+ *  "1.2.3" can't slip through parseFloat as a silently-different
+ *  value). Mirrors the desktop DecksDrawer helper. */
+function tradeDecimalOnly(v: string): string {
+  return v.replace(/[^0-9.]/g, "").replace(/(\..*)\./g, "$1");
+}
+
+/** Decimal string → raw token bigint WITHOUT a float round-trip
+ *  (parseFloat("0.1") * 1e6 style math drops precision on big
+ *  balances). Truncates extra fractional digits past `decimals`. */
+function uiAmountToRaw(amount: string, decimals: number): bigint {
+  const [whole, frac = ""] = amount.split(".");
+  const fracPadded = (frac + "0".repeat(decimals)).slice(0, decimals);
+  try {
+    return (
+      BigInt(whole || "0") * 10n ** BigInt(decimals) +
+      BigInt(fracPadded || "0")
+    );
+  } catch {
+    return 0n;
+  }
+}
+
+/** Raw token bigint → compact display string. */
+function rawToUiString(raw: bigint, decimals: number): string {
+  const ui = Number(raw) / 10 ** decimals;
+  if (!Number.isFinite(ui)) return "—";
+  if (ui >= 1_000_000) return `${(ui / 1_000_000).toFixed(2)}M`;
+  if (ui >= 1_000) return `${(ui / 1_000).toFixed(2)}K`;
+  return ui.toLocaleString("en-US", { maximumFractionDigits: 4 });
+}
+
+/** Ask the server whether `wallet` may buy on `mint`'s bonding curve
+ *  (Whitelist-Only Bonding Curve gate). Local mirror of the module-
+ *  private helper in SimpleSwapPanel — fails OPEN on any network/parse
+ *  error so a transient outage never blocks normal trading; the
+ *  on-chain program remains the final arbiter either way. */
+async function checkCurveWhitelist(
+  mint: string,
+  wallet: string
+): Promise<{ allowed: boolean; reason: string }> {
+  try {
+    const res = await fetch(
+      `/api/launchpad/whitelist/check?mint=${encodeURIComponent(
+        mint
+      )}&wallet=${encodeURIComponent(wallet)}`
+    );
+    if (!res.ok) return { allowed: true, reason: "" };
+    const body = (await res.json()) as { allowed?: boolean; reason?: string };
+    return { allowed: body.allowed !== false, reason: body.reason ?? "" };
+  } catch {
+    return { allowed: true, reason: "" };
+  }
+}
+
+function BuySellButton({
+  token,
+  launch,
+  launchesLoading,
+}: {
+  /** The drawer's selected token (visual identity — ticker/name). */
+  token: FakePumpFunToken;
+  /** The matching REAL Sigma launch, or null when the selected token
+   *  isn't in the live feed (not tradable through our programs). */
+  launch: SigmaTradableToken | null;
+  /** True while the launch feed is still loading (no verdict yet). */
+  launchesLoading: boolean;
+}) {
+  // Three-state CTA, now driven by REAL state:
+  //   1. Signed out / wallet not provisioned → disabled "Sign in to
+  //      trade". Privy embedded wallets are provisioned at signup, so
+  //      signed-in users always have one — there is NO separate
+  //      "connect" step to offer, and we never fake one.
+  //   2. Wallet ready, 0 balance in this mint → single green Buy.
+  //   3. Wallet ready, > 0 held               → Buy + Sell pair.
+  // Ownership comes from a real SPL balance read (ATA lookup on the
+  // shared devnet connection, same pattern as lib/privy/balances.ts).
+  const wallet = useSigmaWallet();
+  const [position, setPosition] = useState<SplPosition | null>(null);
+  // Bumped after every confirmed trade to re-read the position (so a
+  // first buy immediately reveals the Sell button).
+  const [positionVersion, setPositionVersion] = useState(0);
+  const [sheetSide, setSheetSide] = useState<"buy" | "sell" | null>(null);
+  // True while the sheet's tx is signed-and-broadcast (set via
+  // TradeSheet's onSendingChange). A ref, not state: it only gates the
+  // close-on-selection-change effect below and must be readable inside
+  // it without re-running anything.
+  const sendingRef = useRef(false);
+  // The launch the open sheet was opened FOR. Lets the sheet render
+  // even after the drawer's selection moves to a token with no Sigma
+  // launch (launch prop → null) while a tx is in flight — the
+  // `!launch` early-return below must never unmount a mid-send sheet.
+  const sheetLaunchRef = useRef<SigmaTradableToken | null>(null);
+
+  const walletAddress = wallet.ready ? wallet.address : null;
+  const mintAddress = launch?.address ?? null;
+
+  // Close any open trade sheet when the selection changes — carrying
+  // a half-typed BONK buy onto a different mint would be a mis-trade.
+  // EXCEPT while a tx is in flight: unmounting mid-send would orphan
+  // an already-broadcast transaction (the user never sees the
+  // signature, balances never refresh, and the natural "it went away"
+  // reaction is to submit AGAIN — a real double-spend). The sheet
+  // pins its own launch at mount, so staying open is safe.
+  useEffect(() => {
+    if (!sendingRef.current) setSheetSide(null);
+  }, [mintAddress]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setPosition(null);
+    if (!walletAddress || !mintAddress) return;
+    (async () => {
+      try {
+        const ata = getAssociatedTokenAddressSync(
+          new PublicKey(mintAddress),
+          new PublicKey(walletAddress)
+        );
+        const bal = await getConnection().getTokenAccountBalance(
+          ata,
+          "confirmed"
+        );
+        if (cancelled) return;
+        setPosition({
+          raw: BigInt(bal.value.amount),
+          ui: bal.value.uiAmount ?? 0,
+          decimals: bal.value.decimals,
+        });
+      } catch {
+        // ATA doesn't exist (never held this mint) or RPC hiccup —
+        // treat as zero. Launchpad mints init with 6 decimals (see
+        // aggregateSweep TOKEN_DECIMALS); only the sell path needs
+        // decimals and it re-reads them from a real balance anyway.
+        if (!cancelled) setPosition({ raw: 0n, ui: 0, decimals: 6 });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [walletAddress, mintAddress, positionVersion]);
+
+  // 1. Signed out / Privy still bootstrapping — honest disabled state.
+  if (!walletAddress) {
     return (
       <button
         type="button"
-        onClick={() => {
-          // TODO: replace with the real wallet adapter open() call
-          // (e.g. Solana Wallet Adapter's `select` + `connect`).
-          // For now: flip local flags so the demo can preview the
-          // Buy + Sell layout without a real wallet attached.
-          setWalletConnected(true);
-          setOwnedAmount(0.5);
-          console.log("Connect wallet (simulated)");
-        }}
-        className="w-full h-12 rounded-2xl bg-white text-black text-sm font-extrabold tracking-wide hover:bg-zinc-100 transition active:scale-[0.98] inline-flex items-center justify-center"
-        style={{
-          boxShadow: "0 4px 14px rgba(255, 255, 255, 0.18)",
-        }}
+        disabled
+        className="w-full h-12 rounded-2xl bg-white/10 border border-white/15 text-ink-300 text-sm font-extrabold tracking-wide cursor-not-allowed inline-flex items-center justify-center"
       >
-        Connect Wallet
+        Sign in to trade
       </button>
     );
   }
 
-  // Connected, no holdings — single green Buy button. (Reachable
-  // in production once the SPL balance hook returns 0; in the
-  // demo this state is skipped because the Connect tap seeds
-  // `ownedAmount` to 0.5.)
-  if (ownedAmount <= 0) {
-    return <BuyTokenButton token={token} fullWidth />;
+  // Feed still loading — no tradability verdict yet.
+  if (launchesLoading) {
+    return (
+      <button
+        type="button"
+        disabled
+        className="w-full h-12 rounded-2xl bg-white/10 border border-white/15 text-ink-300 text-sm font-extrabold tracking-wide cursor-not-allowed inline-flex items-center justify-center gap-2"
+      >
+        <Loader2 size={14} className="animate-spin" />
+        Loading Sigma markets…
+      </button>
+    );
   }
 
-  // Connected with a position — Buy + Sell side-by-side at equal
-  // widths. `flex gap-2` with both children as `flex-1` keeps the
-  // two buttons exactly the same width regardless of token name
-  // length; matched heights via `h-12` on both.
+  // In-drawer trade sheet replaces the button row while open. Rendered
+  // BEFORE the `!launch` gate below: the sheet pins the launch it was
+  // opened for, and a selection change to a NON-tradable token (launch
+  // prop → null) while a tx is in flight must not unmount it — same
+  // orphaned-broadcast hazard the guarded close effect above prevents.
+  // Prefer the live feed row when it's still the same mint (so a
+  // phase flip after a cache invalidation reaches the sheet).
+  if (sheetSide && sheetLaunchRef.current) {
+    const sheetLaunch =
+      launch && launch.address === sheetLaunchRef.current.address
+        ? launch
+        : sheetLaunchRef.current;
+    return (
+      <TradeSheet
+        launch={sheetLaunch}
+        side={sheetSide}
+        position={position}
+        solBalance={wallet.solBalance}
+        onClose={() => setSheetSide(null)}
+        onSendingChange={(inFlight) => {
+          sendingRef.current = inFlight;
+        }}
+        onTraded={() => {
+          // Confirmed on-chain — re-read both sides of the wallet.
+          setPositionVersion((v) => v + 1);
+          void wallet.refresh();
+        }}
+      />
+    );
+  }
+
+  // Selected token isn't a Sigma launch — our programs can't trade it.
+  if (!launch) {
+    return (
+      <button
+        type="button"
+        disabled
+        className="w-full h-12 rounded-2xl bg-white/10 border border-white/15 text-ink-400 text-sm font-extrabold tracking-wide cursor-not-allowed inline-flex items-center justify-center"
+      >
+        <span className="truncate">
+          ${token.ticker} isn&apos;t a Sigma launch — not tradable here
+        </span>
+      </button>
+    );
+  }
+
+  /** Open the sheet — pins the launch it's opened for (see
+   *  sheetLaunchRef) so later selection changes can't swap it. */
+  function openSheet(side: "buy" | "sell") {
+    sheetLaunchRef.current = launch;
+    setSheetSide(side);
+  }
+
+  // 2. Wallet ready, no position — single green Buy.
+  if (!position || position.raw <= 0n) {
+    return (
+      <BuyTokenButton
+        token={token}
+        fullWidth
+        onClick={() => openSheet("buy")}
+      />
+    );
+  }
+
+  // 3. Wallet ready with a position — Buy + Sell side-by-side at
+  // equal widths (`flex-1` on both keeps them matched regardless of
+  // ticker length).
   return (
     <div className="flex gap-2 w-full">
-      <BuyTokenButton token={token} />
-      <SellTokenButton token={token} />
+      <BuyTokenButton token={token} onClick={() => openSheet("buy")} />
+      <SellTokenButton token={token} onClick={() => openSheet("sell")} />
     </div>
   );
 }
 
 /** Green Buy button — used either solo (when the user holds 0 of
- *  this token) or as the left half of the Buy + Sell pair. */
+ *  this token) or as the left half of the Buy + Sell pair. Opens the
+ *  in-drawer trade sheet. */
 function BuyTokenButton({
   token,
   fullWidth,
+  onClick,
 }: {
   token: FakePumpFunToken;
   /** When true, the button takes the full width of the container.
    *  Otherwise it uses `flex-1` to share the row with a Sell sibling. */
   fullWidth?: boolean;
+  onClick: () => void;
 }) {
   return (
     <button
       type="button"
-      onClick={() => console.log("Buy", token)}
+      onClick={onClick}
       className={cn(
         "h-12 rounded-2xl bg-green-500 text-black text-sm font-extrabold tracking-wide hover:bg-green-400 transition active:scale-[0.98] inline-flex items-center justify-center",
         fullWidth ? "w-full" : "flex-1 min-w-0"
@@ -15082,12 +15573,18 @@ function BuyTokenButton({
 }
 
 /** Red Sell button — only renders when the user holds a balance,
- *  paired with BuyTokenButton on the right. */
-function SellTokenButton({ token }: { token: FakePumpFunToken }) {
+ *  paired with BuyTokenButton on the left. Opens the trade sheet. */
+function SellTokenButton({
+  token,
+  onClick,
+}: {
+  token: FakePumpFunToken;
+  onClick: () => void;
+}) {
   return (
     <button
       type="button"
-      onClick={() => console.log("Sell", token)}
+      onClick={onClick}
       className="h-12 flex-1 min-w-0 rounded-2xl bg-red-600 text-white text-sm font-extrabold tracking-wide hover:bg-red-500 transition active:scale-[0.98] inline-flex items-center justify-center"
       style={{
         boxShadow:
@@ -15096,6 +15593,488 @@ function SellTokenButton({ token }: { token: FakePumpFunToken }) {
     >
       <span className="truncate">Sell ${token.ticker}</span>
     </button>
+  );
+}
+
+/** FLOOR for the SOL kept out of a max-buy. The real reserve is
+ *  sized per-trade from the ACTIVE preset's execution plan (see
+ *  tradeFeeBufferSol) — a flat 0.01 under-reserves whenever the user
+ *  configured a high priority fee or a sniper preset (whose Jito tip
+ *  ALONE can be 0.01 SOL), and sniper plans skip preflight, so an
+ *  under-funded Max buy would fail ON-CHAIN and still burn its fees. */
+const SOL_FEE_BUFFER = 0.01;
+/** Rent-exempt minimum for a 165-byte SPL token account (lamports) —
+ *  a first buy of a mint creates the buyer's ATA, so Max reserves it. */
+const ATA_RENT_LAMPORTS = 2_039_280;
+/** Base signature fee for a single-signer tx (lamports). */
+const BASE_FEE_LAMPORTS = 5_000;
+
+/** SOL a buy must keep back for execution overhead under the CURRENT
+ *  trade preset: base fee + priority fee (CU budget × the plan's
+ *  per-CU price) + builder tip (sniper presets) + ATA rent, floored at
+ *  SOL_FEE_BUFFER. Mirrors WithdrawModal's reserve, but trade-aware. */
+function tradeFeeBufferSol(): number {
+  const plan = resolveSniperPlan();
+  // µLamports/CU × CU ÷ 1e6 → lamports of priority fee.
+  const priorityLamports =
+    (plan.computeUnitPriceMicroLamports * ASSUMED_COMPUTE_UNITS) / 1e6;
+  const lamports =
+    BASE_FEE_LAMPORTS + priorityLamports + plan.tipLamports + ATA_RENT_LAMPORTS;
+  return Math.max(SOL_FEE_BUFFER, lamports / LAMPORTS_PER_SOL);
+}
+
+/** Compact in-drawer trade sheet. Routes by launch phase through the
+ *  SAME hook the desktop swap panels use (useTokenTrade): LIVE →
+ *  bonding-curve buy/sell (useSigma), GRADUATED → AMM swap
+ *  (useSigmaDex) with the resolved referral wallet. The hook owns the
+ *  quote → min-out (slippage) derivation and the sign/send/confirm
+ *  path — no new signing plumbing here.
+ *
+ *  State machine: input → confirm → sending → success | error.
+ *  `sending` disables the confirm CTA (double-send guard); error and
+ *  success both offer a way back, so the sheet can never get stuck. */
+function TradeSheet({
+  launch: launchProp,
+  side,
+  position,
+  solBalance,
+  onClose,
+  onSendingChange,
+  onTraded,
+}: {
+  launch: SigmaTradableToken;
+  side: "buy" | "sell";
+  /** Wallet's SPL position in this mint — null while the read is in
+   *  flight. The sell side needs it for Max + ui→raw conversion. */
+  position: SplPosition | null;
+  /** Wallet SOL balance (whole SOL) from the wallet snapshot; null
+   *  while loading. Bounds the buy side (with a fee buffer). */
+  solBalance: number | null;
+  onClose: () => void;
+  /** Mirrors the sign-and-broadcast window (true while a tx is in
+   *  flight). The parent uses it to keep this sheet MOUNTED across
+   *  selection changes — unmounting mid-send orphans a broadcast tx. */
+  onSendingChange: (inFlight: boolean) => void;
+  /** Fired once per CONFIRMED trade so the parent re-reads balances. */
+  onTraded: () => void;
+}) {
+  // The sheet trades the launch it was OPENED for. While a tx is in
+  // flight the parent keeps us mounted even if the drawer's selection
+  // moves on (see BuySellButton's guarded close effect), so pin the
+  // launch at mount and absorb ONLY same-mint updates (e.g. a phase
+  // flip live→graduated after invalidateTradableCache re-fetches the
+  // feed) — never a different token's row mid-flight.
+  const [launch, setLaunch] = useState(launchProp);
+  useEffect(() => {
+    if (launchProp.address === launch.address) setLaunch(launchProp);
+  }, [launchProp, launch.address]);
+
+  // Same router the desktop panels construct: phase decides the venue.
+  const trade = useTokenTrade({ mint: launch.address, phase: launch.phase });
+  // Referral payout wallet (?ref= link or signup referrer) — the hook
+  // forwards it to the AMM swap only; the curve has no referrer leg.
+  const referrer = useReferrerWallet();
+
+  const [amount, setAmount] = useState("");
+  const [step, setStep] = useState<
+    "input" | "confirm" | "sending" | "success" | "error"
+  >("input");
+  // Estimated out-amount for the confirm step — null while the spot
+  // quote is in flight, "" when the estimate isn't available (we still
+  // allow the trade; min-out protection happens inside the hook).
+  const [estOut, setEstOut] = useState<string | null>(null);
+  const [signature, setSignature] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  // Signature of a BROADCAST tx whose confirmation failed/timed out
+  // (TxError.signature) — it may still land on-chain, so the error
+  // card must surface it and warn before inviting a retry.
+  const [errorSignature, setErrorSignature] = useState<string | null>(null);
+
+  const numeric = Number(amount);
+  const isBuy = side === "buy";
+  const decimals = position?.decimals ?? 6;
+  // USD-first (founder 2026-08-23): the BUY amount is typed in dollars;
+  // the SOL leg is sized at the live rate and fails closed without it.
+  const { price: sheetSolUsd } = useSolUsd();
+  const buySol =
+    isBuy && sheetSolUsd != null && sheetSolUsd > 0
+      ? numeric / sheetSolUsd
+      : null;
+
+  // Max: buy = SOL balance minus the fee buffer; sell = full position.
+  // The buffer is sized from the ACTIVE preset's execution plan (tip +
+  // priority fee + ATA rent), not the flat floor — see tradeFeeBufferSol.
+  const feeBuffer = tradeFeeBufferSol();
+  const maxBuy =
+    solBalance !== null ? Math.max(0, solBalance - feeBuffer) : null;
+  const maxSell = position?.ui ?? 0;
+
+  const sellRaw = isBuy ? 0n : uiAmountToRaw(amount, decimals);
+  // Validation: > 0 always; upper bound enforced when the balance is
+  // known (unknown balances fall through — the chain rejects overdrafts
+  // and the error surfaces below).
+  const amountValid =
+    amount !== "" &&
+    Number.isFinite(numeric) &&
+    numeric > 0 &&
+    (isBuy
+      ? buySol != null && (maxBuy === null || buySol <= maxBuy)
+      : position !== null && sellRaw > 0n && sellRaw <= position.raw);
+
+  /** input → confirm. Kicks off the spot estimate in the background;
+   *  the confirm card shows "estimating…" until it lands. */
+  function review() {
+    if (!amountValid) return;
+    setStep("confirm");
+    setEstOut(null);
+    void (async () => {
+      try {
+        if (isBuy) {
+          // Dollars → SOL → tokens at the active venue's spot price.
+          if (buySol == null) {
+            setEstOut("");
+            return;
+          }
+          const rawOut = await trade.tokensForSol(buySol);
+          setEstOut(
+            rawOut > 0n ? `≈ ${rawToUiString(rawOut, decimals)} ${launch.ticker}` : ""
+          );
+        } else {
+          // Tokens → SOL via the venue's tokens-per-SOL spot rate.
+          const perSol = await trade.tokensForSol(1);
+          if (perSol > 0n) {
+            const sol = Number(sellRaw) / Number(perSol);
+            setEstOut(
+              Number.isFinite(sol) && sheetSolUsd != null
+                ? `≈ $${(sol * sheetSolUsd).toFixed(2)}`
+                : ""
+            );
+          } else {
+            setEstOut("");
+          }
+        }
+      } catch {
+        setEstOut(""); // estimate unavailable — trade still allowed
+      }
+    })();
+  }
+
+  /** confirm → sending → success | error. Mirrors SimpleSwapPanel's
+   *  submit: whitelist gate on curve buys, shared slippage preset,
+   *  referrer forwarded (AMM-only inside the hook). */
+  async function submit() {
+    if (step === "sending") return; // double-send guard
+    setStep("sending");
+    setErrorMsg(null);
+    setErrorSignature(null);
+    // Tell the parent a tx is (about to be) in flight so the sheet
+    // can't be unmounted out from under an already-broadcast send.
+    onSendingChange(true);
+    try {
+      if (!trade.configured) {
+        throw new TxError({
+          message: `Trading isn't configured in this environment (${trade.missingEnvKeys.join(", ")}).`,
+          code: "NOT_CONFIGURED",
+        });
+      }
+      const slippagePct = getActivePreset().slippagePct;
+      let result;
+      if (isBuy) {
+        // Whitelist-Only Bonding Curve gate — curve buys only
+        // (graduated tokens aren't whitelist-gated). Fails open.
+        if (!trade.isAmm && trade.walletAddress) {
+          const gate = await checkCurveWhitelist(
+            launch.address,
+            trade.walletAddress
+          );
+          if (!gate.allowed) {
+            throw new TxError({
+              message:
+                gate.reason || "This coin's bonding curve is whitelist-only.",
+              code: "WHITELIST_ONLY",
+            });
+          }
+        }
+        if (buySol == null) {
+          throw new TxError({
+            message: "Live price unavailable — try again in a moment.",
+            code: "NO_LIVE_PRICE",
+          });
+        }
+        result = await trade.buy(buySol, slippagePct, { referrer });
+      } else {
+        result = await trade.sell(sellRaw, slippagePct, { referrer });
+      }
+      setSignature(result.signature);
+      setStep("success");
+      onTraded();
+    } catch (e) {
+      if (e instanceof NoWalletError) {
+        setErrorMsg("Wallet not ready to sign — reload and try again.");
+      } else if (e instanceof TxError) {
+        setErrorMsg(`${e.code}: ${e.message}`);
+        // CONFIRM_FAILED / TX_ERROR carry the broadcast signature —
+        // the tx may still land within blockhash validity, so the
+        // error card shows it + a "check before retrying" warning
+        // instead of a bare retry invitation.
+        setErrorSignature(e.signature ?? null);
+        // A rejected phase:"live" trade is the classic graduation-
+        // while-the-sheet-was-open symptom (our phase snapshot is up
+        // to 60s stale). Re-fetch the feed so a retry — and every
+        // other consumer — routes against the CURRENT phase.
+        if (launch.phase === "live") invalidateTradableCache();
+      } else {
+        setErrorMsg(e instanceof Error ? e.message : "Trade failed.");
+      }
+      setStep("error");
+    } finally {
+      onSendingChange(false);
+    }
+  }
+
+  const venueLabel =
+    launch.phase === "graduated" ? "Sigma AMM" : "Bonding curve";
+
+  return (
+    <div className="w-full rounded-2xl bg-black/60 backdrop-blur-md border border-white/15 p-3 space-y-2.5">
+      {/* Header — side + ticker + venue chip + close. */}
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={cn(
+              "text-sm font-extrabold tracking-wide",
+              isBuy ? "text-green-300" : "text-red-300"
+            )}
+          >
+            {isBuy ? "Buy" : "Sell"} ${launch.ticker}
+          </span>
+          <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-white/10 text-[9px] uppercase tracking-widest font-bold text-ink-300">
+            {venueLabel}
+          </span>
+        </div>
+        {/* Close is DISABLED while the tx is in flight — dismissing a
+            sheet whose transaction is already broadcast hides the
+            outcome and invites a duplicate submit. Guarded twice
+            (disabled + handler check) so a stale pointer event can't
+            slip through. */}
+        <button
+          type="button"
+          onClick={() => {
+            if (step !== "sending") onClose();
+          }}
+          disabled={step === "sending"}
+          aria-label="Close trade sheet"
+          className="h-7 w-7 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-white/10 transition disabled:opacity-30 disabled:pointer-events-none"
+        >
+          <X size={13} />
+        </button>
+      </div>
+
+      {step === "success" ? (
+        // ── Success — real signature + devnet explorer link. ──
+        <div className="space-y-2">
+          <div className="rounded-xl border border-green-400/50 bg-green-500/15 px-3 py-2 text-[12px] text-green-200 font-bold space-y-1">
+            <div className="inline-flex items-center gap-1.5">
+              <Check size={13} />
+              {isBuy ? "Bought" : "Sold"} ${launch.ticker} — confirmed
+            </div>
+            <div className="font-mono text-[10px] text-green-100/90 break-all">
+              tx: {signature?.slice(0, 32)}…
+            </div>
+            <a
+              href={`https://explorer.solana.com/tx/${signature}${EXPLORER_CLUSTER_PARAM}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-block text-[11px] underline text-green-300 hover:text-green-200"
+            >
+              View on Solana Explorer
+            </a>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full h-10 rounded-xl bg-white/10 border border-white/15 text-white text-[12px] font-extrabold tracking-wide hover:bg-white/15 transition"
+          >
+            Done
+          </button>
+        </div>
+      ) : step === "error" ? (
+        // ── Error — readable message, never stuck: back to input.
+        // When the failure carries a SIGNATURE (confirm timeout on a
+        // BROADCAST tx), the trade may still land on-chain — so show
+        // the sig + explorer link and warn before the retry CTA;
+        // blindly resubmitting would be a second real trade. ──
+        <div className="space-y-2">
+          <div className="rounded-xl border border-rose-400/45 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 font-bold break-words space-y-1">
+            <div>{errorMsg}</div>
+            {errorSignature && (
+              <>
+                <div className="font-mono text-[10px] font-normal text-rose-100/90 break-all">
+                  tx: {errorSignature.slice(0, 32)}…
+                </div>
+                <div className="font-normal text-rose-200/90">
+                  This transaction WAS broadcast and may still confirm —
+                  check the explorer before retrying, or you could trade
+                  twice.
+                </div>
+                <a
+                  href={`https://explorer.solana.com/tx/${errorSignature}${EXPLORER_CLUSTER_PARAM}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-block text-[11px] underline text-rose-100 hover:text-white"
+                >
+                  View on Solana Explorer
+                </a>
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setStep("input")}
+            className="w-full h-10 rounded-xl bg-white/10 border border-white/15 text-white text-[12px] font-extrabold tracking-wide hover:bg-white/15 transition"
+          >
+            {errorSignature ? "Back (check explorer first)" : "Try again"}
+          </button>
+        </div>
+      ) : step === "confirm" || step === "sending" ? (
+        // ── Confirm / sending — amount recap + est. out + slippage. ──
+        <div className="space-y-2">
+          <div className="rounded-xl bg-white/5 border border-white/10 px-3 py-2 space-y-1 text-[12px]">
+            <div className="flex justify-between text-ink-200">
+              <span>You {isBuy ? "pay" : "sell"}</span>
+              <span className="font-bold text-white tabular-nums">
+                {isBuy ? `$${amount}` : `${amount} ${launch.ticker}`}
+              </span>
+            </div>
+            <div className="flex justify-between text-ink-200">
+              <span>You receive</span>
+              <span className="font-bold text-white tabular-nums">
+                {estOut === null
+                  ? "estimating…"
+                  : estOut === ""
+                    ? "est. unavailable"
+                    : estOut}
+              </span>
+            </div>
+            <div className="flex justify-between text-ink-400 text-[10px]">
+              <span>Max slippage</span>
+              <span className="tabular-nums">
+                {getActivePreset().slippagePct}%
+              </span>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setStep("input")}
+              disabled={step === "sending"}
+              className="flex-1 h-11 rounded-xl bg-white/10 border border-white/15 text-white text-[12px] font-extrabold tracking-wide hover:bg-white/15 transition disabled:opacity-40"
+            >
+              Back
+            </button>
+            <button
+              type="button"
+              onClick={submit}
+              disabled={step === "sending"}
+              className={cn(
+                "flex-[2] h-11 rounded-xl text-[12px] font-extrabold tracking-wide transition inline-flex items-center justify-center gap-1.5 disabled:opacity-60",
+                isBuy
+                  ? "bg-green-500 text-black hover:bg-green-400"
+                  : "bg-red-600 text-white hover:bg-red-500"
+              )}
+            >
+              {step === "sending" ? (
+                <>
+                  <Loader2 size={13} className="animate-spin" />
+                  Sending tx…
+                </>
+              ) : (
+                `Confirm ${isBuy ? "buy" : "sell"}`
+              )}
+            </button>
+          </div>
+        </div>
+      ) : (
+        // ── Input — amount (SOL for buy / tokens for sell) + Max. ──
+        <div className="space-y-2">
+          <div className="flex items-center gap-2">
+            <input
+              value={amount}
+              onChange={(e) => setAmount(tradeDecimalOnly(e.target.value))}
+              inputMode="decimal"
+              autoFocus
+              placeholder={isBuy ? "Amount in USD" : `${launch.ticker} to sell`}
+              className="h-11 w-full min-w-0 rounded-xl bg-black/40 border border-white/15 px-3 text-white text-sm font-semibold placeholder:text-ink-400 focus:outline-none focus:border-green-400/60 transition"
+            />
+            <span className="shrink-0 text-[11px] font-bold text-ink-300 w-10 text-center">
+              {isBuy ? "USD" : launch.ticker.slice(0, 6)}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (isBuy) {
+                  // FLOOR in DOLLARS — flooring then dividing by the
+                  // same live rate always lands ≤ maxBuy, so the Max
+                  // tap can never trip its own validation.
+                  if (maxBuy !== null && maxBuy > 0 && sheetSolUsd != null)
+                    setAmount(
+                      String(Math.floor(maxBuy * sheetSolUsd * 100) / 100)
+                    );
+                } else if (maxSell > 0) {
+                  setAmount(String(maxSell));
+                }
+              }}
+              disabled={
+                isBuy
+                  ? maxBuy === null || maxBuy <= 0 || sheetSolUsd == null
+                  : maxSell <= 0
+              }
+              className="shrink-0 h-11 px-3 rounded-xl bg-white/10 border border-white/15 text-[11px] font-extrabold text-ink-200 hover:text-white transition disabled:opacity-40"
+            >
+              Max
+            </button>
+          </div>
+          {/* Honest balance line — real wallet reads, "—" while loading. */}
+          <div className="text-[10px] text-ink-400 tabular-nums">
+            {isBuy
+              ? `Balance: ${
+                  solBalance !== null && sheetSolUsd != null
+                    ? `$${(solBalance * sheetSolUsd).toFixed(2)}`
+                    : "—"
+                } · keeps ${
+                  sheetSolUsd != null
+                    ? `$${(feeBuffer * sheetSolUsd).toFixed(2)}`
+                    : "a small amount"
+                } for fees`
+              : `Balance: ${position !== null ? `${position.ui.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${launch.ticker}` : "—"}`}
+          </div>
+          {amount !== "" && !amountValid && (
+            <div className="text-[10px] text-rose-300 font-bold">
+              {numeric <= 0 || !Number.isFinite(numeric)
+                ? "Enter an amount above 0."
+                : isBuy
+                  ? sheetSolUsd == null
+                    ? "Live price unavailable — try again in a moment."
+                    : "Not enough funds (fee buffer included)."
+                  : `Exceeds your ${launch.ticker} balance.`}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={review}
+            disabled={!amountValid}
+            className={cn(
+              "w-full h-11 rounded-xl text-[12px] font-extrabold tracking-wide transition disabled:opacity-40 disabled:cursor-not-allowed",
+              isBuy
+                ? "bg-green-500 text-black hover:bg-green-400"
+                : "bg-red-600 text-white hover:bg-red-500"
+            )}
+          >
+            Review {isBuy ? "buy" : "sell"}
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 

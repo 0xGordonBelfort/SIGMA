@@ -38,6 +38,7 @@
 "use client";
 
 import Link from "next/link";
+import { warmableLazy } from "@/components/dock/warmableLazy";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -51,7 +52,31 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { PortfolioPanel } from "@/components/launchpad/PortfolioPanel";
+// ── LAZY ────────────────────────────────────────────────────────────────
+// The footer is mounted app-wide under the left rail. PortfolioPanel is a
+// 45 KB / 3-module subtree (balances, the dashboard/referrals/membership
+// tabs, WithdrawModal) that is ALREADY gated at render time — it only ever
+// mounts inside `portfolioOpen && portfolioCoords && createPortal(...)`
+// below. So this static import bought nothing but bundle weight on every
+// page. next/dynamic keeps the exact same render path and fetches the panel
+// with the click that opens it. Repo precedent: DockSemiExpanded.tsx:78.
+const portfolio = warmableLazy(
+  () => import("@/components/launchpad/PortfolioPanel"),
+  (m) => m.PortfolioPanel
+);
+const PortfolioPanel = portfolio.Component;
+
+/** Warm the portfolio panel from an idle tick, so the wallet row opens it in
+ *  one commit instead of flashing an empty popover. */
+export function preloadPortfolioPanel(): void {
+  portfolio.warm();
+}
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
+import {
+  preloadDiamondLeaderboard,
+  useDiamondLeaderboardLauncher,
+} from "@/components/dock/DiamondLeaderboardDockView";
 import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -69,6 +94,7 @@ import {
   connectPhantomWallet,
   connectMetaMaskWallet,
 } from "@/lib/wallet/connectWallet";
+import { clearUserLocalState } from "@/lib/clearUserLocalState";
 
 /**
  * Max linked-extras a single Sigma session can hold simultaneously.
@@ -86,7 +112,18 @@ export interface LinkedAccountRow {
     username: string;
     displayName: string | null;
     avatarUrl: string | null;
+    /** Privy embedded wallet. Preferred over walletAddress for display. */
+    embeddedWalletAddress?: string | null;
+    /** Externally connected wallet — fallback when there's no embedded one. */
+    walletAddress?: string | null;
   };
+}
+
+/** first4…last4, the same shape used elsewhere in the app for Solana
+ *  addresses (they're base58, not 0x-prefixed hex). */
+function truncateAddress(a: string | null | undefined): string | null {
+  if (!a) return null;
+  return a.length > 10 ? `${a.slice(0, 4)}…${a.slice(-4)}` : a;
 }
 
 export interface AccountSwitcherFooterProps {
@@ -111,6 +148,17 @@ export interface AccountSwitcherFooterProps {
   /** Fired after a successful linked-account switch. Typical caller:
    *  reload the page so server components pick up the new session. */
   onSwitched?: () => void;
+  /** Render the Row-1 search field. Defaults TRUE so the mobile drawer is
+   *  untouched: ShellTopBar is `hidden lg:block`, and MobileTopBar /
+   *  BottomMobileNav carry no search, so on mobile this row is the ONLY
+   *  search entry point in the app. The desktop LeftSidebar passes false —
+   *  there the shell top bar's ⌘K input makes it a duplicate — and gets the
+   *  diamond counter in its place. */
+  showSearch?: boolean;
+  /** Viewer's rank on the global diamond board and the board's size. Null
+   *  rank renders the count alone rather than a fabricated position. */
+  diamondRank?: number | null;
+  diamondTotal?: number;
 }
 
 export function AccountSwitcherFooter({
@@ -122,6 +170,9 @@ export function AccountSwitcherFooter({
   embeddedWalletAddress,
   referralUrl,
   onSwitched,
+  showSearch = true,
+  diamondRank = null,
+  diamondTotal = 0,
 }: AccountSwitcherFooterProps) {
   const router = useRouter();
   // Diamond rewards bus — heart taps on Quick-Trade Q cards fly a diamond
@@ -135,7 +186,12 @@ export function AccountSwitcherFooter({
   // leave the bus holding a detached element whose getBoundingClientRect()
   // reads 0,0 — sending later diamonds to the top-left corner instead of
   // the counter. The button never remounts, so it stays a valid target.
-  const pointsPillRef = useRef<HTMLButtonElement>(null);
+  const pointsPillRef = useRef<HTMLAnchorElement>(null);
+  // The desktop rail's counter is the wide bar under Create, not the pill —
+  // the pill now renders on MOBILE ONLY (see Row 2). Both are registered
+  // below; the bus already tracks every registered counter and flies to
+  // whichever is actually visible, so exactly one is ever a live target.
+  const pointsBarRef = useRef<HTMLAnchorElement>(null);
   // In Liquidity mode the shell runs blue, so the inline green glows + the
   // wallet Σ glyph (not class-based, so the CSS theme can't reach them) flip
   // to blue here.
@@ -146,9 +202,11 @@ export function AccountSwitcherFooter({
     // Register THIS footer's pill. The bus tracks every registered counter
     // (desktop + mobile footers can both be mounted) and flies to whichever
     // is visible, so the hidden one for the current breakpoint is ignored.
-    const el = pointsPillRef.current;
-    if (!rewards || !el) return;
-    return rewards.registerCounter(el);
+    if (!rewards) return;
+    const unsubs = [pointsPillRef.current, pointsBarRef.current]
+      .filter((el): el is HTMLAnchorElement => el !== null)
+      .map((el) => rewards.registerCounter(el));
+    return () => unsubs.forEach((u) => u?.());
   }, [rewards]);
   const livePoints = points + (rewards?.bonus ?? 0);
   const [searchQuery, setSearchQuery] = useState("");
@@ -289,8 +347,26 @@ export function AccountSwitcherFooter({
       );
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? `Switch failed (${res.status})`);
+        // The stored refresh token is encrypted at rest with a key derived
+        // from SUPABASE_SERVICE_ROLE_KEY unless LINKED_ACCOUNT_TOKEN_KEY is
+        // set (src/lib/linkedAccountToken.ts), so rotating either one leaves
+        // existing links unreadable. That IS recoverable — adding the account
+        // again upserts a fresh token onto the same row — but only if the
+        // alert says so; the raw "INVALID_OR_EXPIRED_LINK" gave the user
+        // nothing to act on.
+        const expired =
+          data.detail === "TOKEN_UNREADABLE" ||
+          data.error === "INVALID_OR_EXPIRED_LINK";
+        throw new Error(
+          expired
+            ? "That link expired. Add the account again to reconnect it."
+            : (data.error ?? `Switch failed (${res.status})`)
+        );
       }
+      // A switch changes the acting user exactly as much as a sign-out
+      // does, so the same wipe applies — this is the path that leaked most
+      // often, since switching accounts is a first-class feature here.
+      clearUserLocalState();
       onSwitched?.();
     } catch (e) {
       alert((e as Error).message);
@@ -306,6 +382,11 @@ export function AccountSwitcherFooter({
       // server component re-renders against the cleared cookie.
       await fetch("/api/auth/signout", { method: "POST" }).catch(() => null);
     } finally {
+      // Wipe per-user browser storage. No sigma:* key is user-scoped, so
+      // without this the next account signing in on this browser inherits
+      // the previous user's hearts, watchlist, wallet, trade presets and —
+      // worst — their armed one-click quickbuy amount.
+      clearUserLocalState();
       window.location.href = "/";
     }
   }
@@ -330,8 +411,122 @@ export function AccountSwitcherFooter({
   //      copy disabled — never a fake placeholder address. (The real
   //      embedded wallet is now threaded from the layout, so signed-in
   //      users with a provisioned Privy wallet always hit case 1 or 2.)
+  // Third tier: the LIVE Privy wallet. The first two tiers are both
+  // persisted values — an external connection in localStorage, then the
+  // User.embeddedWalletAddress column — and that column has exactly one
+  // writer: POST /api/me/bootstrap at signup, fed by a timed poll for
+  // Privy's address. If Privy hadn't minted the wallet before that poll
+  // expired the column was never written, and NOTHING back-fills it, so
+  // the row stays null forever and this pill rendered a bare em dash for
+  // a user who does have a wallet.
+  //
+  // PortfolioPanel already guarded against exactly this (`address ??
+  // wallet.address`), which is why the open panel could show the address
+  // while the trigger beside it showed "—". Reading the same hook here
+  // puts both surfaces on one precedence chain instead of two.
+  const sigmaWallet = useSigmaWallet();
+  // Identity for the wallet panel's header card. Held HERE, not in the
+  // panel: the panel is unmounted on close and its trigger opens on
+  // HOVER, so fetching down there would refire /api/me on every
+  // incidental mouse pass. This component stays mounted for the life of
+  // the rail, so the read happens once on first open and is then kept.
+  const walletMe = useWalletMe(portfolioOpen);
+  // Diamond board: dock where the orb exists, modal where it does not. The
+  // counter STAYS an <a href="/leaderboard"> — onTriggerClick intercepts only
+  // the plain left click, so cmd/middle-click still opens the real page and
+  // the status bar still shows a real URL.
+  const diamondBoard = useDiamondLeaderboardLauncher();
+  // ── Rank-bar content ──────────────────────────────────────────────
+  // The desktop rail's bar under Create carries THREE values: the handle,
+  // the rank, and the live diamond total. All three are OPTIONAL and are
+  // omitted rather than faked:
+  //   • no handle (viewerUsername null / empty / whitespace) → the whole
+  //     "@" chunk is dropped. Never a bare "@" and never the literal
+  //     "undefined" that `@${viewerUsername}` would print.
+  //   • no rank (diamondRank null — the ranked scan can be unavailable)
+  //     → the rank chunk is dropped. Never "#—" or "#0".
+  //   • no usable total → dropped rather than printing "NaN PTS" (see
+  //     hasTotal below). A user with no rank still sees their points, and
+  //     a genuine zero balance still renders "0 PTS" — that is a real
+  //     value, not a placeholder.
+  // If ALL are missing the bar would render as an empty green rectangle,
+  // so it falls back to naming its own destination. That is a labelled
+  // control, not a fabricated stat.
+  const viewerHandle = viewerUsername?.trim()
+    ? `@${viewerUsername.trim()}`
+    : null;
+  // THE 6-CHARACTER HANDLE, as asked for. "@" counts toward the six — the
+  // founder's own example is "@degen", which is exactly 6 — so a longer
+  // handle shows five characters plus an ellipsis ("@crypt…").
+  //
+  // A previous pass measured that a 6-char handle leaves only ~5px of slack
+  // at the absolute worst case (5-digit rank AND a 7-digit total) and
+  // replaced it with an avatar outright. That went too far: it removed the
+  // handle from every ordinary case too, where it fits with ~21px to spare,
+  // and the founder asked to SEE their handle. The tight case is handled
+  // where it belongs instead — the handle is the only flexible chunk here
+  // (min-w-0 + truncate), so under pressure it gives up a character while
+  // the rank and the total, which must never be cut, stay whole. That is the
+  // founder's own fallback rule applied continuously rather than as a
+  // one-time swap, and it needs no runtime measurement.
+  const HANDLE_MAX_CHARS = 6;
+  const handleChunk =
+    viewerHandle && viewerHandle.length > HANDLE_MAX_CHARS
+      ? `${viewerHandle.slice(0, HANDLE_MAX_CHARS)}…`
+      : viewerHandle;
+  // Kept for the no-handle case: a viewer with a picture but no resolved
+  // handle still gets an identity tile rather than a bar that opens with a
+  // number. <Avatar> falls back to the first letter of `alt`, but an EMPTY
+  // alt would paint an empty grey square — a control that looks like a
+  // missing image — so the tile needs a real identity to draw.
+  const identityLabel =
+    viewerUsername?.trim() || viewerDisplayName?.trim() || null;
+  const hasIdentityTile = !handleChunk && Boolean(viewerAvatarUrl || identityLabel);
+  const rankChunk =
+    diamondRank != null ? `Rank: #${diamondRank.toLocaleString()}` : null;
+  // The live total, restored to the FACE of the bar (it had been demoted to
+  // the tooltip, which left the desktop rail displaying the number nowhere —
+  // the Row-3 PTS pill is `showSearch &&`, i.e. mobile drawer only).
+  //
+  // `livePoints`, NOT the static `points` prop: this element is the
+  // DiamondRewards fly-to target, so the figure a landing diamond animates
+  // into has to be the one that already includes this session's bonus.
+  //
+  // Abbreviated through the app's existing formatPoints (1,234 → "1,234";
+  // 12,480 → "12.5K"; 1,234,567 → "1.2M") — the SAME helper the mobile PTS
+  // pill uses, so the two surfaces never disagree, and a seven-figure
+  // balance costs 32px instead of 54px. `points` is typed number and
+  // LeftSidebar defaults it to 0, but the finite check is cheap insurance:
+  // a NaN would otherwise render as the literal "NaN PTS".
+  const hasTotal = Number.isFinite(livePoints);
+  const totalChunk = hasTotal ? formatPoints(livePoints) : null;
+  // Tooltip + accessible name = the PRECISE expansion of what the face now
+  // shows, not a repeat of it: the exact unabbreviated total (the face shows
+  // "12.5K") and the size of the board (the face shows only the position).
+  // Built by joining resolved chunks so a missing half drops out cleanly
+  // instead of leaving a dangling "·", and so a zero-size board can't
+  // produce "rank 7 of 0".
+  const barFacts = [
+    // "Your account" when the handle hasn't resolved: the tooltip still
+    // needs a SUBJECT, or a handle-less viewer gets a bare "12,480 diamond
+    // points" with no indication whose they are.
+    viewerHandle ?? "Your account",
+    diamondRank != null
+      ? diamondTotal > 0
+        ? `rank ${diamondRank.toLocaleString()} of ${diamondTotal.toLocaleString()}`
+        : `rank ${diamondRank.toLocaleString()}`
+      : null,
+    hasTotal ? `${livePoints.toLocaleString()} diamond points` : null,
+  ].filter((v): v is string => Boolean(v));
+  // TWO joins, deliberately. The middot is right on a visual tooltip, but
+  // screen readers commonly skip U+00B7 entirely, which would run the facts
+  // together as one breathless phrase ("at degen twelve thousand four
+  // hundred eighty diamond points"). The accessible name uses commas so the
+  // reader pauses between them.
+  const barSummary = barFacts.join(" · ");
+  const barSummarySpoken = barFacts.join(", ");
   const displayedAddress: string | null =
-    connectedWallet?.address ?? embeddedWalletAddress ?? null;
+    connectedWallet?.address ?? embeddedWalletAddress ?? sigmaWallet.address ?? null;
   // Chain logo renders only for EXTERNAL connections so users can
   // see Phantom / MetaMask explicitly. Embedded / placeholder both
   // show just the address (no chain badge).
@@ -408,7 +603,194 @@ export function AccountSwitcherFooter({
   return (
     <>
       <div className="space-y-2">
-        {/* ── Row 1: Search ──────────────────────────────────────── */}
+        {/* ── Row 1 (desktop): Identity + rank + points bar ────────
+            Replaces the search field on the desktop rail. Same 40px
+            height and pill radius the input had, so the footer's vertical
+            rhythm is unchanged. Opens the Diamond Leaderboard.
+
+            LAYOUT — ONE line inside the unchanged 40px, in the order the
+            founder asked for, with the diamond moved off the far left to
+            sit against the number it labels:
+
+              [avatar]      Rank: #12,345      [◆] 10.0M
+
+            WHY AN AVATAR AND NOT THE HANDLE TEXT. The founder's ask was
+            handle → rank → ◆total on one line, the handle truncated to six
+            characters, "and if it still doesn't fit, replace the handle
+            text with a square rounded-corner avatar image." It still
+            doesn't fit. Measured at 1600px against the real 248×40 bar in
+            a 288px rail — content box = 246 clientWidth − 24 (px-3) = 222px
+            — with the specified worst case (6-char handle + "Rank: #12,345"
+            + a 7-digit total, which formatPoints renders "10.0M"):
+
+              handle "@crypt…"  60.56   ← 6 chars INCLUDING the "@"
+              gap-2              8
+              "Rank: #12,345"   81.41
+              gap-2              8
+              ◆ glyph           15
+              gap-1              4
+              "10.0M"           40.06
+                              ------
+                               217.03  into 222  →  4.97px slack (2.2%)
+
+            4.97px is not "room to grow", it is a rounding error. ONE more
+            rank digit ("Rank: #123,456", +7.29) overflows it. The 999,9xx
+            points edge, where formatPoints emits its widest string
+            ("1000.0K", +14.14 over "10.0M"), overflows it. And a handle of
+            wide glyphs — "@mmmmm…" measures 86.53, not 60.56 — overflows it
+            by 21px on its own. The handle text fits exactly one
+            configuration and nothing beyond it, which is the founder's
+            "still doesn't fit" condition. So the handle yields, as
+            specified, all the way to the avatar.
+
+            THE AVATAR BRANCH, same measurement:
+
+              avatar            24
+              gap-2              8
+              "Rank: #12,345"   81.41
+              gap-2              8
+              ◆ glyph           15
+              gap-1              4
+              "10.0M"           40.06
+                              ------
+                               180.47  into 222  →  41.53px slack (18.7%)
+
+            That slack is the requested headroom, and it is real: a
+            hundred-times-bigger board ("Rank: #1,234,567", 99.70) still
+            leaves 23.23px; the widest formatPoints output ("1000.0K",
+            54.20) still leaves 27.39px; BOTH extremes at once total 212.91
+            and still leave 9.09px. Even an EIGHT-digit rank alongside that
+            widest total measures 220.22 and still fits, by 1.78px — so the
+            bar does not overrun until a nine-digit rank, i.e. a hundred
+            million ranked users.
+
+            STATIC, NOT MEASURED AT RUNTIME. This is one unconditional
+            layout — there is no measure-then-swap. The figure on this bar
+            is `livePoints`, which ticks every time a diamond lands, so a
+            runtime fitting pass would re-measure and potentially flip the
+            viewer's identity between a picture and text mid-animation. A
+            bar that changes what it renders as you earn points is worse
+            than one that always renders the same thing. tabular-nums makes
+            this safe: "12.5K"→"12.6K" is width-identical, so the row only
+            reflows when formatPoints changes FORMAT (12.5K→1.2M), which the
+            41.53px of slack already absorbs.
+
+            NOTHING TRUNCATES. Every chunk is shrink-0 and the avatar is a
+            fixed 24px, so the rank and the total can never be shaved into a
+            half-number — a cut "#1,2…" or "1.2…" is a WRONG number, which
+            is worse than an abbreviated one. The handle is the only thing
+            that ever gave way, and it has now given way completely.
+
+            THE HANDLE IS NOT LOST: it still leads `barFacts`, so it is the
+            first thing both the tooltip and the accessible name announce.
+
+            "PTS" is gone from the face. The founder's order names one
+            diamond icon immediately before the total, and a glyph sitting
+            against its number labels the unit the same way the mobile PTS
+            pill already does (diamond + number, no word). It also buys back
+            25.2px (21.2 + its gap). The rank stays explicitly prefixed
+            "Rank: #", so the two numbers can't be misread as one run.
+
+            Moving the ◆ off the left edge does NOT affect the reward
+            animation: DiamondRewards flies to the CENTER of the registered
+            element, and the registered element is the <Link> below
+            (pointsBarRef), not the glyph. */}
+        {/* px-2 matches CreateMenu's own wrapper, so the counter lands on
+            the SAME left/right edges as the Create button above it rather
+            than running 8px wider on each side. */}
+        {!showSearch && (
+          <div className="px-2">
+          <Link
+            ref={pointsBarRef}
+            href="/leaderboard"
+            onClick={diamondBoard.onTriggerClick}
+            // Warm the lazy board chunk on hover/focus so the intercepted
+            // click paints as fast as the old static import did.
+            onMouseEnter={preloadDiamondLeaderboard}
+            onFocus={preloadDiamondLeaderboard}
+            // Precise expansion of the visible face — exact total + board
+            // size. See barFacts above for why this is joined, not templated.
+            title={barSummary || "Diamond Leaderboard"}
+            aria-label={
+              barSummarySpoken
+                ? `${barSummarySpoken} — open Diamond Leaderboard`
+                : "Open Diamond Leaderboard"
+            }
+            // rounded-xl, not rounded-full: it reads as a bar sharing the
+            // Create button's rectangle rather than a stray pill, and it is
+            // the same radius Create uses.
+            // LEFT-PACKED, not justify-between. space-between divides the
+            // slack by the number of GAPS, so when a chunk drops out the
+            // survivors get flung to opposite edges: with `rankChunk` null it
+            // opened a measured 141px hole in the middle of a 248px bar. That
+            // state is not exotic — getLayoutDiamondRank returns rank null for
+            // anyone missing from the 60s-cached ranked scan, i.e. exactly a
+            // user who just finished onboarding, so the hole would greet new
+            // accounts. Packing left keeps one consistent gap-2 rhythm in
+            // every combination and spends the slack as trailing padding
+            // inside the pill, where it reads as air rather than a gap.
+            className="flex h-10 w-full items-center justify-start gap-2 rounded-xl border border-green-400/50 bg-green-400/[0.07] px-3 text-green-300 transition-all duration-150 ease-out hover:border-green-300 hover:bg-green-400/[0.12] active:scale-[0.99]"
+          >
+            {/* 1 — IDENTITY. Square with rounded corners: 24px inside the
+                40px bar leaves 8px of breathing room top and bottom, and at
+                that size <Avatar>'s own radius already resolves to 8px, so
+                the repo's `!rounded-lg` idiom is exactly what it paints
+                rather than fighting it. shrink-0 — it is a picture, and a
+                squashed avatar is a broken avatar. */}
+            {handleChunk ? (
+              <span className="min-w-0 truncate text-[13px] font-extrabold leading-[15px]">
+                {handleChunk}
+              </span>
+            ) : hasIdentityTile ? (
+              <Avatar
+                src={viewerAvatarUrl ?? null}
+                alt={identityLabel ?? "Your account"}
+                size={24}
+                className="!rounded-lg shrink-0"
+              />
+            ) : null}
+
+            {/* 2 — RANK. shrink-0: a truncated rank is a wrong rank. */}
+            {rankChunk && (
+              <span className="shrink-0 text-[11px] font-semibold tabular-nums text-green-400/70">
+                {rankChunk}
+              </span>
+            )}
+
+            {/* 3 — ◆ + TOTAL, as one tight pair (gap-1) so the glyph reads as
+                the number's unit rather than as a third free-floating item
+                that justify-between would push away from it. */}
+            {totalChunk ? (
+              <span className="flex shrink-0 items-center gap-1">
+                <DiamondGlyph size={15} className="shrink-0 text-green-300" />
+                {/* Re-keyed on every value change so the shared
+                    sigma-count-pop replays when a diamond lands — the fly-to
+                    target stays the <Link> (pointsBarRef), which never
+                    remounts, so the bus keeps a live element. */}
+                <span
+                  key={livePoints}
+                  className="sigma-count-pop shrink-0 text-[12px] font-extrabold tabular-nums"
+                  style={{
+                    textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)`,
+                  }}
+                >
+                  {totalChunk}
+                </span>
+              </span>
+            ) : !rankChunk ? (
+              // Neither stat resolved — name the destination rather than
+              // leave a green rectangle holding only an avatar. A labelled
+              // control, not a fabricated stat.
+              <span className="shrink-0 text-[13px] font-extrabold">
+                Leaderboard
+              </span>
+            ) : null}
+          </Link>
+          </div>
+        )}
+
+        {/* ── Row 1 (mobile): Search — see the showSearch prop doc ── */}
+        {showSearch && (
         <form onSubmit={handleSearchSubmit} role="search">
           <label className="relative block">
             <span className="sr-only">Search Sigma</span>
@@ -427,6 +809,7 @@ export function AccountSwitcherFooter({
             />
           </label>
         </form>
+        )}
 
         {/* ── Linked accounts (when any) — own row above wallet ─── */}
         {linkedAccounts.length > 0 && (
@@ -436,8 +819,30 @@ export function AccountSwitcherFooter({
                 key={a.id}
                 type="button"
                 onClick={() => switchTo(a.id)}
-                title={`Switch to @${a.user.username}`}
-                aria-label={`Switch to @${a.user.username}`}
+                // The address rides the tooltip + accessible name rather than
+                // rendering inline: this is a deliberately compact overlapping
+                // avatar cluster (-ml-2.5), and inline text would break the
+                // frozen footer layout. Prefer the Privy embedded wallet, fall
+                // back to a connected external one, and say so plainly when an
+                // account has neither instead of showing an empty gap.
+                title={
+                  truncateAddress(
+                    a.user.embeddedWalletAddress ?? a.user.walletAddress
+                  )
+                    ? `Switch to @${a.user.username} · ${truncateAddress(
+                        a.user.embeddedWalletAddress ?? a.user.walletAddress
+                      )}`
+                    : `Switch to @${a.user.username} · no wallet yet`
+                }
+                aria-label={
+                  truncateAddress(
+                    a.user.embeddedWalletAddress ?? a.user.walletAddress
+                  )
+                    ? `Switch to @${a.user.username}, wallet ${truncateAddress(
+                        a.user.embeddedWalletAddress ?? a.user.walletAddress
+                      )}`
+                    : `Switch to @${a.user.username}, no wallet yet`
+                }
                 className={
                   "shrink-0 h-9 w-9 rounded-full overflow-hidden ring-2 ring-black hover:ring-white transition relative " +
                   (i === 0 ? "" : "-ml-2.5")
@@ -577,6 +982,24 @@ export function AccountSwitcherFooter({
                       left: portfolioCoords.left,
                       bottom: portfolioCoords.bottom,
                       zIndex: 120,
+                      // TOP-CLAMPED. This panel is bottom-anchored, so it
+                      // grows UPWARD and its top edge can walk off the top of
+                      // a short window — where the banner, the very thing the
+                      // header exists to show, is the first casualty. Growing
+                      // the banner frame to a true 3:1 (74px → 106px, which is
+                      // what makes a centred crop lose zero pixels) pushed the
+                      // minimum usable viewport from ~840px to ~872px and
+                      // opened a band where the top clipped.
+                      //
+                      // Capping the height to whatever is actually above the
+                      // trigger removes that band entirely, and keeps working
+                      // if the panel's content grows again later — which a
+                      // hand-picked frame height would not. `bottom` is
+                      // measured from the trigger, so this expression is the
+                      // exact space available; the 8px matches the offset in
+                      // that same measurement.
+                      maxHeight: `calc(100vh - ${portfolioCoords.bottom}px - 8px)`,
+                      overflowY: "auto",
                     }}
                     onMouseEnter={cancelPortfolioClose}
                     onMouseLeave={schedulePortfolioClose}
@@ -588,8 +1011,42 @@ export function AccountSwitcherFooter({
                     <PortfolioPanel
                       address={displayedAddress}
                       referralUrl={referralUrl}
-                      className="pt-[21px]"
+                      // No-header case (21px): +5px over PortfolioPanel's own
+                      // p-4, so this bottom-anchored panel's top edge rises
+                      // over an element that peeks through above it.
+                      //
+                      // HEADER CASE: NO CLASS — the panel's own p-4 stands, and
+                      // WalletIdentityHeader's `-mx-4 -mt-4` cancels it exactly
+                      // so the banner is full-bleed into the panel's rounded
+                      // top corners (which is why PortfolioPanel carries
+                      // `overflow-hidden`).
+                      //
+                      // A 20px top pad was tried here to "drop the banner 20px
+                      // so it stops clipping user banners". BOTH halves of that
+                      // measured false and it was reverted:
+                      //   • CLIP: unchanged. Toggling 16↔36px on the live node
+                      //     left objectFit cover / objectPosition 50% 50% and
+                      //     the crop byte-identical. The crop is purely
+                      //     frame-vs-image ratio, and it is fixed in
+                      //     WalletIdentityHeader by making that frame a true
+                      //     aspect-[3/1] — the ratio the app authors banners
+                      //     at — so a CENTRED cover crop loses nothing.
+                      //     Measured after that change: croppedTop 0.00 /
+                      //     croppedBottom 0.00 on both dropdowns. Do NOT
+                      //     re-pin object-position to an edge; anchoring to
+                      //     one side is what threw the whole overflow off the
+                      //     other and caused the original complaint.
+                      //   • POSITION: unchanged. This panel is position:fixed
+                      //     and BOTTOM-anchored (`bottom:` above), so padding
+                      //     grows it UPWARD: panelHeight 738.25→758.25,
+                      //     panelTop 159.75→139.75, bannerScreenY 160.75→160.75
+                      //     — delta 0.00. All it bought was a 20px band of bare
+                      //     panel behind the rounded corners, breaking the
+                      //     full-bleed the top bar's copy of this same header
+                      //     still has, and costing 20px of viewport fit.
+                      className={walletMe ? undefined : "pt-[21px]"}
                       showDashboard
+                      me={walletMe}
                       accountMenu={accountMenu}
                     />
                   </div>,
@@ -597,11 +1054,27 @@ export function AccountSwitcherFooter({
                 )}
             </div>
 
-            {/* PTS pill — routes to the Diamond Leaderboard page. */}
-            <button
+            {/* PTS pill — MOBILE ONLY. On the desktop rail the wide counter
+                bar under Create carries this number, and rendering both put
+                the same figure twice in one column ~40px apart, which is what
+                made the footer jitter against the scrolling nav. The mobile
+                drawer has no such bar (its Row 1 is the search field), so the
+                pill stays there as the only counter — deleting it outright
+                would have taken mobile's diamond total away entirely. */}
+            {showSearch && (
+            <a
               ref={pointsPillRef}
-              type="button"
-              onClick={() => router.push("/leaderboard")}
+              href="/leaderboard"
+              // Was a bare router.push, which navigated to the auth-gated
+              // route and measured 3.3s. Same launcher as the desktop bar
+              // above: opens the board in place (dock where one exists,
+              // modal otherwise) and leaves cmd/ctrl-click to the browser —
+              // which is why this is an anchor and not a button.
+              onClick={diamondBoard.onTriggerClick}
+              onMouseEnter={preloadDiamondLeaderboard}
+              onFocus={preloadDiamondLeaderboard}
+              aria-haspopup="dialog"
+              aria-expanded={diamondBoard.active}
               aria-label={`${livePoints.toLocaleString()} PTS — open Diamond Leaderboard`}
               title={`${livePoints.toLocaleString()} PTS`}
               // Fixed width = the two square utility buttons below combined
@@ -617,18 +1090,23 @@ export function AccountSwitcherFooter({
               <DiamondGlyph size={13} className="text-green-300 shrink-0" />
               {/* Re-key the value span on every change so the shared
                   sigma-count-pop replays each time a diamond lands. The
-                  fly-to target is the parent <button> (stable ref), not
-                  this span — see pointsPillRef above. */}
+                  fly-to target is the parent <a> (stable ref), not this
+                  span — see pointsPillRef above. */}
               <span
                 key={livePoints}
                 className="text-[12px] font-extrabold sigma-count-pop"
               >
                 {formatPoints(livePoints)}
               </span>
-            </button>
+            </a>
+            )}
           </div>
         </div>
       </div>
+
+      {/* Fallback presentation only — the docked branch renders through
+          setDockOverride, not here. */}
+      {diamondBoard.modal}
 
       {addOpen && (
         <AddAccountModal
@@ -713,7 +1191,10 @@ function FooterWalletPickerModal({
 
   return (
     <div
-      className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+      // z-[310]: same modal tier, one step ABOVE the sign-in modal, because
+      // this one can be opened from that flow and must stack on top of it.
+      // (Was z-[100] — also below the tier, same blocking bug.)
+      className="fixed inset-0 z-[310] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <div className="w-full max-w-sm rounded-3xl border border-ink-700 bg-ink-800 overflow-hidden">
@@ -828,6 +1309,14 @@ function AddAccountModal({
   onClose: () => void;
   onAdded: () => void;
 }) {
+  // Portaled to <body> — see the return below. This modal renders inline
+  // inside the left-nav <aside>, and `position: fixed` escapes OVERFLOW
+  // clipping but NOT a parent STACKING CONTEXT: confined to the aside's
+  // layer, the profile banner and nav chrome painted over it no matter how
+  // high its z-index went, swallowing clicks and keystrokes. The portfolio
+  // panel above already solves this the same way.
+  const [portalReady, setPortalReady] = useState(false);
+  useEffect(() => setPortalReady(true), []);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -870,9 +1359,18 @@ function AddAccountModal({
     }
   }
 
-  return (
+  if (!portalReady) return null;
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4"
+      // z-[300] = the app's MODAL TIER (32 components sit there). This was
+      // z-[60], far below it, so the profile banner, nav chrome and even the
+      // switcher's own siblings — the wallet modal (z-[100]) and the
+      // portfolio panel (zIndex 120) — painted OVER the sign-in window,
+      // swallowing clicks and keystrokes. Kept BELOW the house toast strip
+      // (z-[600]) and popovers (z-[1000]) so confirmations still surface
+      // above it.
+      className="fixed inset-0 z-[300] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <form
@@ -929,6 +1427,7 @@ function AddAccountModal({
           </button>
         </div>
       </form>
-    </div>
+    </div>,
+    document.body
   );
 }

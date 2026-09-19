@@ -13,11 +13,15 @@ import { PublicKey, LAMPORTS_PER_SOL } from "@solana/web3.js";
 import { useSigma, type SigmaTxResult } from "./useSigma";
 import { useSigmaDex } from "./useSigmaDex";
 import { applySlippage } from "./dexPoolDecode";
+import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 
 export interface TokenTradeInput {
   mint: string;
   /** "presale" | "live" | "graduated" — graduated routes to the AMM. */
   phase: string;
+  /** Names the token in the chain guard's refusal. Optional: a caller holding
+   *  only a mint still gets a sentence, never a parser's error text. */
+  ticker?: string | null;
 }
 
 export interface TokenTrade {
@@ -59,14 +63,27 @@ export function useTokenTrade(token: TokenTradeInput): TokenTrade {
   const dex = useSigmaDex();
   const isAmm = token.phase === "graduated";
   const mintStr = token.mint;
+  const ticker = token.ticker ?? null;
+
+  // ⚠️ CHAIN FIRST, BY NAME — NOT BY WHETHER A BASE58 PARSER THROWS.
+  // This parsed the mint with `new PublicKey` and read a throw as "no mint", so
+  // a live Robinhood market (0x…) reached buy() and sell() as `mint === null`,
+  // and the swap panels routed through this hook surfaced "Invalid token mint"
+  // — a parser's verdict, said about a real market on another chain. That is
+  // the defect tradeChainGuard.ts exists to abolish, left standing in the one
+  // shared router, and invisible to verify-indexer §6c, whose walk stopped at
+  // src/components. The guard now gates the parse itself, so no trade below
+  // can be handed a mint it blocked, and the refusal is the guard's sentence.
+  const chainBlock = useMemo(() => solanaTradeBlock(mintStr, ticker), [mintStr, ticker]);
 
   const mint = useMemo(() => {
+    if (chainBlock) return null;
     try {
       return new PublicKey(mintStr);
     } catch {
       return null;
     }
-  }, [mintStr]);
+  }, [chainBlock, mintStr]);
 
   const buy = useCallback(
     async (
@@ -74,7 +91,7 @@ export function useTokenTrade(token: TokenTradeInput): TokenTrade {
       slippagePct: number,
       opts?: { minTokensOut?: bigint; referrer?: PublicKey | null }
     ): Promise<SigmaTxResult> => {
-      if (!mint) throw new Error("Invalid token mint");
+      if (!mint) throw new Error(chainBlock?.message ?? "Invalid token mint");
       const lamports = BigInt(Math.round(amountSol * LAMPORTS_PER_SOL));
 
       if (isAmm) {
@@ -101,7 +118,7 @@ export function useTokenTrade(token: TokenTradeInput): TokenTrade {
         applySlippage(await sigma.quoteBuy(mint, amountSol), slippagePct);
       return sigma.buy(mint, amountSol, { minTokensOut });
     },
-    [isAmm, mint, dex, sigma]
+    [isAmm, mint, chainBlock, dex, sigma]
   );
 
   const sell = useCallback(
@@ -110,7 +127,7 @@ export function useTokenTrade(token: TokenTradeInput): TokenTrade {
       slippagePct: number,
       opts?: { referrer?: PublicKey | null }
     ): Promise<SigmaTxResult> => {
-      if (!mint) throw new Error("Invalid token mint");
+      if (!mint) throw new Error(chainBlock?.message ?? "Invalid token mint");
       if (tokensRaw <= 0n) throw new Error("Amount too small to sell.");
       if (isAmm) {
         return dex.swap(mint, tokensRaw, false, {
@@ -123,7 +140,7 @@ export function useTokenTrade(token: TokenTradeInput): TokenTrade {
         minSolOut: applySlippage(quote, slippagePct),
       });
     },
-    [isAmm, mint, dex, sigma]
+    [isAmm, mint, chainBlock, dex, sigma]
   );
 
   const tokensForSol = useCallback(

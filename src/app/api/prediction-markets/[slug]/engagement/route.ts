@@ -33,6 +33,7 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { supabaseAdmin } from "@/lib/supabase/server";
 
 const TOGGLE_KINDS = new Set(["HEART", "REPOST", "BOOKMARK"]);
@@ -56,6 +57,25 @@ const COUNTER_COLUMN: Record<string, string> = {
   QUOTE: "repostCount",
   BOOKMARK: "bookmarkCount",
   SHARE: "shareCount",
+};
+
+// Per-kind caps, keyed by ACTION rather than net state (an un-heart then
+// re-heart consumes two slots) — the timeline convention in rateLimit.ts.
+// Reuses SOCIAL_LIMITS so a market heart and a post like share one policy;
+// SHARE has no timeline equivalent, so it borrows the repost window.
+//
+// Load-bearing for the ACTION kinds especially: REPLY / QUOTE / SHARE write
+// a fresh row and bump a PUBLIC counter on every POST, with no one-row-per-
+// user ceiling to fall back on the way the toggle kinds have. Without this
+// gate a scripted loop inflates replyCount / repostCount / shareCount on any
+// market card and grows MarketEngagement without bound.
+const KIND_LIMITS: Record<string, { max: number; windowMs: number }> = {
+  HEART: SOCIAL_LIMITS.like,
+  REPLY: SOCIAL_LIMITS.comment,
+  REPOST: SOCIAL_LIMITS.repost,
+  QUOTE: SOCIAL_LIMITS.postCreate,
+  BOOKMARK: SOCIAL_LIMITS.bookmark,
+  SHARE: SOCIAL_LIMITS.repost,
 };
 
 export async function POST(
@@ -90,6 +110,9 @@ export async function POST(
     );
   }
 
+  const gate = rateLimit(`market:engagement:${kind}:${user.id}`, KIND_LIMITS[kind]);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   const captionRaw = typeof body.caption === "string" ? body.caption : null;
   const caption =
     captionRaw !== null ? captionRaw.trim().slice(0, CAPTION_MAX) : null;
@@ -108,15 +131,22 @@ export async function POST(
 
       let active = true;
       let engagementId: string | null = null;
+      let delta = 1;
 
       if (TOGGLE_KINDS.has(kind)) {
-        const existing = await tx.marketEngagement.findFirst({
+        // deleteMany, not findFirst+delete — MarketEngagement has no
+        // unique (marketId, userId, kind) key, so two concurrent
+        // POSTs can both pass a read-then-insert check and leave
+        // duplicate rows. Toggling OFF removes EVERY row of the kind
+        // and decrements by the true count removed, so a raced
+        // double-insert self-heals on the next toggle instead of
+        // leaving a permanently-active heart + a drifted counter.
+        const removed = await tx.marketEngagement.deleteMany({
           where: { marketId: market.id, userId: user.id, kind: kind as never },
-          select: { id: true },
         });
-        if (existing) {
-          await tx.marketEngagement.delete({ where: { id: existing.id } });
+        if (removed.count > 0) {
           active = false;
+          delta = -removed.count;
         } else {
           const created = await tx.marketEngagement.create({
             data: {
@@ -129,6 +159,7 @@ export async function POST(
           });
           engagementId = created.id;
           active = true;
+          delta = 1;
         }
       } else {
         // Action kind — always create a fresh row.
@@ -143,11 +174,11 @@ export async function POST(
         });
         engagementId = created.id;
         active = true;
+        delta = 1;
       }
 
       // Atomically bump the matching counter on the market row.
       const column = COUNTER_COLUMN[kind];
-      const delta = active ? 1 : -1;
       const updateData: Prisma.PredictionMarketUpdateInput = {
         [column]: { increment: delta },
       };
@@ -181,9 +212,12 @@ export async function POST(
     // Realtime — push the new counts so any subscribed clients
     // re-render in <1s. Same channel + best-effort pattern the
     // bet route uses; failure does not fail the engagement.
-    await supabaseAdmin
-      .channel(`prediction-market:${slug}`)
-      .send({
+    // Hold + remove the channel so the singleton admin client doesn't
+    // leak a RealtimeChannel per engagement (the auction bid pattern —
+    // auctions/[id]/bid/route.ts).
+    const ch = supabaseAdmin.channel(`prediction-market:${slug}`);
+    try {
+      await ch.send({
         type: "broadcast",
         event: "engagement:updated",
         payload: {
@@ -197,8 +231,12 @@ export async function POST(
             avatarUrl: user.avatarUrl ?? null,
           },
         },
-      })
-      .catch(() => {});
+      });
+    } catch {
+      /* best-effort — never fails the engagement */
+    } finally {
+      void supabaseAdmin.removeChannel(ch);
+    }
 
     return NextResponse.json({
       ok: true,
@@ -241,6 +279,24 @@ export async function GET(
     },
   });
   if (!market) {
+    // Client-synthesized demo markets — token-attached shapes from
+    // launchToPredictionShape (`t-<ticker>-<mint8>`) and the seeded fixtures
+    // (`demo-market-*`) — have no PredictionMarket row. Every mounted cue
+    // card does one cold-load GET here, so a 404 turns the For You feed into
+    // console spam. Zero counts are the honest answer for them.
+    if (slug.startsWith("demo-market-") || /^t-[a-z0-9]+-/.test(slug)) {
+      return NextResponse.json({
+        ok: true,
+        counts: {
+          heartCount: 0,
+          replyCount: 0,
+          repostCount: 0,
+          bookmarkCount: 0,
+          shareCount: 0,
+        },
+        activeKinds: [],
+      });
+    }
     return NextResponse.json({ error: "MARKET_NOT_FOUND" }, { status: 404 });
   }
 

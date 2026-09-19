@@ -29,7 +29,7 @@
 //     wallet + followers), 𝕏 (social/contract links), T10 pill (holder
 //     breakdown). Smaller stats expose a title tooltip.
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
@@ -48,6 +48,7 @@ import {
   Megaphone,
   MessageCircle,
   MoreVertical,
+  PictureInPicture2,
   Quote,
   Repeat2,
   Send,
@@ -67,13 +68,28 @@ import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { isLiveTerminal, terminalLinks } from "@/lib/terminal/source";
 import {
   getTokenTradeFees,
+  toFeeChain,
   feeLabel,
   type TradeFeeBreakdown,
+  type FeeStage,
 } from "@/lib/launchpad/fees";
-import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import { toggleFavoriteMint } from "@/lib/launchpad/useLocalFavorites";
 import { useTokenQuote } from "./useTokenQuote";
 import { useShareDM } from "./useShareDM";
+import { ItemActionsMenu } from "./ItemActionsMenu";
+import { usePinnedItems } from "./pinnedItems";
+import {
+  flashItemToast,
+  standardItemActions,
+} from "./standardItemActions";
 import { getTerminalEntryByMint, type TerminalEntry } from "./terminalData";
+// Round 26: the @handle hover popover renders the TradeView V2 profile
+// card (the exact component the V2 header's creator hover uses) instead
+// of the old bespoke dev card. Benign import cycle: TradeViewV2 already
+// imports CreatorBadges from this file; both bindings are render-time
+// function references, never touched at module-eval time.
+import { Tv2ProfileHoverCard } from "./tradeViewV2/TradeViewV2";
+import { CueAgeStamp } from "@/components/cuecards/CueAgeStamp";
 
 function fmtCompact(n: number): string {
   if (!Number.isFinite(n)) return "—";
@@ -302,6 +318,7 @@ export function CreatorPfp({
 function BondingCurveFrame({ pct }: { pct: number }) {
   const clamped = Math.max(0, Math.min(100, pct));
   const complete = clamped >= 99.5;
+
   return (
     <>
       <svg
@@ -359,18 +376,33 @@ function BondingCurveFrame({ pct }: { pct: number }) {
   );
 }
 
-export function TerminalTokenRow({
+// Memo boundary (perf, 2026-07-26): the board re-renders on every search
+// keystroke / quick-buy edit at the column level; without this, all ~29
+// mounted rows re-render per keypress. Props are stable by construction —
+// BoardColumn pins its callbacks (see TerminalBoard) and `entry` identity
+// only changes when the feed refreshes — so memo turns typing into a
+// filter-only re-render. Named function inside memo keeps devtools names.
+export const TerminalTokenRow = memo(function TerminalTokenRow({
   entry,
   onOpen,
   onFastBuy,
-  quickBuySol = 0,
+  quickBuyUsd = 0,
+  dense = false,
 }: {
   entry: TerminalEntry;
   onOpen: (entry: TerminalEntry) => void;
   onFastBuy: (entry: TerminalEntry) => void;
   /** Active quick-buy amount (SOL) from the column toolbar — shown on the
    *  Fast Buy button and spent by the parent's onFastBuy handler. */
-  quickBuySol?: number;
+  /** Column quick-buy amount, DOLLARS (USD-first 2026-08-23). */
+  quickBuyUsd?: number;
+  /** Round 35 (item 2): dock-context density. The dock's ~456px rows are
+   *  narrower than the board's columns, so `dense` (a) drops the r26
+   *  right-edge CueAgeStamp — the tier-2 creator line already carries the
+   *  green age, so the stamp read as a SECOND "days live" on the right —
+   *  and (b) compacts the Fast Buy pill so it stops crunching the card.
+   *  The board never passes this; its rendering is byte-identical. */
+  dense?: boolean;
 }) {
   const { launch, features } = entry;
   const up = launch.change24h >= 0;
@@ -379,20 +411,47 @@ export function TerminalTokenRow({
   // The fee a trade pays depends on where the token is in its lifecycle, and
   // switches AUTOMATICALLY as the token graduates / grows (see the master
   // revenue model in src/lib/launchpad/fees.ts):
-  //   • Bonding curve ("new"/"mid") → 1.30%  (0.45 creator · 0.15 referral ·
-  //     0.70 house; with the coin's Cashback toggle on, the creator's 0.45%
-  //     is redirected to traders instead).
-  //   • Graduated, $69K–$15M MC → DEX 1.25%  (0.35 creator · 0.15 referral ·
-  //     0.50 house · 0.25 LP).
+  // ⚠️ AND ON WHICH CHAIN — THIS BLOCK LISTED ONLY SOLANA'S SCHEDULE.
+  // The call two lines below passes `chain: toFeeChain(launch.chain)` and
+  // routinely returns the Robinhood tiers, which this enumeration did not
+  // mention at all. A reader checking the popover against these numbers would
+  // find them disagreeing on every Robinhood row and conclude the UI was wrong.
+  // (It also still described the Cashback redirect as live; nothing implements
+  // cashback on either chain — see the CASHBACK note in fees.ts.)
+  //   • Bonding curve ("new"/"mid"), SOLANA → 1.30%  (0.50 creator ·
+  //     0.10 referral · 0.20 LP · 0.50 house).
+  //   • Bonding curve, ROBINHOOD → 1.30%  (0.60 creator · 0.20 LP ·
+  //     0.10 referral · 0.40 house).
+  //   • Graduated, ROBINHOOD → DEX 1.30%  (0.60 creator · 0.20 LP ·
+  //     0.10 referral · 0.40 house) — same split as its curve, no MC tiering.
+  //   • Graduated, $69K–$15M MC → DEX 1.30%  (0.40 creator · 0.10 referral ·
+  //     0.60 house · 0.20 LP).
   //   • Graduated, $15M+ MC → DEX 0.30%  (0.05 creator · 0.05 house ·
-  //     0.20 LP).
+  //     0.20 LP; the referral leg is 0 at this tier).
   // Detection keys off the same `bucket` + market cap the board already
   // assigns, so a token flipping to "graduated" (or crossing $15M) re-prices
   // its quick-trade fee with no other change. `hasReferrer: true` shows the
-  // canonical split including the referral slice (payout wiring is a future
-  // task).
+  // canonical split including the referral slice. That slice is CARVED OUT of
+  // the CREATOR's leg, never Sigma's and never added on top — this block said
+  // "carved out of house" through the migration that inverted it.
+  //
+  // THE TWO UNPAYABLE CASES NO LONGER LAND IN THE SAME PLACE. With no referrer
+  // the leg folds to house, so on Robinhood house takes 0.40% referred and
+  // 0.50% unreferred. On a SELF-REFERRAL it returns to the creator instead
+  // (0.70%), leaving house whole at 0.40% — a trader passing their own address
+  // gains nothing, which is what removes the incentive to try.
+  //
+  // WHERE THE SLICE GOES ALSO DIFFERS BY CHAIN: both EVM contracts credit the
+  // referrer on chain, per trade, while Solana's BONDING leg is still HELD IN
+  // TREASURY until attribution ships. Canonical on both chains; actually paid
+  // out on one.
+  //
+  // ⚠️ THESE BULLETS ARE A PARAPHRASE OF fees.ts AND HAVE DRIFTED TWICE — once
+  // listing only Solana, once carrying the previous migration's EVM numbers.
+  // verify-usd-surfaces §8b now reads this block RAW and pins it to the tier
+  // table, because §7/§7b strip comments and cannot see it.
   const tradeFee: TradeFeeBreakdown = getTokenTradeFees(
-    { bucket: entry.bucket, marketCapUsd: launch.marketCapUsd },
+    { bucket: entry.bucket, marketCapUsd: launch.marketCapUsd, chain: toFeeChain(launch.chain) },
     { hasReferrer: true, cashbackEnabled: features.cashback }
   );
   // Mock entries only: true when the row comes from the deterministic dev
@@ -423,9 +482,13 @@ export function TerminalTokenRow({
   // Watchlist shares the SAME localStorage favorites the DEX star uses;
   // Repost / Quote Post go through the shared token-quote pipeline (real
   // POST /api/posts Q-cards); Message reuses the share-via-DM modal.
-  const favorites = useLocalFavorites();
-  const { openQuote, repost, composer } = useTokenQuote();
+  // NOT useLocalFavorites(): that subscribes, so every star anywhere
+  // re-rendered all ~29 memoized board rows. This row only WRITES (it
+  // doesn't render star state), so it uses the non-subscribing helper.
+  const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { shareViaDM, dmModal } = useShareDM();
+  // Pin target (only present inside a pinned area, e.g. the token modal).
+  const pinned = usePinnedItems();
 
   // ── Heart → Diamond reward interaction ──────────────────────────
   // Tapping the heart "likes" the token and instantly earns the user a
@@ -520,32 +583,12 @@ export function TerminalTokenRow({
   // Every action closes the menu first; the work itself is fire-and-
   // forget (failures log only — the menu owns no error UI). Bookmark
   // and Blacklist Creator have no backend yet and keep close-only.
-  const onCallOut = () => {
-    setMenuOpen(false);
-    void fetch("/api/callouts", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        subjectKind: "TOKEN",
-        subjectId: launch.mint,
-        subjectName: launch.name,
-      }),
-    })
-      .then(async (res) => {
-        if (res.status === 429) {
-          const data = (await res.json().catch(() => ({}))) as {
-            remainingMs?: number;
-          };
-          console.warn(
-            "[terminal] Call Out on cooldown — remaining ms:",
-            data.remainingMs ?? "unknown"
-          );
-        } else if (!res.ok) {
-          console.error("[terminal] Call Out failed:", res.status);
-        }
-      })
-      .catch((err) => console.error("[terminal] Call Out failed:", err));
-  };
+  // (The round-24 standard ⋮ menu intentionally dropped "Call Out"; the
+  // orphaned handler that used to live here was deleted — it POSTed
+  // /api/callouts directly, bypassing the quote-first call composer, the
+  // shared 6h cooldown store and all user-facing feedback. The Call action
+  // lives on the engagement strip. Whether board rows should ALSO offer
+  // Call is a product call — flagged, not invented.)
   const onRepost = () => {
     setMenuOpen(false);
     void repost(launch);
@@ -553,6 +596,10 @@ export function TerminalTokenRow({
   const onQuotePost = () => {
     setMenuOpen(false);
     openQuote(launch);
+  };
+  const onReact = () => {
+    setMenuOpen(false);
+    openReact(launch);
   };
   const onMessage = () => {
     setMenuOpen(false);
@@ -566,7 +613,7 @@ export function TerminalTokenRow({
   };
   const onWatchlist = () => {
     setMenuOpen(false);
-    favorites.toggle(launch.mint);
+    toggleFavoriteMint(launch.mint);
   };
 
   // ── Creator Follow ───────────────────────────────────────────────
@@ -595,82 +642,31 @@ export function TerminalTokenRow({
       .finally(() => setFollowBusy(false));
   };
 
-  const activeFeatures = [
-    features.cashback && { tone: "green" as const, label: "Cashback", icon: <HandCoins size={18} /> },
-    features.bigRed && { tone: "rose" as const, label: "Big Red", icon: <Target size={18} /> },
-    features.goldenHour && { tone: "yellow" as const, label: "Golden Hour", icon: <AlarmClock size={18} /> },
-    features.tokenizedAgent && { tone: "green" as const, label: "Tokenized Agent", icon: <Bot size={18} /> },
-    features.pairUsdc && { tone: "blue" as const, label: "USDC pair", icon: <CircleDollarSign size={18} /> },
-  ].filter(Boolean) as { tone: "green" | "rose" | "yellow" | "blue"; label: string; icon: React.ReactNode }[];
+  // Round 16 (user): the corner shows ONE launch-contract icon — which
+  // smart contract the token launched on — instead of the old every-flag
+  // row. Precedence when several flags are set: goldenHour > bigRed >
+  // tokenizedAgent > cashback (the rarer/louder programs win). Tokens
+  // with none of the flags show nothing. The USDC glyph is a PAIR marker,
+  // not a launch type, so it renders alongside the one launch icon.
+  const launchFeature = features.goldenHour
+    ? { tone: "yellow" as const, label: "Golden Hour", icon: <AlarmClock size={18} /> }
+    : features.bigRed
+      ? { tone: "rose" as const, label: "Big Red", icon: <Target size={18} /> }
+      : features.tokenizedAgent
+        ? { tone: "green" as const, label: "Tokenized Agent", icon: <Bot size={18} /> }
+        : features.cashback
+          ? { tone: "green" as const, label: "Cashback", icon: <HandCoins size={18} /> }
+          : null;
 
-  return (
+  // Round 37 (item 2) / round 38 (item 3, amended): the badges render in
+  // DIFFERENT spots per density — board: teardrop+communities in the
+  // tier-1 cluster; dock (dense): the tier-2 right slot under the ⋮. The
+  // contract chip sits under the art in BOTH densities (the r38
+  // amendment reverted r37's dense re-seat), and dense tier-3's right
+  // edge hosts the launch-contract icon instead. Extracted once so both
+  // placements share the exact same markup + popovers.
+  const contractChip = (
     <>
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={open}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          open();
-        }
-      }}
-      className="group/card relative w-full text-left rounded-2xl border border-white/[0.07] bg-ink-800 p-2 cursor-pointer transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_16px_36px_-16px_rgba(0,0,0,0.78),0_0_0_1px_rgba(74,222,128,0.10)] hover:z-30 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/60"
-    >
-      {/* ── Body: square graphic + contract on the LEFT, a clean breathing
-          stack on the RIGHT. The card keeps its short-and-wide footprint;
-          a tidy gap + p-2.5 give every element room. ── */}
-      <div className="flex items-stretch gap-3">
-        {/* Left: prominent square graphic with the bonding ring, and the
-            truncated contract sitting BELOW it (hover reveals the full
-            address). Explicit h/w so the graphic box can never collapse. */}
-        <div className="shrink-0 self-start flex w-[90px] flex-col items-center gap-1">
-          <div className="group/img relative h-[90px] w-[90px]">
-            <div className="relative h-full w-full overflow-hidden rounded-xl bg-ink-900 ring-1 ring-inset ring-white/10">
-              {launch.imageUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={launch.imageUrl}
-                  alt=""
-                  aria-hidden
-                  loading="lazy"
-                  decoding="async"
-                  className="absolute inset-0 h-full w-full object-cover"
-                />
-              ) : (
-                <span
-                  className="absolute inset-0 flex items-center justify-center text-[50px] leading-none"
-                  aria-hidden
-                >
-                  {launch.emoji}
-                </span>
-              )}
-            </div>
-
-            {/* Bonding-curve progress — a green line tracing the graphic's
-                perimeter with a Sigma mark pinned to the bottom-right.
-                GRADUATED cards have no curve, so they skip it. */}
-            {entry.bucket !== "graduated" && (
-              <BondingCurveFrame pct={entry.bondingPct} />
-            )}
-
-            {/* full-art popover */}
-            <Popover className="left-0 top-[calc(100%+6px)] w-44">
-              <div className="h-44 w-full overflow-hidden rounded-lg bg-ink-900 ring-1 ring-inset ring-white/10 relative">
-                {launch.imageUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={launch.imageUrl} alt="" aria-hidden loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover" />
-                ) : (
-                  <span className="absolute inset-0 flex items-center justify-center text-[80px]" aria-hidden>
-                    {launch.emoji}
-                  </span>
-                )}
-              </div>
-              <div className="mt-2 text-[11px] font-extrabold text-white">{launch.name}</div>
-              <div className="text-[10px] text-ink-400">${launch.ticker}</div>
-            </Popover>
-          </div>
-
           {/* truncated contract — Pump.fun style: legible mono + copy icon,
               click to copy, hover reveals the full address. */}
           <span className="group/mint relative">
@@ -691,24 +687,10 @@ export function TerminalTokenRow({
               <div className="break-all font-mono text-[10px] font-semibold text-white">{contractAddr}</div>
             </Popover>
           </span>
-        </div>
-
-        {/* Right: a clean four-tier stack — identity, creator, headline
-            stats, and an action footer. */}
-        <div className="min-w-0 flex-1 flex flex-col justify-between gap-1 py-0.5">
-          {/* Tier 1 — big bold name + ticker on the LEFT; a tight cluster
-              on the RIGHT holding the engagement stats (Diamonds then
-              Hearts) immediately followed by the vertical ⋮ menu. */}
-          <div className="flex items-center gap-2 min-w-0">
-            <h3 className="min-w-0 truncate text-[16px] font-black tracking-tight leading-tight text-white">
-              {launch.name}
-            </h3>
-            <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-[3px] text-[10px] font-bold tracking-wide text-ink-300 ring-1 ring-inset ring-white/10">
-              ${launch.ticker}
-            </span>
-
-            {/* right cluster — Liquidity, Communities, Diamonds, Hearts, menu */}
-            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+    </>
+  );
+  const liquidityBadge = (
+    <>
               {/* Liquidity — a water-droplet badge styled like the Community
                   badge (green rounded square, blue border). Hovering reveals
                   the user's LP position, or an "Add Liquidity" CTA when they
@@ -789,6 +771,10 @@ export function TerminalTokenRow({
                   )}
                 </Popover>
               </span>
+    </>
+  );
+  const communitiesBadge = (
+    <>
               {/* Communities — links to THIS token's community page, keyed
                   by mint so it always resolves to the right token. Styled to
                   match the diamond bubble (green rounded square). Hovering
@@ -937,9 +923,111 @@ export function TerminalTokenRow({
                  )}
                 </Popover>
               </span>
+    </>
+  );
+
+  return (
+    <>
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      }}
+      className="group/card relative w-full text-left rounded-2xl border border-white/[0.07] bg-ink-800 p-2 cursor-pointer transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-white/15 hover:bg-ink-700/70 hover:shadow-[0_16px_36px_-16px_rgba(0,0,0,0.78),0_0_0_1px_rgba(74,222,128,0.10)] hover:z-30 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/60"
+    >
+      {/* ── Body: square graphic + contract on the LEFT, a clean breathing
+          stack on the RIGHT. The card keeps its short-and-wide footprint;
+          a tidy gap + p-2.5 give every element room. ── */}
+      <div className="flex items-stretch gap-3">
+        {/* Left: prominent square graphic with the bonding ring, and the
+            truncated contract sitting BELOW it (hover reveals the full
+            address). Explicit h/w so the graphic box can never collapse. */}
+        <div className="shrink-0 self-start flex w-[90px] flex-col items-center gap-1">
+          <div className="group/img relative h-[90px] w-[90px]">
+            <div className="relative h-full w-full overflow-hidden rounded-xl bg-ink-900 ring-1 ring-inset ring-white/10">
+              {launch.imageUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={launch.imageUrl}
+                  alt=""
+                  aria-hidden
+                  loading="lazy"
+                  decoding="async"
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+              ) : (
+                <span
+                  className="absolute inset-0 flex items-center justify-center text-[50px] leading-none"
+                  aria-hidden
+                >
+                  {launch.emoji}
+                </span>
+              )}
+            </div>
+
+            {/* Bonding-curve progress — a green line tracing the graphic's
+                perimeter with a Sigma mark pinned to the bottom-right.
+                GRADUATED cards have no curve, so they skip it. */}
+            {entry.bucket !== "graduated" && (
+              <BondingCurveFrame pct={entry.bondingPct ?? 0} />
+            )}
+
+            {/* full-art popover */}
+            <Popover className="left-0 top-[calc(100%+6px)] w-44">
+              <div className="h-44 w-full overflow-hidden rounded-lg bg-ink-900 ring-1 ring-inset ring-white/10 relative">
+                {launch.imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={launch.imageUrl} alt="" aria-hidden loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-cover" />
+                ) : (
+                  <span className="absolute inset-0 flex items-center justify-center text-[80px]" aria-hidden>
+                    {launch.emoji}
+                  </span>
+                )}
+              </div>
+              <div className="mt-2 text-[11px] font-extrabold text-white">{launch.name}</div>
+              <div className="text-[10px] text-ink-400">${launch.ticker}</div>
+            </Popover>
+          </div>
+
+          {/* Round 38 (item 3, amended): the contract chip lives HERE —
+              under the art — in BOTH densities. r37 had re-seated it to
+              the dense right-edge cluster; the amendment restores the
+              board placement so dock rows match the board exactly. */}
+          {contractChip}
+        </div>
+
+        {/* Right: a clean four-tier stack — identity, creator, headline
+            stats, and an action footer. */}
+        <div className="min-w-0 flex-1 flex flex-col justify-between gap-1 py-0.5">
+          {/* Tier 1 — big bold name + ticker on the LEFT; a tight cluster
+              on the RIGHT holding the engagement stats (Diamonds then
+              Hearts) immediately followed by the vertical ⋮ menu. */}
+          <div className="flex items-center gap-2 min-w-0">
+            <h3 className="min-w-0 truncate text-[16px] font-black tracking-tight leading-tight text-white">
+              {launch.name}
+            </h3>
+            <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-[3px] text-[10px] font-bold tracking-wide text-ink-300 ring-1 ring-inset ring-white/10">
+              ${launch.ticker}
+            </span>
+
+            {/* right cluster — Liquidity, Communities, Diamonds, Hearts, menu */}
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              {/* Round 37 (item 2): the teardrop + communities badges
+                  move to tier 2's right edge in dock density (directly
+                  under this tier's ⋮) — see liquidityBadge /
+                  communitiesBadge above. Board keeps them here. */}
+              {!dense && liquidityBadge}
+              {!dense && communitiesBadge}
               <span
                 ref={diamondChipRef}
-                className="relative inline-flex items-center gap-1 rounded-md bg-green-500/15 px-1.5 py-1 text-[11px] font-extrabold tabular-nums text-green-300 ring-1 ring-inset ring-green-400/20"
+                // Round 16 (user): borderless — the old bg + ring chip plate
+                // is gone; just the glowing ◆ + count.
+                className="relative inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-extrabold tabular-nums text-green-300"
                 title={`${diamondCount.toLocaleString()} diamond reward points`}
               >
                 <DiamondGlyph size={11} glow />
@@ -985,11 +1073,14 @@ export function TerminalTokenRow({
                 // button keeps its red fill + press feedback (active:scale-90)
                 // at all times. Once tapped it shows the brighter "liked"
                 // red; before that it's the resting red.
+                // Round 16 (user): borderless — bg/ring/shadow plate gone;
+                // the red heart + count keep their liked/hover color states
+                // and the press spring.
                 className={cn(
-                  "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-extrabold tabular-nums ring-1 ring-inset transition-all duration-150 active:scale-90",
+                  "inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-extrabold tabular-nums transition-all duration-150 active:scale-90",
                   hearted
-                    ? "bg-rose-500/25 text-rose-200 ring-rose-400/40 shadow-[0_0_12px_-2px_rgba(244,63,94,0.75)]"
-                    : "bg-rose-500/15 text-rose-300 ring-rose-400/20 hover:bg-rose-500/25 hover:text-rose-200 hover:ring-rose-400/40"
+                    ? "text-rose-200"
+                    : "text-rose-300 hover:text-rose-200"
                 )}
               >
                 <Heart
@@ -1006,43 +1097,41 @@ export function TerminalTokenRow({
                 </span>
               </button>
 
-              {/* vertical three-dot token menu */}
-              <div className="relative">
-                <button
-                  type="button"
-                  aria-label="Token actions"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMenuOpen((v) => !v);
-                  }}
-                  className="h-6 w-6 inline-flex items-center justify-center text-green-400 transition hover:text-green-300"
-                >
-                  <MoreVertical size={16} strokeWidth={2.75} />
-                </button>
-                {menuOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-40"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMenuOpen(false);
-                      }}
-                    />
-                    <div
-                      className="absolute right-0 top-7 z-50 w-48 rounded-lg border border-ink-600 bg-ink-800 p-1 shadow-[0_18px_40px_-12px_rgba(0,0,0,0.8)]"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <MenuItem icon={<Megaphone size={13} />} label="Call Out" onClick={onCallOut} />
-                      <MenuItem icon={<Repeat2 size={13} />} label="Repost" onClick={onRepost} />
-                      <MenuItem icon={<Quote size={13} />} label="Quote Post" onClick={onQuotePost} />
-                      <MenuItem icon={<Bookmark size={13} />} label="Bookmark" onClick={() => setMenuOpen(false)} />
-                      <MenuItem icon={<MessageCircle size={13} />} label="Message" onClick={onMessage} />
-                      <MenuItem icon={<Star size={13} />} label="Add to Watchlist" onClick={onWatchlist} />
-                      <MenuItem icon={<UserX size={13} />} label="Blacklist Creator" danger onClick={() => setMenuOpen(false)} />
-                    </div>
-                  </>
-                )}
-              </div>
+              {/* Round 24 — THE standard ⋮ (exact six, exact order) on the
+                  shared portal menu (viewport clamp/flip). Superseded
+                  per-surface options — Call Out, Bookmark, Message
+                  (≡ Send via DM), Add to Watchlist (the ★ surfaces own
+                  it since r19), Blacklist Creator — are DROPPED (flagged
+                  in the rollout report for selective restore). */}
+              <ItemActionsMenu
+                label={`$${launch.ticker}`}
+                triggerClassName="h-6 w-6 inline-flex items-center justify-center text-green-400 transition hover:text-green-300"
+                triggerIconSize={16}
+                actions={standardItemActions({
+                  onPost: onRepost,
+                  onQuotePost: onQuotePost,
+                  onSendDM: onMessage,
+                  // Same behavior as the DEX screener rows' identical menu
+                  // item (the round-24 contract): the REAL pin flow where a
+                  // pinned area exists, the honest message where it doesn't
+                  // — never a silent no-op.
+                  onPinLiveRoom: () =>
+                    pinned.available
+                      ? pinned.pin({
+                          id: `token:${launch.mint}`,
+                          kind: "token",
+                          label: `$${launch.ticker}`,
+                          sublabel: launch.name,
+                          data: launch,
+                        })
+                      : flashItemToast(
+                          `Pin to Live Room — coming soon for $${launch.ticker}`
+                        ),
+                  onVideoOverlay: () =>
+                    flashItemToast("Video Overlay — coming to Live Rooms"),
+                  onReactVideo: onReact,
+                })}
+              />
             </div>
           </div>
 
@@ -1052,13 +1141,18 @@ export function TerminalTokenRow({
               <span ref={creatorRef} className="inline-flex">
                 <CreatorPfp handle={launch.creator} size={16} />
               </span>
-              <button
-                type="button"
+              {/* Click navigates to the creator's Sigma profile — the same
+                  destination the profile hover card's @handle and the
+                  CalloutPopover use app-wide (this used to be a
+                  stopPropagation-only dead end). Link-in-card grammar
+                  matches the community badge below. */}
+              <Link
+                href={terminalLinks.profile(launch.creator)}
                 onClick={(e) => e.stopPropagation()}
                 className="truncate text-[12px] font-bold tracking-tight text-sky-400 hover:text-sky-300 transition"
               >
                 @{launch.creator}
-              </button>
+              </Link>
               {/* Creator badges — gold founder check / Delta org tile,
                   balanced as a matched pair (see CreatorBadges). */}
               <CreatorBadges handle={launch.creator} size={13} />
@@ -1067,108 +1161,39 @@ export function TerminalTokenRow({
                   drop :hover and close it mid-reach. */}
               <span
                 aria-hidden
-                className="pointer-events-none absolute left-0 top-full z-40 h-3 w-64 group-hover/dev:pointer-events-auto"
+                className="pointer-events-none absolute left-0 top-full z-40 h-3 w-[300px] group-hover/dev:pointer-events-auto"
               />
-              <Popover className="left-0 top-[calc(100%+8px)] w-64 p-4">
-                {/* X-style banner — gradient derived from the SAME handle
-                    hues as the avatar so they read as one identity. Links to
-                    the creator's full profile page. */}
-                {(() => {
-                  const { h1, h2 } = handleHues(launch.creator);
-                  return (
-                    <Link
-                      href={terminalLinks.profile(launch.creator)}
-                      onClick={(e) => e.stopPropagation()}
-                      aria-label={`@${launch.creator} profile`}
-                      className="relative z-0 block -mx-4 -mt-4 h-16"
-                      style={{
-                        background: `linear-gradient(135deg, hsl(${h1} 70% 42%), hsl(${h2} 72% 26%))`,
-                      }}
-                    >
-                      <div className="absolute inset-0 bg-gradient-to-t from-ink-950/85 via-ink-950/10 to-transparent" />
-                    </Link>
-                  );
-                })()}
-                <div className="relative z-10 -mt-7 flex items-end gap-3">
-                  <Link
-                    href={terminalLinks.profile(launch.creator)}
-                    onClick={(e) => e.stopPropagation()}
-                    aria-label={`@${launch.creator} profile`}
-                    className="shrink-0 rounded-xl transition hover:opacity-90"
-                  >
-                    <CreatorPfp
-                      handle={launch.creator}
-                      size={48}
-                      rounded="rounded-xl"
-                      className="ring-2 ring-ink-950"
-                    />
-                  </Link>
-                  <div className="min-w-0 flex-1 space-y-1.5 pb-0.5">
-                    <div className="flex items-center text-[13px] font-extrabold text-sky-400 leading-none">
-                      <span className="truncate">@{launch.creator}</span>
-                      <CreatorBadges handle={launch.creator} size={14} />
-                    </div>
-                    <div className="flex items-center gap-3 text-[10px] leading-none text-ink-400">
-                      <span className="inline-flex items-baseline gap-1">
-                        <span className="font-extrabold text-sky-400">{fmtCompact(entry.creatorFollowers)}</span>
-                        followers
-                      </span>
-                      <span className="inline-flex items-baseline gap-1">
-                        <span className="font-extrabold text-sky-400">{fmtCompact(entry.creatorFollowing)}</span>
-                        following
-                      </span>
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  aria-pressed={isFollowing}
-                  onClick={onFollowToggle}
-                  className={cn(
-                    "relative z-10 mt-3 w-full rounded-lg px-3.5 py-1.5 text-[11px] font-bold transition-all duration-150 active:scale-[0.98]",
-                    isFollowing
-                      ? "bg-white/10 text-white ring-1 ring-inset ring-white/20 hover:bg-white/[0.16]"
-                      : "bg-green-500 text-black hover:bg-green-400 shadow-[0_4px_14px_-4px_rgba(74,222,128,0.7)]"
-                  )}
-                >
-                  {isFollowing ? "Following" : "Follow"}
-                </button>
-                <div className="relative z-10 mt-3.5 pt-3 border-t border-ink-800 space-y-2.5 text-[10.5px]">
-                  {/* Dev wallet — realistic truncated address + click-to-copy */}
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-yellow-300">Dev wallet</span>
-                    <button
-                      type="button"
-                      title={`Copy ${entry.devWalletAddress}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigator.clipboard?.writeText(entry.devWalletAddress);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded px-1 py-0.5 font-mono text-[10px] font-bold text-yellow-300 transition hover:bg-yellow-300/10 hover:text-yellow-200"
-                    >
-                      <Copy size={11} className="shrink-0 text-yellow-300/80" />
-                      {entry.devWallet}
-                    </button>
-                  </div>
-                  {/* Dev status — time since creation/migration */}
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-yellow-300">Dev status</span>
-                    <span className="font-bold tabular-nums text-yellow-300">
-                      <span className="text-yellow-300/70">{fmtAge(launch.launchedAt)} ago</span>
-                      <span className="mx-1 text-yellow-300/50">•</span>
-                      {entry.devMigrated ? "Migrated" : "Created"}
-                    </span>
-                  </div>
-                  {/* Dev position — time since last position action */}
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-yellow-300">Dev position</span>
-                    <span className="font-bold tabular-nums text-yellow-300">
-                      <span className="text-yellow-300/70">{fmtAgoMin(entry.devPositionAgoMin)} ago</span>
-                      <span className="mx-1 text-yellow-300/50">•</span>
-                      {entry.devSoldAgoMin != null ? "Sold" : "Holding"}
-                    </span>
-                  </div>
-                </div>
+              {/* Round 26 (user-authorized hover swap): the popover CONTENT
+                  is now the TradeView V2 profile card — the EXACT
+                  Tv2ProfileHoverCard the V2 header's creator hover renders
+                  (X-style banner header, framed avatar, blue @handle +
+                  badges, Following/Followers, wallet chip, Follow). The
+                  row KEEPS its own trigger/timing/anchoring: group/dev
+                  hover reveal + this Popover shell's viewport-safe
+                  vertical flip. Shell skin stripped (p-0/border-0/
+                  bg-transparent/shadow-none) — the V2 card carries its
+                  own. Data comes from the row: seeded creatorBadges (the
+                  same pair beside the @handle), real entry follower
+                  counts, the truncated dev wallet; no display name or
+                  avatar/banner exists in the row's data, so the handle
+                  doubles as the name and the V2 card's own seeded
+                  Tv2Img fallbacks paint the avatar + banner. The old
+                  card's Dev status/position diagnostic rows retire with
+                  it (they live on in the T10 safety popover's KV grid). */}
+              <Popover className="left-0 top-[calc(100%+8px)] w-[300px] rounded-2xl border-0 bg-transparent p-0 shadow-none backdrop-blur-none">
+                <Tv2ProfileHoverCard
+                  p={{
+                    name: launch.creator,
+                    handle: launch.creator,
+                    avatarUrl: null,
+                    bannerUrl: null,
+                    followers: entry.creatorFollowers,
+                    following: entry.creatorFollowing,
+                    wallet: entry.devWallet,
+                    badges: creatorBadges(launch.creator),
+                  }}
+                  follow={{ following: isFollowing, onToggle: onFollowToggle }}
+                />
               </Popover>
             </span>
             <span className="text-ink-700">·</span>
@@ -1189,6 +1214,29 @@ export function TerminalTokenRow({
               {up ? "+" : ""}
               {launch.change24h.toFixed(0)}%
             </span>
+            {/* Round 26 (user-authorized): the cue cards' standard creation
+                age stamp rides the RIGHT edge of this line — the bottom-
+                right corner column, directly ABOVE the tier-3 launch-
+                contract icons (which sit above the Fast Buy pill). Green
+                <1h / gray after, same component + data (launchedAt) as the
+                cue-card grids. The r16 icon stack + Fast Buy untouched.
+                Round 35 (item 2): SKIPPED in dock density — the creator
+                line's green age two spans left already says it, so the
+                dock rows showed the age twice.
+                Round 37 (item 2): in dock density this right slot hosts
+                the teardrop + communities badges instead — the middle of
+                the right-edge vertical cluster (⋮ above in tier 1, the
+                contract below in tier 3). */}
+            {dense ? (
+              <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                {liquidityBadge}
+                {communitiesBadge}
+              </span>
+            ) : (
+              <span className="ml-auto shrink-0">
+                <CueAgeStamp createdAt={launch.launchedAt} />
+              </span>
+            )}
           </div>
 
           {/* Tier 3 — headline market stats; feature glyphs ride the right
@@ -1203,11 +1251,35 @@ export function TerminalTokenRow({
                 title={`${launch.holders.toLocaleString()} holders`}
               />
             </div>
-            {activeFeatures.length > 0 && (
-              <span className="flex shrink-0 items-center gap-1">
-                {activeFeatures.map((f) => (
-                  <FeatureIcon key={f.label} tone={f.tone} label={f.label} icon={f.icon} />
-                ))}
+            {(launchFeature || features.pairUsdc) && (
+              // Round 38 (item 3b): in dock density this is the launch-
+              // contract icon's slot in the right-edge vertical stack —
+              // ⋮ (tier 1) → teardrop → communities (tier 2) → THIS icon
+              // (tier 3) → Fast Buy (tier 4). flex-row-reverse pins the
+              // launch icon to the right EDGE in dense (the USDC pair
+              // marker rides inboard of it); the board's order + markup
+              // are untouched. The r37 contract chip left this cluster —
+              // it's back under the art (see the amendment above).
+              <span
+                className={cn(
+                  "flex shrink-0 items-center gap-1",
+                  dense && "flex-row-reverse"
+                )}
+              >
+                {launchFeature && (
+                  <FeatureIcon
+                    tone={launchFeature.tone}
+                    label={launchFeature.label}
+                    icon={launchFeature.icon}
+                  />
+                )}
+                {features.pairUsdc && (
+                  <FeatureIcon
+                    tone="blue"
+                    label="USDC pair"
+                    icon={<CircleDollarSign size={18} />}
+                  />
+                )}
               </span>
             )}
           </div>
@@ -1260,9 +1332,13 @@ export function TerminalTokenRow({
                 <span className="group/curve relative">
                   <Pill
                     icon={<Gauge size={11} />}
-                    value={`${Math.round(entry.bondingPct)}%`}
+                    value={entry.bondingPct === null ? "—" : `${Math.round(entry.bondingPct)}%`}
                     tone="green"
-                    title={`Bonding curve: ${Math.round(entry.bondingPct)}%`}
+                    title={
+                      entry.bondingPct === null
+                        ? "Bonding curve: not indexed yet"
+                        : `Bonding curve: ${Math.round(entry.bondingPct)}%`
+                    }
                   />
                   <Popover className="left-0 top-[calc(100%+8px)] w-56 p-3">
                     <div className="mb-1.5 flex items-center justify-between">
@@ -1286,7 +1362,10 @@ export function TerminalTokenRow({
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <Gauge size={10} className="text-green-300" />
-                        <span className="font-bold text-green-300">{Math.round(entry.bondingPct)}%</span> to grad
+                        <span className="font-bold text-green-300">
+                          {entry.bondingPct === null ? "—" : `${Math.round(entry.bondingPct)}%`}
+                        </span>{" "}
+                        to grad
                       </span>
                     </div>
                   </Popover>
@@ -1302,11 +1381,22 @@ export function TerminalTokenRow({
                 label="X / Twitter"
                 href={terminalLinks.twitter(launch.creator, entry.twitterUrl)}
               />
-              <SocialIcon
-                icon={<Globe size={12} />}
-                label="Website"
-                href={terminalLinks.pumpFun(launch.mint)}
-              />
+              {/* Website — the project's actual site (launch.socials.website,
+                  protocol-normalized like TradeViewV2's webHref). This used to
+                  send every row to pump.fun/<mint>: semantically wrong for
+                  Sigma launches and a guaranteed 404 for board mints. Hidden
+                  when no website was ever set — no fabricated destination. */}
+              {launch.socials?.website && (
+                <SocialIcon
+                  icon={<Globe size={12} />}
+                  label="Website"
+                  href={
+                    /^https?:\/\//i.test(launch.socials.website)
+                      ? launch.socials.website
+                      : `https://${launch.socials.website}`
+                  }
+                />
+              )}
               <SocialIcon
                 icon={<Send size={12} />}
                 label="Telegram"
@@ -1321,14 +1411,17 @@ export function TerminalTokenRow({
 
             {/* Fast Buy — the quick-trade action. Its hover popover shows
                 the LIFECYCLE-AWARE fee (auto-switches 1.30% bonding ↔ the
-                market-cap-tiered DEX fee on graduation: 1.25% under $15M,
-                0.30% above). The button shows the column toolbar's active
+                DEX fee on graduation). That DEX fee is market-cap tiered on
+                SOLANA ONLY — 1.30% under $15M, 0.30% above. Robinhood has no
+                cliff: SigmaPool declares one flat SWAP_FEE_BPS and charges
+                1.30% at every size. The button shows the column toolbar's active
                 quick-buy amount; the parent's onFastBuy decides whether the
                 buy is real (configured + DB-backed) or the demo stub. */}
             <FastBuyButton
               ticker={launch.ticker}
               tradeFee={tradeFee}
-              amountSol={quickBuySol}
+              amountUsd={quickBuyUsd}
+              compact={dense}
               onBuy={(e) => {
                 e.stopPropagation();
                 onFastBuy(entry);
@@ -1345,7 +1438,7 @@ export function TerminalTokenRow({
     {dmModal}
     </>
   );
-}
+});
 
 /* ── Reusable bits ───────────────────────────────────────────── */
 
@@ -1502,13 +1595,18 @@ export function FeeHoverPopover({
 function FastBuyButton({
   ticker,
   tradeFee,
-  amountSol,
+  amountUsd,
+  compact = false,
   onBuy,
 }: {
   ticker: string;
   tradeFee: TradeFeeBreakdown;
-  /** Quick-buy amount (SOL) threaded from the column toolbar. */
-  amountSol: number;
+  /** Quick-buy amount (DOLLARS) threaded from the column toolbar. */
+  amountUsd: number;
+  /** Round 35 (item 2): dock-density variant — tighter paddings, smaller
+   *  type + bolt, so the pill stops crunching the dock's ~456px rows.
+   *  Board rows never pass it. */
+  compact?: boolean;
   onBuy: (e: React.MouseEvent) => void;
 }) {
   return (
@@ -1522,10 +1620,15 @@ function FastBuyButton({
           tradeFee.tier.label
         })`}
         onClick={onBuy}
-        className="h-8 pl-2.5 pr-3.5 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-b from-green-400 to-green-500 text-black text-[14px] font-extrabold tabular-nums transition-all duration-150 ease-out hover:-translate-y-px hover:from-green-300 hover:to-green-400 active:scale-95"
+        className={cn(
+          "inline-flex items-center rounded-xl bg-gradient-to-b from-green-400 to-green-500 text-black font-extrabold tabular-nums transition-all duration-150 ease-out hover:-translate-y-px hover:from-green-300 hover:to-green-400 active:scale-95",
+          compact
+            ? "h-7 pl-1.5 pr-2 gap-1 text-[12px]"
+            : "h-8 pl-2.5 pr-3.5 gap-1.5 text-[14px]"
+        )}
       >
-        <Zap size={16} className="text-black" fill="currentColor" />
-        {amountSol} SOL
+        <Zap size={compact ? 13 : 16} className="text-black" fill="currentColor" />
+        ${amountUsd}
       </button>
     </FeeHoverPopover>
   );
@@ -1537,9 +1640,36 @@ function FastBuyButton({
 export function Popover({
   className,
   children,
+  clampOnMount = false,
 }: {
   className?: string;
   children: React.ReactNode;
+  /** Run the placement clamp ONCE ON MOUNT as well as on hover.
+   *
+   *  ── 2026-08-06, and it fixes a real, measured scrollbar ──────────────
+   *  These cards are `absolute` but they are NOT display:none while hidden
+   *  — they are opacity-0, so they occupy a box and they COUNT TOWARD AN
+   *  ANCESTOR'S scrollWidth even when nobody is hovering. Inside the
+   *  Docking Station that box lands past the shell's content edge:
+   *  measured on the dock's creator-token icon row at 1680×1000, exactly
+   *  one element exceeded the shell's content-right (1652) — a resting
+   *  popover at 1661.8. The shell is `overflow-y-auto` (which makes BOTH
+   *  axes scrollable), so it grew a horizontal scrollbar; the scrollbar
+   *  took 6px off its clientHeight; and the semi view, which is sized to
+   *  that box, then overflowed VERTICALLY by exactly those 6px. A hover
+   *  card nobody was hovering was making the dock scroll.
+   *
+   *  The clamp that fixes it is the one already written below — it finds
+   *  the innermost clipping ancestor and translates the card inside it,
+   *  handling BOTH edges (a card near the left edge is pushed right). All
+   *  that was missing is running it before the first hover.
+   *
+   *  OPT-IN, deliberately. Every popover doing this on mount would mean a
+   *  read/write layout pass per card, and the DEX screener renders
+   *  hundreds. Only HeaderGridIcon passes it — the ~10-tile rows on the
+   *  expanded trading header and in the dock, which are the rows that sit
+   *  against a container edge in the first place. */
+  clampOnMount?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   // Smart vertical placement: popovers open DOWNWARD by default (the caller's
@@ -1548,22 +1678,126 @@ export function Popover({
   // there isn't room below (and there's more room above), flip the popover
   // UPWARD. The flip is applied via inline style so it overrides the caller's
   // `top` class while leaving the horizontal (left-0 / right-0) alignment
-  // untouched.
+  // untouched. Round 42 adds a horizontal viewport CLAMP alongside it —
+  // see the long note inside `evaluate`.
   const [flip, setFlip] = useState(false);
-  useEffect(() => {
+  // `evaluate` is hoisted out of the listener effect (2026-08-06) so the
+  // mount/render clamp below can call the SAME function the hover path
+  // calls. Stable identity — it reads only the ref and the window, so the
+  // listener effect still attaches exactly once.
+  const evaluate = useCallback(() => {
     const el = ref.current;
     const trigger = el?.parentElement;
     if (!el || !trigger) return;
-    const evaluate = () => {
+    {
       const r = trigger.getBoundingClientRect();
       const h = el.offsetHeight || 0;
       const spaceBelow = window.innerHeight - r.bottom;
       const spaceAbove = r.top;
       setFlip(spaceBelow < h + 14 && spaceAbove > spaceBelow);
-    };
+
+      // ── Round 42: the HORIZONTAL twin of the flip above. ────────────
+      // Every caller aligns the card to one edge of its trigger (left-0
+      // or right-0) and fixes a width (w-52 = 208px). That is fine in the
+      // middle of a page, but the Docking Station put these rows 500px
+      // from the RIGHT EDGE of the window: measured on the dock's market
+      // icon row at a 1680px viewport, the last tile's card spanned
+      // x 1528→1736 against a dock that stops clipping at 1659, so ~77px
+      // of a 208px card — well over a third of every line of its copy —
+      // was simply not painted, with no horizontal scroll to reach it.
+      // The founder asked for "proper hover states"; a card whose text is
+      // cut off by the edge of its own container is not one.
+      //
+      // The fix is a pure DELTA, so it composes with whatever alignment
+      // the caller already set (every call site uses left-0 or right-0).
+      // It uses the standalone `translate` property rather than
+      // `transform`, because `transform` is what carries the scale-95 →
+      // scale-100 reveal animation and writing it inline would kill that
+      // animation dead.
+      //
+      // ⚠️ The delta is computed from LAYOUT (offsetParent + offsetLeft +
+      // offsetWidth), never from getBoundingClientRect. Two reasons, both
+      // of which produced a WRONG clamp when this was rect-based:
+      //   • the card sits at scale-95 until it is revealed, so its rect is
+      //     5% narrow and would under-report the overflow;
+      //   • `transition-all` animates `translate` itself, so clearing the
+      //     shift and re-measuring in the same tick returns the STILL-
+      //     ANIMATING old position — measured live, that made the second
+      //     hover of a clamped tile compute a 0 delta and snap the card
+      //     back off-screen, alternating on every hover.
+      // offsetLeft/offsetWidth are untransformed layout values, so this
+      // reads the same natural position on every hover and is idempotent.
+      const w = el.offsetWidth;
+      const op = el.offsetParent as HTMLElement | null;
+      if (w > 0) {
+        const natLeft =
+          (op ? op.getBoundingClientRect().left + op.clientLeft : 0) +
+          el.offsetLeft;
+        const natRight = natLeft + w;
+
+        // The bound is NOT the window — it is the innermost box that
+        // actually clips this card, intersected all the way up. Measured
+        // in the dock: the window ends at 1680 but the dock's own scroll
+        // container (overflow-y:auto, which clips BOTH axes) ends at 1659,
+        // and a card clamped only to the window still had its last 8px
+        // eaten. Any ancestor with a non-visible overflow is a scissor;
+        // the viewport is just the outermost one.
+        let boundL = 0;
+        let boundR = window.innerWidth;
+        // Explicitly nullable: with the guard now in the SAME scope as this
+        // loop (the body used to sit in a nested closure), TS narrows
+        // `el.parentElement` to non-null from the `!trigger` check above and
+        // would then reject the walk up to <html>, whose parentElement IS
+        // null. The annotation restates the DOM's own type.
+        for (let a: HTMLElement | null = el.parentElement; a; a = a.parentElement) {
+          const cs = getComputedStyle(a);
+          if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
+            const ab = a.getBoundingClientRect();
+            // clientLeft/clientWidth = the PADDING box minus any scrollbar,
+            // which is exactly what the clip rectangle is.
+            const l = ab.left + a.clientLeft;
+            boundL = Math.max(boundL, l);
+            boundR = Math.min(boundR, l + a.clientWidth);
+          }
+        }
+
+        const M = 8; // breathing room against whichever edge wins
+        let dx = 0;
+        if (natRight > boundR - M) dx = boundR - M - natRight;
+        // A card wider than its clip box can't satisfy both edges; pin the
+        // LEFT one so the copy starts where it can be read.
+        if (natLeft + dx < boundL + M) dx = boundL + M - natLeft;
+        el.style.translate = dx ? `${Math.round(dx)}px` : "";
+      }
+    }
+  }, []);
+  useEffect(() => {
+    const trigger = ref.current?.parentElement;
+    if (!trigger) return;
     trigger.addEventListener("mouseenter", evaluate);
     return () => trigger.removeEventListener("mouseenter", evaluate);
-  }, []);
+  }, [evaluate]);
+  // The resting clamp (opt-in — see the prop). NO DEPENDENCY ARRAY, and
+  // that is the point: it has to re-run on every render, not just on mount.
+  //
+  // Measured: the dock keeps ONE icon row mounted and swaps the docked
+  // asset's data through it, so these popovers are re-rendered in new
+  // positions without ever unmounting. A mount-only clamp left a stale
+  // `translate` behind — on the Creators tab, card 6 ("Goatseus Maximus")
+  // held a persistent 10px horizontal overflow on the shell, and a pre-sale
+  // held 4px, because each had been clamped for the PREVIOUS asset's tile
+  // layout. Re-running after every render costs one read/write pass on ~10
+  // popovers and cannot loop: `setFlip` is called with the same value on a
+  // settled layout and React bails out of an identical state write, while
+  // the translate write is a DOM mutation that produces no re-render.
+  //
+  // Synchronous inside the effect rather than behind a rAF: effects run
+  // after the DOM is committed so the geometry is already real, and a rAF
+  // would never fire while the tab is backgrounded — which is exactly when
+  // a stale resting position would leave the scrollbar in place.
+  useEffect(() => {
+    if (clampOnMount) evaluate();
+  });
   return (
     <div
       ref={ref}
@@ -1762,6 +1996,34 @@ function Pill({
   );
 }
 
+/**
+ * The one-line explanation under the fee split, per STAGE.
+ *
+ * ⚠️ THIS WAS A TWO-WAY BRANCH ON `stage === "dex"`, so every stage that is not
+ * "dex" got the bonding-curve sentence. When the non-platform tiers were added,
+ * that meant the popover printed "On the bonding curve. Auto-switches to the DEX
+ * fee when $WETH graduates." over an external Base pair Sigma never launched and
+ * that will never graduate onto Sigma's DEX — telling a trader the opposite of
+ * the fact the tier exists to state. `cross_chain` had the same problem.
+ *
+ * Written as an exhaustive record rather than a chain of ternaries: a new
+ * FeeStage is a TYPE ERROR here, not a silent fall-through into someone else's
+ * sentence. That is the whole defect, expressed so it cannot recur.
+ *
+ * The non-platform copy names no Sigma venue and no Sigma rate mechanics: Sigma
+ * is routing someone else's pool, and the tier carries no creator and no LP leg
+ * for exactly that reason.
+ */
+function stageNote(stage: FeeStage, ticker: string): string {
+  const NOTES: Record<FeeStage, string> = {
+    bonding: `On the bonding curve. Auto-switches to the DEX fee when $${ticker} graduates.`,
+    dex: `$${ticker} has graduated — trades route through the DEX at this split.`,
+    nonplatform: `$${ticker} isn't a Sigma launch — this is Sigma's routing fee for trading it. No creator or liquidity share, and the rate doesn't change.`,
+    cross_chain: `Routed across chains. This covers the bridge and swap legs; the destination venue sets its own price.`,
+  };
+  return NOTES[stage];
+}
+
 /** Lifecycle-aware trading-fee breakdown shown in the Fast Buy hover
  *  popover. Reads the computed `TradeFeeBreakdown` and renders the total
  *  plus a per-recipient split (zero shares hidden). The copy makes the
@@ -1836,9 +2098,7 @@ function FeeBreakdown({
         ))}
       </div>
       <p className="mt-2 text-[9.5px] leading-snug text-ink-500">
-        {fee.stage === "dex"
-          ? `$${ticker} has graduated — trades route through the DEX at this split.`
-          : `On the bonding curve. Auto-switches to the DEX fee when $${ticker} graduates.`}
+        {stageNote(fee.stage, ticker)}
       </p>
     </div>
   );
@@ -1848,8 +2108,14 @@ function FeeBreakdown({
  *  the hover popover so a trader always knows what an icon means. Keyed by
  *  the same `label` the activeFeatures list emits. */
 export const FEATURE_INFO: Record<string, string> = {
+  // ⚠️ THIS SAID: "A share of every trade's fees is streamed back to holders as
+  // on-chain cashback." Nothing streams anything. `git grep -i cashback --
+  // programs/ contracts/` returns nothing on either chain — the same fact
+  // LaunchCreateInline cites as its reason to refuse the feature. A popover on
+  // a trading row is where a trader decides what a trade costs them, so a
+  // rebate named there is a money claim, not a marketing line.
   Cashback:
-    "A share of every trade's fees is streamed back to holders as on-chain cashback.",
+    "Not active. No launchpad program pays cashback on either chain, so nothing is streamed to holders and the creator still receives their full fee. Shown only because this launch has the flag set.",
   "Big Red":
     "Big Red buyback — a share of trading fees is diverted into a buyback fund. The creator can set a target market cap to auto-trigger it, or fire the buyback manually from their dashboard.",
   "Golden Hour":

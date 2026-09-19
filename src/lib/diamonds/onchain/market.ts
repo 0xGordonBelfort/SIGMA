@@ -31,7 +31,9 @@ function toBundle(nft: DiamondNft, priceLamports: bigint, seller: string): Diamo
     tier: nft.tier,
     serial: nft.serial,
     priceSol: Number(priceLamports) / LAMPORTS_PER_SOL, // the REAL ask from the listing
-    seller: { username: shortAddr(seller), displayName: null, avatarUrl: null },
+    // `wallet` carries the raw address so the detail page can resolve the seller's
+    // Sigma profile server-side (the truncated username is display-only, not a route).
+    seller: { username: shortAddr(seller), displayName: null, avatarUrl: null, wallet: seller },
   };
 }
 

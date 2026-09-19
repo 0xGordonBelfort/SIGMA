@@ -36,7 +36,7 @@ use errors::EscrowError;
 use events::*;
 use state::*;
 
-declare_id!("HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1"); // devnet deploy keypair
+declare_id!("5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"); // devnet deploy keypair
 
 const VAULT_SEED: &[u8] = b"vault";
 
@@ -123,8 +123,13 @@ pub mod prediction_escrow {
         Ok(())
     }
 
-    /// Create a market. `duration_secs` in [5min, 24h]; betting closes a small
-    /// buffer before `resolves_at`. A flat SOL create fee → platform wallet.
+    /// Create a market. `duration_secs` in [MIN_DURATION_SECS, MAX_DURATION_SECS]
+    /// = [5 min, 7 days] (constants.rs); betting closes a small buffer before
+    /// `resolves_at`. A flat SOL create fee → platform wallet.
+    /// ⚠️ SOURCE bound only. The build currently DEPLOYED still enforces the old
+    /// 24h cap, so the app clamps to DEPLOYED_MAX_DURATION_SEC = 86_400
+    /// (src/lib/predictions/duration.ts) until this program is redeployed —
+    /// raise that constant only together with the redeploy.
     #[allow(clippy::too_many_arguments)]
     pub fn create_market(
         ctx: Context<CreateMarket>,
@@ -308,7 +313,7 @@ pub mod prediction_escrow {
     /// stale/uncertain oracle → VOID (full refunds, no fee).
     pub fn resolve(ctx: Context<Resolve>, host_outcome: Option<Side>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
-        let (resolution, comparator, threshold_e6, pool_yes, pool_no, resolver, feed_id) = {
+        let (resolution, comparator, threshold_e6, pool_yes, pool_no, resolver, feed_id, resolves_at) = {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Open, EscrowError::AlreadyResolved);
             require!(now >= m.resolves_at, EscrowError::NotResolvable);
@@ -320,6 +325,7 @@ pub mod prediction_escrow {
                 m.pool_no,
                 m.resolver,
                 m.feed_id,
+                m.resolves_at,
             )
         };
 
@@ -331,7 +337,9 @@ pub mod prediction_escrow {
                     .price_update
                     .as_ref()
                     .ok_or(EscrowError::WrongPythFeed)?;
-                match pyth::read_price_e6(&pu.to_account_info(), &feed_id) {
+                // Anchored to the market's OWN resolution time, not to `now` —
+                // see read_price_e6. Without it the caller picks the moment.
+                match pyth::read_price_e6(&pu.to_account_info(), &feed_id, resolves_at) {
                     Ok(value_e6) => {
                         let yes = match comparator {
                             Comparator::Gte => value_e6 >= threshold_e6,
@@ -342,6 +350,20 @@ pub mod prediction_escrow {
                     Err(_) => None, // hard void on stale / low-confidence
                 }
             }
+            // ⛔ MAINNET NOTE — THE CREATOR IS THE ORACLE HERE, WITH NO BOND.
+            // `resolver` is set to the creator at create_market and
+            // `host_outcome` is caller-supplied, so for Host and Community
+            // markets the creator alone names the winning side: they can bet
+            // heavily, then resolve their own way and take the pot minus fees.
+            // There is no dispute period, no bond and no independent oracle.
+            //
+            // This is the DOCUMENTED design for host-resolved markets, not an
+            // oversight, which is why it is annotated rather than changed —
+            // adding a bond or challenge window is a product decision with its
+            // own economics, and it contradicts the project's stated UMA-style
+            // "creator has NO special power" intent, so the two need
+            // reconciling before mainnet rather than being silently picked
+            // between here. Pyth-resolved markets are unaffected.
             Resolution::Host | Resolution::Community => {
                 require_keys_eq!(ctx.accounts.signer.key(), resolver, EscrowError::Unauthorized);
                 Some(host_outcome.ok_or(EscrowError::MissingOutcome)?)
@@ -412,6 +434,39 @@ pub mod prediction_escrow {
                     .token_program
                     .as_ref()
                     .ok_or(EscrowError::WrongTokenAccounts)?;
+                // ── THE FEE RECIPIENTS MUST BE WHO THE CONFIG SAYS ──
+                // The SOL arm above require_keys_eq!s both recipients; this arm
+                // had NO constraint of any kind, on the accounts struct or
+                // here. `platform_token` and `creator_token` are plain
+                // `#[account(mut)] Account<TokenAccount>` — caller-supplied.
+                //
+                // Since `resolve` is PERMISSIONLESS for PRICE_PYTH markets, any
+                // passer-by could, once `now >= resolves_at`, call it with two
+                // token accounts THEY own and receive the entire platform +
+                // creator fee out of the vault. On a 1,000 USDC pot at the
+                // documented 4% / 1% that is 50 USDC per market, repeatable
+                // against every USDC price market on the program.
+                //
+                // Owner AND mint are both checked: the owner is what stops the
+                // theft, and the mint stops a same-owner account of a different
+                // SPL token being used to misdirect the transfer. The vault
+                // already gets the identical mint treatment at :259.
+                require_keys_eq!(
+                    platform_token.owner,
+                    ctx.accounts.config.platform_wallet,
+                    EscrowError::WrongFeeRecipient
+                );
+                require_keys_eq!(
+                    creator_token.owner,
+                    ctx.accounts.market.creator,
+                    EscrowError::WrongFeeRecipient
+                );
+                require!(
+                    platform_token.mint == ctx.accounts.config.usdc_mint
+                        && creator_token.mint == ctx.accounts.config.usdc_mint,
+                    EscrowError::WrongTokenAccounts
+                );
+
                 let m = &ctx.accounts.market;
                 let id = m.market_id.to_le_bytes();
                 let seeds: &[&[u8]] = &[MARKET_SEED, id.as_ref(), &[m.bump]];
@@ -518,12 +573,20 @@ pub mod prediction_escrow {
         Ok(())
     }
 
-    /// Authority-only janitor: after the long claim grace, sweep any residual
-    /// dust (floor remainders + unclaimed stakes) to the platform wallet and
-    /// close the Market PDA, reclaiming rent. Closing makes remaining Positions
-    /// unclaimable — only callable past CLAIM_GRACE_SECS so winners have had
-    /// ample time. For USDC, the caller must also close the vault token account
-    /// in the same tx (see CloseMarket notes).
+    /// Authority-only janitor: after the long claim grace, sweep whatever SOL is
+    /// left on the Market PDA to the platform wallet and close it, reclaiming
+    /// rent. Read that literally — it is NOT only floor dust: for a SOL market
+    /// the PDA's lamports ARE the pot, so an unclaimed WINNER's entire payout is
+    /// forfeited to the platform along with the remainders. Closing makes
+    /// remaining Positions unclaimable — only callable past CLAIM_GRACE_SECS
+    /// (90 days) so winners have had ample time.
+    ///
+    /// SOL ONLY. A USDC market is REFUSED (UsdcVaultWouldStrand): closing the
+    /// Market PDA destroys the vault's signing authority, so any USDC still in
+    /// it would be unreachable forever. This line previously said the caller
+    /// "must also close the vault token account in the same tx" — CloseMarket
+    /// has no vault, token-program or platform-token account to do that with,
+    /// so the instruction could not honour its own instruction.
     ///
     /// NOTE (auditor): confirm the product wants forfeiture of unclaimed winnings
     /// vs. an indefinitely-open claim. This is the only path that touches funds
@@ -544,11 +607,32 @@ pub mod prediction_escrow {
         // entire lamport balance (rent reserve + any dust/unclaimed) to the
         // platform wallet and zeroes the account — nothing to do in the handler.
         //
-        // USDC: the Market PDA holds no lamports beyond rent; the funds live in
-        // the vault token account. NOTE (Rust dev): add a `close_account` CPI
-        // (authority = market PDA signer seeds) here to drain the USDC vault to
-        // the platform token account and reclaim its rent. Left out of this draft
-        // to avoid guessing the SPL close-account wiring.
+        // ══════════════════════════════════════════════════════════════════
+        //  USDC: REFUSE. CLOSING WOULD STRAND THE VAULT FOREVER.
+        // ══════════════════════════════════════════════════════════════════
+        // The Market PDA holds no lamports beyond rent for a USDC market — the
+        // funds live in a separate vault token account whose AUTHORITY is this
+        // PDA. `close = platform_wallet` zeroes the PDA, so after this
+        // instruction nothing can ever sign for that vault again: every USDC
+        // still in it (floor dust, and any entire unclaimed winner payout)
+        // becomes permanently unreachable. That is not a dust write-off, it is
+        // destroying user funds, and it is irreversible.
+        //
+        // The handler used to be a bare `Ok(())` under a NOTE asking a Rust dev
+        // to add a close_account CPI "left out of this draft". A NOTE does not
+        // stop the instruction: the draft SUCCEEDED and stranded the vault.
+        //
+        // Refusing is the fail-closed direction (checklist G): the cost is that
+        // a USDC market's rent stays unreclaimed and its row stays open — and
+        // an open market is one whose winners can still CLAIM. The cost of
+        // proceeding is unrecoverable user money. The drain path needs the
+        // vault, platform-token and token-program accounts on CloseMarket plus
+        // a close_account CPI signed by the market seeds; that is a deliberate
+        // change with an IDL bump, not something to guess at inside a guard.
+        require!(
+            !matches!(m.currency, Currency::Usdc),
+            EscrowError::UsdcVaultWouldStrand
+        );
         Ok(())
     }
 }
@@ -622,6 +706,28 @@ pub struct InitializeConfig<'info> {
     pub config: Account<'info, Config>,
     #[account(mut)]
     pub payer: Signer<'info>,
+    // ── ONLY THE UPGRADE AUTHORITY MAY CLAIM THIS CONFIG ──
+    // Without this, the config PDA is claimable by whoever calls first after a
+    // fresh deploy: they name themselves `authority` and `platform_wallet`, which is
+    // a total takeover of the fee stream needing no exploit — just being
+    // earlier. The window is small by hand and reliably winnable by a bot
+    // watching for the deploy transaction.
+    //
+    // Binding it to the BPF upgrade authority needs no new secret: whoever can
+    // upgrade the program is already trusted with strictly more power than
+    // this instruction grants. The ProgramData account is bound by its OWN
+    // derivation — the PDA of [program_id] under the BPF upgradeable loader —
+    // so a caller cannot substitute another program's ProgramData on which
+    // THEY are the upgrade authority.
+    //
+    // Three sibling programs already carried this; these two were missed.
+    #[account(
+        seeds = [crate::ID.as_ref()],
+        seeds::program = anchor_lang::solana_program::bpf_loader_upgradeable::ID,
+        bump,
+        constraint = program_data.upgrade_authority_address == Some(payer.key()) @ EscrowError::Unauthorized,
+    )]
+    pub program_data: Account<'info, ProgramData>,
     pub system_program: Program<'info, System>,
 }
 

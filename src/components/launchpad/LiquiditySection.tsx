@@ -43,9 +43,10 @@ import {
 import { cn } from "@/lib/utils";
 import { PublicKey, LAMPORTS_PER_SOL } from "@solana/web3.js";
 import { useSigmaDex } from "@/lib/solana/useSigmaDex";
+import { applySlippage } from "@/lib/solana/dexPoolDecode";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { type LiquidityRepost } from "@/lib/liquidityReposts";
-import { PoolEngagementRow } from "./PoolEngagementRow";
+import { PoolEngagementRow, PoolItemMenu } from "./PoolEngagementRow";
 import { SigmaCubeWatermark } from "./SigmaCubeWatermark";
 import {
   getLiquiditySummary,
@@ -351,27 +352,31 @@ export function LiquiditySection({
 
       {chromeless ? (
         /* Chromeless: the Filter + Search live in the shared top nav (parent-
-           owned, far right of the nav row). Here we only render the TVL / 24h
-           Volume bubbles, pinned to the right DIRECTLY BELOW that nav-row
-           control cluster. They stack vertically when the row is tight
-           (< ~1200px) and sit side-by-side when there's room. */
-        <div className="flex shrink-0 justify-end px-1 pb-4 pt-2">
-          {/* Fixed-width bubbles (280px each, 12px gap = 572px combined) so the
-              Filter + Search cluster on the nav row above can match this width
-              exactly — wide enough that the full-number values never break out. */}
-          <div className="flex flex-col gap-2 min-[1200px]:flex-row min-[1200px]:gap-3">
-            <BigStat
-              label="TVL"
-              value={fmtUsd(summary.tvlUsd)}
-              className="w-[280px]"
-            />
-            <BigStat
-              label={`${range.label} Volume`}
-              value={fmtUsd(summary.volume24hUsd * range.mult)}
-              className="w-[280px]"
-            />
+           owned, far right of the nav row). The TVL / Volume bubbles render
+           here (pinned right, below that nav-row cluster) on the pool-list
+           tabs only — on the SWAP sub-tab they moved UNDER the chart,
+           bottom-right (round-11 review), so the zone right below the nav
+           tabs stays clear. The strip is skipped entirely there (no orphan
+           gap). They stack vertically when the row is tight (< ~1200px). */
+        !showSwap && (
+          <div className="flex shrink-0 justify-end px-1 pb-4 pt-2">
+            {/* Fixed-width bubbles (280px each, 12px gap = 572px combined) so
+                the nav-row control cluster above can match this width exactly —
+                wide enough that the full-number values never break out. */}
+            <div className="flex flex-col gap-2 min-[1200px]:flex-row min-[1200px]:gap-3">
+              <BigStat
+                label="TVL"
+                value={fmtUsd(summary.tvlUsd)}
+                className="w-[280px]"
+              />
+              <BigStat
+                label={`${range.label} Volume`}
+                value={fmtUsd(summary.volume24hUsd * range.mult)}
+                className="w-[280px]"
+              />
+            </div>
           </div>
-        </div>
+        )
       ) : (
         /* Legacy in-section header: tabs + search + filter on one eyeline. */
         <div className="flex shrink-0 items-center gap-5 px-1 pb-6 pt-5">
@@ -449,6 +454,9 @@ export function LiquiditySection({
               <SwapPanel initialFrom={swapSel?.from} initialTo={swapSel?.to} />
             </div>
             <div className="hidden min-w-0 max-w-[880px] flex-1 lg:block">
+              {/* Round 13: the r11 under-chart TVL/Volume placement moved
+                  back UP — the compact SwapCornerStats now sit top-right in
+                  the header's row-2 zone (rendered by TerminalHeader). */}
               <SwapChartPanel height={440} pair={swapSel?.chart} />
             </div>
           </div>
@@ -522,6 +530,49 @@ function BigStat({
       <div className="whitespace-nowrap text-[26px] font-black leading-none tabular-nums text-white">
         {value}
       </div>
+    </div>
+  );
+}
+
+/* ── Swap-tab corner stats (round 13) ────────────────────────────
+ * Compact TVL + Volume pills for the Terminal header's top-right corner
+ * (under the kit bar, right-aligned ABOVE the nav-tabs row, above the
+ * carousel). Slim single-line variant of BigStat — same green-glow
+ * idiom, compact-notation values so they stay legible at ~1/3 the
+ * footprint and never crowd the centered row-2 group, even at 1280. */
+function CornerStat({ label, value }: { label: string; value: string }) {
+  // Round 27: FIXED footprint — h-8 matches the nav TabButton height and the
+  // hard w-[96px] means the pair can sit right-pinned INSIDE row 2 without
+  // ever shifting when the swap-mode nav buttons change width. Label stacks
+  // over the value (two tight lines) so both pills stay narrow enough to
+  // clear the centered nav group even at 1280.
+  return (
+    <div className="flex h-8 w-[96px] shrink-0 flex-col items-start justify-center gap-[3px] overflow-hidden rounded-lg border border-[#4ade80]/20 bg-[#22c55e]/[0.06] px-2.5 shadow-[0_0_0_1px_rgba(74,222,128,0.05),0_10px_30px_-18px_rgba(74,222,128,0.5)] transition-colors hover:border-[#4ade80]/40">
+      <span className="flex items-center gap-1 whitespace-nowrap text-[8px] font-bold uppercase leading-none tracking-wide text-[#86efac]/80">
+        <TrendingUp size={9} className="shrink-0 text-[#86efac]" />
+        {label}
+      </span>
+      <span className="whitespace-nowrap text-[12.5px] font-black leading-none tabular-nums text-white">
+        {value}
+      </span>
+    </div>
+  );
+}
+
+/** The TVL + Volume pair, computed from the SAME pools source + time
+ *  range the Liquidity section itself uses. Rendered by TerminalHeader
+ *  (Swap mode only) in the row-2 zone's top-right corner. */
+export function SwapCornerStats({ timeRange }: { timeRange: TimeRange }) {
+  const pools = useMemo(() => getSigmaPools(), []);
+  const summary = useMemo(() => getLiquiditySummary(pools), [pools]);
+  const range = TIME_RANGES.find((r) => r.key === timeRange) ?? TIME_RANGES[0];
+  return (
+    <div className="flex items-center gap-1.5" data-testid="swap-corner-stats">
+      <CornerStat label="TVL" value={fmtUsdCompact(summary.tvlUsd)} />
+      <CornerStat
+        label={`${range.label} Volume`}
+        value={fmtUsdCompact(summary.volume24hUsd * range.mult)}
+      />
     </div>
   );
 }
@@ -841,7 +892,7 @@ function QuoteSymbol({ quote }: { quote: SigmaPool["quote"] }) {
 }
 
 /** Blue teardrop + LP-fee chip — the LP's share of every trade, from the
- *  master revenue model (0.25% under $15M MC, 0.20% above). */
+ *  master revenue model (0.20%, the same at both DEX tiers). */
 function PoolFeeBadge({ pool }: { pool: SigmaPool }) {
   return (
     <span
@@ -1054,6 +1105,13 @@ function PoolsTable({
                 <GreenButton onClick={() => onAdd(p)}>
                   <Plus size={13} /> Add
                 </GreenButton>
+                {/* Round 36: THE standard ⋮ (six options), right of ＋ —
+                    replaces the repost mini-menu. */}
+                <PoolItemMenu
+                  poolId={p.id}
+                  label={`$${p.ticker}-${p.quote} pool`}
+                  buildRepost={(kind, note) => poolRepostPayload(p, kind, note)}
+                />
               </div>
             </div>
           </RowShell>
@@ -1176,7 +1234,8 @@ function PoolCueCard({
         </div>
       </div>
 
-      {/* ── Actions (bottom): heart + repost on the right, then tools ── */}
+      {/* ── Actions (bottom): ♥ ◆ ⇄ metrics, tools, ＋ Add, then the
+          standard ⋮ (round 36 — replaces the repost mini-menu). ── */}
       <div className="flex items-center gap-1.5">
         <PoolEngagementRow
           poolId={pool.id}
@@ -1198,6 +1257,11 @@ function PoolCueCard({
         >
           <Plus size={13} /> Add
         </GreenButton>
+        <PoolItemMenu
+          poolId={pool.id}
+          label={`$${pool.ticker}-${pool.quote} pool`}
+          buildRepost={(kind, note) => poolRepostPayload(pool, kind, note)}
+        />
       </div>
     </div>
   );
@@ -1350,6 +1414,11 @@ function PositionsTable({
 
 /* ── Add / Remove drawer (bottom sheet, preview-only) ────────────── */
 
+// Slippage tolerance applied to the on-chain LP min-outs. Matches the swap
+// path's default in useSigmaDex and the +1% ratio-drift buffer used on
+// max_token_in below, so both legs of a deposit tolerate the same drift.
+const LP_SLIPPAGE_PCT = 1;
+
 function LiquidityActionDrawer({
   mode,
   pool,
@@ -1371,22 +1440,30 @@ function LiquidityActionDrawer({
 
   // ── LP economics — single source of truth: fees.ts ───────────────────
   // Full-range constant-product only. The LP fee comes from the token's
-  // market-cap DEX tier (0.25% under $15M, 0.20% above) via resolveDexTier;
+  // market-cap DEX tier (0.20%, the same under and above $15M) via
+  // resolveDexTier;
   // the APR is the canonical full-range lpAprPct(...) (identical to the
   // pool/table value).
   const lpFeeBps = pool.lpFeeBps;
   const estAprPct = lpAprPct(pool.volume24hUsd, pool.tvlUsd, lpFeeBps);
   // Live pool share from the entered deposit (USDC 1:1; SOL via the oracle
   // price, mock constant as the pre-load fallback).
-  const depositQuote = Number(amount) || 0;
-  const depositUsd =
-    depositQuote * (pool.quote === "SOL" ? solUsd : 1);
+  // USD-first (founder 2026-08-23): the deposit is TYPED in dollars;
+  // the quote-asset leg is derived at the live rate (fail closed for
+  // SOL pools when the oracle is down — never the mock rate on-chain).
+  const depositUsd = Number(amount) || 0;
+  const depositQuote =
+    pool.quote === "SOL"
+      ? liveSolUsd != null && liveSolUsd > 0
+        ? depositUsd / liveSolUsd
+        : null
+      : depositUsd;
   const poolSharePct =
     depositUsd > 0 ? (depositUsd / (pool.tvlUsd + depositUsd)) * 100 : 0;
   // Mock wallet balance + quick-amount presets (matches the SwapPanel mocks).
   const quoteBalance = pool.quote === "SOL" ? 4.218 : 820.5;
   const balanceUsd = quoteBalance * (pool.quote === "SOL" ? solUsd : 1);
-  const presets = pool.quote === "SOL" ? [1, 5, 10] : [25, 100, 250];
+  const presets = [25, 100, 250];
   const usd2 = (n: number) =>
     `$${n.toLocaleString(undefined, {
       minimumFractionDigits: 2,
@@ -1424,7 +1501,11 @@ function LiquidityActionDrawer({
           setError("On-chain liquidity on the Sigma DEX is SOL-paired only.");
           return;
         }
-        const sol = Number(amount);
+        if (depositQuote == null) {
+          setError("Live price unavailable — try again in a moment.");
+          return;
+        }
+        const sol = depositQuote;
         if (!Number.isFinite(sol) || sol <= 0) {
           setError("Enter a deposit amount.");
           return;
@@ -1444,9 +1525,17 @@ function LiquidityActionDrawer({
         }
         const needed = (solIn * onchain.tokenReserves) / onchain.solReserves;
         const maxTokenIn = needed + needed / 100n; // +1% ratio-drift buffer
-        const res = await dex.addLiquidity(mint, solIn, maxTokenIn, {
-          minLpOut: 0n,
-        });
+        // Floor the LP mint too. The program mints min(solIn·lpSupply/solRes,
+        // tokenIn·lpSupply/tokenRes) against the reserves AT FILL TIME, so
+        // min_lp_out: 0 accepts any amount — a reserve shift between this read
+        // and the fill silently under-mints. Derive it from the same snapshot.
+        const expectedLpOut = (solIn * onchain.lpSupply) / onchain.solReserves;
+        const minLpOut = applySlippage(expectedLpOut, LP_SLIPPAGE_PCT);
+        if (minLpOut <= 0n) {
+          setError("Deposit too small — it rounds below the protectable minimum.");
+          return;
+        }
+        const res = await dex.addLiquidity(mint, solIn, maxTokenIn, { minLpOut });
         setSignature(res.signature);
       } else {
         // Remove is a percentage of the wallet's actual LP position.
@@ -1461,7 +1550,31 @@ function LiquidityActionDrawer({
           setError("Increase the percentage — that rounds to zero LP.");
           return;
         }
-        const res = await dex.removeLiquidity(mint, lpIn, {});
+        // Both withdrawal legs need a floor. The program pays out
+        // lp_in × reserve / lp_supply at fill time, so zero min-outs make the
+        // exit sandwichable: an attacker imbalances the pool, the LP takes the
+        // skewed payout, the attacker restores it. Quote the pro-rata share off
+        // the live reserves and let the on-chain guard revert on a real skew.
+        const onchain = await dex.fetchPool(mint);
+        if (!onchain || onchain.lpSupply <= 0n) {
+          setError("No on-chain pool for this token yet.");
+          return;
+        }
+        const minSolOut = applySlippage(
+          (lpIn * onchain.solReserves) / onchain.lpSupply,
+          LP_SLIPPAGE_PCT
+        );
+        const minTokenOut = applySlippage(
+          (lpIn * onchain.tokenReserves) / onchain.lpSupply,
+          LP_SLIPPAGE_PCT
+        );
+        // Fail closed rather than submit an unprotected withdrawal — a leg that
+        // rounds to zero is dust anyway.
+        if (minSolOut <= 0n || minTokenOut <= 0n) {
+          setError("Increase the percentage — that rounds below the protectable minimum.");
+          return;
+        }
+        const res = await dex.removeLiquidity(mint, lpIn, { minSolOut, minTokenOut });
         setSignature(res.signature);
       }
       setDone(true);
@@ -1480,8 +1593,11 @@ function LiquidityActionDrawer({
 
   return createPortal(
     // Centered modal (was a bottom sheet). The left offset keeps it centered in
-    // the content area rather than under the left nav.
-    <div className="fixed inset-0 left-0 z-[200] flex items-center justify-center p-4 lg:left-72">
+    // the content area rather than under the left nav — which is 288px wide only
+    // while LeftSidebar is expanded. At ≤1440 it collapses to 76px and stamps
+    // `sigma-nav-collapsed` on itself, so a hard lg:left-72 shifted this box
+    // 212px too far right. Read the rail's own state class off <body>.
+    <div className="fixed inset-0 left-0 z-[200] flex items-center justify-center p-4 lg:left-72 lg:[body:has(.sigma-nav-collapsed)_&]:left-[76px]">
       {/* backdrop */}
       <div
         onClick={onClose}
@@ -1527,11 +1643,13 @@ function LiquidityActionDrawer({
                   className="min-w-0 flex-1 bg-transparent text-center text-[44px] font-extrabold leading-none tabular-nums text-white placeholder:text-ink-700 focus:outline-none"
                 />
                 <span className="shrink-0 text-[16px] font-bold text-ink-400">
-                  {pool.quote}
+                  USD
                 </span>
               </div>
               <div className="mt-2 text-center text-[12px] font-semibold text-ink-500">
-                ≈ {usd2(depositUsd)}
+                {pool.quote === "SOL" && depositQuote == null
+                  ? "Live price pending — deposits paused"
+                  : `Deposits as ${pool.quote}`}
               </div>
 
               {/* Quick-amount presets */}
@@ -1543,7 +1661,7 @@ function LiquidityActionDrawer({
                     onClick={() => setAmount(String(p))}
                     className="rounded-xl bg-white/[0.04] py-2 text-[13px] font-bold text-ink-200 transition hover:bg-white/[0.09] hover:text-white active:scale-95"
                   >
-                    {pool.quote === "USDC" ? `$${p}` : `${p} ◎`}
+                    {`$${p}`}
                   </button>
                 ))}
               </div>
@@ -1552,17 +1670,11 @@ function LiquidityActionDrawer({
               <div className="mt-3 flex items-center justify-between text-[11px]">
                 <span className="text-ink-500">
                   Balance{" "}
-                  <span className="font-bold text-ink-300">
-                    {quoteBalance.toLocaleString(undefined, {
-                      maximumFractionDigits: 3,
-                    })}{" "}
-                    {pool.quote}
-                  </span>{" "}
-                  <span className="text-ink-600">({usd2(balanceUsd)})</span>
+                  <span className="font-bold text-ink-300">{usd2(balanceUsd)}</span>
                 </span>
                 <button
                   type="button"
-                  onClick={() => setAmount(String(quoteBalance))}
+                  onClick={() => setAmount(String(Math.floor(balanceUsd * 100) / 100))}
                   className="font-extrabold text-[#86efac] transition hover:text-[#4ade80] active:scale-95"
                 >
                   MAX

@@ -64,6 +64,17 @@ export async function POST(
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
 
+  // A streamId that doesn't exist would fail the create branch below on the
+  // foreign key (P2003) and surface as an opaque 500 — check first so the
+  // caller gets a 404 it can act on.
+  const stream = await prisma.stream.findUnique({
+    where: { id: streamId },
+    select: { id: true },
+  });
+  if (!stream) {
+    return NextResponse.json({ error: "STREAM_NOT_FOUND" }, { status: 404 });
+  }
+
   // Upsert with an atomic increment so concurrent POSTs from the same
   // viewer can't lose hearts.
   const row = await prisma.streamHeart.upsert({

@@ -187,7 +187,7 @@ export function EmojiReactionPopover({
         left: pos ? pos.left : 0,
         visibility: pos ? "visible" : "hidden",
       }}
-      className="z-[1000] flex flex-col gap-1 px-1.5 py-1.5 rounded-2xl border border-ink-500 bg-ink-800 shadow-2xl animate-sigma-fade-in"
+      className="z-[1000] flex flex-col gap-1 px-1.5 py-1.5 rounded-2xl border border-ink-500 bg-ink-800 shadow-2xl animate-sigma-pop-in"
     >
       {REACTION_EMOJIS.map((e) => (
         <button

@@ -1,0 +1,1010 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+import {SigmaLaunchToken} from "./SigmaLaunchToken.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
+/// The graduation target. Only `seed()` is needed here; the pool is deployed
+/// and owned separately, and the launchpad deliberately knows nothing else
+/// about it.
+/// Deploys Big Red vaults. Kept behind an interface so the vault's creation
+/// bytecode is NOT embedded here — inlining `new SigmaBigRed(...)` took this
+/// contract from 10.86 KB to 16.38 KB, and the curve is the thing every trade
+/// touches.
+interface ISigmaBigRedFactory {
+    function create(
+        address creator,
+        address token,
+        address curve,
+        uint16 buybackBps,
+        uint256 autoTriggerMarketCap
+    ) external returns (address);
+}
+
+interface ISigmaPoolFactory {
+    function create(address launchpad, address token, address creator, address treasury)
+        external
+        returns (address);
+}
+
+interface ISigmaPool {
+    function seed(uint256 expectedQuote, uint256 expectedTokens, address creatorLegRecipient) external;
+    function setTreasury(address treasury) external;
+    /// Read back to PROVE the seed took. See the note in migrate().
+    function seeded() external view returns (bool);
+}
+
+/// @title SigmaBondingCurve
+/// @notice The EVM twin of `programs/sigma-launchpad` (Solana). One contract
+///         holds many markets, exactly as the Solana program holds many Market
+///         PDAs — a factory-per-token would multiply deploy gas for no gain.
+///
+/// ============================================================================
+/// CURVE SHAPE — WHY THIS IS A MIRROR AND NOT A REIMPLEMENTATION
+/// ============================================================================
+/// The Rust curve (programs/sigma-launchpad/src/curve.rs) is a constant product
+/// over VIRTUAL reserves: k = virtual_sol * virtual_token, recomputed per trade.
+/// Its shape is fixed by three ratios, not by three absolute numbers:
+///
+///     virtual_token / virtual_quote = 1.073e15 / 3.0e10   (constants.rs:17-18)
+///     curve_tokens  / total_supply  = 7.931e14 / 1.0e15  = 0.7931
+///     graduation    / virtual_quote = 8.5e10  / 3.0e10   = 85/30
+///
+/// Every one of those is preserved here EXACTLY. What changes is denomination:
+/// Solana prices in lamports (1e9) against 6-decimal tokens; this prices in wei
+/// (1e18) against 18-decimal tokens.
+///
+/// The quote scale is a DEPLOY PARAMETER (`initVirtualQuote`), not a constant,
+/// because the GRADUATION POINT IS PER-CHAIN while the curve's shape is not.
+///
+/// ⚠️ EACH CHAIN MATCHES ITS OWN REFERENCE VENUE. NOT EACH OTHER.
+///     Solana graduates at 85 SOL   — Pump.fun's point. The Rust is the spec;
+///                                    a token-count invariant, never
+///                                    redenominated to a dollar figure.
+///     Robinhood graduates at 4.2 ETH — PONS's point, native, founder-locked.
+///
+/// The numbers differ because the reference implementations differ. They are
+/// NOT a conversion of one another, and equalising the dollar raise across
+/// chains is explicitly not the goal — an earlier version derived this scale
+/// from a $7,800 USD target chosen to match 85 SOL in dollars, which made an
+/// immutable on-chain constant depend on a price typed at a command line.
+///
+/// What IS identical on both chains is everything that is not a number: the
+/// 85/30 curve shape, no external seed, no creator deposit, no protocol
+/// top-up, LP burned, liquidity locked permanently. The pool is built entirely
+/// from what the curve collected, the same shape as Pons and Pump.fun.
+///
+/// scripts/evm/deploy-launchpad.ts holds the 4.2 ETH target and derives the
+/// scale from it as `target * 30 / 85`.
+///
+/// ============================================================================
+/// FEE MODEL — 1.30% TOTAL, ENFORCED HERE, NOT IN APP CODE
+/// ============================================================================
+/// Robinhood platform-launched split (founder-locked 2026-09-06):
+///     creator  0.60%  ( 60 bps)  -> paid in the QUOTE ASSET (ETH), never the
+///                                   launched token
+///     lp       0.20%  ( 20 bps)  -> accrues to this market's LP reserve and
+///                                   seeds the locked pool at graduation
+///     referral 0.10%  ( 10 bps)  -> claimable by the referrer named per-trade,
+///                                   paid live rather than held to graduation
+///     treasury 0.40%  ( 40 bps)  -> Sigma treasury
+///                        ------
+///     total    1.30%  (130 bps)
+///
+/// The referral leg is CARVED OUT OF THE CREATOR'S LEG, never added on top:
+/// the creator went 0.70% -> 0.60% to fund it, and the treasury is whole at
+/// 0.40%.
+///
+/// ⚠️ THIS BLOCK PREVIOUSLY SAID THE OPPOSITE — that treasury went 0.40% ->
+/// 0.30% to fund the leg. That was the model this migration replaced.
+///
+/// The two unpayable cases no longer share a destination. With NO REFERRER the
+/// leg folds to treasury, which takes 0.50% on that trade. On a SELF-REFERRAL
+/// it returns to the creator (0.60% + 0.10%), leaving treasury whole at 0.40%
+/// — so a trader passing their own address gains nothing.
+///
+/// The constructor asserts the legs sum to TRADE_FEE_BPS.
+///
+/// That guard exists because of a defect the Solana program HAD, and which the
+/// same branch as this file fixed: TRADE_FEE_BPS and the split constants had
+/// zero readers, the runtime rate was config.trade_fee_bps, and the whole fee
+/// went to one treasury with no split at all. Both programs now enforce their
+/// split on chain. Stated in the past tense deliberately — an auditor reading
+/// this in the present tense would go looking for a live bug that is not there.
+///
+/// ⚠️ THE TWO CHAINS SPLIT DIFFERENTLY, ON PURPOSE (founder 2026-09-06).
+/// Solana is 50 creator / 10 referral / 20 lp / 50 treasury; this contract is
+/// 70 creator / 20 lp / 10 referral / 30 treasury. Both total 130 bps and both
+/// carry the same 10 bps referral leg — it is the creator/treasury division
+/// that differs. src/lib/launchpad/fees.ts models the SOLANA side only, so no
+/// Robinhood fee disclosure may be read from CREATOR_FEE_LABEL — it would
+/// understate the creator's share by 20 bps.
+///
+/// FLAT FOREVER, NO CLIFF — during bonding AND after it. This sentence used to
+/// read "the $15M tier applies only after graduation, on the AMM", which is the
+/// SOLANA rule copied onto the wrong chain. Robinhood has one schedule for the
+/// life of the token: 1.30% on the curve, then SigmaPool's flat 1.30% on the
+/// AMM. SigmaPool has no tier mechanism and must not grow one — it never reads
+/// a market cap, and harness-fee-split asserts that it cannot.
+///
+/// The $15M cliff is a Solana-only construct (programs/sigma-dex tiers a pool
+/// STANDARD/LARGE). Two chains, two schedules, never blended — and a comment
+/// that blends them is how the blending starts.
+///
+/// ============================================================================
+/// PAYOUTS ARE PULL, NOT PUSH
+/// ============================================================================
+/// Creator and treasury balances accrue in `claimable` and are withdrawn by
+/// their owner. A push would let one reverting recipient (a contract creator, a
+/// treasury multisig with an expensive fallback) brick every trade on the
+/// market. The Solana program can push safely because a system transfer to a
+/// wallet cannot execute code; on EVM it can.
+contract SigmaBondingCurve {
+    // ── Errors ──────────────────────────────────────────────────────────────
+    error Paused();
+    error NotAuthority();
+    error NotActive();
+    error AlreadyExists();
+    error UnknownMarket();
+    error TradeTooSmall();
+    error SlippageExceeded();
+    error InsufficientCurveTokens();
+    error NotGraduatable();
+    error AlreadyGraduated();
+    error FeeSplitMismatch();
+    error FeeTooHigh();
+    error ZeroAddress();
+    error NothingToClaim();
+    error TransferFailed();
+    error Reentrancy();
+    error MathError();
+    error NotStalled();
+
+    // ── Fee constants (bps). These are READ by the fee math below. ──────────
+    uint16 public constant BPS_DENOMINATOR = 10_000;
+    uint16 public constant TRADE_FEE_BPS = 130; // 1.30% total
+    uint16 public constant CREATOR_FEE_BPS = 60; // 0.60% -> creator, in ETH
+    uint16 public constant LP_FEE_BPS = 20; // 0.20% -> LP reserve
+    /// @notice Carved OUT of the CREATOR's leg, never added on top: the creator
+    ///         went 70 -> 60 to fund it and the treasury is whole at 40, so
+    ///         TRADE_FEE_BPS is unchanged at 130 and the trader pays exactly
+    ///         what they paid before.
+    ///
+    ///         ⚠️ THIS SAID THE OPPOSITE. It read "treasury went 40 -> 30 to
+    ///         fund it", which was the previous model — the referral used to
+    ///         come out of Sigma's share. The direction is now inverted, and
+    ///         the total is the only thing that did not move.
+    uint16 public constant REFERRAL_FEE_BPS = 10; // 0.10% -> referrer
+    uint16 public constant TREASURY_FEE_BPS = 40; // 0.40% -> Sigma treasury
+    /// @notice Safety ceiling on the configurable graduation fee. Mirrors
+    ///         constants.rs:47 MAX_FEE_BPS.
+    uint16 public constant MAX_FEE_BPS = 500;
+
+    // ── Curve constants, token side (mirrors constants.rs at 1e18) ──────────
+    uint256 public constant TOTAL_SUPPLY = 1_000_000_000e18; // 1e9 * 1e18
+    uint256 public constant INIT_VIRTUAL_TOKEN = 1_073_000_000e18; // 1.073e9
+    uint256 public constant CURVE_TOKENS = 793_100_000e18; // 7.931e8
+    uint256 public constant LP_RESERVED_TOKENS = TOTAL_SUPPLY - CURVE_TOKENS; // 206.9e6
+
+    /// @notice Graduation as a ratio of the virtual quote reserve: 85/30,
+    ///         identical to GRADUATION_SOL_THRESHOLD / INIT_VIRTUAL_SOL
+    ///         (constants.rs:26 / :17).
+    uint256 public constant GRADUATION_NUM = 85;
+    uint256 public constant GRADUATION_DEN = 30;
+
+    // ── Snipe tax (Pons-style), EVM only ────────────────────────────────────
+    /// @notice Opening rate, 99%. Decays by half each whole second and is hard
+    ///         cut to zero once the window closes, so it reaches zero at 3s
+    ///         rather than merely approaching it.
+    uint16 public constant SNIPE_TAX_OPENING_BPS = 9_900;
+    uint32 public constant SNIPE_TAX_WINDOW = 3 seconds;
+    uint32 public constant SNIPE_TAX_HALF_LIFE = 1 seconds;
+
+    /// @notice After this long without graduating, a market's accrued LP
+    ///         reserve can be swept to the treasury by anyone.
+    ///
+    /// ⚠️ THIS EXISTS BECAUSE THE RESERVE WAS OTHERWISE UNRECOVERABLE.
+    /// `lpFeeReserve` had exactly one exit — graduate() — which is gated on
+    /// reaching the graduation threshold. Most bonding launches never graduate,
+    /// and the snipe tax routes up to 99% of an opening buy into that same
+    /// reserve, so a single early trade could strand an unbounded amount of ETH
+    /// in this contract with no function able to move it: not to the buyer, not
+    /// to the treasury, not to the authority. There is no proxy, so no upgrade
+    /// could add a rescue later either.
+    ///
+    /// Permissionless and time-boxed rather than authority-only, deliberately:
+    /// an authority-only sweep would be a standing claim on live markets' funds,
+    /// and this must not be usable against a launch that is merely slow.
+    uint32 public constant STALL_PERIOD = 90 days;
+
+    // ── Config (mirrors the Solana ["config"] PDA singleton) ────────────────
+    address public authority;
+    address public treasury;
+    uint16 public graduationFeeBps;
+    bool public paused;
+    uint64 public launchCount;
+
+    /// @notice Virtual quote reserve every new market starts at, in wei. Sets
+    ///         the curve's denomination; see the CURVE SHAPE note above.
+    uint256 public immutable initVirtualQuote;
+    /// @notice Derived, never stored per market: initVirtualQuote * 85 / 30.
+    uint256 public immutable graduationQuote;
+    /// @notice Minimum buy, mirrors MIN_BUY_LAMPORTS (constants.rs:50) scaled
+    ///         to this chain's quote denomination.
+    uint256 public immutable minBuyQuote;
+    /// @notice Where the snipe tax goes. Defaults to the market's LP reserve so
+    ///         it deepens the pool every holder eventually trades against,
+    ///         rather than being extracted. `false` routes it to the treasury.
+    bool public immutable snipeTaxToLp;
+
+    /// @notice Deploys Big Red vaults on request. address(0) means Big Red is
+    ///         unavailable in this deployment, and asking for it reverts rather
+    ///         than silently creating a market without one.
+    address public immutable bigRedFactory;
+
+    /// @notice Deploys the AMM pool for the permissionless migrate fallback.
+    ///         See SigmaPoolFactory for why the fallback deploys rather than
+    ///         accepts an address.
+    address public immutable poolFactory;
+
+    // ── Market (mirrors the Solana Market account, state.rs:44-77) ──────────
+    struct Market {
+        address token;
+        address creator;
+        uint256 virtualQuote;
+        uint256 virtualToken;
+        /// @dev Real quote collected on the curve. THE GRADUATION TRIGGER, and
+        ///      it accumulates the POST-FEE amount, exactly as lib.rs:345 adds
+        ///      `sol_for_curve` and not `sol_in`.
+        uint256 realQuoteReserves;
+        uint256 realTokenReserves;
+        uint256 lpReservedTokens;
+        /// @dev The 0.20% LP leg, accrued during bonding. During bonding the
+        ///      curve IS the liquidity, so this is held rather than paid out,
+        ///      and it seeds the locked pool at graduation.
+        uint256 lpFeeReserve;
+        /// @dev The treasury leg, accrued and HELD. Founder rule: during
+        ///      bonding the creator is paid in real time and everything else is
+        ///      held until graduation. Released to the treasury by graduate(),
+        ///      and swept alongside lpFeeReserve by sweepStalledReserve() so it
+        ///      is never a second bucket with no exit.
+        uint256 protocolFeeReserve;
+        uint256 lpReservedQuote;
+        uint64 createdAt;
+        /// @dev Optional Big Red vault. When non-zero the creator's 0.60% leg
+        ///      is credited HERE instead of to the creator's wallet — a
+        ///      REDIRECT of their own share, never an extra fee and never out
+        ///      of the treasury's. A self-referral's returned 0.10% rides the
+        ///      same redirect, since it lands in the creator leg before this
+        ///      choice is made. Set once at createLaunch and never again:
+        ///      a mutable destination would let a creator's fee stream be
+        ///      re-pointed after buyers had priced the launch on it.
+        address bigRed;
+        bool graduated;
+        bool finalized;
+        bool migrated;
+        /// @dev Unix seconds of the LAST ACTIVITY — stamped at creation and on
+        ///      every buy and sell.
+        ///
+        /// ⚠️ STALENESS, NOT AGE, AND NOT `createdAt`. sweepStalledReserve used
+        /// to measure `block.timestamp - createdAt`, which fires on any market
+        /// older than the stall period REGARDLESS of whether it is still
+        /// trading — so a healthy 91-day-old launch would have its held LP and
+        /// protocol legs swept to the treasury, and again on every subsequent
+        /// accrual, right up to the graduating trade. The sweep is for launches
+        /// that DIED, and "died" is measured from the last trade.
+        ///
+        /// `createdAt` cannot simply be re-stamped: it is the snipe-tax epoch
+        /// (see snipeTaxBps call sites), so moving it would re-arm a 99% tax on
+        /// a live market. Two clocks, two jobs — which is exactly why the
+        /// Anchor program carries `last_activity_at` alongside its own
+        /// creation time (state.rs:94-106, lib.rs:400 and :486).
+        ///
+        /// APPENDED, deliberately: `markets(address)` is a public getter whose
+        /// tuple ordering is consumed positionally (scripts/evm/harness-*.mjs,
+        /// src/lib/treasury/report.ts). Inserting mid-struct would silently
+        /// renumber every field after it.
+        uint64 lastActivityAt;
+        /// @dev The AMM pool this market migrated into, or address(0) before
+        ///      migration.
+        ///
+        /// ⚠️ RECORDED ON CHAIN BECAUSE THE PERMISSIONLESS EXIT HAS NO WRITER.
+        /// migrateStalled() deploys its own pool through the factory and only
+        /// EMITTED the address. Nothing in this repo indexes that event, and
+        /// TokenLaunch.poolAddress had exactly one writer at the time —
+        /// scripts/evm/deploy-pool.ts, the AUTHORITY flow migrateStalled exists
+        /// to replace. ⚠️ IT NOW HAS TWO: src/lib/evm/indexMarkets.ts heals the
+        /// row from this very field (patchPoolAddress), which is what this
+        /// field was added to make possible. The present-tense "exactly one
+        /// writer" was made false by the same change that wrote this comment. So a market that
+        /// took the fallback had a real, seeded pool that no off-chain reader
+        /// could ever learn: the indexer hit GRADUATED_POOL_UNKNOWN and skipped
+        /// it forever, leaving the row unpriced and stuck at LIVE.
+        ///
+        /// APPENDED, never inserted: the public getter returns this struct as a
+        /// tuple and callers read it positionally, so a field added anywhere
+        /// else silently re-indexes every reader.
+        address pool;
+    }
+
+    mapping(address => Market) public markets;
+    address[] public allMarkets;
+
+    /// @notice Pull-payment balances, in wei. Creator, treasury, anyone owed.
+    mapping(address => uint256) public claimable;
+
+    uint256 private _lock = 1;
+
+    // ── Events (mirror events.rs) ───────────────────────────────────────────
+    event MarketCreated(
+        address indexed token,
+        address indexed creator,
+        uint256 virtualQuote,
+        uint256 virtualToken,
+        address bigRed
+    );
+    event Trade(
+        address indexed token,
+        address indexed trader,
+        bool isBuy,
+        uint256 quoteAmount,
+        uint256 tokenAmount,
+        uint256 feePaid,
+        uint256 snipeTaxPaid,
+        uint256 virtualQuote,
+        uint256 virtualToken,
+        uint256 realQuoteReserves
+    );
+    event Graduated(address indexed token, uint256 totalQuote, uint256 lpQuote, uint256 lpTokens);
+    event Migrated(address indexed token, address indexed pool, uint256 lpQuote, uint256 lpTokens);
+    event Claimed(address indexed who, uint256 amount);
+    event StalledReserveSwept(address indexed token, uint256 amount);
+    event ConfigUpdated(address treasury, uint16 graduationFeeBps, bool paused);
+
+    modifier nonReentrant() {
+        if (_lock != 1) revert Reentrancy();
+        _lock = 2;
+        _;
+        _lock = 1;
+    }
+
+    modifier onlyAuthority() {
+        if (msg.sender != authority) revert NotAuthority();
+        _;
+    }
+
+    constructor(
+        address authority_,
+        address treasury_,
+        uint256 initVirtualQuote_,
+        uint256 minBuyQuote_,
+        uint16 graduationFeeBps_,
+        bool snipeTaxToLp_,
+        address bigRedFactory_,
+        address poolFactory_
+    ) {
+        if (authority_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
+        if (initVirtualQuote_ == 0) revert MathError();
+        if (graduationFeeBps_ > MAX_FEE_BPS) revert FeeTooHigh();
+        // The invariant the Solana program does not have: the legs must sum to
+        // the total, checked at construction rather than asserted in a comment.
+        if (CREATOR_FEE_BPS + LP_FEE_BPS + REFERRAL_FEE_BPS + TREASURY_FEE_BPS != TRADE_FEE_BPS) {
+            revert FeeSplitMismatch();
+        }
+        authority = authority_;
+        treasury = treasury_;
+        initVirtualQuote = initVirtualQuote_;
+        graduationQuote = (initVirtualQuote_ * GRADUATION_NUM) / GRADUATION_DEN;
+        minBuyQuote = minBuyQuote_;
+        graduationFeeBps = graduationFeeBps_;
+        snipeTaxToLp = snipeTaxToLp_;
+        bigRedFactory = bigRedFactory_;
+        poolFactory = poolFactory_;
+    }
+
+    // ── Curve math — the exact semantics of curve.rs ────────────────────────
+    // Forward helpers FLOOR (Solidity integer division already does). The two
+    // inverses round UP. That asymmetry is load-bearing and is copied
+    // deliberately: see curve.rs:36-43. Flooring `newVt` makes the fill up to
+    // one base unit larger, so rounding runs in the BUYER's favour and k shrinks
+    // very slightly per buy; `quoteInForTokens` is the exact inverse of that
+    // floor and is only safe because of it.
+
+    /// @dev `amount * bps / 10_000`, floored. Mirrors curve.rs:14-21.
+    function feeCut(uint256 amount, uint16 bps) public pure returns (uint256) {
+        return (amount * bps) / BPS_DENOMINATOR;
+    }
+
+    /// @dev out = vt - floor(k / (vs + dQuote)). Mirrors curve.rs:25-47.
+    function buyTokensOut(uint256 vs, uint256 vt, uint256 quoteForCurve) public pure returns (uint256) {
+        uint256 k = vs * vt;
+        uint256 newVs = vs + quoteForCurve;
+        uint256 newVt = k / newVs;
+        return vt - newVt;
+    }
+
+    /// @dev Smallest quote that buys AT LEAST `tokensOut`. Rounds UP so it can
+    ///      only ever over-deliver. Mirrors curve.rs:58-78.
+    function quoteInForTokens(uint256 vs, uint256 vt, uint256 tokensOut) public pure returns (uint256) {
+        uint256 targetVt = vt - tokensOut;
+        if (targetVt == 0) revert MathError();
+        uint256 k = vs * vt;
+        uint256 newVs = (k + targetVt - 1) / targetVt; // ceilDiv
+        return newVs - vs;
+    }
+
+    /// @dev Smallest fee-inclusive amount whose net is at least `net`. Buys are
+    ///      quoted GROSS — the user names a total and the fee comes out of it —
+    ///      so a clamped fill must shrink the fee too. Mirrors curve.rs:85-98.
+    function grossUp(uint256 net, uint16 bps) public pure returns (uint256) {
+        uint256 denom = BPS_DENOMINATOR - bps;
+        if (denom == 0) revert MathError();
+        return (net * BPS_DENOMINATOR + denom - 1) / denom; // ceilDiv
+    }
+
+    /// @dev out = vs - floor(k / (vt + dTok)). Mirrors curve.rs:102-116.
+    function sellQuoteOut(uint256 vs, uint256 vt, uint256 tokensIn) public pure returns (uint256) {
+        uint256 k = vs * vt;
+        uint256 newVt = vt + tokensIn;
+        uint256 newVs = k / newVt;
+        return vs - newVs;
+    }
+
+    /// @notice Snipe tax in bps for a buy `elapsed` seconds after creation.
+    ///         99% at t=0, halving each whole second, hard zero at >= 3s.
+    function snipeTaxBps(uint64 elapsed) public pure returns (uint16) {
+        if (elapsed >= SNIPE_TAX_WINDOW) return 0;
+        uint256 halvings = elapsed / SNIPE_TAX_HALF_LIFE;
+        return uint16(uint256(SNIPE_TAX_OPENING_BPS) >> halvings);
+    }
+
+    // ── Instructions ────────────────────────────────────────────────────────
+
+    /// @notice Mirrors `create_launch` (lib.rs:120-198): mint the fixed supply
+    ///         to the vault (this contract), seed the curve, emit. CHARGES NO
+    ///         CREATION FEE — like the Solana original, there is no fee
+    ///         destination in this path at all.
+    /// @notice Create a market, optionally with a Big Red buyback vault attached.
+    ///
+    /// ⚠️ THE VAULT IS DEPLOYED HERE, IN THE SAME TRANSACTION. Taking a
+    /// pre-deployed ADDRESS instead made the feature unreachable in practice:
+    /// the only caller is a browser flow with one embedded wallet, so there was
+    /// no step at which a vault could have been deployed and its address passed
+    /// in, and every EVM market was created with address(0). Deploying it here
+    /// keeps the promise the create flow makes — one wallet, one transaction,
+    /// no second address to manage.
+    ///
+    /// @param bigRedBuybackBps Share of each firing spent on an outright
+    ///        buyback; the rest seeds liquidity. Pass 0 with a 0 trigger for no
+    ///        Big Red at all.
+    /// @param bigRedAutoTriggerMcap Market cap (in quote wei) at which anyone
+    ///        may fire once. 0 disables auto-firing; manual stays creator-only.
+    function createLaunch(
+        string calldata name_,
+        string calldata symbol_,
+        uint16 bigRedBuybackBps,
+        uint256 bigRedAutoTriggerMcap
+    ) external nonReentrant returns (address token) {
+        if (paused) revert Paused();
+
+        SigmaLaunchToken t = new SigmaLaunchToken(name_, symbol_, TOTAL_SUPPLY, msg.sender);
+        token = address(t);
+        if (markets[token].token != address(0)) revert AlreadyExists();
+
+        Market storage m = markets[token];
+        m.token = token;
+        m.creator = msg.sender;
+        m.virtualQuote = initVirtualQuote;
+        m.virtualToken = INIT_VIRTUAL_TOKEN;
+        m.realQuoteReserves = 0;
+        m.realTokenReserves = CURVE_TOKENS;
+        m.lpReservedTokens = LP_RESERVED_TOKENS;
+        m.createdAt = uint64(block.timestamp);
+        // The stall clock starts here and is reset by every trade below.
+        m.lastActivityAt = uint64(block.timestamp);
+        // A vault is attached only when the creator actually asked for one.
+        // `bigRedBuybackBps > 0` is the request; a bare trigger with a zero
+        // split would deploy a vault that can only ever add liquidity, which is
+        // not what anyone means by "Big Red".
+        if (bigRedBuybackBps > 0) {
+            if (bigRedBuybackBps > BPS_DENOMINATOR) revert FeeTooHigh();
+            // Refuse rather than create a market that silently has no vault —
+            // the creator asked for one and would have no way to tell.
+            if (bigRedFactory == address(0)) revert ZeroAddress();
+            m.bigRed = ISigmaBigRedFactory(bigRedFactory).create(
+                msg.sender, token, address(this), bigRedBuybackBps, bigRedAutoTriggerMcap
+            );
+        }
+
+        allMarkets.push(token);
+        unchecked {
+            launchCount += 1;
+        }
+        emit MarketCreated(token, msg.sender, m.virtualQuote, m.virtualToken, m.bigRed);
+    }
+
+    /// @notice Buy on the curve. Mirrors `buy` (lib.rs:202-367) including the
+    ///         clamped-fill re-pricing at lib.rs:294-300.
+    /// @param minTokensOut Slippage floor, checked against the CLAMPED fill.
+    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
+    ///        no referrer; the leg then folds to treasury. Passing your own
+    ///        address also folds — see `_routeFee`.
+    function buy(address token, uint256 minTokensOut, address referrer)
+        external
+        payable
+        nonReentrant
+    {
+        if (paused) revert Paused();
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        if (m.graduated || m.finalized) revert NotActive();
+        if (msg.value < minBuyQuote) revert TradeTooSmall();
+
+        // Snipe tax first, off the gross. It is a tax on entering early, so it
+        // must not be discounted by the trade fee that follows it.
+        uint16 taxBps = snipeTaxBps(uint64(block.timestamp) - m.createdAt);
+        uint256 snipeTax = taxBps == 0 ? 0 : feeCut(msg.value, taxBps);
+        uint256 afterTax = msg.value - snipeTax;
+
+        uint256 fee = feeCut(afterTax, TRADE_FEE_BPS);
+        uint256 quoteForCurve = afterTax - fee;
+        uint256 tokensOut = buyTokensOut(m.virtualQuote, m.virtualToken, quoteForCurve);
+
+        // A CLAMPED FILL MUST COST A CLAMPED PRICE. Without this, the buy that
+        // exhausts the curve is charged in full for a partial fill and the
+        // excess is swept into the LP the buyer owns no share of — deterministic
+        // on the graduating buy of every launch. Invert the curve for the
+        // clamped amount and charge only that; refund the rest.
+        uint256 refund = 0;
+        if (tokensOut > m.realTokenReserves) {
+            tokensOut = m.realTokenReserves;
+            uint256 needed = quoteInForTokens(m.virtualQuote, m.virtualToken, tokensOut);
+            uint256 charged = grossUp(needed, TRADE_FEE_BPS);
+            if (charged > afterTax) charged = afterTax;
+            fee = feeCut(charged, TRADE_FEE_BPS);
+            quoteForCurve = charged - fee;
+            // ⚠️ THE SNIPE TAX MUST FOLLOW THE CHARGE, NOT THE SEND.
+            // `fee` is re-cut from `charged` two lines up; `snipeTax` was left
+            // on the FULL msg.value, and the refund only returned the after-tax
+            // remainder — so the tax on the refunded wei was kept. The buyer was
+            // taxed on money the contract handed straight back, and with the
+            // deploy default (snipeTaxToLp = true) it went to m.lpFeeReserve:
+            // the same "LP the buyer owns no share of" the comment above says
+            // this refund exists to prevent.
+            //
+            // It is unbounded in the buyer's own msg.value and deterministic on
+            // the graduating buy, the largest of every launch. At the 4.2 ETH
+            // Robinhood scale, 2s after creation (2475 bps): a 50 ETH send that
+            // fills exactly as a 5.66 ETH send does cost 16.63 ETH instead of
+            // 5.66 — 10.97 ETH of tax on refunded money.
+            //
+            // Re-derive the gross that corresponds to what was actually spent.
+            // grossUp is the exact ceiling inverse of feeCut, so
+            // executedGross - charged is the tax on the executed amount alone.
+            uint256 executedGross = taxBps == 0 ? charged : grossUp(charged, taxBps);
+            if (executedGross > msg.value) executedGross = msg.value;
+            snipeTax = executedGross - charged;
+            // Conservation, and it is worth stating because the four terms must
+            // still sum to what the buyer sent:
+            //   quoteForCurve + fee + snipeTax + refund == msg.value
+            refund = msg.value - executedGross;
+        }
+        if (tokensOut == 0) revert InsufficientCurveTokens();
+        if (tokensOut < minTokensOut) revert SlippageExceeded();
+
+        _routeFee(m, fee, snipeTax, referrer);
+
+        m.virtualQuote += quoteForCurve;
+        m.virtualToken -= tokensOut;
+        m.realQuoteReserves += quoteForCurve;
+        m.realTokenReserves -= tokensOut;
+        // Reset the stall clock. sweepStalledReserve measures staleness, not
+        // age, so every trade has to push it forward or a live market
+        // eventually looks abandoned.
+        m.lastActivityAt = uint64(block.timestamp);
+
+        if (!IERC20(token).transfer(msg.sender, tokensOut)) revert TransferFailed();
+        if (refund > 0) _send(msg.sender, refund);
+
+        emit Trade(
+            token,
+            msg.sender,
+            true,
+            quoteForCurve + fee,
+            tokensOut,
+            fee,
+            snipeTax,
+            m.virtualQuote,
+            m.virtualToken,
+            m.realQuoteReserves
+        );
+    }
+
+    /// @notice Sell back to the curve. Mirrors `sell` (lib.rs:369-430): the fee
+    ///         is taken on the gross quote OUT, i.e. still the quote leg, never
+    ///         the token leg.
+    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
+    ///        no referrer; the leg then folds to treasury. Passing your own
+    ///        address also folds — see `_routeFee`.
+    function sell(address token, uint256 tokensIn, uint256 minQuoteOut, address referrer)
+        external
+        nonReentrant
+    {
+        if (paused) revert Paused();
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        if (m.graduated || m.finalized) revert NotActive();
+        if (tokensIn == 0) revert TradeTooSmall();
+
+        uint256 quoteOutGross = sellQuoteOut(m.virtualQuote, m.virtualToken, tokensIn);
+        // CLAMP, do not revert. buyTokensOut floors in the buyer's favour, so k
+        // shrinks a little on every buy and the curve can owe the last holder
+        // one wei more than was ever paid in. Reverting on that made "sell
+        // 100%" — the most common sell there is — impossible for the sole or
+        // final holder, permanently, with a MathError that named nothing.
+        // Clamping pays out everything the curve actually holds.
+        if (quoteOutGross > m.realQuoteReserves) quoteOutGross = m.realQuoteReserves;
+        uint256 fee = feeCut(quoteOutGross, TRADE_FEE_BPS);
+        uint256 quoteOut = quoteOutGross - fee;
+        if (quoteOut < minQuoteOut) revert SlippageExceeded();
+
+        if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
+
+        _routeFee(m, fee, 0, referrer);
+
+        m.virtualToken += tokensIn;
+        m.virtualQuote -= quoteOutGross;
+        m.realQuoteReserves -= quoteOutGross;
+        m.realTokenReserves += tokensIn;
+        // Reset the stall clock. sweepStalledReserve measures staleness, not
+        // age, so every trade has to push it forward or a live market
+        // eventually looks abandoned.
+        m.lastActivityAt = uint64(block.timestamp);
+
+        _send(msg.sender, quoteOut);
+
+        emit Trade(
+            token,
+            msg.sender,
+            false,
+            quoteOut,
+            tokensIn,
+            fee,
+            0,
+            m.virtualQuote,
+            m.virtualToken,
+            m.realQuoteReserves
+        );
+    }
+
+    /// @notice Permissionless once the curve reserve reaches the threshold.
+    ///         Mirrors `graduate` (lib.rs:432-469).
+    function graduate(address token) external nonReentrant {
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        if (m.graduated) revert AlreadyGraduated();
+        if (m.realQuoteReserves < graduationQuote) revert NotGraduatable();
+
+        uint256 raised = m.realQuoteReserves;
+        uint256 gradFee = feeCut(raised, graduationFeeBps);
+        // Graduation is where the held legs stop being held: the protocol leg
+        // becomes revenue, the LP leg becomes liquidity.
+        uint256 heldProtocol = m.protocolFeeReserve;
+        m.protocolFeeReserve = 0;
+        if (gradFee + heldProtocol > 0) {
+            claimable[treasury] += gradFee + heldProtocol;
+        }
+        // The LP leg accrued through bonding is added to the pool seed here.
+        uint256 lpQuote = raised - gradFee + m.lpFeeReserve;
+        m.lpFeeReserve = 0;
+        m.lpReservedQuote = lpQuote;
+        m.realQuoteReserves = 0;
+        m.graduated = true;
+        m.finalized = true;
+
+        emit Graduated(token, raised, lpQuote, m.lpReservedTokens);
+    }
+
+    /// @notice Seed the locked pool. Mirrors `migrate` (lib.rs:515-575): move
+    ///         the LP tokens and the LP quote to the pool, one-shot.
+    /// @dev    `pool` is the AMM pool contract for this token. The pool's own
+    ///         `seed` entrypoint is what locks the liquidity; this contract
+    ///         only hands over the assets and marks the market migrated.
+    function migrate(address token, address pool) external nonReentrant onlyAuthority {
+        _migrateInto(token, pool);
+    }
+
+    /// @notice PERMISSIONLESS FALLBACK. Migrate a market that graduated long ago
+    ///         and was never migrated, into a pool this contract deploys itself.
+    ///
+    /// ⚠️ THIS IS THE EXIT lpReservedQuote DID NOT HAVE.
+    /// `migrate` is authority-only on purpose — an automatic migrate means a hot
+    /// key with standing authority over every market, and that trade-off is the
+    /// founder's. But it was the ONLY exit. If that key is lost, rotated to a
+    /// wrong address, or simply stops being operated, the entire raise plus the
+    /// accrued LP leg is unreachable by every function here:
+    /// `sweepStalledReserve` refuses graduated markets, buy/sell revert
+    /// NotActive, nothing is credited to `claimable`, and there is no proxy to
+    /// add a rescue to later. An asset whose only exit depends on one key being
+    /// alive is exactly the shape the standing rule forbids.
+    ///
+    /// IT TAKES NO POOL ADDRESS, and that is the point. A permissionless
+    /// migrate that accepted one would be strictly worse than no fallback:
+    /// anyone could pass a pool of their own — or a contract that merely answers
+    /// token(), launchpad(), creator() and treasury() correctly — and the whole
+    /// raise would move there. A fake can answer any getter, so no amount of
+    /// getter-checking closes it. Deploying the pool is the EVM equivalent of
+    /// Anchor deriving it as a PDA from the mint: a wrong destination is not
+    /// expressible.
+    ///
+    /// The window reuses STALL_PERIOD and `lastActivityAt`, which after
+    /// graduation is frozen at the graduating trade — so this cannot race a
+    /// market the operator is about to migrate normally.
+    function migrateStalled(address token) external nonReentrant {
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        if (!m.graduated) revert NotGraduatable();
+        if (m.migrated) revert AlreadyGraduated();
+        if (m.lastActivityAt == 0) revert NotStalled();
+        if (block.timestamp < uint256(m.lastActivityAt) + STALL_PERIOD) revert NotStalled();
+        if (poolFactory == address(0)) revert ZeroAddress();
+
+        address pool = ISigmaPoolFactory(poolFactory).create(
+            address(this),
+            token,
+            m.creator,
+            treasury
+        );
+        _migrateInto(token, pool);
+    }
+
+    function _migrateInto(address token, address pool) private {
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        if (!m.graduated) revert NotGraduatable();
+        if (m.migrated) revert AlreadyGraduated();
+        if (pool == address(0)) revert ZeroAddress();
+        // The pool must be a CONTRACT. This is the whole raise plus the LP token
+        // allocation moving in one irreversible, one-shot call, and the
+        // difference between the right pool and a mistyped-but-valid address is
+        // invisible to a plain non-zero check — an EOA typo would accept both
+        // transfers and succeed. A codesize check cannot prove it is the RIGHT
+        // pool, but it eliminates the entire class of address typos, which is
+        // what actually goes wrong here.
+        if (pool.code.length == 0) revert ZeroAddress();
+        if (m.lpReservedQuote == 0) revert NothingToClaim();
+
+        uint256 lpQuote = m.lpReservedQuote;
+        uint256 lpTokens = m.lpReservedTokens;
+        m.lpReservedQuote = 0;
+        m.migrated = true;
+        // Written for BOTH paths — the authority migrate() and the
+        // permissionless migrateStalled() — so the record does not depend on
+        // which one ran.
+        m.pool = pool;
+
+        if (!IERC20(token).transfer(pool, lpTokens)) revert TransferFailed();
+        _send(pool, lpQuote);
+        // CALL the pool, do not merely fund it. Assets sitting in a pool that
+        // never recorded them are invisible to its reserves and to every LP,
+        // and `seed()` reads balances rather than arguments precisely so this
+        // ordering is the only correct one. A pool that cannot be seeded — an
+        // EOA, or the wrong contract — reverts the whole migration here rather
+        // than stranding the entire raise, which the codesize check above
+        // cannot catch on its own.
+        // Hand over the creator-leg recipient with the assets. If the market
+        // has a Big Red vault, the redirect must survive graduation — the pool
+        // has no other way to learn it, and an operator flag was defeating an
+        // on-chain immutable with a CLI typo.
+        // Pass the EXACT amounts just transferred. The pool sets its reserves
+        // from these rather than from its balance, so a pre-seed donation
+        // cannot set the opening price.
+        ISigmaPool(pool).seed(lpQuote, lpTokens, m.bigRed == address(0) ? m.creator : m.bigRed);
+        // VERIFY, do not assume. A call to a contract with a payable fallback
+        // and no matching selector SUCCEEDS and returns nothing — so the seed()
+        // above is a silent no-op against a proxy, a Safe, or any address that
+        // merely has code. The codesize check cannot tell those apart from a
+        // real pool, and this is the entire raise plus the LP allocation moving
+        // one-shot: `migrated` is already true, so there is no second attempt.
+        //
+        // Reading `seeded()` back closes it. A fallback returns EMPTY
+        // returndata, which the ABI decoder rejects for a bool, so the call
+        // reverts rather than returning false — either way the migration
+        // reverts and nothing moves.
+        if (!ISigmaPool(pool).seeded()) revert TransferFailed();
+
+        emit Migrated(token, pool, lpQuote, lpTokens);
+    }
+
+    /// @notice Sweep a stalled market's LP reserve to the treasury.
+    ///
+    /// Callable by ANYONE, and only once the market is both un-graduated and
+    /// older than STALL_PERIOD. See the constant for why this exists at all —
+    /// without it the reserve, including any snipe tax, is unrecoverable for
+    /// every launch that never graduates, which is most of them.
+    ///
+    /// It cannot touch a graduated market (that ETH is already committed to
+    /// lpReservedQuote and belongs to the pool), and it cannot touch
+    /// realQuoteReserves, so holders' ability to sell back to the curve is
+    /// unaffected at every point.
+    function sweepStalledReserve(address token) external nonReentrant {
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        if (m.graduated) revert AlreadyGraduated();
+        // A market with no activity stamp is not provably stalled. Without
+        // this, an unstamped (zero) clock reads as "last traded at the epoch"
+        // and the sweep would be open immediately — a guard that fails OPEN is
+        // worse than none.
+        if (m.lastActivityAt == 0) revert NotStalled();
+        if (block.timestamp < uint256(m.lastActivityAt) + STALL_PERIOD) revert NotStalled();
+        // BOTH held reserves. Sweeping only the LP leg would leave
+        // protocolFeeReserve as a second bucket whose only exit is a
+        // graduation that never comes.
+        uint256 amount = m.lpFeeReserve + m.protocolFeeReserve;
+        if (amount == 0) revert NothingToClaim();
+        m.lpFeeReserve = 0;
+        m.protocolFeeReserve = 0;
+        claimable[treasury] += amount;
+        emit StalledReserveSwept(token, amount);
+    }
+
+    /// @notice Withdraw accrued fees. Pull, not push — see the header note.
+    function claim() external nonReentrant {
+        uint256 amount = claimable[msg.sender];
+        if (amount == 0) revert NothingToClaim();
+        claimable[msg.sender] = 0;
+        _send(msg.sender, amount);
+        emit Claimed(msg.sender, amount);
+    }
+
+    // ── Authority ───────────────────────────────────────────────────────────
+
+    function setConfig(address treasury_, uint16 graduationFeeBps_, bool paused_) external onlyAuthority {
+        if (treasury_ == address(0)) revert ZeroAddress();
+        if (graduationFeeBps_ > MAX_FEE_BPS) revert FeeTooHigh();
+        treasury = treasury_;
+        graduationFeeBps = graduationFeeBps_;
+        paused = paused_;
+        emit ConfigUpdated(treasury_, graduationFeeBps_, paused_);
+    }
+
+    /// @notice Push this contract's current treasury to a pool it seeded.
+    ///
+    /// Pools are per-token and this contract does not index them, so rotation
+    /// is applied pool by pool rather than in a loop that could run out of gas
+    /// halfway and leave the set half-rotated. Without it, `setConfig` moving
+    /// the treasury would strand every future house fee in every already-
+    /// deployed pool at the old address, permanently.
+    function syncPoolTreasury(address pool) external onlyAuthority {
+        if (pool == address(0)) revert ZeroAddress();
+        ISigmaPool(pool).setTreasury(treasury);
+    }
+
+    function transferAuthority(address next) external onlyAuthority {
+        if (next == address(0)) revert ZeroAddress();
+        authority = next;
+    }
+
+    // ── Views ───────────────────────────────────────────────────────────────
+
+    function marketCount() external view returns (uint256) {
+        return allMarkets.length;
+    }
+
+    /// @notice Quote a buy without sending value. The UI prices from this so the
+    ///         displayed total and the on-chain charge come from one source.
+    function quoteBuy(address token, uint256 quoteIn)
+        external
+        view
+        returns (uint256 tokensOut, uint256 fee, uint256 snipeTax, uint256 refund)
+    {
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        if (m.graduated || m.finalized) revert NotActive();
+        uint16 taxBps = snipeTaxBps(uint64(block.timestamp) - m.createdAt);
+        snipeTax = taxBps == 0 ? 0 : feeCut(quoteIn, taxBps);
+        uint256 afterTax = quoteIn - snipeTax;
+        fee = feeCut(afterTax, TRADE_FEE_BPS);
+        tokensOut = buyTokensOut(m.virtualQuote, m.virtualToken, afterTax - fee);
+        // Mirror buy()'s clamped re-pricing, or the quoted fee is wrong by an
+        // order of magnitude on precisely the fill that gets clamped — the
+        // graduating buy of every market. Clamping tokensOut alone (as this did)
+        // reported the fee for a trade that will not happen.
+        if (tokensOut > m.realTokenReserves) {
+            tokensOut = m.realTokenReserves;
+            uint256 needed = quoteInForTokens(m.virtualQuote, m.virtualToken, tokensOut);
+            uint256 charged = grossUp(needed, TRADE_FEE_BPS);
+            if (charged > afterTax) charged = afterTax;
+            fee = feeCut(charged, TRADE_FEE_BPS);
+            // ⚠️ AND THE SNIPE TAX, RE-DERIVED ON THE EXECUTED AMOUNT — the half
+            // of buy()'s clamp fix that this mirror did not carry.
+            //
+            // The fee re-cut above was ported and the tax re-derivation was not,
+            // so this quoted `snipeTax` as a slice of the FULL send while buy()
+            // charges it only on what was actually spent, and `refund` counted
+            // back only the fee half. Measured in @ethereumjs/vm at the
+            // Robinhood scale, 2s after creation (2475 bps), a 50 ETH send on a
+            // clamped fill: this returned snipeTax 12.375 ETH / refund 33.369
+            // ETH — a net cost of 16.630 — while buy() takes 1.400 ETH and
+            // refunds 44.345, a net cost of 5.655. The pre-trade surface
+            // overstated what the buyer pays by 10.975 ETH, on the graduating
+            // buy of every market.
+            //
+            // Identical arithmetic to buy() (function at :497; the old citation :455-535 began 42 lines before it and ended before the block it claims to mirror), deliberately — the whole
+            // point of a quote is that it agrees with the transaction.
+            uint256 executedGross = taxBps == 0 ? charged : grossUp(charged, taxBps);
+            if (executedGross > quoteIn) executedGross = quoteIn;
+            snipeTax = executedGross - charged;
+            // quoteForCurve + fee + snipeTax + refund == quoteIn
+            refund = quoteIn - executedGross;
+        }
+    }
+
+    function quoteSell(address token, uint256 tokensIn) external view returns (uint256 quoteOut, uint256 fee) {
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        uint256 gross = sellQuoteOut(m.virtualQuote, m.virtualToken, tokensIn);
+        fee = feeCut(gross, TRADE_FEE_BPS);
+        quoteOut = gross - fee;
+    }
+
+    // ── Internals ───────────────────────────────────────────────────────────
+
+    /// @dev Splits the trade fee into its four legs and credits them. The
+    ///      creator leg is credited in the QUOTE ASSET, never the launched
+    ///      token — a creator's earnings must not be denominated in the thing
+    ///      whose price they control.
+    function _routeFee(Market storage m, uint256 fee, uint256 snipeTax, address referrer) private {
+        if (fee > 0) {
+            // Derive legs from the total so rounding dust cannot strand value:
+            // creator, lp and referral are computed, treasury takes the
+            // remainder. The referral is a CARVE-OUT of the CREATOR's leg — the
+            // creator constant above is already net of it (70 -> 60) — so the
+            // treasury accrual is whole at 40 and TRADE_FEE_BPS never moves.
+            uint256 creatorCut = (fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS;
+            uint256 lpCut = (fee * LP_FEE_BPS) / TRADE_FEE_BPS;
+            uint256 referralCut = (fee * REFERRAL_FEE_BPS) / TRADE_FEE_BPS;
+            // TWO DESTINATIONS. This said the leg "goes to the TREASURY — it is
+            // never redirected to the creator, on either chain", which is now
+            // exactly backwards for one of the two cases:
+            //   · msg.sender — self-referral returns the leg to the creator it
+            //     was carved from. The trader gains nothing, which is what
+            //     removes the incentive to pass their own address.
+            //   · address(0) — no one to pay, so the treasury remainder takes
+            //     it below.
+            // Mirrors sigma-dex's `Referrer` enum on the Solana side.
+            if (referrer == msg.sender) {
+                creatorCut += referralCut;
+                referralCut = 0;
+            } else if (referrer == address(0)) {
+                referralCut = 0;
+            }
+            uint256 treasuryCut = fee - creatorCut - lpCut - referralCut;
+            // ONLY the creator's leg is paid during bonding. Redirected when
+            // Big Red is attached — reading the market's own field rather than
+            // a parameter means no call site can route it anywhere else.
+            claimable[m.bigRed == address(0) ? m.creator : m.bigRed] += creatorCut;
+            // Paid live alongside the creator, NOT held to graduate(). A
+            // referrer on a launch that never graduates would otherwise never
+            // be paid at all, and most launches never graduate.
+            if (referralCut > 0) {
+                claimable[referrer] += referralCut;
+            }
+            // Held, not credited. Both are released by graduate().
+            m.lpFeeReserve += lpCut;
+            m.protocolFeeReserve += treasuryCut;
+        }
+        if (snipeTax > 0) {
+            if (snipeTaxToLp) {
+                m.lpFeeReserve += snipeTax;
+            } else {
+                claimable[treasury] += snipeTax;
+            }
+        }
+    }
+
+    function _send(address to, uint256 amount) private {
+        (bool ok,) = payable(to).call{value: amount}("");
+        if (!ok) revert TransferFailed();
+    }
+}

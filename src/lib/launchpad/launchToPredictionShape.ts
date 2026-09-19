@@ -36,12 +36,57 @@
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 
+/**
+ * The token facts a creator-token subject carries that the prediction
+ * shape has NO field for — ticker, mint, and the market cap a 📣 call is
+ * being made at.
+ *
+ * Why it rides along on the adapter's output instead of a separate prop on
+ * every consumer: five surfaces already hand `launchToPredictionShape(launch)`
+ * to MarketEngagementRow / MarketQuoteComposer (FeedTabs, PostCard,
+ * ModalRightColumn, TokenChatHoldersPanel, TradeViewV2's TokenHeader). Adding
+ * a parallel `callSubject` prop would mean the same launch → subject mapping
+ * repeated at each one, and any site that forgot it would silently fall back
+ * to "no market cap". One adapter, one source of truth, zero host edits.
+ */
+export interface TokenSubjectFacts {
+  mint: string;
+  name: string;
+  /** Normalized with the leading `$` — "$BREAD". */
+  ticker: string;
+  imageUrl: string | null;
+  /**
+   * REAL market cap in USD, straight off the launch the calling surface is
+   * ALREADY rendering (serializeForCard writes
+   * `row.marketCapUsd ? Number(row.marketCapUsd) : 0`, so a real TokenLaunch
+   * with no indexed cap arrives here as 0).
+   *
+   * 0 means NO market cap is on record. Read sites must SAY SO — never print
+   * "$0" as though it were a measurement. It is also exactly what POST
+   * /api/callouts will stamp on the Callout row for that mint (it re-reads
+   * `TokenLaunch.marketCapUsd` itself and falls back to 0), so the composer
+   * showing "no market cap on record" is a truthful preview of the record
+   * that gets written.
+   */
+  marketCapUsd: number;
+}
+
+/**
+ * A prediction-card payload that MAY also carry token facts. Only
+ * `launchToPredictionShape` sets `tokenSubject`; markets that come from
+ * /api/prediction-markets leave it undefined, which is the discriminator
+ * the quote/call composer uses to decide whether a YES/NO readout is real.
+ */
+export type MarketOrTokenSubject = LivePredictionCardData & {
+  tokenSubject?: TokenSubjectFacts;
+};
+
 /** Build a synthetic LivePredictionCardData from a FakeSigmaLaunch
  *  so the launchpad's right rail can render the same
  *  MarketChatNewsPanel the predictions page uses. */
 export function launchToPredictionShape(
   launch: FakeSigmaLaunch
-): LivePredictionCardData {
+): MarketOrTokenSubject {
   // Match the prediction card's `slug` shape (URL-safe) so any
   // downstream link generation doesn't choke. Prefix with `t-` to
   // namespace token chats vs market chats in case the chat panel
@@ -69,11 +114,16 @@ export function launchToPredictionShape(
     // to resolveDiamondReward(id) which we ALSO call directly on
     // the cue card. Same number both places.
     diamondReward: null,
-    // Holder count is the closest "engagement" proxy we have. The
-    // chat panel reads this for the footer chip below the message
-    // list; real heart counts will replace it when the engagement
-    // pipeline ships for token mints.
-    heartCount: launch.holders,
+    // Cold-render heart seed. Tri-state via launch.heartCount (same
+    // contract as athUsd — see FakeSigmaLaunch):
+    //   • null (REAL TokenLaunch rows) → seed 0: holders labeled as
+    //     likes was a real number under a WRONG label; the engagement
+    //     row hydrates the true count from GET /engagement on mount.
+    //   • number → explicit, pass through.
+    //   • undefined (legacy fixtures) → keep the holders proxy so
+    //     demo cards don't go blank.
+    heartCount:
+      launch.heartCount === null ? 0 : launch.heartCount ?? launch.holders,
     replyCount: 0,
     repostCount: 0,
     bookmarkCount: 0,
@@ -90,11 +140,28 @@ export function launchToPredictionShape(
     // Pass the launch's volume figure through.
     volumeUsdc: String(launch.volumeUsd24h ?? 0),
     liquidityUsdc: null,
+    // A TOKEN HAS NO OUTCOMES. Read sites MUST gate any YES/NO readout on
+    // `outcomes.length >= 2` — `pricePct(undefined)` returns 0, so an
+    // ungated row renders "YES 0% NO 0%" on a token, which is an invented
+    // prediction-market price. (That is the bug that got 📣 Call pulled off
+    // the For You creator-token tab; see MarketQuoteComposer.)
     outcomes: [],
     topTraders: [],
     // No bet/trade activity interleaved into chat for this slice
     // — the indexer's trade feed will eventually populate this.
     recentActivity: [],
     chartSeries: [],
+    // Everything the prediction shape structurally cannot hold. This is what
+    // lets the quote/call composer show WHAT is being called and AT WHAT
+    // market cap instead of a fabricated YES/NO split.
+    tokenSubject: {
+      mint: launch.mint,
+      name: launch.name,
+      ticker: launch.ticker.startsWith("$")
+        ? launch.ticker
+        : `$${launch.ticker}`,
+      imageUrl: launch.imageUrl,
+      marketCapUsd: launch.marketCapUsd,
+    },
   };
 }

@@ -4,18 +4,24 @@
 // reward engine. Today this is the FIRST visual home for the rule
 // editor; the DiamondRule / DiamondLedger tables aren't wired yet,
 // so the rules + stats below are seeded with realistic mock values
-// and the edit/delete affordances mutate local state only. When the
+// and the delete affordance mutates local state only. When the
 // engine + persistence land, this component swaps its source from
 // the seeded array to a fetch + the action handlers from local
 // setters to POSTs against /api/admin/diamond-rules — no UI work.
+//
+// The "Add … override" footer button and the per-row edit pencil were
+// REMOVED: neither ever had a handler, so both silently did nothing
+// while looking identical to the working Remove control. They come
+// back with the rule-editor form that the persistence work ships.
 //
 // Visual language matches the rest of the redesigned dashboard:
 // gradient hairline dividers, ink-900/40 cards, green focus +
 // confirmation accents.
 
 import { useState } from "react";
-import { Diamond, Pencil, Plus, X } from "lucide-react";
+import { Diamond, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { TRADE_DIAMONDS_PER_USD } from "@/lib/points";
 
 interface DiamondRule {
   id: string;
@@ -30,10 +36,29 @@ const MOCK_MARKET_RULES: DiamondRule[] = [
   { id: "m3", label: "Did $WIF flip $BONK?", rate: 10, capPerDayPerUser: 50_000 },
 ];
 
+// Sample per-token OVERRIDES, expressed as multiples of the engine's base
+// rate rather than as literals. These render as "N💎 per $1" beside the base
+// rate, so hardcoded 8 / 5 / 3 sat on screen at 15-40x the shipped 0.2 and
+// read as the live rate rather than as illustrative overrides.
 const MOCK_TOKEN_RULES: DiamondRule[] = [
-  { id: "t1", label: "$WINNERSHIP", rate: 8, capPerDayPerUser: 100_000 },
-  { id: "t2", label: "$SIGMA", rate: 5, capPerDayPerUser: null },
-  { id: "t3", label: "$ALPHAVEGA", rate: 3, capPerDayPerUser: null },
+  {
+    id: "t1",
+    label: "$WINNERSHIP",
+    rate: TRADE_DIAMONDS_PER_USD * 4,
+    capPerDayPerUser: 100_000,
+  },
+  {
+    id: "t2",
+    label: "$SIGMA",
+    rate: TRADE_DIAMONDS_PER_USD * 2,
+    capPerDayPerUser: null,
+  },
+  {
+    id: "t3",
+    label: "$ALPHAVEGA",
+    rate: TRADE_DIAMONDS_PER_USD * 1.5,
+    capPerDayPerUser: null,
+  },
 ];
 
 type TokenMode = "ALL" | "SIGMA" | "WHITELIST";
@@ -42,7 +67,10 @@ export function DiamondRewardsConsole() {
   const [marketRules, setMarketRules] = useState(MOCK_MARKET_RULES);
   const [tokenRules, setTokenRules] = useState(MOCK_TOKEN_RULES);
   const [tokenMode, setTokenMode] = useState<TokenMode>("SIGMA");
-  const [baseTradeRate, setBaseTradeRate] = useState(5);
+  // Seeded from the engine's own constant, never a literal. This read "5"
+  // against a shipped rate of 4, and then 0.2 — a hardcoded number here
+  // drifts silently on a surface that looks authoritative.
+  const [baseTradeRate, setBaseTradeRate] = useState(TRADE_DIAMONDS_PER_USD);
   const [baseScRate, setBaseScRate] = useState(10);
   const [attendanceRate, setAttendanceRate] = useState(50);
   const [dailyCap, setDailyCap] = useState(5_000);
@@ -60,7 +88,6 @@ export function DiamondRewardsConsole() {
       <RuleGroup
         title="Prediction Markets earning diamonds"
         subtitle={`Default: all ACTIVE markets · base ${baseTradeRate}💎 per $1 traded`}
-        addLabel="Add market override"
       >
         {marketRules.length === 0 ? (
           <EmptyRow label="No per-market overrides." />
@@ -79,7 +106,6 @@ export function DiamondRewardsConsole() {
       <RuleGroup
         title="Memecoins earning diamonds"
         subtitle={`Default: ${tokenMode === "ALL" ? "all tokens" : tokenMode === "SIGMA" ? "Sigma-launched only" : "whitelist only"} · base ${baseTradeRate}💎 per $1 traded`}
-        addLabel="Add token override"
         topRight={
           <div className="grid grid-cols-3 gap-1 p-1 rounded-[10px] bg-ink-900/60 border border-ink-700/70">
             {(["ALL", "SIGMA", "WHITELIST"] as TokenMode[]).map((m) => {
@@ -168,13 +194,11 @@ function RuleGroup({
   title,
   subtitle,
   topRight,
-  addLabel,
   children,
 }: {
   title: string;
   subtitle: string;
   topRight?: React.ReactNode;
-  addLabel: string;
   children: React.ReactNode;
 }) {
   return (
@@ -194,13 +218,6 @@ function RuleGroup({
         {topRight}
       </div>
       <div className="space-y-1.5">{children}</div>
-      <button
-        type="button"
-        className="mt-3 w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-[10px] border border-ink-700/70 bg-ink-900/30 text-[12px] font-bold text-ink-300 hover:text-white hover:border-ink-600 hover:bg-ink-900/60 transition"
-      >
-        <Plus size={13} />
-        {addLabel}
-      </button>
     </div>
   );
 }
@@ -235,13 +252,6 @@ function RuleRow({
           )}
         </div>
       </div>
-      <button
-        type="button"
-        aria-label="Edit"
-        className="shrink-0 h-7 w-7 rounded-full inline-flex items-center justify-center text-ink-400 hover:text-white bg-ink-900/40 hover:bg-ink-800 border border-ink-700/60 hover:border-ink-600 transition"
-      >
-        <Pencil size={11} />
-      </button>
       <button
         type="button"
         onClick={onRemove}

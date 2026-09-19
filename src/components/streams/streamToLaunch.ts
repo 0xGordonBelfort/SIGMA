@@ -48,7 +48,7 @@ export function streamToLaunch(s: LiveStreamCardVM): FakeSigmaLaunch {
     volumeUsd24h: 0,
     holders: 0,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85, // Solana GRADUATION_SOL_THRESHOLD; 116 was never either chain's figure
     chartSeries: [],
     launchedAt: s.startedAt ?? new Date().toISOString(),
     isLive: s.isLive !== false,

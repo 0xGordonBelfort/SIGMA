@@ -2,7 +2,9 @@
 
 // Shared "Create Clip" pill — the hollow Σ + label button used:
 //   • Inside the immersive ClipViewerModal (bottom-center over a
-//     full-bleed video) — `variant="blue"`.
+//     full-bleed video) — `variant="blue"` + `compact`, upsized via
+//     className to the locked 52×52 rounded-2xl icon-only Σ tile
+//     (the label would fight the full-bleed video).
 //   • Inside the inline ClipsFeed item (when present) — `variant="blue"`.
 //   • On every ENDED + recorded space card — anywhere PostCard or
 //     /streams renders one — wrapped by `<ClipButton>` —
@@ -39,12 +41,14 @@ interface CreateClipPillProps
    *  rounded square below `lg` and the full pill at `lg+`. Used
    *  by `<ClipButton>` on timeline / profile / /streams space
    *  cards so the green pill doesn't dominate mobile feed cards.
-   *  The ClipViewerModal leaves this off — the pill is the
-   *  modal's hero CTA and stays a pill at every viewport size. */
+   *  The ClipViewerModal doesn't use this — it passes `compact`
+   *  plus an h-[52px] w-[52px] rounded-2xl className override, so
+   *  the viewer CTA is always an icon-only Σ tile. */
   compactOnMobile?: boolean;
-  /** When true, the button is ALWAYS a compact 36×36 Σ-only rounded square (no
+  /** When true, the button is ALWAYS a compact Σ-only rounded square (no
    *  "Create Clip" label) at every viewport — for tight surfaces like the
-   *  /streams replay-card thumbnail. Takes precedence over `compactOnMobile`. */
+   *  /streams replay-card thumbnail (36×36 default) or the ClipViewerModal
+   *  CTA (upsized via className). Takes precedence over `compactOnMobile`. */
   compact?: boolean;
 }
 

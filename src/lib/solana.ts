@@ -73,10 +73,17 @@ export async function verifyUsdcPayment(opts: {
  * the treasury) must receive the combined total — one leg can't satisfy
  * both. Returns false if the tx is missing/failed or any recipient is
  * short; RPC errors propagate so callers can fail closed.
+ *
+ * `fromWallet` (optional, creator-sub checkout): when provided, the tx
+ * must be SIGNED by that wallet — the same payer binding
+ * verifyUsdcPayment enforces, so a public treasury-crediting signature
+ * can't be replayed by a different account as their own payment.
+ * Omitted = legacy recipient-only behavior (existing callers unchanged).
  */
 export async function verifyUsdcTransfers(
   signature: string,
-  expected: { ownerAddress: string; minUsdc: number }[]
+  expected: { ownerAddress: string; minUsdc: number }[],
+  fromWallet?: string
 ): Promise<boolean> {
   if (expected.length === 0) return false;
 
@@ -85,6 +92,15 @@ export async function verifyUsdcTransfers(
     { maxSupportedTransactionVersion: 0 }
   );
   if (!tx || tx.meta?.err) return false;
+
+  if (fromWallet) {
+    const payer = fromWallet.trim();
+    if (!payer) return false;
+    const signedByPayer = tx.transaction.message.accountKeys.some(
+      (k) => k.signer && k.pubkey.toBase58() === payer
+    );
+    if (!signedByPayer) return false;
+  }
 
   const requiredByOwner = new Map<string, bigint>();
   for (const e of expected) {
@@ -113,6 +129,68 @@ export async function verifyUsdcTransfers(
     if (delta < required) return false;
   }
   return true;
+}
+
+/**
+ * Verify a NATIVE SOL transfer that credited `toAddress` with at least
+ * `minLamports`, paid by `fromWallet`.
+ *
+ * The SOL sibling of verifyUsdcPayment, and it carries the same three
+ * properties, because they are the ones that make a payment proof a proof:
+ *
+ *   1. THE TX SUCCEEDED. `meta.err` non-null means nothing moved.
+ *   2. THE CLAIMANT SIGNED IT. Without this, any successful transaction that
+ *      credits the treasury — and the treasury is credited by badge, org,
+ *      creator-sub and super-chat flows all day — could be presented by a
+ *      DIFFERENT account as proof of their own payment. This is the whole
+ *      reason the caller must pass the payer.
+ *   3. THE AMOUNT IS READ FROM THE CHAIN, not from the client. The client
+ *      says how many boosts it wants; the server prices them and checks the
+ *      lamports actually delivered.
+ *
+ * Lamports come from the balance arrays rather than by walking instructions:
+ * pre/postBalances are positional against `message.accountKeys`, so a single
+ * indexed delta captures the net credit no matter how the transfer was
+ * composed (one instruction, several, or wrapped in a CPI).
+ *
+ * ⚠️ NET DELTA, DELIBERATELY. If a transaction both credits and debits the
+ * destination, only the net counts — which is the honest reading of "did this
+ * address end up with the money".
+ *
+ * Throws on RPC failure so callers can fail CLOSED; returns false for a
+ * missing/failed/short/unsigned transaction.
+ */
+export async function verifySolTransfer(opts: {
+  signature: string;
+  toAddress: string;
+  minLamports: bigint;
+  fromWallet: string;
+}): Promise<boolean> {
+  const payer = opts.fromWallet?.trim();
+  const dest = opts.toAddress?.trim();
+  if (!payer || !dest || opts.minLamports <= 0n) return false;
+
+  const tx: ParsedTransactionWithMeta | null =
+    await connection.getParsedTransaction(opts.signature, {
+      maxSupportedTransactionVersion: 0,
+    });
+  if (!tx || tx.meta?.err) return false;
+
+  const keys = tx.transaction.message.accountKeys;
+
+  const signedByPayer = keys.some(
+    (k) => k.signer && k.pubkey.toBase58() === payer
+  );
+  if (!signedByPayer) return false;
+
+  const idx = keys.findIndex((k) => k.pubkey.toBase58() === dest);
+  if (idx < 0) return false;
+
+  const pre = tx.meta?.preBalances?.[idx];
+  const post = tx.meta?.postBalances?.[idx];
+  if (pre == null || post == null) return false;
+
+  return BigInt(post) - BigInt(pre) >= opts.minLamports;
 }
 
 /**

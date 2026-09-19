@@ -11,15 +11,19 @@
 // consolidated read layer yet (demo, flagged), and the Big Red controls are
 // captured-intent only — the program isn't wired to the app. No funds move here.
 import { getCurrentUser } from "@/lib/auth";
+import { isAdminUser } from "@/lib/admin";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { prisma } from "@/lib/prisma";
 import { getDashboardDemo } from "@/lib/dashboard/demo";
 import type { CreatorLaunchVM, LaunchPhase } from "@/lib/dashboard/types";
 import { DashboardView } from "@/components/dashboard/DashboardView";
+import { FounderBlacklistSection } from "./FounderBlacklistSection";
+import { CreatorRevenueSections } from "./CreatorRevenueSections";
+import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
+import { toFeeChain } from "@/lib/launchpad/fees";
 
 export const dynamic = "force-dynamic";
 
-/** Bonding-curve graduation target (SOL) — mirrors GRADUATION_SOL_THRESHOLD. */
-const GRADUATION_SOL = 85;
 const LAMPORTS_PER_SOL = 1_000_000_000;
 
 /** Deterministic avatar tint from the mint, so a launch keeps a stable colour. */
@@ -49,6 +53,7 @@ function loadLaunches(userId: string) {
       change24hPct: true,
       holderCount: true,
       raisedLamports: true,
+      chain: true,
       degenMode: true,
       whitelistBondingCurve: true,
       goldenHour: true,
@@ -72,9 +77,12 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
         : row.kind === "PUMP_MAX"
           ? "presale"
           : "live";
-  const raisedSol = Number(row.raisedLamports) / LAMPORTS_PER_SOL;
-  const graduationPct =
-    phase === "graduated" ? null : Math.min(100, Math.round((raisedSol / GRADUATION_SOL) * 100));
+  // CHAIN-LOCAL. This divided the raw column by 1e9 and compared it to Solana's
+  // 85 SOL for every launch, so a Robinhood creator's own dashboard measured
+  // their market against the wrong chain's threshold in the wrong chain's unit.
+  const chain = toFeeChain(row.chain);
+  const pct = bondingProgressPct(chain, row.raisedLamports);
+  const graduationPct = phase === "graduated" ? null : pct;
 
   return {
     mint: row.mint,
@@ -89,8 +97,7 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
     change24hPct: row.change24hPct != null ? Number(row.change24hPct) : 0,
     holderCount: row.holderCount,
     graduationPct,
-    raisedSol,
-    graduationSol: GRADUATION_SOL,
+    chain,
     features: {
       degenMode: row.degenMode,
       whitelist: row.whitelistBondingCurve,
@@ -125,10 +132,35 @@ export default async function DashboardPage() {
   // Real launches when the creator has any; demo sample otherwise so the hub is
   // always demonstrable. Earnings + Big Red pot stay demo (no read layer yet) and
   // are flagged "Preview" in the UI regardless of this flag.
+  // A creator with no launches used to get the ENTIRE demo object — so the
+  // KPI tiles reported someone else's launches as their own numbers. (The
+  // earnings + Big Red pot tiles are labelled "Preview" in the UI; the
+  // launches list was not.) Outside demo they now get a truthful empty hub.
   const data =
     rows.length > 0
       ? { ...demo, launches: rows.map(mapLaunch), demo: false }
-      : demo;
+      : DEMO_MODE
+        ? demo
+        : { ...demo, launches: [], demo: false };
 
-  return <DashboardView data={data} />;
+  // Founder-only handle-reservation tools, appended below the creator hub.
+  // Same gate the Founder Dashboard uses (`isAdminUser` — DB isAdmin flag OR
+  // FOUNDER_EMAIL, which has no hardcoded fallback by design, so on a
+  // deployment that never set it nobody is founder and this simply never
+  // renders). Evaluated on the SERVER: a non-founder is never sent the
+  // markup at all. The real boundary is still `requireAdmin()` inside
+  // /api/admin/blacklist — hiding a section client-side would not be a gate.
+  const founder = isAdminUser(user);
+
+  return (
+    <>
+      <DashboardView data={data} />
+      {/* Earnings-over-time, referral performance, subscribers and payouts.
+          DEMO_MODE-only by construction (getCreatorRevenueDemo returns null with
+          the flag off and the component renders nothing), because none of the
+          four has a read layer — see CreatorRevenueSections. */}
+      <CreatorRevenueSections />
+      {founder ? <FounderBlacklistSection /> : null}
+    </>
+  );
 }

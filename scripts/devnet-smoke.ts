@@ -15,6 +15,21 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as anchor from "@coral-xyz/anchor";
+
+/** ProgramData PDA for a program under the BPF upgradeable loader.
+ *  initialize_config now requires it: only the program's UPGRADE AUTHORITY may
+ *  set the config's authority/treasury, closing the deploy-window front-run
+ *  where anyone could call it first and name themselves. */
+const BPF_LOADER_UPGRADEABLE = new PublicKey(
+  "BPFLoaderUpgradeab1e11111111111111111111111"
+);
+function programDataAddress(programId: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [programId.toBuffer()],
+    BPF_LOADER_UPGRADEABLE
+  )[0];
+}
+
 import {
   Connection,
   Keypair,
@@ -36,12 +51,18 @@ const repo = path.resolve(__dirname, "..");
 const connection = new Connection(RPC, "confirmed");
 
 // Real beta treasury (NEXT_PUBLIC_PLATFORM_TREASURY). Fees land here.
-const TREASURY = new PublicKey("62A2G4cXpUvoTPaxSyPNnNouMGuR3T7mDVz5tu1uGPEf");
-const LAUNCHPAD_ID = new PublicKey("3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN");
-const DEX_ID = new PublicKey("yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb");
+const TREASURY = new PublicKey("3ZjdGtXAhygDtqgkK21bbbScjV7QRGsEGJifM298ukDa");
+const LAUNCHPAD_ID = new PublicKey("FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE");
+const DEX_ID = new PublicKey("3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg");
 
-const ok = (label: string, cond: boolean, extra = "") =>
+/** Failed-check counter. The exit code is derived from it at the end of main() —
+ *  this script used to print "✗ FAIL" and still exit 0, which silently defeated
+ *  every caller that gated on $?. */
+let failures = 0;
+const ok = (label: string, cond: boolean, extra = "") => {
+  if (!cond) failures += 1;
   console.log(`   ${cond ? "✓" : "✗ FAIL"} ${label}${extra ? " — " + extra : ""}`);
+};
 const sol = (n: number) => Math.round(n * LAMPORTS_PER_SOL);
 
 function loadIdl(file: string, id: PublicKey) {
@@ -77,7 +98,7 @@ async function main() {
   if (!(await connection.getAccountInfo(lpConfig))) {
     await launchpad.methods
       .initializeConfig(payer.publicKey, TREASURY, 130, 0) // authority, platform_treasury, trade_fee_bps, graduation_fee_bps
-      .accounts({ config: lpConfig, payer: payer.publicKey, systemProgram: SystemProgram.programId })
+      .accounts({ config: lpConfig, payer: payer.publicKey, programData: programDataAddress(LAUNCHPAD_ID), systemProgram: SystemProgram.programId })
       .rpc();
     ok("launchpad config initialized", true, `treasury=${TREASURY.toBase58().slice(0, 8)}…`);
   } else {
@@ -87,7 +108,7 @@ async function main() {
   if (!(await connection.getAccountInfo(dexConfig))) {
     await dex.methods
       .initializeConfig(payer.publicKey, TREASURY, 100) // authority, treasury, default_fee_bps
-      .accounts({ config: dexConfig, payer: payer.publicKey, systemProgram: SystemProgram.programId })
+      .accounts({ config: dexConfig, payer: payer.publicKey, programData: programDataAddress(DEX_ID), systemProgram: SystemProgram.programId })
       .rpc();
     ok("dex config initialized", true);
   } else {
@@ -153,6 +174,8 @@ async function main() {
       user: buyer.publicKey,
       userToken: buyerToken,
       treasury: TREASURY,
+      // Pinned on chain to market.creator; this script created the launch.
+      creator: payer.publicKey,
       contribution,
       tokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
@@ -164,7 +187,41 @@ async function main() {
   const treDelta = (await connection.getBalance(TREASURY)) - trePre;
   ok("buyer received curve tokens", tokensBought > 0, `${(tokensBought / 1e6).toLocaleString()} tokens`);
   ok("real SOL reserves increased", Number(m.realSolReserves) > reserves0, `${(Number(m.realSolReserves) / LAMPORTS_PER_SOL).toFixed(4)} SOL`);
-  ok("treasury received the 130bps fee", treDelta > 0, `${(treDelta / LAMPORTS_PER_SOL).toFixed(6)} SOL (~${((sol(0.5) * 130) / 10000 / LAMPORTS_PER_SOL).toFixed(6)} expected)`);
+  // ── Fee accounting — mirrors split_trade_fee() in the program ──
+  //
+  // ⚠️ THIS USED TO ASSERT A TREASURY BALANCE DELTA AND REPORT A FALSE "✗ FAIL"
+  // against entirely correct program behaviour. Founder rule, stated at
+  // programs/sigma-launchpad/src/lib.rs:333: the creator is paid in REAL TIME
+  // during bonding and EVERYTHING ELSE is held until graduation. So on a buy:
+  //
+  //   creator leg              → the creator's wallet          (leaves now)
+  //   LP leg                   → Market.lp_fee_reserve         (held)
+  //   referral + treasury legs → Market.protocol_fee_reserve   (held)
+  //
+  // The treasury WALLET therefore receives nothing on a trade, by design. The
+  // legs use integer division by TRADE_FEE_BPS, so this mirror must too.
+  const TRADE_FEE_BPS = 130;
+  const fee = Math.floor((sol(0.5) * TRADE_FEE_BPS) / 10000);
+  const legCreator = Math.floor((fee * 50) / TRADE_FEE_BPS);
+  const legReferral = Math.floor((fee * 10) / TRADE_FEE_BPS);
+  const legLp = Math.floor((fee * 20) / TRADE_FEE_BPS);
+  const legTreasury = fee - legCreator - legReferral - legLp; // remainder, as the program does
+  const expectProtocol = legTreasury + legReferral;
+  ok(
+    "treasury wallet received nothing (held until graduation, by design)",
+    treDelta === 0,
+    `${treDelta} lamports`
+  );
+  ok(
+    "protocol_fee_reserve accrued referral + treasury",
+    Number(m.protocolFeeReserve) === expectProtocol,
+    `${Number(m.protocolFeeReserve)} lamports (expected ${expectProtocol})`
+  );
+  ok(
+    "lp_fee_reserve accrued the LP leg",
+    Number(m.lpFeeReserve) === legLp,
+    `${Number(m.lpFeeReserve)} lamports (expected ${legLp})`
+  );
 
   // ── 4. sell half back ──
   console.log("\n[4] sell half the tokens back…");
@@ -179,6 +236,8 @@ async function main() {
       user: buyer.publicKey,
       userToken: buyerToken,
       treasury: TREASURY,
+      // Pinned on chain to market.creator; this script created the launch.
+      creator: payer.publicKey,
       tokenProgram: TOKEN_PROGRAM_ID,
     })
     .signers([buyer])
@@ -189,10 +248,17 @@ async function main() {
   ok("tokens debited on sell", tokensAfter < tokensBought, `${(tokensAfter / 1e6).toLocaleString()} left`);
   ok("buyer received SOL back", solDelta > 0, `+${(solDelta / LAMPORTS_PER_SOL).toFixed(4)} SOL`);
 
-  console.log("\n✓ create → buy → sell verified on the deployed devnet programs.");
+  console.log(
+    "\n" +
+      (failures === 0
+        ? "✓ create → buy → sell verified on the deployed devnet programs."
+        : `✗ ${failures} check(s) FAILED — see the ✗ lines above.`)
+  );
   console.log(`  test mint: ${mint.toBase58()}`);
   console.log(`  market:    ${market.toBase58()}`);
   console.log(`  final reserves: ${(Number(m.realSolReserves) / LAMPORTS_PER_SOL).toFixed(4)} SOL`);
+  // The exit code IS the gate. Callers gate on $?; a failing check must not exit 0.
+  if (failures > 0) process.exitCode = 1;
 }
 
 main().catch((e) => {

@@ -12,11 +12,12 @@
 //     advances to step 2 with the same component (no route change,
 //     no full-page reload, no flash of empty state).
 //
-//   Step 2 — "Choose your @handle" (single screen, profile setup).
+//   Step 2 — "Set up your profile" (single screen, profile setup).
 //     Now that the account exists, surface the meaningful identity
 //     decisions: handle (with live availability check against the
-//     admin-managed BlacklistedHandle table), avatar, display name,
-//     and an optional bio. The Privy embedded "Sigma Wallet" gets
+//     admin-managed BlacklistedHandle table), profile picture, banner,
+//     bio, and an optional display name. The Privy embedded "Sigma
+//     Wallet" gets
 //     provisioned silently in the background while the user picks
 //     these fields — by the time they hit Continue, the wallet is
 //     usually already minted, so we can stamp the address onto the
@@ -32,8 +33,18 @@
 //   spends thinking about their handle and uploading an avatar,
 //   which is exactly the Pump.fun-style invisible-crypto pattern
 //   we're after.
-// * Every progressive disclosure here is reversible — the user can
-//   skip the avatar / bio and edit them later from /settings.
+// * Everything chosen here is reversible — the user can change any of
+//   it later from Edit profile.
+//
+// ── Step 2 IS the onboarding screen ──────────────────────────────────
+// Step 2 renders <ProfileSetupForm>, the SAME component the mandatory
+// /onboarding gate renders. It is not a parallel screen: handle, avatar,
+// banner and bio are exactly the four fields src/app/(app)/layout.tsx
+// checks before letting anyone into the app, so a user who finishes
+// signup walks straight through that gate, and a user who abandons
+// step 2 (or arrives via OAuth / a magic link, which never touch this
+// page) meets the identical form at /onboarding on their first app
+// request. One component, one submit path, nothing to drift.
 //
 // Step state lives entirely in this component; we don't bother with
 // a separate `/signup/profile` route because the two screens share
@@ -41,52 +52,40 @@
 // from `?ref=`) and routing through Next would mean either query-
 // string-encoding sensitive data or re-fetching the auth session.
 
-import {
-  Suspense,
-  useEffect,
-  useRef,
-  useState,
-  type ChangeEvent,
-} from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { Input } from "@/components/ui/Input";
 import { PasswordInput } from "@/components/ui/PasswordInput";
 import { Button } from "@/components/ui/Button";
-import { SigmaMark } from "@/components/ui/SigmaMark";
-import { Avatar } from "@/components/ui/Avatar";
+import { LandingShell } from "@/components/landing/LandingShell";
+// Same brand kit /login wears — the landing's hollow lockup, bracketed panel,
+// mono section label, green CTA. Shared so the two auth screens can't drift.
 import {
-  Camera,
-  Check,
-  Loader2,
-  X as XIcon,
-} from "lucide-react";
+  AuthLockup,
+  AuthHeading,
+  AuthPanel,
+  AuthLabel,
+  AuthError,
+  AUTH_CTA_CLASS,
+  AUTH_FIELD_CLASS,
+} from "../_components/AuthBrand";
+import { Loader2 } from "lucide-react";
 import { isMobileAppPlatform } from "@/lib/pricing";
 import { usePlatform } from "@/lib/usePlatform";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { usePrivyMounted } from "@/lib/privy/PrivyAppProvider";
-
-/** Live availability state for the @handle input on step 2. UNKNOWN is
- *  the resting state while we're debouncing or haven't checked yet. */
-type HandleStatus =
-  | { state: "UNKNOWN" }
-  | { state: "CHECKING" }
-  | { state: "AVAILABLE" }
-  | {
-      state: "UNAVAILABLE";
-      code: "FORMAT" | "RESERVED" | "BLACKLISTED" | "TAKEN";
-      reason: string;
-    };
+import { ProfileSetupForm } from "@/components/onboarding/ProfileSetupForm";
 
 /** Which step of the signup flow the user is currently on.
  *  - "account" → email + password + confirm
- *  - "profile" → handle + avatar + display name + bio */
+ *  - "profile" → handle + avatar + banner + bio (the shared
+ *    <ProfileSetupForm>, i.e. the onboarding screen) */
 type Step = "account" | "profile";
 
 function SignupInner() {
   const supabase = createClient();
-  const router = useRouter();
   const params = useSearchParams();
   const ref = params.get("ref") ?? "";
 
@@ -120,83 +119,12 @@ function SignupInner() {
   const [confirmPassword, setConfirmPassword] = useState("");
 
   /* ── Step 2: profile fields ────────────────────────────────────── */
-
-  const [username, setUsername] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [bio, setBio] = useState("");
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
-  const [avatarUploading, setAvatarUploading] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  // Live @handle availability — debounced 300ms, race-protected so a
-  // slow earlier request never overwrites a newer reply. The endpoint
-  // checks format + reserved list + admin BlacklistedHandle + dupe.
-  const [handleStatus, setHandleStatus] = useState<HandleStatus>({
-    state: "UNKNOWN",
-  });
-  const handleSeqRef = useRef(0);
-  useEffect(() => {
-    if (step !== "profile") return;
-    const candidate = username.trim().toLowerCase();
-    if (candidate.length < 3) {
-      setHandleStatus({ state: "UNKNOWN" });
-      return;
-    }
-    setHandleStatus({ state: "CHECKING" });
-    const seq = ++handleSeqRef.current;
-    const t = setTimeout(async () => {
-      try {
-        const res = await fetch(
-          `/api/users/check-handle?h=${encodeURIComponent(candidate)}`,
-          { cache: "no-store" }
-        );
-        const data = await res.json();
-        if (seq !== handleSeqRef.current) return;
-        if (data.available) {
-          setHandleStatus({ state: "AVAILABLE" });
-        } else {
-          setHandleStatus({
-            state: "UNAVAILABLE",
-            code: data.code ?? "FORMAT",
-            reason: data.reason ?? "That handle isn't available.",
-          });
-        }
-      } catch {
-        if (seq !== handleSeqRef.current) return;
-        // Network blip — leave us in UNKNOWN. The bootstrap call still
-        // re-validates server-side, so we can let the user click through.
-        setHandleStatus({ state: "UNKNOWN" });
-      }
-    }, 300);
-    return () => clearTimeout(t);
-  }, [username, step]);
-
-  /* ── Avatar upload ─────────────────────────────────────────────── */
-
-  async function handleAvatarFile(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError(null);
-    setAvatarUploading(true);
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      const res = await fetch("/api/upload/avatar", {
-        method: "POST",
-        body: form,
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? `Upload failed (${res.status})`);
-      }
-      const { publicUrl } = await res.json();
-      setAvatarUrl(publicUrl);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setAvatarUploading(false);
-    }
-  }
+  //
+  // Nothing here. Handle / avatar / banner / bio state, the debounced
+  // check-handle probe, the uploads and the submit all live inside
+  // <ProfileSetupForm> — the same component /onboarding renders. They
+  // used to be duplicated in this file, which is exactly how the signup
+  // screen and the mandatory gate would drift apart.
 
   /* ── Step 1 submit: create the auth account ────────────────────── */
 
@@ -242,100 +170,44 @@ function SignupInner() {
     return null;
   }
 
-  /* ── Step 2 submit: bootstrap profile + persist Privy wallet ───── */
+  /* ── Step 2 submit ─────────────────────────────────────────────── */
+  //
+  // The submit itself lives in <ProfileSetupForm> (bootstrap best-effort,
+  // then PATCH /api/me as the authoritative write — see
+  // src/components/onboarding/submitProfileSetup.ts). All this page still
+  // owns is the two one-time values only signup knows: the Privy embedded
+  // wallet address and the `?ref=` affiliate code. They are handed over
+  // lazily so the Privy wait happens at submit time, exactly as before —
+  // hidden behind the time the user spends choosing a handle.
+  //
+  // On success the form hard-navigates to /feed. It gets there: signup
+  // step 2 now writes all four fields the (app) layout's onboarding gate
+  // checks, so a completed signup walks straight through it.
 
-  async function submitProfile(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    if (username.length < 3) return setError("Choose a handle of at least 3 characters.");
-    if (!/^[a-z0-9_]+$/.test(username))
-      return setError("Handle can only contain lowercase letters, numbers, and underscores.");
-    if (handleStatus.state === "UNAVAILABLE") return setError(handleStatus.reason);
-
-    setLoading(true);
-    try {
-      // Wait for Privy to mint the embedded wallet (typically <1s by
-      // the time the user has chosen their handle). Falls through to
-      // null on demo builds where Privy isn't fully wired.
-      const embeddedAddress = await waitForEmbeddedAddress();
-
-      // Bootstrap the Prisma user row + claim the handle + register
-      // the affiliate relationship. Server-side runs the same
-      // BlacklistedHandle check as the live availability endpoint.
-      const bootRes = await fetch("/api/me/bootstrap", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          username,
-          embeddedWalletAddress: embeddedAddress ?? undefined,
-          referrer: ref || undefined,
-        }),
-      });
-      if (!bootRes.ok) {
-        // A 409 ALREADY_BOOTSTRAPPED means the Prisma row + handle were
-        // already claimed on an earlier attempt — most likely the user
-        // hit Continue, the request succeeded server-side, and they
-        // retried after a client-side blip. The account exists and is
-        // usable, so treat it as success and fall through to /feed
-        // rather than dead-ending on a raw error. Note we key strictly
-        // off the SCREAMING_CODE in `error`, NOT the 409 status alone —
-        // bootstrap also 409s on genuine conflicts ("Username already
-        // taken", wallet-already-linked) that MUST still surface.
-        const data = await bootRes.json().catch(() => ({}));
-        if (data.error !== "ALREADY_BOOTSTRAPPED") {
-          throw new Error(data.error ?? "Failed to set up account");
-        }
-      }
-
-      // Profile fields go through PATCH /api/me which already supports
-      // displayName + bio + avatarUrl. We do this as a separate call so
-      // the bootstrap schema stays focused on identity (handle + wallet)
-      // rather than growing every cosmetic profile field.
-      if (displayName.trim() || bio.trim() || avatarUrl) {
-        const patchRes = await fetch("/api/me", {
-          method: "PATCH",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            displayName: displayName.trim() || undefined,
-            bio: bio.trim() || undefined,
-            avatarUrl: avatarUrl ?? undefined,
-          }),
-        });
-        if (!patchRes.ok) {
-          // Don't hard-fail signup if the cosmetic patch fails — the
-          // user has a valid account and handle. Surface the error to
-          // the console but still drop them into the app.
-          console.warn("[signup] cosmetic profile patch failed", await patchRes.text());
-        }
-      }
-
-      // Signup is complete — drop the user straight into the product.
-      // There is no longer a mandatory subscription gate: the old $18
-      // access wall was retired and the (app) layout lets everyone in
-      // for free. Sigma Membership is now an OPTIONAL cosmetic badge the
-      // user can buy later from Settings → Subscribe (the checkout rails
-      // in SubscribeContent stay, they're just no longer a signup step).
-      router.replace("/feed");
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setLoading(false);
-    }
+  async function bootstrapExtras() {
+    const embeddedAddress = await waitForEmbeddedAddress();
+    return {
+      embeddedWalletAddress: embeddedAddress ?? undefined,
+      referrer: ref || undefined,
+    };
   }
 
   /* ── Render ────────────────────────────────────────────────────── */
 
   return (
-    <main className="min-h-screen flex items-center justify-center px-6 py-10 bg-ink-900">
-      <div className="w-full max-w-sm">
-        {/* Big Sigma mark above the heading. The tight `mb-2` (and the
-            `mt-0` on the heading inside AccountStep) makes the mark
-            and the wordmark "Sigma" read as one connected unit
-            rather than two stacked elements with breathing room
-            between them. Roughly 2x the previous size. */}
-        <Link href="/" className="block mb-2 mx-auto w-fit" aria-label="Sigma">
-          <SigmaMark size={112} />
-        </Link>
+    // The signup sequence now sits on the BRANDED landing shell (dark base,
+    // grid, green radial, animated creator bubbles) instead of the flat gray
+    // bg-ink-900 page it used to wear — so arriving from the landing's green
+    // "Create account" button is visually continuous rather than a jarring
+    // drop onto an unbranded form.
+    <LandingShell stageMaxWidth="440px">
+      <div className="w-full max-w-[400px]">
+        {/* The landing's HOLLOW lockup ("Sigma" + a transparent Σ square) in
+            place of the old solid-black 112px SigmaMark: on the grid backdrop
+            the filled mark punched a black hole through the brand, and the
+            wordmark it carries is the same one the landing header shows. Still
+            the link home it always was. */}
+        <AuthLockup className="mx-auto" />
 
         {step === "account" ? (
           <AccountStep
@@ -351,30 +223,117 @@ function SignupInner() {
             onSubmit={submitAccount}
           />
         ) : (
-          <ProfileStep
-            username={username}
-            setUsername={setUsername}
-            handleStatus={handleStatus}
-            displayName={displayName}
-            setDisplayName={setDisplayName}
-            bio={bio}
-            setBio={setBio}
-            avatarUrl={avatarUrl}
-            avatarUploading={avatarUploading}
-            fileInputRef={fileInputRef}
-            onAvatarFile={handleAvatarFile}
-            hasWallet={!!sigmaWallet.address}
-            loading={loading}
-            error={error}
-            onSubmit={submitProfile}
-          />
+          <ProfileStep bootstrapExtras={bootstrapExtras} />
         )}
       </div>
-    </main>
+    </LandingShell>
   );
 }
 
 /* ─── Step 1 ─────────────────────────────────────────────────────── */
+
+/** Google / Apple sign-up. Calls the REAL Supabase OAuth entry point and
+ *  routes back through /auth/callback, the same handler the magic-link flow
+ *  uses (so the post-signup redirect logic is shared, not forked).
+ *
+ *  If a provider isn't enabled in the Supabase project, signInWithOAuth
+ *  returns an error — surfaced verbatim rather than swallowed, because a
+ *  button that silently does nothing is what these used to be. */
+// Which providers are ENABLED in the Supabase project. Comma-separated,
+// e.g. NEXT_PUBLIC_AUTH_PROVIDERS="google,apple".
+//
+// This gate exists because signInWithOAuth does a FULL-PAGE redirect to
+// Supabase's /authorize endpoint. If the provider isn't enabled there,
+// Supabase renders raw JSON —
+//   {"code":400,...,"msg":"Unsupported provider: provider is not enabled"}
+// — and the client-side error handler below never gets to run, because the
+// browser has already left the page. So a button for a provider that isn't
+// configured is strictly worse than no button. Unset ⇒ nothing renders,
+// which is why these were pulled from the landing originally.
+const ENABLED_PROVIDERS = new Set(
+  (process.env.NEXT_PUBLIC_AUTH_PROVIDERS ?? "")
+    .split(",")
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean)
+);
+
+function OAuthDivider() {
+  if (!ENABLED_PROVIDERS.size) return null;
+  return (
+    <div className="my-4 flex items-center gap-3" aria-hidden="true">
+      <span className="h-px flex-1 bg-[#4ade80]/20" />
+      <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[#9aa6b2]">
+        or
+      </span>
+      <span className="h-px flex-1 bg-[#4ade80]/20" />
+    </div>
+  );
+}
+
+function OAuthButtons() {
+  const supabase = createClient();
+  const [busy, setBusy] = useState<"google" | "apple" | null>(null);
+  const [oauthError, setOauthError] = useState<string | null>(null);
+
+  async function start(provider: "google" | "apple") {
+    setOauthError(null);
+    setBusy(provider);
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider,
+      options: { redirectTo: `${window.location.origin}/auth/callback` },
+    });
+    if (error) {
+      setOauthError(error.message);
+      setBusy(null);
+    }
+    // On success the browser navigates to the provider — nothing to do.
+  }
+
+  const showGoogle = ENABLED_PROVIDERS.has("google");
+  const showApple = ENABLED_PROVIDERS.has("apple");
+  if (!showGoogle && !showApple) return null;
+
+  return (
+    <div className="space-y-2.5">
+      {showGoogle && (
+      <button
+        type="button"
+        onClick={() => start("google")}
+        disabled={busy !== null}
+        className="flex h-[46px] w-full items-center justify-center gap-2.5 rounded-[12px] border border-ink-600 bg-white text-[14px] font-bold text-[#1f1f1f] transition hover:-translate-y-px hover:bg-white/90 disabled:opacity-60"
+      >
+        <svg width="17" height="17" viewBox="0 0 48 48" aria-hidden="true">
+          <path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.6 30.2 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.8 6.1C12.3 13.2 17.7 9.5 24 9.5z" />
+          <path fill="#4285F4" d="M46.1 24.6c0-1.6-.1-3.1-.4-4.6H24v9.1h12.4c-.5 2.9-2.2 5.3-4.7 7l7.6 5.9c4.4-4.1 6.8-10.750 6.8-17.4z" />
+          <path fill="#FBBC05" d="M10.4 28.7c-.5-1.5-.8-3-.8-4.7s.3-3.2.8-4.7l-7.8-6.1C1 16.3 0 20 0 24s1 7.7 2.6 10.8l7.8-6.1z" />
+          <path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.8 2.3-8.3 2.3-6.3 0-11.7-3.7-13.6-9.8l-7.8 6.1C6.5 42.6 14.6 48 24 48z" />
+        </svg>
+        {busy === "google" ? "Opening Google…" : "Sign up with Google"}
+      </button>
+      )}
+
+      {showApple && (
+      <button
+        type="button"
+        onClick={() => start("apple")}
+        disabled={busy !== null}
+        className="flex h-[46px] w-full items-center justify-center gap-2.5 rounded-[12px] border border-ink-600 bg-black text-[14px] font-bold text-white transition hover:-translate-y-px hover:bg-black/80 disabled:opacity-60"
+      >
+        <svg width="16" height="18" viewBox="0 0 14 17" fill="currentColor" aria-hidden="true">
+          <path d="M11.6 9c0-1.7 1.4-2.6 1.5-2.6-.8-1.2-2-1.4-2.5-1.4-1.1-.1-2.1.6-2.6.6-.5 0-1.4-.6-2.3-.6-1.2 0-2.3.7-2.9 1.8-1.2 2.1-.3 5.3.9 7 .6.8 1.3 1.8 2.2 1.8.9 0 1.2-.6 2.3-.6 1 0 1.3.6 2.3.5 1 0 1.6-.8 2.2-1.7.7-1 1-1.9 1-2 0 0-1.9-.7-1.9-2.8zM9.8 3.4c.5-.6.8-1.4.7-2.3-.7 0-1.6.5-2.1 1.1-.5.5-.9 1.4-.7 2.2.8.1 1.6-.4 2.1-1z" />
+        </svg>
+        {busy === "apple" ? "Opening Apple…" : "Sign up with Apple"}
+      </button>
+      )}
+
+      {oauthError && (
+        <p className="text-[12px] leading-snug text-red-400">
+          {oauthError}
+        </p>
+      )}
+    </div>
+  );
+}
 
 function AccountStep({
   showMobileUpsell,
@@ -405,16 +364,13 @@ function AccountStep({
 }) {
   return (
     <>
-      {/* Heading sits flush under the Sigma mark above (parent applies
-          mb-2 on the mark + we use mb-8 on this block for breathing
-          room before the form). The wordmark "Sigma" intentionally
-          uses the same extrabold weight as the mark's silhouette so
-          the two read as one logo lockup. */}
-      <div className="text-center mb-8 space-y-1.5">
-        <h1 className="text-4xl font-extrabold tracking-tight leading-none">
-          Sigma
-        </h1>
-        <p className="text-sm text-ink-400">
+      {/* Heading in the landing's display voice (black weight, uppercase,
+          green terminal dot) instead of the old plain bold wordmark — the
+          lockup above already carries "Sigma", so this line now says what the
+          screen is FOR. Tagline copy is unchanged. */}
+      <div className="mb-[18px] mt-[22px] space-y-2.5 text-center">
+        <AuthHeading>Create account</AuthHeading>
+        <p className="text-[14px] font-light leading-[1.5] text-[#9aa6b2]">
           Free to join • created for creators, by creators.
         </p>
         {/* Native iOS / Android wrapper users get a short reassurance
@@ -422,62 +378,87 @@ function AccountStep({
             don't render this. Two short lines so it doesn't crowd the
             form below. */}
         {showMobileUpsell && (
-          <p className="text-[11px] text-ink-500 leading-relaxed pt-1 max-w-xs mx-auto">
+          <p className="mx-auto max-w-xs pt-1 text-[11px] leading-relaxed text-[#8B98A5]">
             Signing up is{" "}
-            <span className="text-white font-semibold">completely free</span>.
+            <span className="font-semibold text-[#86efac]">completely free</span>.
             <br />
             Sigma Membership is an{" "}
-            <span className="text-white font-semibold">optional</span> badge you
+            <span className="font-semibold text-white">optional</span> badge you
             can add later.
           </p>
         )}
       </div>
 
-      <form onSubmit={onSubmit} className="space-y-3">
-        <Input
-          type="email"
-          placeholder="Email"
-          autoComplete="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          required
-        />
-        <PasswordInput
-          placeholder="Password (8+ characters)"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          minLength={8}
-          autoComplete="new-password"
-          required
-        />
-        <PasswordInput
-          placeholder="Confirm password"
-          value={confirmPassword}
-          onChange={(e) => setConfirmPassword(e.target.value)}
-          minLength={8}
-          autoComplete="new-password"
-          required
-        />
+      <AuthPanel label="JOIN TODAY">
+        {/* ── Social sign-up ──────────────────────────────────────────
+            These were removed at one point because they were DECORATIVE —
+            a provider logo that just opened the password form. They are
+            wired to real supabase.auth.signInWithOAuth now, so they either
+            complete a genuine OAuth round-trip or surface the provider
+            error. They do not pretend. */}
+        {/* Both render nothing when no provider is enabled, so the email form
+            stands alone rather than sitting under an orphaned "or" rule. */}
+        <OAuthButtons />
+        <OAuthDivider />
 
-        <Button
-          type="submit"
-          disabled={loading}
-          className="w-full mt-2 inline-flex items-center justify-center gap-2"
-        >
-          {loading && <Loader2 size={16} className="animate-spin" />}
-          {loading ? "Creating account…" : "Create account"}
-        </Button>
-      </form>
+        <form onSubmit={onSubmit} className="space-y-[13px]">
+          <div>
+            <AuthLabel htmlFor="signup-email">Email</AuthLabel>
+            <Input
+              id="signup-email"
+              type="email"
+              placeholder="you@example.com"
+              autoComplete="email"
+              className={AUTH_FIELD_CLASS}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+          </div>
 
-      {error && (
-        <p className="mt-4 text-red-400 text-sm text-center" role="alert">
-          {error}
-        </p>
-      )}
+          <div>
+            <AuthLabel htmlFor="signup-password">Password</AuthLabel>
+            <PasswordInput
+              id="signup-password"
+              placeholder="8+ characters"
+              className={AUTH_FIELD_CLASS}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              minLength={8}
+              autoComplete="new-password"
+              required
+            />
+          </div>
 
-      <p className="mt-8 text-center text-sm text-ink-400">
+          <div>
+            <AuthLabel htmlFor="signup-confirm">Confirm password</AuthLabel>
+            <PasswordInput
+              id="signup-confirm"
+              placeholder="Re-enter password"
+              className={AUTH_FIELD_CLASS}
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              minLength={8}
+              autoComplete="new-password"
+              required
+            />
+          </div>
+
+          <Button type="submit" disabled={loading} className={AUTH_CTA_CLASS}>
+            {loading && <Loader2 size={16} className="animate-spin" />}
+            {loading ? "Creating account…" : "Create account"}
+          </Button>
+        </form>
+
+        {error && <AuthError>{error}</AuthError>}
+      </AuthPanel>
+
+      <p className="mt-[18px] text-center text-[13px] text-[#8B98A5]">
         Already on Sigma?{" "}
-        <Link href="/login" className="text-white underline">
+        <Link
+          href="/login"
+          className="font-bold text-[#86efac] underline decoration-[#86efac]/40 underline-offset-4 transition hover:text-[#bbf7d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86efac] focus-visible:ring-offset-2 focus-visible:ring-offset-[#161618]"
+        >
           Sign in
         </Link>
       </p>
@@ -487,215 +468,44 @@ function AccountStep({
 
 /* ─── Step 2 ─────────────────────────────────────────────────────── */
 
+/** Step 2 is the SHARED onboarding screen, not a signup-only form.
+ *
+ *  <ProfileSetupForm> owns the handle field (with the live
+ *  /api/users/check-handle probe), the avatar + banner uploads, the bio,
+ *  the optional display name and the whole submit path. /onboarding
+ *  renders the identical component, which is the point: the four fields
+ *  collected here are exactly the four the (app) layout requires, so
+ *  finishing signup means walking through that gate rather than into it.
+ *
+ *  All this wrapper adds is the heading and the signup-only extras
+ *  callback (Privy embedded wallet address + `?ref=` affiliate code). */
 function ProfileStep({
-  username,
-  setUsername,
-  handleStatus,
-  displayName,
-  setDisplayName,
-  bio,
-  setBio,
-  avatarUrl,
-  avatarUploading,
-  fileInputRef,
-  onAvatarFile,
-  hasWallet,
-  loading,
-  error,
-  onSubmit,
+  bootstrapExtras,
 }: {
-  username: string;
-  setUsername: (v: string) => void;
-  handleStatus: HandleStatus;
-  displayName: string;
-  setDisplayName: (v: string) => void;
-  bio: string;
-  setBio: (v: string) => void;
-  avatarUrl: string | null;
-  avatarUploading: boolean;
-  fileInputRef: React.RefObject<HTMLInputElement | null>;
-  onAvatarFile: (e: ChangeEvent<HTMLInputElement>) => void;
-  /** True once Privy has surfaced a real embedded wallet address —
-   *  drives whether the reassurance note below claims the wallet was
-   *  created or that setup is still pending. */
-  hasWallet: boolean;
-  loading: boolean;
-  error: string | null;
-  onSubmit: (e: React.FormEvent) => void;
+  bootstrapExtras: () => Promise<{
+    embeddedWalletAddress?: string;
+    referrer?: string;
+  }>;
 }) {
   return (
     <>
-      <div className="text-center mb-7 space-y-1.5">
-        <h1 className="text-3xl font-extrabold tracking-tight">
-          Choose your @handle
-        </h1>
-        <p className="text-sm text-ink-400">
-          This is how people will find you on Sigma.
+      {/* Step 2 keeps its LAYOUT untouched — <ProfileSetupForm> is the shared
+          /onboarding component and is not ours to restyle — but the heading
+          and copy adopt the same brand voice as step 1 so the two screens
+          don't hand off from green-on-charcoal to gray-on-gray. */}
+      <div className="mb-[22px] mt-[22px] space-y-2.5 text-center">
+        <AuthHeading className="text-[26px]">Set up your profile</AuthHeading>
+        <p className="text-[14px] font-light leading-[1.5] text-[#9aa6b2]">
+          Your @handle, picture, banner and bio — this is how people find you
+          on Sigma.
         </p>
       </div>
 
-      <form onSubmit={onSubmit} className="space-y-5">
-        {/* Hero @handle field — the most important choice on this
-            screen, so it gets prime placement and a larger input
-            with inline live-availability status. */}
-        <div className="space-y-1.5">
-          <div className="relative">
-            <span className="absolute left-4 top-1/2 -translate-y-1/2 text-ink-400 text-base font-bold">
-              @
-            </span>
-            <input
-              value={username}
-              onChange={(e) =>
-                setUsername(
-                  e.target.value
-                    .toLowerCase()
-                    .replace(/\s+/g, "")
-                )
-              }
-              required
-              autoFocus
-              placeholder="handle"
-              aria-invalid={
-                handleStatus.state === "UNAVAILABLE" ? "true" : undefined
-              }
-              className={
-                "h-12 w-full rounded-xl bg-ink-800 border pl-9 pr-10 text-base text-white placeholder:text-ink-500 focus:outline-none transition " +
-                (handleStatus.state === "UNAVAILABLE"
-                  ? "border-red-500/70 focus:border-red-500"
-                  : handleStatus.state === "AVAILABLE"
-                    ? "border-green-500/70 focus:border-green-400"
-                    : "border-ink-600 focus:border-white")
-              }
-            />
-            <span className="absolute right-4 top-1/2 -translate-y-1/2 inline-flex">
-              {handleStatus.state === "CHECKING" && (
-                <Loader2 size={15} className="text-ink-400 animate-spin" />
-              )}
-              {handleStatus.state === "AVAILABLE" && (
-                <Check size={16} className="text-green-400" />
-              )}
-              {handleStatus.state === "UNAVAILABLE" && (
-                <XIcon size={16} className="text-red-400" />
-              )}
-            </span>
-          </div>
-          {/* Tailored copy per code so the user understands WHY a
-              handle they want is locked. The blacklist case
-              specifically flags reserved brand names. */}
-          {handleStatus.state === "UNAVAILABLE" && (
-            <p className="text-[12px] text-red-400 leading-snug">
-              {handleStatus.code === "BLACKLISTED"
-                ? `@${username} is reserved. Try a different handle.`
-                : handleStatus.code === "RESERVED"
-                  ? `@${username} is reserved for the platform.`
-                  : handleStatus.code === "TAKEN"
-                    ? `@${username} is already taken.`
-                    : handleStatus.reason}
-            </p>
-          )}
-          {handleStatus.state === "AVAILABLE" && (
-            <p className="text-[12px] text-green-400 leading-snug">
-              @{username} is available.
-            </p>
-          )}
-        </div>
-
-        {/* Avatar upload — large clickable preview with a small
-            camera badge. The placeholder uses the user's chosen
-            handle's first letter via <Avatar /> (or shows a default
-            silhouette if no handle yet). */}
-        <div className="flex items-center gap-4">
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={avatarUploading}
-            aria-label="Upload profile picture"
-            className="relative shrink-0 group"
-          >
-            <Avatar
-              src={avatarUrl}
-              alt={username || "Your profile"}
-              size={64}
-            />
-            {/* Hover badge — same camera icon as the rest of the app
-                uses for image inputs, scoped to a small corner pill. */}
-            <span className="absolute -bottom-1 -right-1 h-7 w-7 rounded-full bg-white text-black inline-flex items-center justify-center ring-2 ring-black shadow-sm group-hover:scale-105 transition">
-              {avatarUploading ? (
-                <Loader2 size={13} className="animate-spin" />
-              ) : (
-                <Camera size={13} />
-              )}
-            </span>
-          </button>
-          <div className="text-[12px] text-ink-400 leading-relaxed">
-            <div className="text-white font-semibold text-sm">
-              Profile picture
-            </div>
-            Optional. JPG, PNG, or GIF.
-          </div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            hidden
-            onChange={onAvatarFile}
-          />
-        </div>
-
-        {/* Display name — what appears in the timeline next to posts.
-            Optional; the @handle is the canonical identity. */}
-        <Input
-          placeholder="Display name (optional)"
-          value={displayName}
-          onChange={(e) => setDisplayName(e.target.value)}
-          maxLength={80}
-        />
-
-        {/* Bio — short description for the profile header. Optional. */}
-        <div>
-          <textarea
-            placeholder="Short bio (optional)"
-            value={bio}
-            onChange={(e) => setBio(e.target.value)}
-            maxLength={280}
-            rows={3}
-            className="w-full rounded-xl bg-ink-800 border border-ink-600 px-4 py-3 text-sm text-white placeholder:text-ink-500 focus:outline-none focus:border-white transition resize-none"
-          />
-          <div className="text-right text-[10px] text-ink-500 tabular-nums mt-1">
-            {bio.length}/280
-          </div>
-        </div>
-
-        {/* Sigma Wallet reassurance — small, subtle, at the bottom.
-            The user doesn't have to do anything; we just confirm the
-            wallet is taken care of so the embedded wallet doesn't
-            feel like a surprise the first time they hit a paywall. */}
-        <div className="rounded-xl border border-ink-700 bg-ink-900/40 px-3.5 py-2.5 flex items-start gap-2.5">
-          <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-ink-600 bg-ink-800">
-            <SigmaMark size={10} />
-          </span>
-          <p className="text-[11.5px] text-ink-300 leading-relaxed">
-            {hasWallet
-              ? "Your Sigma Wallet has been created automatically."
-              : "Your Sigma Wallet setup is pending — it will be created for you automatically."}
-          </p>
-        </div>
-
-        <Button
-          type="submit"
-          disabled={loading || handleStatus.state === "UNAVAILABLE"}
-          className="w-full inline-flex items-center justify-center gap-2"
-        >
-          {loading && <Loader2 size={16} className="animate-spin" />}
-          {loading ? "Setting up…" : "Continue"}
-        </Button>
-      </form>
-
-      {error && (
-        <p className="mt-4 text-red-400 text-sm text-center" role="alert">
-          {error}
-        </p>
-      )}
+      <ProfileSetupForm
+        redirectTo="/feed"
+        submitLabel="Continue"
+        getBootstrapExtras={bootstrapExtras}
+      />
     </>
   );
 }

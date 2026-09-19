@@ -21,8 +21,17 @@ const CONFIG_DISCRIMINATOR = accountDiscriminator("Config");
 
 /* ── Fee tiers (mirror programs/sigma-dex/src/constants.rs) ───── */
 
-/** STANDARD-tier total ($69K–$15M MC): 1.25%. */
-export const DEX_STANDARD_TOTAL_BPS = 125;
+/** STANDARD-tier total ($69K–$15M MC): 1.30%.
+ *
+ *  ⚠️ THIS IS NOT A DISPLAY STRING — IT PRICES REAL TRADES. dexTotalBps() below
+ *  feeds quoteDexBuy/quoteDexSell/quoteDexSellTokensForSol, which compute the
+ *  client's MIN-OUT. It sat at 125 after the program moved to 130, so every
+ *  quote promised more output than sigma-dex would deliver: the trade either
+ *  reverted on slippage or filled worse than the number the user agreed to.
+ *  Nothing caught it — this file imports nothing from fees.ts and no gate in
+ *  verify:all reads it. Mirror programs/sigma-dex/src/constants.rs
+ *  DEFAULT_FEE_BPS, and move both in the same commit. */
+export const DEX_STANDARD_TOTAL_BPS = 130;
 /** LARGE-tier total ($15M+ MC): 0.30%. */
 export const DEX_LARGE_TOTAL_BPS = 30;
 
@@ -50,7 +59,7 @@ export interface DexPoolSnapshot {
   /** Token creator (SOL recipient of the creator fee); all-zero for
    *  permissionless pools (creator share folds to House). */
   creator: string;
-  /** Fee tier: false = STANDARD (125 bps), true = LARGE (30 bps). */
+  /** Fee tier: false = STANDARD (130 bps), true = LARGE (30 bps). */
   largeCap: boolean;
 }
 
@@ -162,6 +171,42 @@ export function quoteDexSell(pool: Reserves, tokenIn: bigint): bigint {
   const feeTotal = feeCut(outGross, dexTotalBps(pool.largeCap));
   const net = outGross - feeTotal;
   return net > 0n ? net : 0n;
+}
+
+/** Raw tokens that must be sold to NET approximately `targetSolOut` lamports —
+ *  the exact inverse of quoteDexSell, and the AMM twin of
+ *  quoteSellTokensForSol in marketDecode.ts.
+ *
+ *  Quick Sell states its size in SOL while the chain takes tokens, so one of
+ *  the two has to be converted. Inverting is closed-form here because the pool
+ *  is constant-product and the fee is skimmed from the OUTPUT:
+ *
+ *    net   = gross - feeCut(gross)                ⇒ gross = ceil(net·10000/(10000-bps))
+ *    gross = sol_res·t / (token_res + t)          ⇒ t     = ceil(token_res·gross / (sol_res - gross))
+ *
+ *  Both divisions round UP, so the sale errs toward returning slightly MORE
+ *  than asked rather than landing under it.
+ *
+ *  Returns 0n when unsatisfiable — `gross >= solReserves` means the pool
+ *  cannot pay that much at any size. Callers must read 0n as "impossible",
+ *  never as "sell nothing". */
+export function quoteDexSellTokensForSol(
+  pool: Reserves,
+  targetSolOut: bigint
+): bigint {
+  if (targetSolOut <= 0n) return 0n;
+  if (pool.solReserves <= 0n || pool.tokenReserves <= 0n) return 0n;
+
+  const bps = BigInt(dexTotalBps(pool.largeCap));
+  const denomFee = BPS_DENOMINATOR - bps;
+  if (denomFee <= 0n) return 0n;
+
+  const gross = (targetSolOut * BPS_DENOMINATOR + denomFee - 1n) / denomFee;
+  if (gross >= pool.solReserves) return 0n;
+
+  const rem = pool.solReserves - gross;
+  const tokensIn = (pool.tokenReserves * gross + rem - 1n) / rem;
+  return tokensIn > 0n ? tokensIn : 0n;
 }
 
 export { BPS_DENOMINATOR };

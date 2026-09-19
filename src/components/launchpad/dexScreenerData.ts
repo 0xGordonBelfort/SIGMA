@@ -7,6 +7,8 @@
 // flag (no such flag exists in the real data, so we invent it ~60/40 here).
 
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { canonicalMarketForTicker } from "@/lib/launchpad/demoLaunches";
 
 export type DexSubTab =
   | "watchlist"
@@ -23,16 +25,207 @@ export const DEX_SUBTABS: { key: DexSubTab; label: string }[] = [
   { key: "watchlist", label: "Watchlist" },
 ];
 
+/** The chain a screener pair trades on (founder 2026-08-24: the row's
+ *  far-left square is the chain's icon). Sigma launches are Solana by
+ *  construction; external pairs seed across the four supported rails. */
+export type DexChain =
+  | "solana"
+  | "base"
+  | "bnb"
+  | "robinhood"
+  | "ethereum"
+  | "hyperevm";
+
+/** Chain icon assets — the founder-uploaded graphics under public/chains. */
+export const DEX_CHAIN_META: Record<DexChain, { label: string; src: string }> = {
+  solana: { label: "Solana", src: "/chains/solana.jpg" },
+  base: { label: "Base", src: "/chains/base.png" },
+  bnb: { label: "BNB Chain", src: "/chains/bnb.jpg" },
+  robinhood: { label: "Robinhood Chain", src: "/chains/robinhood.jpg" },
+  // No founder-uploaded plate for these two yet. dexChainMeta() below
+  // returns src:null for a chain with no asset and the row falls back,
+  // so they render with the neutral plate rather than a broken image.
+  ethereum: { label: "Ethereum", src: "" },
+  hyperevm: { label: "Hyperliquid", src: "" },
+};
+
+const DEX_CHAINS: readonly DexChain[] = ["solana", "base", "bnb", "robinhood"];
+
+/** Safe accessor for the chain plate.
+ *
+ *  DEX_CHAIN_META was being indexed directly at two call sites in
+ *  DexScreener.tsx with no `?.` and no fallback, so a row carrying a chain
+ *  outside this union was a runtime TypeError that killed the whole row.
+ *  That is not hypothetical: `serialize.ts` stamps the SigmaChain vocabulary
+ *  ("bsc") onto rows typed with this one ("bnb"), and the registry now has
+ *  two chains this union has never heard of ("ethereum", "hyperevm").
+ *
+ *  Falling back to a neutral label beats crashing — an unknown chain should
+ *  cost the reader an icon, not the listing. */
+export function dexChainMeta(chain: string): { label: string; src: string | null } {
+  const hit = (DEX_CHAIN_META as Record<string, { label: string; src: string }>)[
+    chain
+  ];
+  if (!hit) return { label: chain, src: null };
+  // An empty src means "known chain, no plate uploaded" — distinct from
+  // "unknown chain", but both fall back the same way at the call site.
+  return { label: hit.label, src: hit.src || null };
+}
+
+/* ── Real market data → screener rows ──────────────────────────────────
+ *
+ * The wire shape of GET /api/market-tokens. Kept here beside DexRow so the
+ * mapping is one hop and the two cannot drift apart silently.
+ */
+export type MarketTokenApiRow = {
+  chain: string;
+  tokenAddress: string;
+  symbol: string;
+  name: string;
+  imageUrl: string | null;
+  dexUrl: string | null;
+  priceUsd: number | null;
+  marketCapUsd: number | null;
+  fdvUsd: number | null;
+  volume24hUsd: number | null;
+  liquidityUsd: number | null;
+  change24hPct: number | null;
+  change5mPct: number | null;
+  change1hPct: number | null;
+  change6hPct: number | null;
+  txns24h: number | null;
+  pairCreatedAt: string | null;
+};
+
+/** DexScreener's chain vocabulary → this board's. They agree on everything
+ *  except BNB, which the vendor calls "bsc" and this union calls "bnb".
+ *  That mismatch is the one the launch serializer already trips over. */
+const DS_TO_DEX_CHAIN: Record<string, DexChain> = {
+  solana: "solana",
+  base: "base",
+  bsc: "bnb",
+  robinhood: "robinhood",
+  ethereum: "ethereum",
+  hyperevm: "hyperevm",
+};
+
+/** Nullable → 0 ONLY where the row's own type demands a number and zero is
+ *  the honest reading. Never used for a price or a market cap. */
+const orZero = (n: number | null): number => (n === null ? 0 : n);
+
+/** FakeSigmaLaunch's chain union predates Ethereum and HyperEVM and is NOT
+ *  widened for them — it is the launch fixture's vocabulary, not the
+ *  screener's. `undefined` is the honest answer for a chain it has no word
+ *  for; DexRow.chain carries the real value either way. */
+function launchChainFor(
+  chain: DexChain
+): "solana" | "base" | "bnb" | "robinhood" | undefined {
+  switch (chain) {
+    case "solana":
+    case "base":
+    case "bnb":
+    case "robinhood":
+      return chain;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Map one real market token onto the screener's row shape.
+ *
+ * ⚠️ `launch` is a COMPATIBILITY SHIM, not a claim. DexRow was built around
+ * a synthesized FakeSigmaLaunch because every row used to be invented, and
+ * four consumers still read it (terminalEntryFromLaunch, the cue-card
+ * adapters, the social hooks). An external pair has no Sigma mint, no
+ * creator and no bonding curve, so the shim carries the REAL figures where
+ * they exist and inert values where they do not — `raisedSol: null`,
+ * `chartSeries: []`, `phase: "live"` — rather than seeded fiction.
+ */
+export function marketTokenToDexRow(t: MarketTokenApiRow): DexRow {
+  const chain = DS_TO_DEX_CHAIN[t.chain] ?? "solana";
+  const ageHours =
+    t.pairCreatedAt !== null
+      ? Math.max(0, (Date.now() - new Date(t.pairCreatedAt).getTime()) / 3_600_000)
+      : null;
+
+  const launch: FakeSigmaLaunch = {
+    // Not a Sigma mint — a chain-scoped identity, unique per row.
+    mint: `${t.chain}:${t.tokenAddress}`,
+    chain: launchChainFor(chain),
+    ticker: t.symbol,
+    name: t.name,
+    emoji: "🪙",
+    imageUrl: null,
+    logoUrl: t.imageUrl,
+    tagline: "",
+    creator: "",
+    kind: "fair",
+    phase: "live",
+    priceUsd: orZero(t.priceUsd),
+    change24h: orZero(t.change24hPct),
+    marketCapUsd: orZero(t.marketCapUsd),
+    volumeUsd24h: orZero(t.volume24hUsd),
+    holders: 0,
+    raisedSol: null,
+    graduationSol: 0,
+    chartSeries: [],
+    launchedAt:
+      t.pairCreatedAt ?? new Date(Date.now() - 86_400_000).toISOString(),
+  };
+
+  return {
+    launch,
+    isSigma: false,
+    chain,
+    // "graduated" is a SIGMA lifecycle state and cannot describe an
+    // external pair. Age is the only honest split available — and an
+    // UNKNOWN age is not a new pair, so it falls to "mid".
+    bucket: ageHours !== null && ageHours < 72 ? "new" : "mid",
+    priceUsd: orZero(t.priceUsd),
+    change5m: t.change5mPct,
+    change1h: t.change1hPct,
+    change6h: t.change6hPct,
+    change24h: orZero(t.change24hPct),
+    marketCapUsd: orZero(t.marketCapUsd),
+    volumeUsd24h: orZero(t.volume24hUsd),
+    txns24h: orZero(t.txns24h),
+    liquidityUsd: orZero(t.liquidityUsd),
+    // ⚠️ DexScreener does not report holder counts. NULL, so the column
+    // prints an em dash — a real token with an unknown holder count must
+    // not render as a token with no holders.
+    holders: null,
+    ageHours,
+    // Sigma engagement. Zero is the TRUTH for a token nobody has hearted
+    // on Sigma, not a placeholder for a missing number.
+    diamonds: 0,
+    hearts: 0,
+    // Sigma launch perks. An external pair has none.
+    features: { contract: null, pairUsdc: false },
+    dexUrl: t.dexUrl,
+  };
+}
+
 export interface DexRow {
   /** Synthesized launch — drives the social hooks + the token-view opener. */
   launch: FakeSigmaLaunch;
   isSigma: boolean;
+  /** Where this pair trades. Sigma-launched rows are ALWAYS "solana"
+   *  (Sigma's programs live there); non-Sigma external pairs seed a
+   *  deterministic pick, the same grammar as isSigma/contract. */
+  chain: DexChain;
   bucket: "new" | "mid" | "graduated";
   priceUsd: number;
-  /** Performance windows (percent), DexScreener-style. */
-  change5m: number;
-  change1h: number;
-  change6h: number;
+  /** Performance windows (percent), DexScreener-style.
+   *
+   *  ⚠️ The SHORT windows are nullable: the vendor genuinely omits them on
+   *  quiet pairs (cbBTC reports no 5m reading right now). Rendering a
+   *  missing window as +0.0% asserts the price held flat, which is not what
+   *  an absent reading means. 24h stays non-null — it is the primary sort
+   *  key and is present on every row this board admits. */
+  change5m: number | null;
+  change1h: number | null;
+  change6h: number | null;
   change24h: number;
   marketCapUsd: number;
   volumeUsd24h: number;
@@ -40,8 +233,15 @@ export interface DexRow {
    *  (scaled per the selected time range). */
   txns24h: number;
   liquidityUsd: number;
-  holders: number;
-  ageHours: number;
+  /** ⚠️ NULLABLE since the board reads real market data: DexScreener does
+   *  not report holder counts. Render an em dash, never 0 — "unknown" and
+   *  "nobody holds this" are different facts. */
+  holders: number | null;
+  /** ⚠️ NULLABLE. Plenty of older pairs have no indexed creation time. The
+   *  first version of this used Number.POSITIVE_INFINITY as the "unknown"
+   *  sentinel and the table rendered the literal string "Infinity" in the
+   *  Age column — a sentinel is only invisible until something prints it. */
+  ageHours: number | null;
   diamonds: number;
   hearts: number;
   /** Reuses the Create Token vocabulary: one headline smart-contract perk
@@ -51,6 +251,10 @@ export interface DexRow {
     contract: "goldenHour" | "cashback" | "agent" | null;
     pairUsdc: boolean;
   };
+  /** The pair's page on the source aggregator. Present on real rows, null
+   *  on synthesized ones — an external token has no Sigma trade view, so
+   *  this is where its row can honestly send you. */
+  dexUrl?: string | null;
 }
 
 /** 50 unique tickers. Uniqueness is mandatory — the mint derives from the
@@ -169,28 +373,69 @@ function rnd(ticker: string, salt: string): number {
 
 function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow {
   const t = spec.ticker;
+  // ── Canonical alignment (DEMO_MODE only) ─────────────────────────────
+  // 24 of the 50 tickers below ALSO appear on the Terminal board, the
+  // trending rail and their own detail page. Those surfaces read the one
+  // market table in src/lib/launchpad/demoLaunches.ts, while this file used
+  // to hash its own market cap / price / change off the ticker — so $POPCAT
+  // was a $940M token on the board and a $77M token here, and $BONK wore
+  // 🐕 there and 🔨 here. In DEMO_MODE the canonical row wins outright
+  // (identity, mint AND market), so a ticker reads identically everywhere.
+  //
+  // GATED because this universe is not demo-only: buildDexRows() also feeds
+  // the shell top bar's watchlist + Live Spaces dropdown and the DEX boost
+  // rail, none of which check the flag. With DEMO_MODE off `canon` stays
+  // null and every row below is byte-identical to what it is today.
+  const canon = DEMO_MODE ? canonicalMarketForTicker(t) : null;
   // Price: log-spread from ~$0.00002 to ~$45.
-  const priceUsd = +(0.00002 * Math.pow(10, rnd(t, "price") * 6.35)).toPrecision(3);
+  const priceUsd =
+    canon?.priceUsd ??
+    +(0.00002 * Math.pow(10, rnd(t, "price") * 6.35)).toPrecision(3);
   // Market cap: $60k → ~$2.1B (log-spread).
-  const marketCapUsd = Math.round(60_000 * Math.pow(10, rnd(t, "mc") * 4.55));
-  const volumeUsd24h = Math.round(marketCapUsd * (0.05 + rnd(t, "vol") * 0.85));
+  const marketCapUsd =
+    canon?.marketCapUsd ??
+    Math.round(60_000 * Math.pow(10, rnd(t, "mc") * 4.55));
+  const volumeUsd24h =
+    canon?.volumeUsd24h ??
+    Math.round(marketCapUsd * (0.05 + rnd(t, "vol") * 0.85));
   // 24h transaction count ≈ volume / average trade size ($180–$3.2k, seeded).
   const avgTradeUsd = 180 + rnd(t, "avgtrade") * 3_000;
   const txns24h = Math.max(1, Math.round(volumeUsd24h / avgTradeUsd));
   const liquidityUsd = Math.round(marketCapUsd * (0.02 + rnd(t, "liq") * 0.11));
-  const change24h = +(-50 + rnd(t, "chg") * 300).toFixed(1); // -50% .. +250%
+  const change24h =
+    canon?.change24h ?? +(-50 + rnd(t, "chg") * 300).toFixed(1); // -50% .. +250%
   // Shorter windows trend smaller in magnitude than 24h.
   const change5m = +(-4 + rnd(t, "5m") * 9).toFixed(1); // -4% .. +5%
   const change1h = +(-11 + rnd(t, "1h") * 24).toFixed(1); // -11% .. +13%
   const change6h = +(-26 + rnd(t, "6h") * 58).toFixed(1); // -26% .. +32%
-  const holders = Math.floor(120 + rnd(t, "hold") * 240_000);
-  const ageHours = Math.floor(rnd(t, "age") * 900); // 0 .. ~37d
+  const holders = canon?.holders ?? Math.floor(120 + rnd(t, "hold") * 240_000);
+  // Canonical rows carry the age stamped on their launchedAt, so a token the
+  // board calls "4m old" is not simultaneously 26 days old here.
+  const ageHours =
+    canon != null
+      ? Math.max(0, Math.floor(canon.ageMin / 60))
+      : Math.floor(rnd(t, "age") * 900); // 0 .. ~37d
   const diamonds = Math.floor(1_000 + rnd(t, "dia") * 920_000);
   const hearts = Math.floor(40 + rnd(t, "hrt") * 42_000);
+  // …and their own lifecycle column, so a graduated token can't be
+  // re-bucketed as a New Pair here and contradict the board.
   const bucket: DexRow["bucket"] =
-    ageHours < 24 ? "new" : marketCapUsd > 450_000_000 ? "graduated" : "mid";
+    canon?.bucket ??
+    (ageHours < 24
+      ? "new"
+      : marketCapUsd > 450_000_000
+        ? "graduated"
+        : "mid");
   // ~60% Sigma-launched, deterministic.
   const isSigma = hash(t + ":sig") % 5 < 3;
+  // THE token's chain (founder 2026-08-24): a launch that STATES its
+  // chain wins outright — that is the real-data path (server-stamped
+  // LaunchCardData.chain / a fixture that declares one). Only chainless
+  // fixtures derive: Sigma pools live on Solana by construction;
+  // invented external pairs seed across the rails for the demo board.
+  const chain: DexChain =
+    canon?.chain ??
+    (isSigma ? "solana" : DEX_CHAINS[hash(t + ":chain") % DEX_CHAINS.length]);
   // One headline contract perk per token (~50% of Sigma pools carry one);
   // pairing currency is independent (~25% pair with USDC).
   const cRoll = hash(t + ":contract") % 6;
@@ -215,25 +460,42 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
   const hasBanner = hash(t + ":hasbanner") % 4 !== 0;
 
   const launch: FakeSigmaLaunch = {
-    mint: `${t.toLowerCase()}sigmadex`,
+    // Canonical rows keep their REAL fixture mint so a click from the
+    // screener opens the SAME entry the board opens (getTerminalEntryByMint
+    // resolves it) rather than a screener-only twin of the token.
+    mint: canon?.mint ?? `${t.toLowerCase()}sigmadex`,
+    // The row's chain rides the launch too, so every downstream surface
+    // reads the same fact the icon renders. Routed through launchChainFor
+    // because DexChain is now wider than the launch fixture's own union —
+    // DEX_CHAINS only picks the four it shares, so this never drops a value
+    // in practice; it is the compiler being right about the general case.
+    chain: launchChainFor(chain),
     ticker: t,
-    name: spec.name,
-    emoji: spec.emoji,
+    name: canon?.name ?? spec.name,
+    emoji: canon?.emoji ?? spec.emoji,
     imageUrl: null,
     logoUrl: null,
     bannerUrl: hasBanner ? bannerPick.url : null,
     bannerMediaType: bannerPick.type,
     tagline: TAGLINES[hash(t + ":tag") % TAGLINES.length],
-    creator: HANDLES[hash(t + ":h") % HANDLES.length],
+    creator: canon?.creator ?? HANDLES[hash(t + ":h") % HANDLES.length],
     kind: "fair",
-    phase: bucket === "new" ? "live" : "graduated",
+    // "mid" rows are still ON the curve — the screener's own icon grid
+    // shows "Not graduated yet" for them, and TradeViewV2's BondingBar
+    // keys its graduated/ATH treatment off this phase. Only "graduated"
+    // bucket rows are graduated, or the two surfaces contradict each
+    // other for the same token.
+    phase: bucket === "graduated" ? "graduated" : "live",
     priceUsd,
     change24h,
     marketCapUsd,
     volumeUsd24h,
+    // Canonical ATH comes from the one table; non-canonical rows leave it
+    // undefined so the card derives its own placeholder exactly as before.
+    ...(canon?.athUsd != null ? { athUsd: canon.athUsd } : {}),
     holders,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85, // Solana GRADUATION_SOL_THRESHOLD; 116 was never either chain's figure
     chartSeries: [],
     launchedAt: new Date(Date.now() - ageHours * 3_600_000).toISOString(),
   };
@@ -241,6 +503,7 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
   return {
     launch,
     isSigma,
+    chain,
     bucket,
     priceUsd,
     change5m,
@@ -260,8 +523,43 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
 }
 
 /** Build all 50 rows. Deterministic — safe to memoize once. */
+/**
+ * ⚠️ THE FIXTURE UNIVERSE. The screener no longer uses this.
+ *
+ * The DEX table, the boost rail, the boost purchase modal, the Terminal
+ * bottom bar, the launchpad deep-link resolver and the top-bar watchlist
+ * all read REAL market data now, via useDexRows() → /api/market-tokens.
+ *
+ * Three callers still use this, and each has a reason that is not
+ * "nobody got to it":
+ *   • src/lib/streams/livePageData.ts — a plain lib module with no React
+ *     context, so it cannot call a hook. It needs the data passed in or a
+ *     server-side read; that is a separate change.
+ *   • src/components/chrome/TopBarContext.tsx:baseSpaceRows — feeds
+ *     buildGlobalDemoSpaces(), which is demo live-space content by name
+ *     and by intent.
+ *   • src/components/streams/TokenLinkField.tsx — a lazily-imported search
+ *     universe for linking a token to a stream.
+ *
+ * Do not wire anything NEW to this. Prefer useDexRows().
+ */
 export function buildDexRows(): DexRow[] {
   return TICKERS.map(makeRow);
+}
+
+/** Age comparator that keeps UNKNOWN ages out of both extremes.
+ *
+ *  A null age is "we do not know when this pair was created". Sorting it as
+ *  0 would park every unindexed pair at the top of New Pairs; sorting it as
+ *  Infinity would park them all at the top of Oldest. Neither is a fact, so
+ *  unknowns sink to the bottom whichever way the column is pointed. */
+export function byAge(dir: "newest" | "oldest") {
+  return (a: DexRow, b: DexRow): number => {
+    if (a.ageHours === null && b.ageHours === null) return 0;
+    if (a.ageHours === null) return 1;
+    if (b.ageHours === null) return -1;
+    return dir === "newest" ? a.ageHours - b.ageHours : b.ageHours - a.ageHours;
+  };
 }
 
 /** Filter + sort the rows for a given sub-tab. */
@@ -274,8 +572,8 @@ export function rowsForSubTab(rows: DexRow[], tab: DexSubTab): DexRow[] {
       return r.sort((a, b) => b.marketCapUsd - a.marketCapUsd);
     case "newpairs":
       return r
-        .filter((x) => x.bucket === "new" || x.ageHours < 72)
-        .sort((a, b) => a.ageHours - b.ageHours);
+        .filter((x) => x.bucket === "new" || (x.ageHours !== null && x.ageHours < 72))
+        .sort(byAge("newest"));
     case "gainers":
       return r.sort((a, b) => b.change24h - a.change24h);
     case "movers":

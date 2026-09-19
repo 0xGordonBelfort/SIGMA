@@ -11,25 +11,34 @@
 // interactive local state but DO NOT persist or fire on-chain — the program is not
 // wired to the app yet, so the panel is "captured intent / wiring pending".
 import { useMemo, useState } from "react";
+import { CREATOR_FEE_LABEL, DEX_CREATOR_FEE_LABEL } from "@/lib/launchpad/fees";
 import Link from "next/link";
 import {
   ArrowRight,
+  BadgeCheck,
   Bot,
+  CandlestickChart,
   Coins,
   Droplets,
+  ExternalLink,
+  FileCode2,
   Flame,
+  Heart,
   Info,
   Lock,
   Megaphone,
+  MessageCircle,
   Plus,
   Radio,
+  Repeat2,
   Settings,
   Sparkles,
+  Sun,
   TrendingUp,
   Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { formatSol } from "@/lib/diamonds/format";
+import { useUsdDisplay } from "@/lib/launchpad/usdDisplay";
 import { formatUsd, formatCompactUsd } from "@/lib/portfolio/format";
 import type {
   DashboardData,
@@ -37,6 +46,14 @@ import type {
   LaunchPhase,
   LaunchFeatures,
 } from "@/lib/dashboard/types";
+import {
+  PanelMembershipTab,
+  type MembershipDemo,
+} from "@/components/wallet/PanelMembershipTab";
+import {
+  CreatorSubsCard,
+  type CreatorSubsState,
+} from "@/app/(app)/settings/CreatorSubsCard";
 import type { DashboardTab } from "./DashboardTabs";
 
 /* ── Local formatters ──────────────────────────────────────────────── */
@@ -211,7 +228,8 @@ function LaunchRow({
       <div className="text-right">
         {launch.phase === "presale" ? (
           <span className="text-[12px] tabular-nums text-ink-400">
-            {launch.graduationPct}% <span className="text-ink-600">to grad</span>
+            {launch.graduationPct === null ? "—" : `${Math.round(launch.graduationPct)}%`}{" "}
+            <span className="text-ink-600">to grad</span>
           </span>
         ) : (
           <div className="text-[13px] font-bold tabular-nums text-white">
@@ -228,14 +246,36 @@ function LaunchRow({
           {launch.holderCount.toLocaleString()}
         </div>
       )}
-      <button
-        type="button"
-        onClick={() => onManage(launch.mint)}
-        aria-label={`Manage ${launch.ticker}`}
-        className="grid h-8 w-8 place-items-center rounded-xl text-ink-400 transition-colors hover:bg-ink-700 hover:text-white"
-      >
-        <Settings size={16} />
-      </button>
+      {/* Round 31 (token management): every launch row links out to the
+          token's OWN surfaces — its TradeView V2 page and its auto-created
+          community — beside the in-dashboard Manage (Big Red) shortcut. */}
+      <div className="flex items-center gap-1">
+        <Link
+          href={`/trade-view-v2/${encodeURIComponent(launch.mint)}`}
+          aria-label={`Open ${launch.ticker} trade view`}
+          title="Trade view"
+          className="grid h-8 w-8 place-items-center rounded-xl text-ink-400 transition-colors hover:bg-ink-700 hover:text-white"
+        >
+          <CandlestickChart size={16} />
+        </Link>
+        <Link
+          href={`/c/${encodeURIComponent(launch.mint)}`}
+          aria-label={`Open ${launch.ticker} community`}
+          title="Community"
+          className="grid h-8 w-8 place-items-center rounded-xl text-ink-400 transition-colors hover:bg-ink-700 hover:text-white"
+        >
+          <Users size={16} />
+        </Link>
+        <button
+          type="button"
+          onClick={() => onManage(launch.mint)}
+          aria-label={`Manage ${launch.ticker}`}
+          title="Manage (Big Red)"
+          className="grid h-8 w-8 place-items-center rounded-xl text-ink-400 transition-colors hover:bg-ink-700 hover:text-white"
+        >
+          <Settings size={16} />
+        </button>
+      </div>
     </div>
   );
 }
@@ -318,6 +358,7 @@ export function BigRedPanel({
   /** True when the figures (e.g. accrued pot) are demo rather than real. */
   preview?: boolean;
 }) {
+  const usd = useUsdDisplay();
   // Interactive local state — reflects the captured intent, but nothing here
   // persists or fires on-chain yet (program unwired; see "Wiring pending").
   const [enabled, setEnabled] = useState(launch.bigRed.enabled);
@@ -348,7 +389,13 @@ export function BigRedPanel({
         <div className={cn(CARD, "p-5")}>
           <div className="flex flex-wrap items-start justify-between gap-4">
             <p className="max-w-md text-[13px] leading-relaxed text-ink-400">
-              Redirects your <b className="text-ink-200">0.45% creator fee</b> into an
+              {/* SCOPED TO SOLANA, deliberately. This panel has no chain in
+                  scope and lists the Solana program ids below, so the honest
+                  fix is to say which schedule the number belongs to rather than
+                  render a chain-aware label off a chain we do not have.
+                  Robinhood's creator leg is 0.60%, not 0.50%. */}
+              Redirects your{" "}
+              <b className="text-ink-200">{CREATOR_FEE_LABEL} creator fee (Solana)</b> into an
               automated fund that buys back your token and adds two-sided liquidity —
               both delivered to your wallet.
             </p>
@@ -416,7 +463,7 @@ export function BigRedPanel({
             <div className="rounded-xl bg-ink-900/70 p-3">
               <div className="text-[11px] text-ink-500">Accrued pot</div>
               <div className="mt-0.5 text-[14px] font-bold tabular-nums text-white">
-                {formatSol(launch.bigRed.potSol)} ◎
+                {usd.compact(launch.bigRed.potSol)}
               </div>
             </div>
           </div>
@@ -428,17 +475,112 @@ export function BigRedPanel({
             <PendingButton icon={<Lock size={15} />} label="Reclaim" />
           </div>
 
-          {/* Guardrails */}
+          {/* Guardrails. The closing line must stay honest about persistence:
+              the toggle and slider are local state (see the note at the top of
+              this component), so switching tokens or navigating away discards
+              them. Don't promise saving here until a backing field exists. */}
           <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
             <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
             <span>
               On-chain guardrails: each fire is capped at 0.5% of pool depth; auto-fire
               is one-shot and STANDARD-tier pools only (large pools fire manually).
-              Controls here save your intent — execution unlocks once the program ships.
+              This split is a preview — nothing here is saved yet; storage and
+              execution both unlock once the program ships.
             </span>
           </div>
         </div>
       )}
+
+      {/* Round 31: the contracts card — the on-chain programs Big Red rides
+          on. Program ids are REAL (read from the deploy env); the Big Red V2
+          row is status-only until the in-place upgrade ships. */}
+      <BigRedContractsCard />
+    </div>
+  );
+}
+
+/* ── Big Red contracts card (round 31) ─────────────────────────────
+ * The on-chain programs behind the button. The launchpad + DEX ids are
+ * REAL — read from NEXT_PUBLIC_SIGMA_PROGRAM_ID / _DEX_PROGRAM_ID (the
+ * same env the trade paths sign against, devnet today) with explorer
+ * links. Big Red V2 itself is the launchpad fork that must deploy
+ * IN-PLACE as an upgrade (the DEX hardcodes the original id), so its
+ * row is an honest status line until that lands. */
+
+const EXPLORER_CLUSTER = "?cluster=devnet";
+
+function shortId(id: string): string {
+  return id.length <= 12 ? id : `${id.slice(0, 4)}…${id.slice(-4)}`;
+}
+
+function ContractRow({
+  name,
+  note,
+  id,
+}: {
+  name: string;
+  note: string;
+  /** Program id, or null for a not-yet-deployed program (renders a
+   *  status pill instead of an explorer link). */
+  id: string | null;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
+      <div className="min-w-0 flex-1">
+        <div className="text-[13px] font-bold text-white">{name}</div>
+        <div className="text-[11px] text-ink-500">{note}</div>
+      </div>
+      {id ? (
+        <a
+          href={`https://explorer.solana.com/address/${id}${EXPLORER_CLUSTER}`}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-ink-900/70 px-2.5 py-1.5 font-mono text-[11px] font-semibold tabular-nums text-ink-300 transition-colors hover:bg-ink-700 hover:text-white"
+          title={id}
+        >
+          {shortId(id)}
+          <ExternalLink size={11} className="shrink-0" />
+        </a>
+      ) : (
+        <span className="rounded-full border border-amber-400/35 px-2 py-0.5 text-[10px] font-bold text-amber-400">
+          Deploy pending
+        </span>
+      )}
+    </div>
+  );
+}
+
+function BigRedContractsCard() {
+  const launchpadId = process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID || null;
+  const dexId = process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID || null;
+  return (
+    <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+      <div className="flex items-center gap-2 px-4 py-3">
+        <FileCode2 size={15} className="text-ink-400" />
+        <span className="text-[13px] font-bold text-white">Contracts</span>
+        <span className="ml-auto text-[10px] font-bold uppercase tracking-wider text-ink-500">
+          Devnet
+        </span>
+      </div>
+      <ContractRow
+        name="Sigma launchpad program"
+        // SCOPED, like the panel above it. This card lists the SOLANA program
+        // ids, so CREATOR_FEE_LABEL (0.50%) is the right number — but Big Red
+        // now runs on Robinhood too at 0.60%, and an unqualified fee beside
+        // "Big Red" reads as the feature's rate rather than this chain's.
+        note={`Bonding curve + creator fees — Big Red's ${CREATOR_FEE_LABEL} Solana source`}
+        id={launchpadId}
+      />
+      <ContractRow
+        name="Sigma DEX (AMM) program"
+        note="Post-graduation pools — receives Big Red's two-sided liquidity"
+        id={dexId}
+      />
+      <ContractRow
+        name="Big Red Button V2"
+        note="Launchpad fork (buyback + LP splits) — audited ×2, ships as an in-place upgrade of the launchpad program"
+        id={null}
+      />
     </div>
   );
 }
@@ -478,9 +620,13 @@ export function LiquidityPanel({
   /** True when pool / curve figures are demo rather than real. */
   preview?: boolean;
 }) {
+  const usd = useUsdDisplay();
   if (launch.phase !== "graduated") {
     // Pre-graduation: no AMM pool yet — show curve progress.
-    const pct = launch.graduationPct ?? 0;
+    // NULL is "not measured", not zero. A bar pinned at 0% for a market that
+    // has actually raised money is the same confident-wrong-number the rest of
+    // this file fails closed on.
+    const pct = launch.graduationPct;
     return (
       <div className={cn(CARD, "p-5")}>
         <div className="flex items-center gap-2 text-[15px] font-bold text-white">
@@ -494,13 +640,19 @@ export function LiquidityPanel({
         <div className="mt-4">
           <div className="mb-1.5 flex items-center justify-between text-[12px]">
             <span className="text-ink-400">Progress to graduation</span>
-            <span className="font-bold tabular-nums text-white">{pct}%</span>
+            <span className="font-bold tabular-nums text-white">{pct === null ? "—" : `${Math.round(pct)}%`}</span>
           </div>
           <div className="h-2.5 overflow-hidden rounded-full bg-ink-900">
-            <div className="h-full rounded-full bg-green-400" style={{ width: `${pct}%` }} />
+            <div className="h-full rounded-full bg-green-400" style={{ width: `${pct ?? 0}%` }} />
           </div>
-          <div className="mt-1.5 text-[11px] tabular-nums text-ink-500">
-            {formatSol(launch.raisedSol)} / {formatSol(launch.graduationSol)} ◎ raised
+          <div className="mt-1.5 text-[11px] text-ink-500">
+            {/* The native pair that used to be here was rendered through the USD
+                formatter — usd.compact(85) prints "$85" for eighty-five SOL —
+                and the target was Solana's on every chain. The percent above is
+                unitless and chain-correct; naming the chain's own point is the
+                honest way to say what it is a percent OF, and it puts no raw
+                native amount on the surface. */}
+            to graduation on {launch.chain === "robinhood" ? "Robinhood" : "Solana"}
           </div>
         </div>
       </div>
@@ -532,7 +684,7 @@ export function LiquidityPanel({
           <div>
             <div className="text-[14px] font-bold text-white">Manage liquidity · ${launch.ticker}</div>
             <div className="mt-0.5 text-[12px] text-ink-400">
-              Add or withdraw your own LP. SOL-paired, two-sided.
+              Add or withdraw your own LP. Two-sided liquidity.
             </div>
           </div>
           <div className="flex gap-2">
@@ -553,9 +705,9 @@ export function LiquidityPanel({
         <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
           <Lock size={14} className="mt-0.5 shrink-0 text-ink-500" />
           <span>
-            The initial graduation liquidity is permanently locked — you earn the 0.45%
-            creator swap fee on it but can't withdraw it. Only LP you add yourself (or via
-            Big Red) is withdrawable.
+            The initial graduation liquidity is permanently locked — you earn the{" "}
+            {DEX_CREATOR_FEE_LABEL} creator swap fee on it but can't withdraw it. Only LP
+            you add yourself (or via Big Red) is withdrawable.
           </span>
         </div>
       </div>
@@ -584,7 +736,14 @@ function MiniStat({
 
 /* ── Earnings panel ────────────────────────────────────────────────── */
 
-export function EarningsPanel({ data }: { data: DashboardData }) {
+export function EarningsPanel({
+  data,
+  creatorSubsDemo,
+}: {
+  data: DashboardData;
+  /** Dev previews only — freezes the creator-subs card on canned data. */
+  creatorSubsDemo?: CreatorSubsState;
+}) {
   const e = data.earnings;
   return (
     <section>
@@ -611,7 +770,7 @@ export function EarningsPanel({ data }: { data: DashboardData }) {
           value={formatUsd(e.dexFeesUsdEst)}
           tag="Estimated"
           tagClass="text-amber-400 border-amber-400/30"
-          note="0.35% paid to your wallet, not ledgered"
+          note={`${DEX_CREATOR_FEE_LABEL} paid to your wallet, not ledgered`}
         />
       </div>
       <div className={cn(CARD, "mt-4 flex items-center justify-between gap-3 p-4")}>
@@ -628,6 +787,38 @@ export function EarningsPanel({ data }: { data: DashboardData }) {
           fees settle straight to your wallet per-trade, so the figure above is estimated
           from volume, not a ledger.
         </span>
+      </div>
+
+      {/* ── Creator revenue (round 31): recurring subscription income —
+          the REAL settings card (GET/PUT /api/creator-subs/settings)
+          reused verbatim, with its 93%-net split spelled out beside it. */}
+      <div className="mt-8">
+        <SectionHeader title="Creator revenue" />
+        <div className="grid gap-3 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+          <CreatorSubsCard demo={creatorSubsDemo} />
+          <div className={cn(CARD, "p-4")}>
+            <div className="text-[13px] font-bold text-white">Revenue split</div>
+            <dl className="mt-2.5 space-y-2 text-[12px]">
+              <div className="flex items-center justify-between">
+                <dt className="text-ink-400">You keep</dt>
+                <dd className="font-extrabold tabular-nums text-green-400">93%</dd>
+              </div>
+              <div className="flex items-center justify-between">
+                <dt className="text-ink-400">Platform fee</dt>
+                <dd className="font-bold tabular-nums text-ink-300">7%</dd>
+              </div>
+              <div className="flex items-center justify-between">
+                <dt className="text-ink-400">Settlement</dt>
+                <dd className="font-bold text-ink-300">USDC · on-chain, per payment</dd>
+              </div>
+            </dl>
+            <p className="mt-3 text-[11px] leading-relaxed text-ink-500">
+              Subscriber payments settle straight to your Sigma Wallet — no
+              payout schedule, no minimum. Price changes never touch existing
+              subscribers.
+            </p>
+          </div>
+        </div>
       </div>
     </section>
   );
@@ -671,7 +862,7 @@ const TOOLS: {
 }[] = [
   { icon: Radio, rgb: "251,113,133", title: "Go live", desc: "Start a stream or Space, accept Super Chats", href: "/streams/new" },
   { icon: TrendingUp, rgb: "74,222,128", title: "Prediction markets", desc: "Create and resolve markets on your token", href: "/prediction-markets" },
-  { icon: Bot, rgb: "96,165,250", title: "Tokenized agent", desc: "Configure your token's Max AI agent", href: "/pump-max" },
+  { icon: Bot, rgb: "96,165,250", title: "Tokenized agent", desc: "Configure your token's Max AI agent", href: "/launchpad?create=presale" },
   { icon: Megaphone, rgb: "251,191,36", title: "Callouts", desc: "Broadcast a callout to your holders", href: "/launchpad" },
   { icon: Users, rgb: "167,139,250", title: "Organization", desc: "Manage your org profile and badge", href: "/orgs" },
   { icon: Plus, rgb: "74,222,128", title: "Launch a token", desc: "Create a new coin or pre-sale", href: "/launchpad" },
@@ -855,6 +1046,353 @@ export function PerTokenPanel({
       {/* key on the mint so a panel with local state (BigRedPanel toggle/slider)
           remounts and re-seeds from the newly selected token's intent. */}
       <div key={launch.mint}>{render(launch)}</div>
+    </div>
+  );
+}
+
+/* ── Membership panel (round 31) ───────────────────────────────────
+ * The wallet popover's Membership tab, re-homed as a full dashboard
+ * section (the popover button was removed in round 31). The inner
+ * component is REAL — it reads GET /api/me/subscriptions and performs
+ * the same cancel / renew / team-management actions as before. It was
+ * designed at wallet-panel width, so it sits in a constrained card
+ * beside an explainer column rather than stretching edge-to-edge. */
+
+export function MembershipPanel({
+  membershipDemo,
+}: {
+  /** Dev previews only — freezes the tab on canned data (no fetch). */
+  membershipDemo?: MembershipDemo;
+}) {
+  return (
+    <section>
+      <SectionHeader title="Membership" />
+      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
+        <div className={cn(CARD, "p-4")}>
+          <div className="mb-3 flex items-center gap-2">
+            <BadgeCheck size={15} className="text-green-400" />
+            <span className="text-[13px] font-bold text-white">Your badges</span>
+          </div>
+          <PanelMembershipTab demo={membershipDemo} />
+        </div>
+        <div className={cn(CARD, "p-4")}>
+          <div className="text-[13px] font-bold text-white">Why it matters here</div>
+          <ul className="mt-2.5 space-y-2 text-[12px] leading-relaxed text-ink-400">
+            <li>
+              <b className="text-ink-200">Creator subscriptions</b> require a live
+              Matrix badge or an active Gold org — manage the entitlement here,
+              price your subs under Earnings.
+            </li>
+            <li>
+              <b className="text-ink-200">Diamond multiplier</b> — Gold org owners
+              earn 2× Diamond Points on every engagement.
+            </li>
+            <li>
+              <b className="text-ink-200">Delta seats</b> ride an org&apos;s Gold
+              plan — seat members carry the org&apos;s badge at no extra cost.
+            </li>
+          </ul>
+          <Link
+            href="/renew"
+            className="mt-3 inline-flex items-center gap-1 text-[12px] font-semibold text-green-400 hover:text-green-300"
+          >
+            Browse badges <ArrowRight size={13} />
+          </Link>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/* ── Golden Hour panel (round 31) ──────────────────────────────────
+ * Per-token timing controls for the Golden Hour add-on (1h/day window
+ * with zero creator rewards — the launch-time opt-in persisted on
+ * TokenLaunch.goldenHour). The ENABLED flag is real; the daily window
+ * TIMING has no backing field or on-chain mirror yet, so the schedule
+ * controls are captured intent (local state, "Wiring pending") in the
+ * exact idiom of BigRedPanel. */
+
+export function GoldenHourPanel({
+  launch,
+  preview,
+}: {
+  launch: CreatorLaunchVM;
+  /** True when the launch itself is demo data. */
+  preview?: boolean;
+}) {
+  // Captured-intent local state — nothing persists yet (no timing field).
+  const [startHour, setStartHour] = useState(18); // UTC
+  const endHour = (startHour + 1) % 24;
+  const fmtH = (h: number) => `${String(h).padStart(2, "0")}:00`;
+
+  if (!launch.features.goldenHour) {
+    return (
+      <div className="space-y-3">
+        <GoldenHourHeader launch={launch} preview={preview} />
+        <EmptyState
+          icon={<Sun size={22} />}
+          title="Golden Hour isn't enabled on this launch"
+          body="Golden Hour is a launch-time add-on — a daily one-hour window where creator rewards drop to zero to spike volume. It can't be switched on after launch."
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <GoldenHourHeader launch={launch} preview={preview} />
+      <div className={cn(CARD, "p-5")}>
+        <p className="max-w-md text-[13px] leading-relaxed text-ink-400">
+          One hour every day, <b className="text-ink-200">creator rewards drop to
+          zero</b> on ${launch.ticker} — traders keep the full spread, which
+          concentrates volume into your window. Pick when it fires.
+        </p>
+
+        {/* Window picker — start hour (UTC), fixed 1h duration. */}
+        <div className="mt-5 grid gap-3 sm:grid-cols-3">
+          <div className="rounded-xl bg-ink-900/70 p-3">
+            <label
+              htmlFor="gh-start"
+              className="text-[11px] text-ink-500"
+            >
+              Daily start (UTC)
+            </label>
+            <select
+              id="gh-start"
+              value={startHour}
+              onChange={(e) => setStartHour(Number(e.target.value))}
+              className="mt-1 w-full rounded-lg border border-ink-700 bg-ink-900 px-2 py-1.5 text-[14px] font-bold tabular-nums text-white outline-none focus:border-green-400/50"
+            >
+              {Array.from({ length: 24 }, (_, h) => (
+                <option key={h} value={h}>
+                  {fmtH(h)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="rounded-xl bg-ink-900/70 p-3">
+            <div className="text-[11px] text-ink-500">Duration</div>
+            <div className="mt-1.5 text-[14px] font-bold text-white">
+              1 hour <span className="text-[11px] font-semibold text-ink-500">(fixed)</span>
+            </div>
+          </div>
+          <div className="rounded-xl bg-ink-900/70 p-3">
+            <div className="text-[11px] text-ink-500">Next window</div>
+            <div className="mt-1.5 text-[14px] font-bold tabular-nums text-amber-300">
+              {fmtH(startHour)}–{fmtH(endHour)} UTC
+            </div>
+          </div>
+        </div>
+
+        {/* 24h strip — the hour band visualized. */}
+        <div className="mt-5">
+          <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-500">
+            <span>24h schedule</span>
+            <span className="tabular-nums text-amber-300/90">
+              ☀ {fmtH(startHour)}–{fmtH(endHour)}
+            </span>
+          </div>
+          <div className="flex h-2.5 overflow-hidden rounded-full bg-ink-900">
+            <div style={{ width: `${(startHour / 24) * 100}%` }} />
+            <div
+              className="rounded-full bg-amber-400"
+              style={{ width: `${(1 / 24) * 100}%` }}
+            />
+          </div>
+          <div className="mt-1 flex justify-between text-[10px] tabular-nums text-ink-600">
+            <span>00:00</span>
+            <span>12:00</span>
+            <span>24:00</span>
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-2">
+          {/* Neutral (non-primary) pending style — the red primary flavor
+              is the Big Red panel's idiom, wrong tone for Golden Hour. */}
+          <PendingButton icon={<Sun size={15} />} label="Save window" />
+        </div>
+
+        <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
+          <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
+          <span>
+            The Golden Hour opt-in is stored on your launch today; the daily
+            window time has no field or on-chain mirror yet, so this picker only
+            previews a schedule — nothing is saved until the wiring ships.
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GoldenHourHeader({
+  launch,
+  preview,
+}: {
+  launch: CreatorLaunchVM;
+  preview?: boolean;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2.5">
+      <Sun size={18} className="text-amber-400" />
+      <h2 className="text-lg font-bold text-white">Golden Hour</h2>
+      <span className="text-[12px] text-ink-500">· ${launch.ticker}</span>
+      <span className="ml-auto flex items-center gap-2">
+        {preview ? <DemoChip /> : null}
+        <PendingChip />
+      </span>
+    </div>
+  );
+}
+
+/* ── Engagement panel (round 31) ───────────────────────────────────
+ * Cross-token engagement rollup. HONEST data split: holder counts are
+ * REAL (indexer-cached on TokenLaunch); the social counters (hearts /
+ * replies / reposts / calls) have NO launch-level store yet — the
+ * launch-heart API is a standing TODO — so those figures are
+ * deterministic demo values (mint-seeded, stable across renders) and
+ * the section is flagged Preview until that backend lands. */
+
+/** Deterministic per-mint pseudo-count so demo figures are stable. */
+function seeded(mint: string, salt: number, max: number): number {
+  let h = salt;
+  for (let i = 0; i < mint.length; i++) h = (h * 31 + mint.charCodeAt(i)) >>> 0;
+  return h % max;
+}
+
+export function EngagementPanel({ data }: { data: DashboardData }) {
+  const rows = useMemo(
+    () =>
+      data.launches.map((l) => ({
+        launch: l,
+        hearts: seeded(l.mint, 7, 4200) + Math.round(l.holderCount * 1.4),
+        replies: seeded(l.mint, 13, 900) + Math.round(l.holderCount * 0.3),
+        reposts: seeded(l.mint, 29, 600) + Math.round(l.holderCount * 0.2),
+        calls: seeded(l.mint, 41, 160),
+      })),
+    [data.launches]
+  );
+  const totals = useMemo(
+    () =>
+      rows.reduce(
+        (a, r) => ({
+          hearts: a.hearts + r.hearts,
+          replies: a.replies + r.replies,
+          reposts: a.reposts + r.reposts,
+          calls: a.calls + r.calls,
+          holders: a.holders + r.launch.holderCount,
+        }),
+        { hearts: 0, replies: 0, reposts: 0, calls: 0, holders: 0 }
+      ),
+    [rows]
+  );
+
+  if (data.launches.length === 0) {
+    return (
+      <EmptyState
+        icon={<Heart size={22} />}
+        title="No launches yet"
+        body="Engagement rolls up across the tokens you've launched."
+      />
+    );
+  }
+
+  return (
+    <section>
+      {/* Social counters have no launch-level read layer yet → always
+          flagged preview (holders are the one real column). */}
+      <SectionHeader title="Engagement" demo />
+      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5">
+        <EngagementKpi icon={<Heart size={14} />} label="Hearts" value={totals.hearts} rgb="251,113,133" />
+        <EngagementKpi icon={<MessageCircle size={14} />} label="Replies" value={totals.replies} rgb="96,165,250" />
+        <EngagementKpi icon={<Repeat2 size={14} />} label="Reposts" value={totals.reposts} rgb="52,211,153" />
+        <EngagementKpi icon={<Megaphone size={14} />} label="Calls" value={totals.calls} rgb="251,191,36" />
+        <EngagementKpi icon={<Users size={14} />} label="Holders" value={totals.holders} rgb="167,139,250" real />
+      </div>
+      <div className={cn(CARD, "mt-4 divide-y divide-white/[0.05] overflow-hidden")}>
+        <div className="grid grid-cols-[1.7fr_1fr_1fr_1fr_1fr_1fr] gap-3 px-4 py-2 text-[10px] uppercase tracking-[0.08em] text-ink-600">
+          <span>Token</span>
+          <span className="text-right">Hearts</span>
+          <span className="text-right">Replies</span>
+          <span className="text-right">Reposts</span>
+          <span className="text-right">Calls</span>
+          <span className="text-right">Holders</span>
+        </div>
+        {rows.map((r) => (
+          <div
+            key={r.launch.mint}
+            className={cn(
+              "grid grid-cols-[1.7fr_1fr_1fr_1fr_1fr_1fr] items-center gap-3 px-4 py-3",
+              ROW_HOVER
+            )}
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <TokenAvatar ticker={r.launch.ticker} colorRgb={r.launch.colorRgb} />
+              <div className="min-w-0">
+                <div className="truncate text-[13px] font-bold text-white">
+                  ${r.launch.ticker}
+                </div>
+                <div className="truncate text-[11px] text-ink-500">{r.launch.name}</div>
+              </div>
+            </div>
+            <EngCell value={r.hearts} />
+            <EngCell value={r.replies} />
+            <EngCell value={r.reposts} />
+            <EngCell value={r.calls} />
+            <div className="text-right text-[13px] font-bold tabular-nums text-white">
+              {r.launch.holderCount.toLocaleString()}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="mt-3 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
+        <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
+        <span>
+          Holder counts are real (indexer-cached). Hearts / replies / reposts /
+          calls are preview figures — token-level social counters land with the
+          launch-engagement API, at which point this rollup reads live.
+        </span>
+      </div>
+    </section>
+  );
+}
+
+function EngagementKpi({
+  icon,
+  label,
+  value,
+  rgb,
+  real,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  value: number;
+  rgb: string;
+  /** True when the figure has a real read layer (holders). */
+  real?: boolean;
+}) {
+  return (
+    <div className="rounded-2xl bg-ink-900/60 p-3.5">
+      <div className="flex items-center gap-1.5 text-[11px] text-ink-500">
+        <span style={{ color: `rgb(${rgb})` }}>{icon}</span>
+        {label}
+        {!real ? (
+          <span className="ml-auto rounded-full border border-ink-700 px-1.5 py-px text-[9px] font-bold uppercase tracking-wider text-ink-500">
+            Preview
+          </span>
+        ) : null}
+      </div>
+      <div className="mt-1.5 text-[22px] font-extrabold tabular-nums text-white">
+        {value.toLocaleString()}
+      </div>
+    </div>
+  );
+}
+
+function EngCell({ value }: { value: number }) {
+  return (
+    <div className="text-right text-[12px] tabular-nums text-ink-300">
+      {value.toLocaleString()}
     </div>
   );
 }

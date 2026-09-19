@@ -23,6 +23,7 @@ import {
   type BuyFormSuccessOutcome,
   type BuyFormSuccessPayload,
 } from "./PredictionBuyForm";
+import { PaperBadge } from "./PaperBadge";
 
 // Type aliases re-exported for back-compat with existing imports
 // (LivePredictionCard, page right rail) — they keep importing
@@ -41,6 +42,9 @@ export interface PredictionBetModalProps {
   /** Fires AFTER a successful 200 from /bet. Modal auto-closes
    *  after this fires. */
   onSuccess: (result: BuyFormSuccessPayload) => void;
+  /** Round 18 (Terminal embed): suppress the paper chip + the form's
+   *  paper copy. Default false — standalone surfaces unchanged. */
+  hidePaper?: boolean;
 }
 
 export function PredictionBetModal({
@@ -50,6 +54,7 @@ export function PredictionBetModal({
   outcome,
   onClose,
   onSuccess,
+  hidePaper = false,
 }: PredictionBetModalProps) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
@@ -129,9 +134,17 @@ export function PredictionBetModal({
           >
             <X size={18} />
           </button>
-          <h3 className="text-[17px] font-extrabold tracking-tight text-white pr-12">
-            Betting <span className={tone.text}>{outcome.label}</span> at{" "}
-            <span className={tone.text}>{pct}%</span>
+          {/* Paper chip in the title row — this modal only ever
+              wraps PredictionBuyForm, which posts to the play-money
+              AMM ledger; escrow markets use ParimutuelBetSheet and
+              never open this modal. The form body carries the full
+              explainer line, so the header keeps just the chip. */}
+          <h3 className="text-[17px] font-extrabold tracking-tight text-white pr-12 flex items-center gap-2 flex-wrap">
+            <span>
+              Betting <span className={tone.text}>{outcome.label}</span> at{" "}
+              <span className={tone.text}>{pct}%</span>
+            </span>
+            {!hidePaper && <PaperBadge />}
           </h3>
           <p className="text-[12px] text-ink-300 leading-snug mt-1 line-clamp-3">
             {question}
@@ -146,6 +159,7 @@ export function PredictionBetModal({
           <PredictionBuyForm
             marketId={marketId}
             outcome={outcome}
+            hidePaper={hidePaper}
             onSuccess={(result) => {
               onSuccess(result);
               onClose();

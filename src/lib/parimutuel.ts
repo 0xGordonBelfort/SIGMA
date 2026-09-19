@@ -13,6 +13,13 @@ export const USDC_DECIMALS = 6;
 
 /** 4% platform + 1% creator = 5% (matches Config defaults). */
 export const DEFAULT_TOTAL_FEE_BPS = 500;
+/** The two legs of DEFAULT_TOTAL_FEE_BPS, named because three components were
+ *  re-deriving them as bare `?? 400` / `?? 100` literals — LivePredictionCard,
+ *  PredictionPageRightRail and ParimutuelBetSheet — so a Config change updated
+ *  none of them. These are the PREDICTION-MARKET schedule and have nothing to
+ *  do with src/lib/launchpad/fees.ts; do not cross-wire the two models. */
+export const DEFAULT_PLATFORM_FEE_BPS = 400;
+export const DEFAULT_CREATOR_FEE_BPS = 100;
 const BPS = 10_000;
 
 export function currencyDecimals(c: PredictionCurrency): number {
@@ -126,6 +133,25 @@ export function formatAmount(
   }
   const digits = tokens < 1 ? 3 : tokens < 100 ? 2 : 1;
   return "◎" + tokens.toLocaleString(undefined, { maximumFractionDigits: digits });
+}
+
+/** USD-first display (founder 2026-08-23): states the amount in DOLLARS.
+ *  USDC is 1:1; SOL converts at the LIVE rate — a null rate withholds the
+ *  figure ("—"), never prints ◎ and never guesses a conversion. */
+export function formatAmountUsd(
+  raw: bigint | number,
+  c: PredictionCurrency,
+  solUsd: number | null
+): string {
+  const tokens = typeof raw === "bigint" ? toTokens(raw, c) : raw;
+  const usd = c === "USDC" ? tokens : solUsd != null ? tokens * solUsd : null;
+  if (usd == null) return "—";
+  return (
+    "$" +
+    usd.toLocaleString(undefined, {
+      maximumFractionDigits: usd >= 1000 ? 0 : 2,
+    })
+  );
 }
 
 export function formatMultiple(m: number | null | undefined): string {

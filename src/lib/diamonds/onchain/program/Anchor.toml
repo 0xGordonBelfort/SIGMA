@@ -5,18 +5,22 @@
 # 1.79) which can't parse the edition2024 crates in the modern dep tree. We instead
 # use the active toolchain on PATH: avm's Anchor 0.31.1 + Agave 4.0 (cargo >= 1.85).
 #
-# The locally-installed Agave at ~/.local/share/solana is 2.1.0 — that is the OLD
-# incompatible toolchain. `anchor build` here needs Agave 4.0 on PATH first.
+# solana_version IS pinned (same as the root Anchor.toml): without a project pin,
+# avm's `anchor` proxy maps anchor-lang 0.31.1 → Solana 2.1.0 and switches the
+# global active release to it mid-build. platform-tools is pinned in Cargo.toml.
+
+[toolchain]
+solana_version = "4.0.0"
 
 [features]
 resolution = true
 skip-lint = false
 
 [programs.localnet]
-diamonds_settlement = "6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT"
+diamonds_settlement = "7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J"
 
 [programs.devnet]
-diamonds_settlement = "6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT"
+diamonds_settlement = "7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J"
 
 [registry]
 url = "https://api.apr.dev"

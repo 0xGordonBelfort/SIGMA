@@ -19,9 +19,20 @@
 // Decimal fields are stringified at the boundary so the consuming
 // client doesn't need to pull Prisma's Decimal class into the
 // browser bundle.
+//
+// DEMO_MODE: the three page call sites (launchpad, token-pages-preview
+// terminal, trenches-preview) already wrap their server-side rows in
+// withDemoPredictionMarkets(). This route is the FETCH-side twin of
+// those pages — the For You dock's Predictions module, the in-room
+// Predictions tab and the /prediction-markets middle column all read
+// it — so it applies the SAME helper to the SAME fixture cohort. Real
+// rows always win: the helper only substitutes when the live query
+// came back empty, and it returns [] outright when DEMO_MODE is off,
+// leaving this response byte-identical to before.
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { withDemoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
 import type {
   PredictionMarket,
   PredictionOutcome,
@@ -43,6 +54,11 @@ const MAX_SNAPSHOTS_PER_MARKET = 32;
 
 type MarketWithOutcomes = PredictionMarket & {
   outcomes: PredictionOutcome[];
+  createdBy: {
+    username: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+  } | null;
 };
 
 interface TraderPreview {
@@ -80,6 +96,11 @@ export async function GET() {
       take: PAGE_SIZE,
       include: {
         outcomes: { orderBy: { order: "asc" } },
+        // Real market author — the cue cards were inventing demo
+        // creator identities because this feed carried none.
+        createdBy: {
+          select: { username: true, displayName: true, avatarUrl: true },
+        },
       },
     })) as MarketWithOutcomes[];
 
@@ -87,7 +108,14 @@ export async function GET() {
     // include user + outcome for the side/avatar lookups in the
     // aggregation step. Cap is purely defensive — the simulator
     // can run for hours and stay well under it.
-    const marketIds = rows.map((m) => m.id);
+    // Previews are PAPER-only: escrow markets' mirrored bets store
+    // raw token counts (lamports-scale SOL/USDC) in stakeUsdc, so
+    // aggregating them here would render token counts as dollars in
+    // the topTraders / recentActivity strips. Escrow cards simply
+    // show empty previews until a currency-aware preview exists.
+    const marketIds = rows
+      .filter((m) => m.escrowAddress == null)
+      .map((m) => m.id);
     const bets = marketIds.length
       ? await prisma.predictionBet.findMany({
           where: { marketId: { in: marketIds } },
@@ -171,9 +199,21 @@ export async function GET() {
         id: m.id,
         slug: m.slug,
         question: m.question,
+        // The author's thesis (PredictionMarket.description) — read back for
+        // the first time so creator-audit surfaces can peek it; null when the
+        // market was created without one.
+        description: m.description ?? null,
         imageUrl: m.imageUrl,
         category: m.category,
         marketType: m.marketType,
+        createdAt: m.createdAt.toISOString(),
+        createdBy: m.createdBy
+          ? {
+              username: m.createdBy.username,
+              displayName: m.createdBy.displayName,
+              avatarUrl: m.createdBy.avatarUrl,
+            }
+          : null,
         closesAt: m.closesAt.toISOString(),
         volumeUsdc: m.volumeUsdc.toString(),
         liquidityUsdc: m.liquidityUsdc ? m.liquidityUsdc.toString() : null,
@@ -217,16 +257,56 @@ export async function GET() {
           order: o.order,
           points: seriesByOutcome.get(o.id) ?? [],
         })),
+        // ── Engine passthrough — mirrors getOpenPredictionMarkets()
+        // so clients fetching cards from this route can key the
+        // paper-vs-on-chain presentation off isPaperMarket()
+        // (escrowAddress) instead of guessing. Without these fields
+        // a future escrow-backed row would render mislabeled as
+        // paper on /open consumers (live-room tabs, presale drawer).
+        // `as const` keeps the literal union instead of widening to
+        // `string` — this object literal has no contextual type, and the
+        // widened form isn't assignable to LivePredictionCardData.engine.
+        engine: (m.engine === "PARIMUTUEL" ? "PARIMUTUEL" : "AMM") as
+          | "AMM"
+          | "PARIMUTUEL",
+        currency: m.currency ?? null,
+        escrowAddress: m.escrowAddress ?? null,
+        poolYesRaw: m.poolYesRaw != null ? m.poolYesRaw.toString() : null,
+        poolNoRaw: m.poolNoRaw != null ? m.poolNoRaw.toString() : null,
+        platformFeeBps: m.platformFeeBps,
+        creatorFeeBps: m.creatorFeeBps,
+        winningSide: m.winningSide ?? null,
+        voided: m.voided,
       };
     });
 
-    return NextResponse.json({ ok: true, markets });
+    // Real rows win outright; the fixture cohort only fills a genuinely
+    // empty feed, and only under DEMO_MODE.
+    return NextResponse.json({
+      ok: true,
+      markets: withDemoPredictionMarkets(markets),
+    });
   } catch (err) {
     console.warn(
       "[prediction-markets/open] query failed:",
       err instanceof Error ? err.message : err
     );
-    return NextResponse.json({ ok: true, markets: [] });
+    // A failed query is NOT an empty feed. Returning ok:true + the demo
+    // fallback here made a database outage indistinguishable from "no
+    // open markets" for every consumer, and under DEMO_MODE it painted
+    // the fixture cohort over the outage — real-looking cards nobody can
+    // bet on. Every caller (dock Predictions module, in-room Predictions
+    // tab, presale drawer) already throws on !res.ok, so a real status
+    // is what gives them their error state back. `markets: []` keeps the
+    // body shape stable for anything that reads it without checking.
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "Failed to load open prediction markets",
+        markets: [],
+      },
+      { status: 503 }
+    );
   }
 }
 

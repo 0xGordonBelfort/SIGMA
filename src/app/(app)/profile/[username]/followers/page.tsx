@@ -7,10 +7,16 @@ export default async function FollowersPage({
 }: {
   params: Promise<{ username: string }>;
 }) {
-  const { username } = await params;
+  const { username: rawUsername } = await params;
+  // Usernames are stored lowercase (same normalization the profile page
+  // applies) — without it /profile/JohnDoe/followers 404s on the API lookup.
+  const username = rawUsername.toLowerCase();
   return (
     <div className="-mx-4">
-      <header className="px-3 h-14 border-b border-ink-600 flex items-center gap-3 sticky top-0 bg-black/90 backdrop-blur z-10">
+      {/* top-14 below lg: the document is the scroller there, so `top-0`
+          pinned this under the opaque z-30 h-14 MobileTopBar and the Back
+          arrow became unreachable once scrolled. */}
+      <header className="px-3 h-14 border-b border-ink-600 flex items-center gap-3 sticky top-14 lg:top-0 bg-black/90 backdrop-blur z-10">
         <Link
           href={`/profile/${username}`}
           className="h-9 w-9 rounded-full hover:bg-ink-700 inline-flex items-center justify-center"

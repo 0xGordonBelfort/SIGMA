@@ -8,34 +8,50 @@
 // rotating; the popover follows the card via DiamondProfileCard's rAF re-measure loop.
 import { Gem, Trophy } from "lucide-react";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { DEMO_DIAMOND_HOLDINGS, cohortIdentity } from "@/lib/diamonds/demoCohort";
 import { DiamondProfileCard } from "./DiamondProfileCard";
 import { formatCount } from "@/lib/streams/format";
 
-type Holder = { handle: string; diamonds: number; verified: boolean };
+type Holder = {
+  handle: string;
+  diamonds: number;
+  verified: boolean;
+  avatarUrl: string | null;
+  badges: UserBadge[];
+};
 
 // Gold founder check + Delta affiliate badge, shown together (matches the rest of
-// the marketplace).
+// the marketplace). Fallback only — a cohort member wears their OWN badges.
 const VERIFIED_BADGES: UserBadge[] = [
   { kind: "FOUNDER", orgSlug: "_verified", orgName: "Verified", badgeUrl: null, goldCheck: true },
   { kind: "ORG", orgSlug: "delta", orgName: "Delta", badgeUrl: null },
 ];
 
-const HOLDERS: Holder[] = [
-  { handle: "titan", diamonds: 48920, verified: true },
-  { handle: "nova", diamonds: 41330, verified: true },
-  { handle: "apex", diamonds: 37650, verified: true },
-  { handle: "zenith", diamonds: 33120, verified: true },
-  { handle: "lumen", diamonds: 29870, verified: true },
-  { handle: "vela", diamonds: 26540, verified: true },
-  { handle: "orbital", diamonds: 22910, verified: false },
-  { handle: "forge", diamonds: 19480, verified: false },
-  { handle: "echo", diamonds: 16350, verified: false },
-  { handle: "kairo", diamonds: 13720, verified: false },
-];
+// Fixture holders — a DEMO_MODE seam (demoMode.ts contract): the real beta
+// shows the honest empty strip until a real leaderboard feeds this rail.
+//
+// The ranks themselves now live in lib/diamonds/demoCohort so the Vault's hover
+// cards and any other "@x holds N diamonds" surface read the SAME number — this
+// rail used to be the only place the figure existed, and the hover card that
+// opened off it invented its own from a hash of the handle.
+const HOLDERS: Holder[] = DEMO_DIAMOND_HOLDINGS.map((r) => {
+  const identity = cohortIdentity(r.handle);
+  return {
+    handle: r.handle,
+    diamonds: r.diamonds,
+    verified: (identity?.badges.length ?? 0) > 0,
+    avatarUrl: identity?.avatarUrl ?? null,
+    badges: identity?.badges ?? VERIFIED_BADGES,
+  };
+});
 
 export function DiamondLeaderboard() {
+  // Fixture holders render only under DEMO_MODE — the real beta shows the
+  // honest empty strip (the DiamondsRail grammar) until real ranks exist.
+  const holders = DEMO_MODE ? HOLDERS : [];
   // Doubled so the marquee can translate -50% and loop seamlessly.
-  const loop = [...HOLDERS, ...HOLDERS];
+  const loop = [...holders, ...holders];
 
   return (
     <section>
@@ -44,30 +60,41 @@ export function DiamondLeaderboard() {
         Top 10 Diamond Leaderboard
       </div>
 
-      {/* The carousel never pauses — hovering opens a profile card that tracks its
-          still-moving pill (see DiamondProfileCard's rAF loop). */}
+      {/* Honest prod empty state (DEMO_MODE off) — the DiamondsRail empty-strip
+          grammar. Otherwise: the carousel never pauses — hovering opens a
+          profile card that tracks its still-moving pill (see
+          DiamondProfileCard's rAF loop). */}
+      {holders.length === 0 ? (
+        <p className="py-10 text-sm text-ink-500">
+          No collectors ranked yet — earn Green Diamonds to claim a spot.
+        </p>
+      ) : (
       <div className="relative overflow-x-clip overflow-y-visible">
         <div
           className="flex w-max gap-2"
           style={{ animation: "sigma-diamond-marquee 48s linear infinite" }}
         >
           {loop.map((h, i) => {
-            const rank = (i % HOLDERS.length) + 1;
+            const rank = (i % holders.length) + 1;
             return (
               <DiamondProfileCard
                 key={i}
                 handle={h.handle}
                 verified={h.verified}
                 diamonds={h.diamonds}
+                demo
                 className="relative flex h-14 w-[240px] shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-ink-800 pl-1.5 pr-2.5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 hover:border-white/30 active:scale-[0.98]"
               >
                 <span className="w-3.5 shrink-0 text-center text-[12px] font-bold tabular-nums text-ink-500">
                   {rank}
                 </span>
                 <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-ink-950 ring-1 ring-inset ring-white/10">
+                  {/* The persona's OWN avatar — the same face this handle
+                      wears on the timeline, in live rooms and on the Vault's
+                      reveal feed. */}
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    src={`https://picsum.photos/seed/${h.handle}-pfp/120/120`}
+                    src={h.avatarUrl ?? `https://picsum.photos/seed/${h.handle}-pfp/120/120`}
                     alt=""
                     aria-hidden
                     className="h-full w-full object-cover"
@@ -75,7 +102,7 @@ export function DiamondLeaderboard() {
                 </span>
                 <span className="flex min-w-0 flex-1 items-center text-[13px] font-extrabold text-white">
                   <span className="truncate">@{h.handle}</span>
-                  {h.verified && <BadgeRow badges={VERIFIED_BADGES} size={12} max={2} />}
+                  {h.verified && <BadgeRow badges={h.badges} size={12} max={2} />}
                 </span>
                 <span className="inline-flex shrink-0 items-center gap-1 text-[15px] font-black tabular-nums leading-none text-green-300">
                   <Gem size={15} />
@@ -86,6 +113,7 @@ export function DiamondLeaderboard() {
           })}
         </div>
       </div>
+      )}
     </section>
   );
 }

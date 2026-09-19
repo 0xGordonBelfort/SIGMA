@@ -1,0 +1,105 @@
+// GET /api/market-tokens — the real multi-chain board.
+//
+// Reads MarketToken (DexScreener-sourced) and NEVER TokenLaunch: this
+// endpoint is about tokens that already trade elsewhere, not about
+// Sigma's own launches.
+//
+// The response carries a `stale` flag rather than hiding old data. If the
+// sync cron has stopped, the board keeps rendering the last known figures
+// and the client says so — silently serving hour-old prices as live is
+// the failure mode this flag exists to prevent.
+
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { CHAINS, type Chain } from "@/lib/marketTokens/dexscreener";
+
+export const dynamic = "force-dynamic";
+
+/** Rows older than this are reported as stale. The sync runs every 5
+ *  minutes, so 20 covers a couple of missed passes without crying wolf. */
+const STALE_AFTER_MS = 20 * 60 * 1000;
+
+const SORTS = {
+  volume: [{ volume24hUsd: { sort: "desc" as const, nulls: "last" as const } }],
+  mcap: [{ marketCapUsd: { sort: "desc" as const, nulls: "last" as const } }],
+  gainers: [{ change24hPct: { sort: "desc" as const, nulls: "last" as const } }],
+  liquidity: [{ liquidityUsd: { sort: "desc" as const, nulls: "last" as const } }],
+};
+
+export async function GET(req: Request) {
+  const url = new URL(req.url);
+  const sortKey = url.searchParams.get("sort") ?? "volume";
+  const orderBy = SORTS[sortKey as keyof typeof SORTS] ?? SORTS.volume;
+  const chainParam = url.searchParams.get("chain");
+  // ── NO DEFAULT CAP: THE BOARD SHOWS EVERYTHING IT HAS ──
+  //
+  // This used to default to 100 and hard-cap at 200, which silently
+  // truncated the board — the same class of decision as the invented
+  // liquidity floor: a filter imposed on the user's behalf that they never
+  // asked for and could not see. Founder 2026-08-28: show everything.
+  //
+  // `limit` is still honoured when a CALLER asks for one, so a small
+  // surface can request a short list on purpose. The ceiling below is a
+  // runaway-query guard, not a product cap — it sits far above the size
+  // this table is expected to reach, and if it is ever hit the answer is
+  // pagination, not a lower number.
+  const RUNAWAY_GUARD = 5_000;
+  const requested = url.searchParams.get("limit");
+  const limit =
+    requested === null
+      ? RUNAWAY_GUARD
+      : Math.min(RUNAWAY_GUARD, Math.max(1, Number(requested) || RUNAWAY_GUARD));
+
+  const where =
+    chainParam && (CHAINS as readonly string[]).includes(chainParam)
+      ? { chain: chainParam as Chain }
+      : {};
+
+  try {
+    const rows = await prisma.marketToken.findMany({
+      where,
+      orderBy,
+      take: limit,
+    });
+
+    const newest = rows.reduce<number>(
+      (acc, r) => Math.max(acc, r.lastSyncedAt.getTime()),
+      0
+    );
+    const stale = rows.length === 0 || Date.now() - newest > STALE_AFTER_MS;
+
+    return NextResponse.json({
+      tokens: rows.map((r) => ({
+        chain: r.chain,
+        tokenAddress: r.tokenAddress,
+        symbol: r.symbol,
+        name: r.name,
+        imageUrl: r.imageUrl,
+        pairAddress: r.pairAddress,
+        dexId: r.dexId,
+        dexUrl: r.dexUrl,
+        // Decimals cross the wire as numbers here (the board only ever
+        // formats them); null stays null so the UI can print an em dash
+        // instead of inventing a zero.
+        priceUsd: r.priceUsd === null ? null : Number(r.priceUsd),
+        marketCapUsd: r.marketCapUsd === null ? null : Number(r.marketCapUsd),
+        fdvUsd: r.fdvUsd === null ? null : Number(r.fdvUsd),
+        volume24hUsd: r.volume24hUsd === null ? null : Number(r.volume24hUsd),
+        liquidityUsd: r.liquidityUsd === null ? null : Number(r.liquidityUsd),
+        change24hPct: r.change24hPct === null ? null : Number(r.change24hPct),
+        change5mPct: r.change5mPct === null ? null : Number(r.change5mPct),
+        change1hPct: r.change1hPct === null ? null : Number(r.change1hPct),
+        change6hPct: r.change6hPct === null ? null : Number(r.change6hPct),
+        txns24h: r.txns24h,
+        pairCreatedAt: r.pairCreatedAt?.toISOString() ?? null,
+        lastSyncedAt: r.lastSyncedAt.toISOString(),
+      })),
+      stale,
+      syncedAt: newest ? new Date(newest).toISOString() : null,
+    });
+  } catch (err) {
+    // Degrade to an honest failure, never a 5xx that takes the tab down.
+    console.error("[market-tokens] read failed:", (err as Error).message);
+    return NextResponse.json({ tokens: [], stale: true, error: "READ_FAILED" });
+  }
+}

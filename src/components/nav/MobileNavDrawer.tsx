@@ -2,17 +2,16 @@
 
 // Full-height left-edge drawer for mobile (≤lg breakpoint). Opens when
 // the Sigma logo in the mobile top bar is tapped and mirrors the
-// desktop LeftSidebar's nav exactly:
+// desktop LeftSidebar's nav:
 //
-//   For You · Notifications · Profile · Live · Communities ·
-//   Bookmarks · Organizations · Creator Studio · Direct Messages ·
-//   Points Parlor · Merch Store · 🚀 Launchpad · DEX ·
-//   Prediction Markets · (Dashboard if admin) · Settings ·
-//   Connect Wallet · <bottom-left identity tile>
+//   For You · Notifications · Profile · Live · MAX AI · Trenches ·
+//   Portfolio · Marketplace (/diamonds) · Bag Work · Predictions ·
+//   Clips · Communities · Organizations · Settings ·
+//   <AccountSwitcherFooter>
 //
-// (Clips lives as a top-level feed tab in the mobile header, so it
-// intentionally doesn't appear in this drawer — would otherwise be
-// duplicate.)
+// Deliberate divergences from desktop are documented on the items
+// array below (Clips as a route; Predictions / Organizations /
+// Settings as top-level rows).
 //
 // Responsiveness: the drawer is built as a strict three-section flex
 // column anchored at `100dvh` (with `100vh` fallback) so it always
@@ -29,7 +28,20 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { MaxAIModal } from "@/components/max/MaxAIModal";
+import { warmableLazy } from "@/components/dock/warmableLazy";
+// ── LAZY ────────────────────────────────────────────────────────────────
+// AppShell imports this drawer statically (it is the mobile nav), so its
+// static import of MaxAIModal put the whole 73.6 KB Max tree in the bundle
+// of every page — including every DESKTOP page, where this component returns
+// null and the drawer can never open. One static importer is enough to pull
+// a module back into the initial chunk, so this had to move in lockstep with
+// LeftSidebar and MaxShellOrb or none of the three would have split.
+const maxSurface = warmableLazy(
+  () => import("@/components/max/MaxAIModal"),
+  (m) => m.MaxAIModal
+);
+const MaxAIModal = maxSurface.Component;
+const maxChunk = maxSurface.warm;
 import {
   Home,
   User,
@@ -41,17 +53,18 @@ import {
   Building2,
   BarChart3,
   Bell,
-  Store,
+  Gem,
   TrendingUp,
   Rocket,
   Film,
   ChevronDown,
   MessageCircle,
   Bot,
+  Wallet,
   X,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
-import { DecksGlyph } from "@/components/ui/DecksGlyph";
+import { MoneyBagIcon } from "@/components/nav/LeftSidebar";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import {
@@ -245,12 +258,19 @@ export function MobileNavDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
 
-  // Nav order mirrors the desktop LeftSidebar exactly: identity
+  // Nav order mirrors the desktop LeftSidebar: identity
   // (For You / Notifications / Profile) → social (Live + Max AI)
-  // → crypto (Create / DEX / Predictions) → content & community
-  // (Clips / Communities / Marketplace / Organizations) →
+  // → crypto/earning block (Trenches → Portfolio → Marketplace →
+  // Bag Work, same order + destinations as desktop) → content &
+  // community (Predictions / Clips / Communities / Organizations) →
   // Settings. Max AI is rendered conditionally after the
-  // `/streams` (Live) item because it opens a modal.
+  // `/streams` (Live) item because it opens a modal. Deliberate
+  // divergences: desktop's Clips row opens the TikTok-style reel modal
+  // (ClipsReelModal — `hidden lg:flex`, desktop-only), so on mobile
+  // Clips stays a route to the /clips page until a mobile reel exists;
+  // and Predictions / Organizations / Settings keep top-level rows here
+  // because desktop reaches them via footer tiles / the Terminal, which
+  // the drawer doesn't have.
   const items: NavItem[] = [
     { href: "/feed", label: "For You", icon: Home },
     {
@@ -266,17 +286,19 @@ export function MobileNavDrawer({
     { href: "/streams", label: "Live", icon: Mic },
     // Max AI conditionally rendered AFTER the /streams row in
     // the loop below (it's a modal, not a route).
-    // Crypto + commerce. DEX trading now lives inside the Sigma
-    // Terminal, so the standalone /dex row is gone. Marketplace
-    // (/merch) sits directly below Sigma Terminal and inherits the
-    // signature green DiamondGlyph via the render special-case
-    // below; lucide Store is just a type placeholder.
-    // "Sigma Terminal" — renders the signature SigmaMark in solid
+    // Crypto + earning block — same four rows, same order, same
+    // destinations as the desktop LeftSidebar so a user switching
+    // devices finds identical surfaces. "Marketplace" is the Diamond
+    // Marketplace (/diamonds) — it used to point at /merch here,
+    // which made the same label open two different products.
+    // "Trenches" — renders the signature SigmaMark in solid
     // brand green via the special-case in the render loop below
     // (mirrors the desktop LeftSidebar). Lucide Rocket is a
     // placeholder for the NavItem.icon type contract.
-    { href: "/launchpad", label: "Sigma Terminal", icon: Rocket },
-    { href: "/merch", label: "Marketplace", icon: Store },
+    { href: "/launchpad", label: "Trenches", icon: Rocket },
+    { href: "/portfolio", label: "Portfolio", icon: Wallet },
+    { href: "/diamonds", label: "Marketplace", icon: Gem },
+    { href: "/bag-work", label: "Bag Work", icon: MoneyBagIcon },
     {
       href: "/prediction-markets",
       label: "Predictions",
@@ -444,18 +466,7 @@ export function MobileNavDrawer({
                     )}
                   >
                     <span className="relative inline-flex">
-                      {item.href === "/merch" ? (
-                        // Marketplace → DecksGlyph in solid brand
-                        // green, glow EXPLICITLY OFF (DecksGlyph
-                        // defaults `glow` to true). Mirrors the
-                        // desktop LeftSidebar treatment; inherited
-                        // from the retired standalone DEX row.
-                        <DecksGlyph
-                          size={20}
-                          glow={false}
-                          className="text-green-400"
-                        />
-                      ) : item.href === "/launchpad" ? (
+                      {item.href === "/launchpad" ? (
                         // Sigma Tokens → just the Σ glyph in
                         // brand green. SigmaMark's hardcoded
                         // black-frame + white-Σ ignored the
@@ -469,12 +480,15 @@ export function MobileNavDrawer({
                           stroke="#4ade80"
                           glyphFill="#4ade80"
                         />
-                      ) : item.href === "/prediction-markets" ? (
-                        // Predictions → lucide TrendingUp in
-                        // solid brand green so it lives in the
-                        // same green-icon family as Sigma Tokens,
-                        // DEX, and Max AI below. Wrapped in a
-                        // span with `text-green-400` because the
+                      ) : item.href === "/portfolio" ||
+                        item.href === "/diamonds" ||
+                        item.href === "/bag-work" ||
+                        item.href === "/prediction-markets" ? (
+                        // Crypto/earning rows (Portfolio, Marketplace,
+                        // Bag Work) + Predictions → solid brand green
+                        // so they live in the same green-icon family
+                        // as Trenches and Max AI. Wrapped in a span
+                        // with `text-green-400` because the
                         // NavItem.icon type doesn't accept
                         // className directly.
                         <span className="text-green-400">
@@ -509,6 +523,9 @@ export function MobileNavDrawer({
                         setMaxOpen(true);
                         onClose();
                       }}
+                      // Touch has no hover, so warm the lazy chunk on the
+                      // press that precedes the click.
+                      onPointerDown={() => void maxChunk()}
                       aria-label="Open MAX AI"
                       className={cn(
                         "flex items-center gap-4 px-4 py-3 rounded-full text-base transition-all duration-150 ease-out w-full text-left active:scale-[0.98]",
@@ -589,8 +606,12 @@ export function MobileNavDrawer({
       {/* Max AI modal — portals to <body>, sits above the drawer
           backdrop. Stays mounted across drawer open/close so the
           chat history is preserved if the user dismisses the
-          drawer with the modal still open behind it. */}
-      <MaxAIModal open={maxOpen} onClose={() => setMaxOpen(false)} />
+          drawer with the modal still open behind it. Mount-gated on
+          `maxOpen` (not rendered with open={false}) so the lazy chunk is
+          fetched by the click, not by page load — the modal already
+          returned null while closed, and it still stays mounted for the
+          whole time `maxOpen` is true, which is what that guarantee is. */}
+      {maxOpen && <MaxAIModal open onClose={() => setMaxOpen(false)} />}
     </div>
   );
 }

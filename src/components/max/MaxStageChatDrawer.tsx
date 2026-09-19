@@ -77,6 +77,7 @@ import {
   cancelSpeech,
   prewarmSpeech,
   speakText,
+  setVoiceGate,
 } from "@/components/max/maxVoice";
 import { usePortalRoot } from "@/components/nav/PortalRootContext";
 import { createClient as createSupabaseClient } from "@/lib/supabase/client";
@@ -140,6 +141,37 @@ interface MaxStageChatDrawerProps {
    *  host-only affordances: the request bubbles at the top of the
    *  chat and the per-message "Invite to speak / co-host" menu. */
   isHost?: boolean;
+  /** True when this drawer is the STAGE surface. Gates the
+   *  `stream:{id}:max-stage:private` subscription, so private-mode
+   *  back-channel messages never reach the audience-facing mount.
+   *
+   *  DO NOT collapse this into `isHost`. They are not the same flag
+   *  and using `isHost` here inverts the feature: StreamRoom.tsx:312
+   *  does NOT pass `isHost` (it defaults false and only gates the
+   *  MOUNT on the server-derived on-stage flag), while
+   *  LaunchDetailModal.tsx:1688 passes `isHost={isCreator}` where
+   *  `isCreator` is a Privy TOKEN-creator wallet match, not the
+   *  stream host. Gating on `isHost` would hide the back-channel
+   *  from every real stage member and show it to a token creator who
+   *  is not on stage. Only StreamRoom passes `stageMember`.
+   *
+   *  KNOWN GAP, and it is the receive half only. The route's own gate is
+   *  role-based (creator OR a host row with leftAt === null), not
+   *  surface-based, so a genuine cohost or speaker who opened the room from
+   *  the LaunchDetailModal mount can SEND private-mode messages — handleSend
+   *  renders their own row from the route's `{ private: true, userMessage }`
+   *  echo — but subscribes to no private topic, so OTHER stage members'
+   *  back-channel messages never reach them there. Fail-closed by design: the
+   *  cost is a stage member seeing a partial conversation on the audience
+   *  surface, never the audience seeing a private one.
+   *
+   *  Closing it means passing a SERVER-DERIVED on-stage flag from that mount,
+   *  which it cannot produce today: `isCreator` there is a Privy wallet match,
+   *  `joinRequests` is DEMO_MODE seed data, the modal fetches no stream
+   *  membership, and its streamId falls back to a synthesized
+   *  `sigma-live-<mint>` with no Stream row. Do NOT approximate it with
+   *  `isHost` — that is the inversion described above. */
+  stageMember?: boolean;
   /** Pending join requests, newest first. Rendered as bubbles pinned
    *  to the top of the message list (host only). Empty / omitted hides
    *  the section. */
@@ -212,6 +244,7 @@ export function MaxStageChatDrawer({
   onClose,
   streamId,
   isHost = false,
+  stageMember = false,
   joinRequests,
   onAcceptRequest,
   onDeclineRequest,
@@ -262,6 +295,25 @@ export function MaxStageChatDrawer({
   // gives hosts + cohosts a private back-channel inside the
   // shared stage chat without triggering Max.
   const [privateMode, setPrivateMode] = useState<boolean>(false);
+
+  // ⚠️ THIS DRAWER IS THE SUPER-CHAT READ-ALOUD PATH (see the speakText call
+  // below). Both of its switches are authoritative for "may Max talk?", and
+  // NEITHER reached the voice layer: `voiceOn` only decided whether this
+  // component chose to call speakText for a NEW reply, and `privateMode` only
+  // told the SERVER to skip the LLM. So an utterance already in flight kept
+  // playing, and any other entry point into speakText ignored both. That is the
+  // shape of the "Max would not shut up" incident.
+  //
+  // Pushing them into the gate makes flipping either one cut him off mid-word
+  // (setVoiceGate cancels on the transition into silence).
+  useEffect(() => {
+    setVoiceGate({ muted: !voiceOn, privateMode });
+  }, [voiceOn, privateMode]);
+  // Clear OUR axes on unmount so closing this drawer cannot leave Max
+  // permanently silent everywhere else.
+  useEffect(() => {
+    return () => setVoiceGate({ muted: false, privateMode: false });
+  }, []);
   // Pin keeps the drawer open against user-driven dismiss gestures
   // (backdrop click + Escape). The parent's own forced-close path
   // (parent setMaxChatOpen(false)) is NOT gated — pin is about
@@ -598,6 +650,40 @@ export function MaxStageChatDrawer({
     };
   }, [streamId, supabase]);
 
+  // Private back-channel subscription — STAGE SURFACE ONLY.
+  //
+  // The server puts private-mode user messages on a separate topic
+  // (PRIVATE_CHANNEL in the max-stage-chat route) precisely so the
+  // audience-facing mount of this same drawer — LaunchDetailModal,
+  // which renders for every signed-in viewer using the room's REAL
+  // stream id — never receives them. Gated on `stageMember`, NOT on
+  // `isHost`; see the prop docblock for why those differ.
+  //
+  // Only `message` is handled here: the route returns before the
+  // `composing` and Max-reply broadcasts for private sends, so there
+  // is no indicator to set/clear and no TTS leg to mirror. A separate
+  // topic means a separate RealtimeChannel instance, so this does not
+  // interfere with the subscription above.
+  useEffect(() => {
+    if (!stageMember) return;
+    const channel = supabase.channel(
+      `stream:${streamId}:max-stage:private`
+    );
+    channel
+      .on("broadcast", { event: "message" }, (msg) => {
+        const payload = msg.payload as StageMessage | null;
+        if (!payload || typeof payload.id !== "string") return;
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === payload.id)) return prev;
+          return [...prev, payload];
+        });
+      })
+      .subscribe();
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [streamId, supabase, stageMember]);
+
   // Auto-scroll the message list to the bottom whenever a new
   // message OR composing-indicator arrives. The user can scroll up
   // to read earlier messages; we don't fight them — only jump to
@@ -725,12 +811,38 @@ export function MaxStageChatDrawer({
       // OK path — server either accepted (full flow) or
       // dedupeSkipped (silent no-op). Either way, no error.
       const data = (await res.json().catch(() => null)) as
-        | { dedupeSkipped?: boolean }
+        | {
+            dedupeSkipped?: boolean;
+            private?: boolean;
+            userMessage?: StageMessage;
+          }
         | null;
       if (data?.dedupeSkipped) {
         // Quiet skip — user typed the same thing again within
         // the dedupe window. Don't restore the draft; treat
         // this as a successful no-op.
+      }
+      // Local echo for PRIVATE sends only.
+      //
+      // Private messages now go out on `stream:{id}:max-stage:private`,
+      // which only the stage surface subscribes to. A sender on the
+      // audience-shaped mount — e.g. a host who opened their OWN room
+      // from a /streams card rather than /streams/[id] — can still POST
+      // (the route's gate is server-side and passes for them) but would
+      // otherwise watch their message vanish, because this handler does
+      // no optimistic add and the private path sends no Max reply.
+      // The route returns `{ private: true, userMessage }` on that path.
+      // Deduped by id against the same guard the realtime handlers use,
+      // so a stage-surface sender who ALSO gets the broadcast still
+      // renders exactly one row regardless of which arrives first.
+      const echoed = data?.private ? data.userMessage : null;
+      if (echoed?.id) {
+        const echoedMsg = echoed;
+        setMessages((prev) =>
+          prev.some((m) => m.id === echoedMsg.id)
+            ? prev
+            : [...prev, echoedMsg]
+        );
       }
     } catch (err) {
       console.warn("[stage chat] send threw:", err);

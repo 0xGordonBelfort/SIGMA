@@ -1,0 +1,122 @@
+# Ops secrets — where they live and how they fail (P0-7)
+
+Every secret below is read from `process.env` at its point of use. **No secret
+is hardcoded anywhere in `src/`, and none has a hardcoded `||`/`??` fallback**
+(verified by grep across the whole tree). `.env` is gitignored.
+
+## Inventory
+
+| Variable | Read at | Missing → |
+|---|---|---|
+| `LIVEKIT_API_KEY` | `src/lib/livekit.ts:25,57`, `src/lib/streams/egress.ts:123`, `src/app/api/livekit/webhook/route.ts:48` | token mint **throws**; room service + egress return `null`; webhook returns 503 |
+| `LIVEKIT_API_SECRET` | same four sites | same |
+| `LIVEKIT_URL` | `src/lib/livekit.ts:56`, `src/lib/streams/egress.ts:122` | room service + egress return `null` |
+| `NEXT_PUBLIC_LIVEKIT_URL` | `src/components/liveroom/hooks/useRoomConnection.ts` | client never mints a token; room stays idle |
+| `STRIPE_WEBHOOK_SECRET` | `src/app/api/webhooks/stripe/route.ts:29` | 503 `WEBHOOK_SECRET_NOT_CONFIGURED` + one-shot console error |
+| `CRON_SECRET` | 12 sites under `src/app/api/**/cron/**` plus `hls-ready` | guard falls through to an **admin-user** check — never open |
+
+All six are present in `.env` on this machine. Fail-closed behavior confirmed
+at each site: no code path treats an absent secret as permission.
+
+### Cron guard shape
+
+```ts
+const tokens = [process.env.SIGMA_INTERNAL_TOKEN, process.env.CRON_SECRET]
+  .filter((t): t is string => !!t);
+if (tokens.some((t) => bearerTokenMatches(authHeader, t))) return true;
+const me = await getCurrentUser();
+return !!me && isAdminUser(me);
+```
+
+With both vars unset the token list is empty, `some()` is false, and the route
+still requires an authenticated admin. Unset degrades to "admin only", not
+"open" — correct.
+
+---
+
+## ⚠️ `STRIPE_WEBHOOK_SECRET` currently holds the wrong secret
+
+`STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` in `.env` hold the **identical
+value**, and it begins `sk_live_` — a live Stripe **API key**, not a webhook
+**signing secret**. Signing secrets always begin `whsec_`.
+
+Consequences before this was caught:
+
+1. `stripe.webhooks.constructEvent()` cannot verify a signature with an API
+   key, so **every** Stripe delivery threw and returned a generic
+   `400 Webhook Error: …` — indistinguishable from a forged request.
+2. The route's existing guard only tested for empty / `whsec_` / `xxx`, so an
+   `sk_live_…` value passed it and never triggered the diagnostic 503 that
+   exists precisely to make this visible.
+3. Net effect: **Matrix badge purchases and org subscriptions never activate.**
+   The webhook is the only thing that grants entitlement after payment.
+
+The guard now positively requires the `whsec_` prefix, so the misconfiguration
+surfaces as the intended 503 with an actionable message instead of a silent
+stream of 400s.
+
+### Required action (dashboard, not code)
+
+1. Stripe dashboard → Developers → Webhooks → your endpoint → **Signing
+   secret** → reveal, and set that `whsec_…` value as `STRIPE_WEBHOOK_SECRET`
+   in `.env` and in the deploy environment. Steps: `docs/stripe-webhook-setup.md`.
+2. **Rotate `STRIPE_SECRET_KEY`.** A live key was duplicated into a second
+   variable; treat it as having had wider exposure than intended.
+3. Redeploy, then send a test event from the dashboard and confirm a `200`.
+
+Until step 1 is done the endpoint answers `503 WEBHOOK_SECRET_NOT_CONFIGURED`
+and logs the fix once per process — which is the honest state, not a
+regression.
+
+## Rotation log — `SIGMA_INTERNAL_TOKEN`, 2026-08-30
+
+Rotated because the value was among those exposed by `.env.bak-orgs-badges`
+(committed in `b4e8700`, since purged from git history — see below). Recorded
+by SHA-256 fingerprint; the values themselves are not written down anywhere.
+
+| State | sha256 (first 16) | Length |
+| --- | --- | --- |
+| **REVOKED** (pre-2026-08-30) | `b9b30344432a99f9` | 49 |
+| **ACTIVE** (2026-08-30) | `9f2e31d3bdba80c0` | 48 |
+
+Holders updated in the same pass — local `.env`, plus all four Vercel entries
+(`sigma` and `sigma-beta`, each Production + Preview), then both projects
+redeployed so the running instances picked it up.
+
+**Why this rotation could not strand a caller.** ⚠️ The original reasoning here
+was WRONG and is corrected in place: it claimed "Vercel bakes env at build time,
+so a running deployment keeps the old value until it is redeployed — updating
+the variable is therefore inert, not a cutover, and the cutover is the redeploy."
+That does not hold for SERVER-SIDE variables. Observed 2026-09-16: deployment
+`6j0il769w`, never redeployed after `DATABASE_URL` was corrected, recovered on
+its own (see docs/KEY-MIGRATION.md §9). Only `NEXT_PUBLIC_*` is build-time, being
+inlined into the client bundle. So updating a server-side secret IS the cutover,
+it takes effect without a redeploy, and it may land a few minutes later as warm
+instances cycle — which means a rotation CAN strand a caller mid-flight and the
+overlap window matters. On top of that, every cron route accepts
+`SIGMA_INTERNAL_TOKEN` **or**
+`CRON_SECRET` (`src/lib/cronAuth.ts:63`), and `CRON_SECRET` was deliberately
+left untouched, so those routes stayed authenticated throughout. The one route
+that accepts the internal token alone —
+`src/app/api/subscriptions/usdc/payment-failed` — falls back to admin-user auth
+and has no automated in-repo caller. The only script reading the variable is
+`scripts/publish-hls.ts:37`, which reads local `.env` and so rotated with it.
+
+⚠️ `CRON_SECRET` was NOT rotated in this pass. It was exposed by the same file
+and is still the fallback credential on ~14 cron routes; rotating it is a
+larger job because `vercel.json`'s cron entries send it as the bearer.
+
+⚠️ The `sigma` project also carries a lowercase `cron_secret` in Production
+alongside `CRON_SECRET`. Nothing in `src/` reads it (env lookups are
+case-sensitive). It was left in place rather than removed — confirm it is
+vestigial before deleting.
+
+## Deploy-environment checklist
+
+Presence in local `.env` says nothing about the deploy env. Confirm in Vercel:
+
+- [ ] `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `LIVEKIT_URL`, `NEXT_PUBLIC_LIVEKIT_URL`
+- [ ] LiveKit webhook endpoint registered → `/api/livekit/webhook`
+- [ ] `EGRESS_S3_*` set (bucket, region, access key, secret, HLS public base) — egress silently no-ops without the full set
+- [ ] `STRIPE_WEBHOOK_SECRET` = a `whsec_…` value
+- [ ] `CRON_SECRET` set, and `vercel.json` cron entries send it as `Authorization: Bearer`

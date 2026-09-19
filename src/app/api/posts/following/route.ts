@@ -23,6 +23,7 @@ import {
   blockedAuthorIdsFor,
   feedPostInclude,
   shapePosts,
+  visibleAuthorWhere,
   type RepostedBy,
   type ShapedFeedPost,
 } from "@/lib/posts";
@@ -37,8 +38,22 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url);
   const cursor = url.searchParams.get("cursor");
-  const limit = Math.min(50, Number(url.searchParams.get("limit") ?? 20));
+  // Clamp before Prisma sees it: `?limit=abc` reaches `take` as NaN (a
+  // client-triggerable 500) and a negative one is read by Prisma as "from the
+  // end", silently serving the last page as if it were the first. Same idiom
+  // as posts/route.ts, where this was fixed and then never propagated.
+  const rawLimit = Number(url.searchParams.get("limit") ?? 20);
+  const limit = Math.min(
+    50,
+    Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 20)
+  );
+  // An unparseable cursor becomes an Invalid Date and throws inside the Prisma
+  // filter. Reject it rather than dropping the filter and serving page one
+  // dressed as page N — the INVALID_CURSOR rule from posts/route.ts.
   const before = cursor ? new Date(cursor) : null;
+  if (before && Number.isNaN(before.getTime())) {
+    return NextResponse.json({ error: "INVALID_CURSOR" }, { status: 400 });
+  }
 
   const [followRows, blockedIds] = await Promise.all([
     prisma.follow.findMany({
@@ -78,6 +93,16 @@ export async function GET(req: Request) {
           ...(blockedIds.length
             ? { authorId: { notIn: blockedIds } }
             : {}),
+          // A followed account reposting a PROTECTED account's post is the way
+          // back around the isPrivate gate: the repost passes the followingIds
+          // filter and, without this, the original rides in on it. The For You
+          // feed closes exactly this (see the identical note in
+          // feed/scoring.ts); this feed is the one that never got it.
+          //
+          // followingIds is passed through, so a private account the viewer
+          // ALREADY follows stays visible — flipping the toggle is
+          // non-destructive and historical follow rows keep their access.
+          ...visibleAuthorWhere(me.id, followingIds),
         },
       },
       orderBy: { createdAt: "desc" },

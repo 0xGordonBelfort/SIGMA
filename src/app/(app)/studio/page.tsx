@@ -4,12 +4,21 @@ import { getCurrentUser } from "@/lib/auth";
 import { Card } from "@/components/ui/Card";
 import { Avatar } from "@/components/ui/Avatar";
 import { Radio, PenSquare, Video, BarChart3, Sparkles } from "lucide-react";
+import { hasReferralProgramAccess } from "@/lib/referral";
+import {
+  REFERRAL_SUB_PCT_MATRIX,
+  REFERRAL_UNLOCK_LABEL,
+} from "@/lib/referralProgram";
 
 export const dynamic = "force-dynamic";
 
 export default async function StudioPage() {
   const user = await getCurrentUser();
   if (!user) return null;
+
+  // Referral program entitlement — $18 Matrix subscription or a $9 Delta
+  // seat, resolved from the same source the badges use.
+  const referralAccess = await hasReferralProgramAccess(user.id);
 
   // Super-chat payout aggregations: sum the creator portion across every
   // PAID super chat on streams this creator hosted, plus pull the most
@@ -160,8 +169,14 @@ export default async function StudioPage() {
         <div className="text-xs text-ink-400 inline-flex items-center gap-2">
           <span>Logged in as</span>
           <strong className="text-white">@{user.username}</strong>
-          <span className="text-ink-600">·</span>
-          <span>Referral code: {user.referralCode}</span>
+          {/* Entitlement-gated: only Matrix / Delta holders can be paid on
+              a referral code, so only they are shown one. */}
+          {referralAccess && (
+            <>
+              <span className="text-ink-600">·</span>
+              <span>Referral code: {user.referralCode}</span>
+            </>
+          )}
         </div>
       </Card>
 
@@ -180,17 +195,21 @@ export default async function StudioPage() {
             Use the <strong>Post</strong> button anywhere in the app.
           </p>
         </Card>
-        <Card className="p-4">
-          <Video size={20} className="mb-2" />
-          <h3 className="font-semibold">Past streams</h3>
-          <p className="text-sm text-ink-400">Recap and re-post highlights</p>
-        </Card>
+        <Link href={`/profile/${user.username}/streams`}>
+          <Card className="p-4 hover:bg-ink-700/40 transition cursor-pointer h-full">
+            <Video size={20} className="mb-2" />
+            <h3 className="font-semibold">Past streams</h3>
+            <p className="text-sm text-ink-400">Recap and re-post highlights</p>
+          </Card>
+        </Link>
         <Link href="/settings">
           <Card className="p-4 hover:bg-ink-700/40 transition cursor-pointer h-full">
             <BarChart3 size={20} className="mb-2" />
             <h3 className="font-semibold">Affiliate program</h3>
             <p className="text-sm text-ink-400">
-              Earn 39% on every referral
+              {referralAccess
+                ? `Earn ${REFERRAL_SUB_PCT_MATRIX}% on every referral`
+                : REFERRAL_UNLOCK_LABEL}
             </p>
           </Card>
         </Link>

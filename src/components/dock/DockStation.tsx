@@ -16,10 +16,18 @@
 //               stack (latest-edit-wins guard so a stale failure can't
 //               clobber a newer optimistic state).
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ChevronDown, ChevronUp, Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DOCK_MODULES } from "@/components/dock/modules";
 import type { DockModuleId } from "@/components/dock/modules";
+import { DockDensityContext } from "@/components/dock/modules/DockCueBands";
+import { useDockUx } from "@/components/dock/DockUxContext";
+// Re-exported from the registry as a next/dynamic wrapper — see the note
+// there. Importing the real module here instead would have pulled the whole
+// clip reel (105 KB) back into every dock page's bundle for a takeover that
+// only exists once the user has docked Clips.
+import { ClipsModule } from "@/components/dock/modules";
 import {
   DEFAULT_DOCK_MODULES,
   MAX_DOCK_MODULES,
@@ -95,20 +103,72 @@ export function DockStation() {
     apply(next);
   }
 
+  // Page-requested suppression (founder 2026-08-24): the Terminal's
+  // Predictions tab hides the dock's own Predictions module so the same
+  // content never shows twice side-by-side. Render-time only — the
+  // saved stack (and the PUT below) never see this filter, so leaving
+  // the page brings the module straight back.
+  const { hiddenDockModules } = useDockUx();
+
   // Resolve ids → defs, dropping anything the modules registry no
-  // longer exports (stale stored id).
+  // longer exports (stale stored id) and anything the current page
+  // asked to hide.
   const docked = modules.flatMap((id) => {
+    if (hiddenDockModules.includes(id)) return [];
     const def = DOCK_MODULES.find((m) => m.id === id);
     return def ? [def] : [];
   });
 
+  // ── CLIPS TAKEOVER ────────────────────────────────────────────
+  // Docking Clips gives it the ENTIRE column, TikTok-style: no Dock
+  // header, no panel plates, no title bar or move/remove controls,
+  // and every other docked module hidden until Clips is undocked
+  // (they stay in the saved stack — removing Clips brings them
+  // straight back). The only chrome is one floating ✕ overlaid on
+  // the video (same treatment as the reel modal's close button) —
+  // without it there would be no way out of the takeover.
+  if (docked.some((d) => d.id === "clips")) {
+    return (
+      <div
+        // FULL-BLEED (the takeover's stated intent): -m-3 swallows the dock
+        // shell's p-3 so the reel owns the whole 520-wide column edge to
+        // edge — the same escape GoLiveDockView does with -mx-3. The shell
+        // draws the border, so this box draws none (the old inner
+        // rounded-2xl border read as a frame-in-frame with a 12px gutter);
+        // rounded-[23px] hugs the shell's 24px corner from inside its 1px
+        // border, and the height is the shell's INNER box (908/94 = 910/92
+        // minus the border) rather than the padded 884/118 arithmetic.
+        className="relative -m-3 rounded-[23px] bg-black overflow-hidden"
+        style={{ height: "min(908px, calc(100vh - 94px))" }}
+      >
+        <button
+          type="button"
+          aria-label="Undock clips"
+          title="Undock clips"
+          onClick={() => remove("clips")}
+          className="absolute top-3 right-3 z-50 h-9 w-9 rounded-full bg-black/65 backdrop-blur border border-white/30 inline-flex items-center justify-center text-white hover:bg-black/85 transition"
+        >
+          <X className="h-4 w-4" />
+        </button>
+        <ClipsModule fill />
+      </div>
+    );
+  }
+
   return (
+    // Round 30 (item 1): the docked-module count reaches the cue-card
+    // modules via context (they're content-only) — ≥2 modules flips them
+    // into the 2-up snap-band density.
+    <DockDensityContext.Provider value={{ moduleCount: docked.length }}>
     <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-between px-1">
+      {/* Round 33 (item 2): the ＋ moved to the dock's TOP-LEFT corner —
+          the top-right spot now belongs to the Max orb floating in the
+          header gap band, which retracts/extends the whole dock. */}
+      <div className="flex items-center gap-2 px-1">
+        <AddModuleButton docked={modules} onAdd={add} />
         <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-400">
           Dock
         </span>
-        <AddModuleButton docked={modules} onAdd={add} />
       </div>
 
       {docked.map((def, i) => (
@@ -117,9 +177,18 @@ export function DockStation() {
           className="rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm overflow-hidden"
         >
           <header className="flex items-center justify-between gap-2 h-10 px-4 border-b border-ink-700/60">
-            <h2 className="text-[10px] uppercase font-extrabold tracking-wider text-white/85 truncate">
-              {def.title}
-            </h2>
+            {/* Round 29 (ws6): icon tile + title — the locked module-panel
+                chrome. */}
+            <div className="flex min-w-0 items-center gap-2">
+              {def.icon && (
+                <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-green-400/50 bg-green-400/10 text-green-400">
+                  {def.icon}
+                </span>
+              )}
+              <h2 className="text-[10px] uppercase font-extrabold tracking-wider text-white/85 truncate">
+                {def.title}
+              </h2>
+            </div>
             <div className="flex items-center gap-0.5 shrink-0">
               <DockIconButton
                 label="Move up"
@@ -153,6 +222,7 @@ export function DockStation() {
         </div>
       )}
     </div>
+    </DockDensityContext.Provider>
   );
 }
 
@@ -195,18 +265,88 @@ function AddModuleButton({
   docked: DockModuleId[];
   onAdd: (id: DockModuleId) => void;
 }) {
+  // Round 34 (item 1): the dropdown is PORTALED to <body> — the
+  // ItemActionsMenu recipe (fixed z-[210] + viewport clamp + flip-up),
+  // left-anchored to the ＋. In-place absolute positioning left it
+  // inside THREE nested clip contexts (the r33 retract tween's
+  // overflow-hidden aside, the column's overflow-y-auto inner box, the
+  // dock shell's own scroll area) AND under the tween wrapper's
+  // transform, which turns `fixed` descendants into locally-positioned
+  // ones — the click-away backdrop only covered the dock column. The
+  // portal escapes all of it and renders above everything.
   const [open, setOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const available = DOCK_MODULES.filter((m) => !docked.includes(m.id));
   const disabled = docked.length >= MAX_DOCK_MODULES || available.length === 0;
 
+  function openMenu() {
+    const el = triggerRef.current;
+    if (el) {
+      const r = el.getBoundingClientRect();
+      setPos({ top: r.bottom + 6, left: r.left });
+    }
+    setOpen(true);
+  }
+
+  // Post-open measurement: clamp inside the viewport and flip up when the
+  // list would spill past the bottom edge (ItemActionsMenu's recipe,
+  // left-anchored for the dock's top-LEFT ＋).
+  useEffect(() => {
+    if (!open) return;
+    const menu = menuRef.current;
+    const trigger = triggerRef.current;
+    if (!menu || !trigger) return;
+    const mh = menu.offsetHeight;
+    const mw = menu.offsetWidth;
+    const r = trigger.getBoundingClientRect();
+    let top = r.bottom + 6;
+    if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 6);
+    const left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.left));
+    setPos((p) => (p && p.top === top && p.left === left ? p : { top, left }));
+  }, [open]);
+
+  // Viewport-anchored (position:fixed) — close whenever the anchor could
+  // move or the user dismisses: outside scroll, resize, Escape.
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    const onScroll = (e: Event) => {
+      if (
+        menuRef.current &&
+        e.target instanceof Node &&
+        menuRef.current.contains(e.target)
+      )
+        return;
+      close();
+    };
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
   return (
-    <div className="relative">
+    <>
       <button
+        ref={triggerRef}
         type="button"
         aria-label="Add module"
         title="Add module"
+        aria-haspopup="menu"
+        aria-expanded={open}
         disabled={disabled}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => (open ? setOpen(false) : openMenu())}
         className={cn(
           "h-8 w-8 rounded-full border border-ink-700 bg-ink-900/60 inline-flex items-center justify-center text-ink-300 transition-colors",
           disabled
@@ -216,28 +356,41 @@ function AddModuleButton({
       >
         <Plus className="h-4 w-4" />
       </button>
-      {open && !disabled && (
-        <>
-          {/* Click-away backdrop — same lightweight pattern the nav
-              dropdowns use. */}
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-[calc(100%+6px)] z-50 w-56 p-1 rounded-2xl bg-ink-700 border border-ink-600 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
-            {available.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => {
-                  onAdd(m.id);
-                  setOpen(false);
-                }}
-                className="w-full text-left px-3 py-2 rounded-xl text-sm font-semibold text-ink-200 hover:bg-white/10 hover:text-white transition-colors"
-              >
-                {m.title}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-    </div>
+      {mounted &&
+        open &&
+        !disabled &&
+        pos &&
+        createPortal(
+          <>
+            <div
+              className="fixed inset-0 z-[209]"
+              onClick={() => setOpen(false)}
+            />
+            <div
+              ref={menuRef}
+              role="menu"
+              aria-label="Add a dock module"
+              className="fixed z-[210] w-56 p-1 rounded-2xl bg-ink-700 border border-ink-600 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]"
+              style={{ top: pos.top, left: pos.left }}
+            >
+              {available.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onAdd(m.id);
+                    setOpen(false);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl text-sm font-semibold text-ink-200 hover:bg-white/10 hover:text-white transition-colors"
+                >
+                  {m.title}
+                </button>
+              ))}
+            </div>
+          </>,
+          document.body
+        )}
+    </>
   );
 }

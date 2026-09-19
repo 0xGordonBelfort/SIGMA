@@ -27,7 +27,10 @@
 //   · clickable variant adds an active scale-down + focus ring
 
 import Link from "next/link";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
+import { CueCardMenu } from "@/components/cuecards/CueCardMenu";
 
 export interface KpiCueCardProps {
   icon: React.ReactNode;
@@ -47,6 +50,40 @@ export function KpiCueCard({
   href,
 }: KpiCueCardProps) {
   const isClickable = !!href;
+
+  // Local house toast (bottom-center) so the ⋮ menu's placeholder
+  // actions (Pin to Live Room / Video Overlay) have somewhere to land;
+  // Post / Quote Post / Send via DM open their own modals internally.
+  const [toast, setToast] = useState<ReactNode | null>(null);
+  const [mounted, setMounted] = useState(false);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => setMounted(true), []);
+  useEffect(
+    () => () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    },
+    []
+  );
+  const showToast = (node: ReactNode) => {
+    setToast(node);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2600);
+  };
+  const toastPortal =
+    mounted && toast != null
+      ? createPortal(
+          <div
+            className="pointer-events-none fixed inset-x-0 bottom-6 z-[600] flex justify-center px-4"
+            role="status"
+          >
+            <div className="animate-sigma-pop-in flex max-w-[88vw] items-center gap-2 rounded-xl border border-ink-600 bg-ink-800 px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-2xl">
+              {toast}
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
+
   const accent =
     tone === "brand"
       ? "border-green-500/30"
@@ -100,15 +137,28 @@ export function KpiCueCard({
         >
           {icon}
         </span>
-        <span
-          className={cn(
-            "text-[10.5px] uppercase font-bold text-ink-300 truncate",
-            "group-hover:text-white transition-colors duration-150"
-          )}
-          style={{ letterSpacing: "0.14em" }}
-        >
-          {label}
-        </span>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span
+            className={cn(
+              "text-[10.5px] uppercase font-bold text-ink-300 truncate",
+              "group-hover:text-white transition-colors duration-150"
+            )}
+            style={{ letterSpacing: "0.14em" }}
+          >
+            {label}
+          </span>
+          <CueCardMenu
+            label={label}
+            displayName={label}
+            quotedLaunch={null}
+            share={{
+              title: label,
+              subtitle: `${value}${delta ? ` · ${delta}` : ""}`,
+              message: `${label}: ${value}${delta ? ` (${delta})` : ""}`,
+            }}
+            onToast={showToast}
+          />
+        </div>
       </div>
       <div
         className={cn(
@@ -168,8 +218,28 @@ export function KpiCueCard({
 
   if (isClickable && href) {
     return (
-      <Link
-        href={href}
+      <>
+        <Link
+          href={href}
+          className={baseClasses}
+          style={baseStyle}
+          onMouseEnter={(e) => {
+            (e.currentTarget as HTMLElement).style.boxShadow = hoverShadow;
+          }}
+          onMouseLeave={(e) => {
+            (e.currentTarget as HTMLElement).style.boxShadow = restingShadow;
+          }}
+        >
+          {inner}
+        </Link>
+        {toastPortal}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <div
         className={baseClasses}
         style={baseStyle}
         onMouseEnter={(e) => {
@@ -180,22 +250,8 @@ export function KpiCueCard({
         }}
       >
         {inner}
-      </Link>
-    );
-  }
-
-  return (
-    <div
-      className={baseClasses}
-      style={baseStyle}
-      onMouseEnter={(e) => {
-        (e.currentTarget as HTMLElement).style.boxShadow = hoverShadow;
-      }}
-      onMouseLeave={(e) => {
-        (e.currentTarget as HTMLElement).style.boxShadow = restingShadow;
-      }}
-    >
-      {inner}
-    </div>
+      </div>
+      {toastPortal}
+    </>
   );
 }

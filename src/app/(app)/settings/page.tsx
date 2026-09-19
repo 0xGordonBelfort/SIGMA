@@ -38,6 +38,11 @@ import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { Avatar } from "@/components/ui/Avatar";
 import { isAdminUser, FOUNDER_EMAIL } from "@/lib/admin";
+import { hasReferralProgramAccess } from "@/lib/referral";
+import {
+  REFERRAL_SUB_PCT_MATRIX,
+  REFERRAL_DURATION_LABEL,
+} from "@/lib/referralProgram";
 
 import { NotificationsSettings } from "./NotificationsSettings";
 import { AffiliateShareCard } from "./AffiliateShareCard";
@@ -45,6 +50,7 @@ import { AccountEmailCard } from "./AccountEmailCard";
 import { BlockedAccountsRow } from "./BlockedAccountsRow";
 import { DeleteAccountRow } from "./DeleteAccountRow";
 import { SubscriptionsPanel } from "./SubscriptionsPanel";
+import { CreatorSubsCard } from "./CreatorSubsCard";
 import { StreamSetupCard } from "./StreamSetupCard";
 import { SigmaWalletSection } from "./SigmaWalletSection";
 import { FounderBadgeCard } from "./FounderBadgeCard";
@@ -65,9 +71,21 @@ export default async function SettingsPage() {
 
   // Active / grace / past-due subscription so the membership panel
   // can render the right status banner.
+  //
+  // `kind` is NOT optional here. An ORG bookkeeping row is written against
+  // the OWNER's userId (api/orgs/[slug]/checkout/usdc/route.ts:396), so
+  // without this filter the $99 org row rendered as a personal $18 Sigma
+  // Membership carrying the ORG's renewal date — and SubscriptionCard's
+  // manage modal cancels BY THIS ROW ID, so "Cancel membership" stamped
+  // canceledAt on the org's billing row. Every writer of a personal
+  // membership sets GREEN_MATRIX (stripe/checkout, matrix/checkout,
+  // solana/create, stripe-webhook), and every other reader filters on it —
+  // api/me/subscriptions/route.ts:54, lib/badges.ts, the renewal crons.
+  // This query was the outlier.
   const sub = await prisma.subscription.findFirst({
     where: {
       userId: user.id,
+      kind: "GREEN_MATRIX",
       status: { in: ["ACTIVE", "GRACE_PERIOD", "PAST_DUE"] as any },
     },
     orderBy: { updatedAt: "desc" },
@@ -124,6 +142,12 @@ export default async function SettingsPage() {
     where: { payeeId: user.id, status: "paid" },
     _sum: { amountUsdCents: true },
   });
+
+  // Referral program entitlement — same source as the badges
+  // (getBadgesForUsers): $18 Matrix subscription OR a $9 Delta seat.
+  // Earnings above are NOT gated: a lapse pauses the perk, it never
+  // erases money already earned.
+  const referralAccess = await hasReferralProgramAccess(user.id);
 
   // Per-followee notification preferences ("reminders") so the
   // NotificationsSettings panel can render the live list.
@@ -246,6 +270,12 @@ export default async function SettingsPage() {
         }))}
       />
 
+      {/* ── 3b. CREATOR SUBSCRIPTIONS — monetization card (phase 3).
+          Client-fetching (GET /api/creator-subs/settings) and rendered
+          inline like SubscriptionsPanel: the card owns its own chrome,
+          entitlement/lock states included. */}
+      <CreatorSubsCard />
+
       {/* ── 4. FOUNDER BADGE ─────────────────────────────────────
           Standalone card — visual content (the badge image upload),
           so it stays expanded inline rather than collapsing into a
@@ -302,6 +332,12 @@ export default async function SettingsPage() {
             user's notification prefs API and the per-followee
             reminders list. No dead links here. */}
         <SettingsModalCard
+          // Required for the hash auto-open (SettingsModalCard.tsx:80-86).
+          // ProfileHeader's bell menu links to /settings#reminders, and
+          // <section id="reminders"> only exists INSIDE the open modal — so
+          // without an id here that link dropped the user at the top of
+          // Settings with nothing opened and nothing to scroll to.
+          id="reminders"
           title="Notifications"
           subtitle="Choose which alerts you receive and from whom."
           icon={<Bell size={16} />}
@@ -413,13 +449,31 @@ export default async function SettingsPage() {
             real referral code, share URL, and lifetime earnings. */}
         <SettingsModalCard
           title="Affiliate Program"
-          subtitle="Earn 39% of every payment from accounts you refer, forever."
+          /* NOT "forever" — the program is gated (Matrix or a Delta seat) and
+             a lapse stops NEW accrual. The duration clause is the single
+             exported REFERRAL_DURATION_LABEL so this can't drift from the
+             other three surfaces that make the same promise. */
+          subtitle={`Earn ${REFERRAL_SUB_PCT_MATRIX}% of every payment from accounts you refer, ${REFERRAL_DURATION_LABEL}.`}
           icon={<Share2 size={16} />}
         >
+          {/* The code is withheld server-side unless the viewer holds the
+              $18 Matrix subscription or a $9 Delta seat — never render a
+              code the payout writers would refuse to pay on. */}
           <AffiliateShareCard
-            referralCode={user.referralCode}
-            referralUrl={`https://sigma.app/signup?ref=${user.referralCode}`}
+            referralCode={referralAccess ? user.referralCode : null}
+            // Built from NEXT_PUBLIC_APP_URL like the other three sites that
+            // hand out this link — (app)/layout.tsx:262, referrals/page.tsx:148
+            // and api/wallet/referrals-summary/route.ts:57. The hardcoded
+            // sigma.app host meant that on beta (and on localhost) this card
+            // and its "Share to Timeline" body published a link to a DIFFERENT
+            // host than the nav pill, so the ?ref= was never attributed.
+            referralUrl={
+              referralAccess
+                ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${user.referralCode}`
+                : null
+            }
             lifetimeEarningsCents={earnings._sum.amountUsdCents ?? 0}
+            programAccess={referralAccess}
           />
         </SettingsModalCard>
 

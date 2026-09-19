@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { memo, useRef, useState } from "react";
 import {
-  Bookmark,
-  BookmarkCheck,
   Heart,
+  Megaphone,
   MessageCircle,
   Headphones,
   Play,
@@ -22,20 +22,43 @@ import {
   Bell,
   Check,
   Loader2,
+  Lock,
+  PictureInPicture2,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
-import { PostActionsMenu } from "@/components/post/PostActionsMenu";
+import { CreatorSubscribeModal } from "@/components/creator-subs/CreatorSubscribeModal";
+import {
+  PostActionsMenu,
+  PortalDropdown,
+} from "@/components/post/PostActionsMenu";
 import { ReactionButton, ReactionSummary } from "@/components/post/ReactionButton";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import {
   HostCameraPreview,
   useInViewport,
 } from "@/components/post/HostCameraPreview";
 import { ChartPlaceholder } from "@/components/stream/ChartPlaceholder";
+import { ReplayModal } from "@/components/streams/ReplayModal";
 import { ClipButton } from "@/components/post/ClipButton";
-import { LaunchCueCard } from "@/components/launchpad/LaunchCueCard";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { reactionSourceFromPost } from "@/lib/reaction-sources";
+import { seedFrom } from "@/lib/cuecards/seeds";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
+import { CuePill, tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
+import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
+import {
+  CalloutTimelineHeader,
+  useTimelineCallout,
+} from "@/components/feed/CalloutTimelineHeader";
+import {
+  TimelineLaunchCard,
+  TimelineMarketCard,
+} from "@/components/cuecards/TimelineCueCards";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
+import { marketToCueVM } from "@/components/cuecards/adapters";
 import {
   LivePredictionCard,
   type LivePredictionCardData,
@@ -44,7 +67,13 @@ import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngag
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { tunedInFor } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
-import { formatRelative, cn } from "@/lib/utils";
+import { claimHeartReward, heartRewardKey } from "@/lib/heartCooldown";
+import { cn } from "@/lib/utils";
+import { RelativeTime } from "@/components/ui/RelativeTime";
+// LIVE timeline shares open the v2 room through the SAME controller the
+// canonical LiveSpaceCard uses — the overlay card below is a Link for
+// new-tab semantics only; a plain click is intercepted into openRoom().
+import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 
 export interface LinkedStream {
   id: string;
@@ -123,6 +152,8 @@ export interface PostCardData {
     kind: "image" | "video" | string;
     width: number | null;
     height: number | null;
+    /** Video length in seconds when known (persisted at create). */
+    durationSec?: number | null;
   }[];
   counts?: {
     likes: number;
@@ -152,11 +183,36 @@ export interface PostCardData {
   contentDisclosure?: "NONE" | "SENSITIVE" | "AI_GENERATED" | "GRAPHIC";
   promotionalLabel?: boolean;
   editedAt?: string | null;
+  /** Creator subscriptions (phase 3): the post's content audience —
+   *  "SUBSCRIBERS" shows the pill even on readable (author/subscriber)
+   *  views. */
+  audience?: "PUBLIC" | "SUBSCRIBERS";
+  /** True when the fetch layer REDACTED this post for the viewer (body
+   *  null, media urls stripped) — renders the locked card + Subscribe
+   *  CTA in place of content. Counts/engagement stay live. */
+  gated?: boolean;
+  gate?: { priceUsd: number | null } | null;
   /** Fired when the user clicks the quote button — parent owns the compose modal. */
   onQuotePost?: never; // not on data; handled via prop on PostCard
 }
 
-export function PostCard({
+/** Id prefixes that mark a post as a DEMO_MODE fixture with no Post row —
+ *  see the isFixturePost block inside the component for what each shape is
+ *  and why the list keeps growing. ADD NEW SEED SHAPES HERE, not inline:
+ *  every prefix missing from this list ships as "hearts don't work". */
+const FIXTURE_POST_ID_PREFIXES = [
+  "__fake_",
+  "p_fy_",
+  "p_tr_",
+  "demo-",
+  "clip-post-",
+];
+
+// Memo boundary (perf, 2026-07-26): feed pagination re-renders the whole
+// column 2-3x per appended page; post objects keep their identity across
+// appends and FeedTabs pins onDeleted, so memo limits those renders to
+// the NEW page's cards. Callers passing inline props simply opt out.
+export const PostCard = memo(function PostCard({
   post,
   onQuoteRequested,
   embedded,
@@ -182,6 +238,13 @@ export function PostCard({
     onQuoteRequested ??
     ((p: PostCardData) => quoteCtx?.openQuoteModal(p));
 
+  // Clip Studio in reaction mode over THIS post (repost menu → React).
+  // State-held so the source reference stays stable while the studio is
+  // open (its reset-on-open keys on the reactionTo reference).
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
+
   // Optimistic engagement state
   const initial = post.viewer ?? {
     liked: false,
@@ -205,6 +268,29 @@ export function PostCard({
   const quotedMarket = post.quotedMarket ?? null;
   const isQcard = !embedded && !!(quotedLaunch || quotedMarket);
 
+  // Whole-Q-card click → the token's full-page trading view. Same
+  // canonical URL LaunchpadPageLayout itself navigates with
+  // (?token=<mint> drives the Padre-style TokenTradingView). A div
+  // onClick (not a <Link>) so the cue card's inner star button can
+  // stopPropagation without triggering a native anchor navigation.
+  const router = useRouter();
+  // Founder 2026-08-10: Q-card taps open the SEMI-EXPANDED ticket first
+  // (dock or modal per the platform rule); its Expand goes to the full view.
+  const { openTokenSemi, portal: tokenSemiPortal } = useOpenTokenSemi();
+
+  // TIMELINE CALLOUT HEADER — when the author of this token Q-card genuinely
+  // CALLED that token, the generic byline above the bubble is replaced by the
+  // callout line (@handle · called-at MC · current MC · multiple ±%). Real
+  // Callout rows only (GET /api/callouts/by-mint); null → the byline stays.
+  // Called unconditionally and BEFORE the `embedded` early return so hook
+  // order is stable; a null mint is the hook's documented no-fetch input, and
+  // `isQcard` is already false in embedded mode.
+  const timelineCallout = useTimelineCallout({
+    mint: isQcard && quotedLaunch ? quotedLaunch.mint : null,
+    username: post.author.username,
+    nearIso: post.createdAt,
+  });
+
   const [liked, setLiked] = useState(initial.liked);
   const [reactionEmoji, setReactionEmoji] = useState<string | null>(
     initial.reactionEmoji ?? (initial.liked ? "❤️" : null)
@@ -218,10 +304,76 @@ export function PostCard({
   const [bookmarkCount, setBookmarkCount] = useState(initialCounts.bookmarks);
   const [repostCount, setRepostCount] = useState(initialCounts.reposts);
 
+  // Diamond counter shown in the engagement row (just before the ⋮ menu, per
+  // review): the cue-card economy — a fresh heart from the viewer MINTS a
+  // diamond, so the count ticks up (with a sigma-count-pop) the moment they
+  // react. The seeded 40–4040 base is a DEMO seam — outside demo a real
+  // post shows only real mints (the viewer's own heart until a per-post
+  // diamond aggregate exists server-side).
+  const baseDiamonds = DEMO_MODE
+    ? 40 + (seedFrom(`${post.id}-diamonds`) % 4000)
+    : 0;
+  const diamondCount = baseDiamonds + (liked ? 1 : 0);
+
+  // ── DIAMOND REWARD ANIMATION ────────────────────────────────────────
+  // The app-wide heart reward (heart flutters up, the ◆ chip explodes,
+  // one diamond flies to the viewer's footer PTS counter, one flies to
+  // the post AUTHOR) — the exact same bus every other surface uses
+  // (BountyCard, CreatorTokenCard, LiveCardReactions, …). It is NULL
+  // outside a DiamondRewardsProvider, so every call below is optional-
+  // chained: a surface that doesn't mount the bus simply gets no FX
+  // instead of a crash.
+  const rewards = useDiamondRewards();
+  /** The ◆ chip in the engagement row — origin of the explosion. */
+  const diamondChipRef = useRef<HTMLSpanElement>(null);
+  /** The author's @handle in the byline — the reward's second
+   *  destination (the creator's diamond). */
+  const creatorRef = useRef<HTMLSpanElement>(null);
+
+  /**
+   * Fire the reward — ONLY on a genuine no-react → reacted transition.
+   *
+   * This is the single most important correctness rule on this card.
+   * The points engine (src/lib/points.ts) is DERIVED: the liker earns
+   * from `like.count({ where: { userId } })` and the author earns from
+   * the likes-RECEIVED aggregate. Both read the SAME single Like row,
+   * and POST /api/posts/[id]/like UPSERTS one row per (user, post).
+   * So swapping ❤️ → 🔥 mints nothing new, and neither does un-reacting
+   * and re-reacting the same row. Animating either one would promise a
+   * diamond the engine will never pay.
+   */
+  /** The author's @handle rect, measured at press time. Handed to the
+   *  Q-card's MarketEngagementRow so ITS heart sends the creator diamond
+   *  to the same place this card's own heart does. Returns null when the
+   *  byline was replaced by the callout header (no handle span) — the
+   *  bus then simply skips the creator leg. */
+  const getCreatorRect = () =>
+    creatorRef.current?.getBoundingClientRect() ?? null;
+
+  function fireHeartReward(heartRect: DOMRect | null | undefined) {
+    if (!rewards || !heartRect) return;
+    // 60-MINUTE COOLDOWN (founder, 2026-08-03) — the app-standard
+    // sigma:heart:<…> window, claimed only after the guards above so a tap
+    // that could not animate anyway never burns it. The LIKE is untouched:
+    // the optimistic state, the emoji chips and the POST all still run.
+    // Only the flyer + the footer PTS bonus are withheld, which is exactly
+    // the drift the derived points engine never pays for (see the doc
+    // comment on setReaction and src/lib/heartCooldown.ts).
+    if (!claimHeartReward(heartRewardKey("post", post.id, viewerUserId)))
+      return;
+    rewards.rewardFromHeart({
+      heartRect,
+      diamondRect: diamondChipRef.current?.getBoundingClientRect() ?? null,
+      creatorRect: creatorRef.current?.getBoundingClientRect() ?? null,
+      amount: 1,
+    });
+  }
+
   async function toggleBookmark() {
     const next = !bookmarked;
     setBookmarked(next);
     setBookmarkCount((c) => c + (next ? 1 : -1));
+    if (isFixturePost) return; // no DB row to write against
     try {
       const res = await fetch("/api/bookmarks", {
         method: next ? "POST" : "DELETE",
@@ -249,10 +401,46 @@ export function PostCard({
     });
   }
 
+  // DEMO_MODE fixture posts (buildFakeEndedPosts → "__fake_…" ids) have no
+  // Post row, so every engagement POST against them fails on the FK and the
+  // optimistic state rolls back — the "hearts don't work on my profile"
+  // report on any demo build. Treat them as local-only, the same seam
+  // MarketEngagementRow uses for `t-` token subjects.
+  // Fixture ids come in TWO shapes and the guard originally covered only the
+  // first: buildFakeEndedPosts uses "__fake_…" (profile) and MOCK_FOR_YOU_POSTS
+  // uses "p_fy_…" (For You). The p_fy_ posts therefore still POSTed to
+  // /api/posts/p_fy_1/like, which 404s, so hearts/bookmarks/reposts landed
+  // optimistically and then rolled back — the original "hearts don't work"
+  // symptom, on any demo build.
+  // THIRD shape, found while wiring the like reward: the DEMO PERSONA
+  // posts (src/lib/profile-demo.ts → "demo-profile-…", plus the
+  // "demo-callout-…" / "demo-qcard-…" / "demo-market-…" siblings) render
+  // on the PROFILE timeline — the exact surface the reward work had to
+  // cover — and they have no Post row either. They were still POSTing to
+  // /api/posts/demo-profile-…/like, which answers 404 (401 on the
+  // unauthenticated /preview), so the heart lit up and then bounced
+  // straight back: "hearts don't work on my profile", third variant.
+  // FOURTH and FIFTH shapes, both merged into the For You / Following seed
+  // by FeedTabs' DEMO_TIMELINE_TAIL: MOCK_TRENDING_POSTS ("p_tr_…") and the
+  // MOCK_CLIPS timeline posts ("clip-post-…"). Same 404-then-rollback as the
+  // three above — src/lib/bookmarks/demoBookmarks.ts had been re-issuing its
+  // trending picks under "__fake_bm_" ids purely to dodge this gap.
+  // Real Post ids are Prisma cuids, so no genuine row can collide with
+  // these prefixes (a cuid is [a-z0-9] only — no underscore, no hyphen).
+  const isFixturePost = FIXTURE_POST_ID_PREFIXES.some((p) =>
+    post.id.startsWith(p)
+  );
+
+  /** Destination of every "open this post" affordance (Reply, and the quote
+   *  embed's own frame). Null on a fixture post: /posts/[id] resolves the id
+   *  against the Post table and notFound()s when it misses, so a link there
+   *  is a guaranteed 404 on the seeded feed. */
+  const replyHref = isFixturePost ? null : `/posts/${post.id}`;
+
   /** Set the viewer's reaction to `next` — replaces the current emoji
    *  if any. The total like count only changes when going from no-react
    *  to react (or react to no-react via clearReaction). */
-  async function setReaction(next: string) {
+  async function setReaction(next: string, heartRect?: DOMRect | null) {
     const wasLiked = liked;
     const prev = reactionEmoji;
     // Optimistic
@@ -260,6 +448,14 @@ export function PostCard({
     setReactionEmoji(next);
     if (!wasLiked) setLikeCount((c) => c + 1);
     adjustReactionRow(prev, next);
+    // Reward fires on the ADD only (see fireHeartReward). An emoji SWAP
+    // on an already-liked post lands here too — `wasLiked` is what keeps
+    // it from minting a second diamond, and the 60-minute cooldown inside
+    // fireHeartReward covers the unlike → re-like case. Fired optimistically, before the
+    // round-trip, so the animation is instant rather than waiting on the
+    // network (the same order every other reward surface uses).
+    if (!wasLiked) fireHeartReward(heartRect);
+    if (isFixturePost) return; // no DB row to write against
     try {
       const res = await fetch(`/api/posts/${post.id}/like`, {
         method: "POST",
@@ -284,6 +480,15 @@ export function PostCard({
   /** Remove the viewer's reaction entirely. */
   async function clearReaction() {
     if (!liked) return;
+    if (isFixturePost) {
+      // Local-only: mirror the optimistic clear without a doomed roundtrip.
+      setLiked(false);
+      const prev = reactionEmoji;
+      setReactionEmoji(null);
+      setLikeCount((c) => Math.max(0, c - 1));
+      adjustReactionRow(prev, null);
+      return;
+    }
     const prev = reactionEmoji;
     setLiked(false);
     setReactionEmoji(null);
@@ -309,6 +514,7 @@ export function PostCard({
     const next = !reposted;
     setReposted(next);
     setRepostCount((c) => c + (next ? 1 : -1));
+    if (isFixturePost) return; // no DB row to write against
     try {
       const res = await fetch(`/api/posts/${post.id}/repost`, {
         method: next ? "POST" : "DELETE",
@@ -322,26 +528,65 @@ export function PostCard({
 
   // Embedded variant — used inside a quote post. Skip action buttons.
   if (embedded) {
+    const openQuoted = () => {
+      if (replyHref) router.push(replyHref);
+    };
     return (
-      <Link
-        href={`/profile/${post.author.username}`}
-        className="block mt-3 rounded-2xl border border-ink-600 px-3 py-2.5 hover:bg-ink-800/40 transition"
+      // role="link" rather than an <a>: the embed can contain a <video> with
+      // native controls, and inside an anchor every play/pause/scrub click
+      // bubbles into a navigation instead. Same seam the quoted-launch cue
+      // card above uses — inner controls stop propagation, the frame doesn't.
+      // Target is the QUOTED POST (X convention), not its author's profile;
+      // a fixture quote has no detail page, so it stays inert there.
+      <div
+        role={replyHref ? "link" : undefined}
+        tabIndex={replyHref ? 0 : undefined}
+        aria-label={
+          replyHref
+            ? `Open @${post.author.username}'s quoted post`
+            : undefined
+        }
+        onClick={replyHref ? openQuoted : undefined}
+        onKeyDown={
+          replyHref
+            ? (e) => {
+                // Only Enter pressed ON the frame itself — a keypress aimed at
+                // the embedded video's controls bubbles here too.
+                if (e.key === "Enter" && e.target === e.currentTarget)
+                  openQuoted();
+              }
+            : undefined
+        }
+        className={cn(
+          "block mt-3 rounded-2xl border border-ink-600 px-3 py-2.5 transition",
+          replyHref && "cursor-pointer hover:bg-ink-800/40"
+        )}
       >
         <div className="flex items-center gap-2 text-xs">
-          <Avatar src={post.author.avatarUrl} alt={post.author.username} size={20} />
+          <Avatar src={post.author.avatarUrl} alt={post.author.username} size={32} />
           <span className="font-bold text-white truncate">
             {post.author.displayName ?? post.author.username}
           </span>
           <span className="text-ink-400 truncate">@{post.author.username}</span>
           <span className="text-ink-500">·</span>
-          <span className="text-ink-400">{formatRelative(post.createdAt)}</span>
+          <RelativeTime date={post.createdAt} className="text-ink-400" />
         </div>
+        {/* Gated embed — compact lock note (the quoted content was
+            redacted server-side; the full lock wall lives on the
+            top-level card, not inside quote frames). */}
+        {post.gated && (
+          <div className="mt-2 flex items-center gap-2 rounded-xl border border-green-500/30 bg-green-500/5 px-3 py-2 text-[12px] text-green-300 font-semibold">
+            <Lock size={12} />
+            Subscribers only
+            {post.gate?.priceUsd != null && ` · $${post.gate.priceUsd}/mo`}
+          </div>
+        )}
         {post.body && (
           <p className="mt-1 text-sm text-ink-100 whitespace-pre-wrap break-words line-clamp-4">
             {post.body}
           </p>
         )}
-        {post.media.length > 0 && (
+        {!post.gated && post.media.length > 0 && (
           <div className="mt-2 rounded-xl overflow-hidden border border-ink-600 aspect-video relative bg-ink-800">
             {post.media[0].kind === "video" ? (
               <video
@@ -350,6 +595,10 @@ export function PostCard({
                 className="w-full h-full object-cover"
                 controls
                 playsInline
+                // Play/pause/scrub clicks land on the <video>; keep them out of
+                // the frame's navigation handler. (Tapping the image branch
+                // still opens the quoted post — only the controls are exempt.)
+                onClick={(e) => e.stopPropagation()}
               />
             ) : (
               <Image
@@ -362,7 +611,7 @@ export function PostCard({
             )}
           </div>
         )}
-      </Link>
+      </div>
     );
   }
 
@@ -379,34 +628,64 @@ export function PostCard({
         </Link>
 
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-1 text-sm">
-            <Link
-              href={`/profile/${post.author.username}`}
-              className="font-bold text-white hover:underline"
-            >
-              {post.author.displayName ?? post.author.username}
-            </Link>
-            {post.author.badges && post.author.badges.length > 0 && (
-              <BadgeRow badges={post.author.badges} size={14} />
-            )}
-            <span className="text-ink-400">@{post.author.username}</span>
-            <span className="text-ink-400">·</span>
-            <span className="text-ink-400">{formatRelative(post.createdAt)}</span>
-            {post.editedAt && (
-              <span
-                className="text-ink-500 italic"
-                title={`Edited ${new Date(post.editedAt).toLocaleString()}`}
+          {/* HEADER ABOVE THE BUBBLE. A token Q-card whose author really
+              called that token gets the CALLOUT line instead of the generic
+              byline: one line, @handle (green, hover bubble, real profile
+              link) on the left, called-at MC / current MC / multiple ±% on
+              the right. Everything else — and any Q-card with no matching
+              Callout row — keeps the standard byline below. The post's own
+              timestamp moves into the callout line's tooltips (the call's
+              age is the relevant clock there). */}
+          {timelineCallout && quotedLaunch ? (
+            <CalloutTimelineHeader
+              launch={quotedLaunch}
+              callout={timelineCallout}
+              badges={post.author.badges}
+            />
+          ) : (
+            <div className="flex items-center gap-1 text-sm">
+              <Link
+                href={`/profile/${post.author.username}`}
+                className="font-bold text-white hover:underline"
               >
-                · edited
+                {post.author.displayName ?? post.author.username}
+              </Link>
+              {post.author.badges && post.author.badges.length > 0 && (
+                <BadgeRow badges={post.author.badges} size={14} />
+              )}
+              {/* The author's handle IS the reward's creator target —
+                  one diamond flies here on a like (creatorRect). */}
+              <span ref={creatorRef} className="text-ink-400">
+                @{post.author.username}
               </span>
-            )}
-          </div>
+              <span className="text-ink-400">·</span>
+              <RelativeTime date={post.createdAt} className="text-ink-400" />
+              {post.editedAt && (
+                <span
+                  className="text-ink-500 italic"
+                  title={`Edited ${new Date(post.editedAt).toLocaleString()}`}
+                >
+                  · edited
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Disclosure + promotional pills — sit between the byline and the
-              body so they're impossible to miss. */}
+              body so they're impossible to miss. The Subscribers pill
+              marks readable subscriber-only posts (author / subscriber
+              view); gated viewers get the full lock card below instead. */}
           {(post.contentDisclosure && post.contentDisclosure !== "NONE") ||
-          post.promotionalLabel ? (
+          post.promotionalLabel ||
+          (post.audience === "SUBSCRIBERS" && !post.gated) ? (
             <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {post.audience === "SUBSCRIBERS" && !post.gated && (
+                <DisclosurePill
+                  icon={<Lock size={11} />}
+                  label="Subscribers"
+                  className="border-green-500/50 text-green-300 bg-green-500/10"
+                />
+              )}
               {post.contentDisclosure === "SENSITIVE" && (
                 <DisclosurePill
                   icon={<Eye size={11} />}
@@ -438,38 +717,124 @@ export function PostCard({
             </div>
           ) : null}
 
+          {/* Locked content — the fetch layer stripped body/media for
+              this viewer; render the lock wall in their place. The
+              engagement bar below stays live (counts intact). */}
+          {post.gated && <GatedContentWall post={post} />}
+
           {post.body && (
             <p className="mt-1 text-white whitespace-pre-wrap break-words">
               {post.body}
             </p>
           )}
 
-          {/* Token / prediction-market Q-card. The quoter's text (if
-              any) sits above via the body block, then the cue card,
-              with MarketEngagementRow beneath it so the 📣 Call button
-              appears in the engagement bar. The token card keeps the
-              full-bleed h-[280px] frame; the prediction card now uses
-              the image-top CreatorTokenCard-style layout, which sizes
-              to its own content (no fixed height). */}
+          {/* Token / pre-sale / prediction-market Q-card. The quoter's
+              text (if any) sits above via the body block, then the
+              HORIZONTAL timeline cue card (TimelineLaunchCard /
+              TimelineMarketCard — cuecards layout="timeline": clean art
+              square left, content column right, ◆/♥ reactions bottom),
+              inside a padded border frame that sizes to its own content.
+              MarketEngagementRow sits beneath so the 📣 Call button
+              appears in the engagement bar. */}
           {isQcard && (
             <div className="mt-3">
               {quotedLaunch ? (
-                <div className="h-[280px] rounded-2xl overflow-hidden border border-ink-700">
-                  <LaunchCueCard launch={quotedLaunch} compact />
+                <div
+                  role="link"
+                  tabIndex={0}
+                  aria-label={`Open ${quotedLaunch.ticker} on the launchpad`}
+                  // Round 28 (user) → amended 2026-08-10: quoted Q-cards
+                  // open the semi-expanded ticket first (dock where a dock
+                  // column exists, TakeoverModalShell elsewhere); the
+                  // ticket's Expand lands on the V2 trade view.
+                  onClick={(e) => {
+                    // {tokenSemiPortal} mounts TakeoverModalShell on <body>,
+                    // but its clicks (✕, backdrop) bubble through the REACT
+                    // tree back to this wrapper — without this guard every
+                    // dismiss instantly reopened the ticket.
+                    if (!e.currentTarget.contains(e.target as Node)) return;
+                    // Cmd/Ctrl/Shift-click = open-in-new-tab muscle memory;
+                    // a div role=link has no href to honor it, so do it by
+                    // hand with the full trade view.
+                    if (e.metaKey || e.ctrlKey || e.shiftKey) {
+                      window.open(
+                        tokenHref(quotedLaunch.mint),
+                        "_blank",
+                        "noopener"
+                      );
+                      return;
+                    }
+                    openTokenSemi(quotedLaunch);
+                  }}
+                  onAuxClick={(e) => {
+                    // Middle-click — same new-tab intent.
+                    if (e.button !== 1) return;
+                    if (!e.currentTarget.contains(e.target as Node)) return;
+                    window.open(
+                      tokenHref(quotedLaunch.mint),
+                      "_blank",
+                      "noopener"
+                    );
+                  }}
+                  onKeyDown={(e) => {
+                    // Only act on Enter pressed ON the wrapper itself —
+                    // inner controls (the cue card's star button) stop
+                    // click propagation but their Enter KEYDOWN bubbles
+                    // here, and acting on it would toggle the favorite
+                    // AND navigate in the same keypress.
+                    if (e.key === "Enter" && e.target === e.currentTarget) {
+                      openTokenSemi(quotedLaunch);
+                    }
+                  }}
+                  className="rounded-2xl border border-ink-700 cursor-pointer p-3"
+                >
+                  <TimelineLaunchCard
+                    launch={quotedLaunch}
+                    onOpen={() => openTokenSemi(quotedLaunch)}
+                  />
+                  {tokenSemiPortal}
                 </div>
               ) : quotedMarket ? (
-                <div className="rounded-2xl overflow-hidden border border-ink-700">
-                  <LivePredictionCard market={quotedMarket} compact />
+                <div className="rounded-2xl border border-ink-700 p-3">
+                  {/* TimelineMarketCard shapes BINARY markets only (returns
+                      null otherwise) — multi-outcome/sports quotes fall back
+                      to the compact LivePredictionCard so the frame is never
+                      an empty bordered box. */}
+                  {marketToCueVM(quotedMarket) ? (
+                    <TimelineMarketCard market={quotedMarket} />
+                  ) : (
+                    <LivePredictionCard market={quotedMarket} compact />
+                  )}
                 </div>
               ) : null}
-              <div className="mt-1 max-w-md">
+              <div className="mt-1 px-3">
+                {/* Reply routes to the POST detail page (this bubble IS a
+                    post — replies, and the full ⋮ post menu with delete,
+                    live there). The strip's other actions stay subject-
+                    scoped; an in-row post-⋮ needs a design call (two
+                    kebabs in one row) — flagged.
+                    Fixture Q-cards have no Post row, so the detail page
+                    notFound()s — leave onReply unset there rather than
+                    routing the demo feed's pinned cards into a 404.
+                    `hideReply` must travel WITH that decision: the row draws
+                    the Comment slot whenever !hideReply, so an unset onReply
+                    on its own left a fully-painted, hoverable button that
+                    does nothing — on the four demo Q-cards pinned to the top
+                    of the feed, the first thing a beta tester clicks. */}
                 {quotedLaunch ? (
                   <MarketEngagementRow
                     market={launchToPredictionShape(quotedLaunch)}
-                    hideReply
+                    onReply={replyHref ? () => router.push(replyHref) : undefined}
+                    hideReply={!replyHref}
+                    getCreatorRect={getCreatorRect}
                   />
                 ) : quotedMarket ? (
-                  <MarketEngagementRow market={quotedMarket} hideReply />
+                  <MarketEngagementRow
+                    market={quotedMarket}
+                    onReply={replyHref ? () => router.push(replyHref) : undefined}
+                    hideReply={!replyHref}
+                    getCreatorRect={getCreatorRect}
+                  />
                 ) : null}
               </div>
             </div>
@@ -477,7 +842,20 @@ export function PostCard({
 
           {/* Live-space share card */}
           {!isQcard && post.stream && (
-            <LiveSpaceCardOverlay stream={post.stream} />
+            <LiveSpaceCardOverlay
+              stream={post.stream}
+              // Un-setting a reminder DELETES the auto-created reminder post
+              // server-side. When the deleted post IS this bubble, drop it the
+              // same way PostActionsMenu's delete does — otherwise it stays
+              // rendered and interactive over a row that no longer exists.
+              onReminderRemoved={
+                onDeleted
+                  ? (deletedPostId) => {
+                      if (deletedPostId === post.id) onDeleted(post.id);
+                    }
+                  : undefined
+              }
+            />
           )}
 
           {/* Quoted post embed */}
@@ -485,7 +863,7 @@ export function PostCard({
             <PostCard post={post.quotedPost} embedded />
           )}
 
-          {!isQcard && post.media.length > 0 && (
+          {!post.gated && !isQcard && post.media.length > 0 && (
             <div
               className={cn(
                 "mt-3 grid gap-1 rounded-2xl overflow-hidden border border-ink-600",
@@ -534,53 +912,93 @@ export function PostCard({
             />
           )}
 
-          {/* Engagement bar — Comments / Repost / Like / Bookmark, plus the
-              3-dot post-actions menu pinned to the bottom-right. Token /
-              prediction-market Q-cards skip this entirely — their
-              engagement bar is the MarketEngagementRow rendered with the
-              cue card above. */}
+          {/* Engagement bar — founder-locked slot order (2026-08-03):
+              heart · repost · comment · callout · ◆ diamonds · ⋮.
+              Bookmark is NOT a slot any more; it lives inside the ⋮
+              post-actions menu. Token / prediction-market Q-cards skip
+              this entirely — their engagement bar is the
+              MarketEngagementRow rendered with the cue card above. */}
           {!isQcard && (
             <div className="mt-3 flex items-center justify-between gap-2 text-ink-400">
               <div className="flex items-center justify-between text-ink-400 max-w-md flex-1">
-                <ActionButton
-                  icon={<MessageCircle size={16} />}
-                  count={initialCounts.comments}
-                  hoverClass="hover:text-blue-400"
-                  label="Reply"
-                  href={`/posts/${post.id}`}
+                {/* Long-PRESS (mouse hold or touch hold) opens the emoji
+                    picker; single-tap = ❤️ everywhere. The component owns
+                    its own picker overlay and hands back the heart pill's
+                    rect so the reward animation can launch from it. */}
+                <ReactionButton
+                  liked={liked}
+                  reactionEmoji={reactionEmoji}
+                  count={likeCount}
+                  onSetReaction={(e, rect) => void setReaction(e, rect)}
+                  onClear={() => void clearReaction()}
                 />
                 <RepostMenu
                   reposted={reposted}
                   count={repostCount}
                   onRepost={toggleRepost}
                   onQuote={() => handleQuoteRequest(post)}
+                  // Quote is the ONE action in this menu that was still wired
+                  // unconditionally: POST /api/posts validates quotedPostId
+                  // first and answers 404 NOT_FOUND, so quoting a fixture
+                  // always failed after the composer had been filled in.
+                  // Repost / react / bookmark all early-return on the same
+                  // flag; the Reply link already nulls out on it.
+                  canQuote={!isFixturePost}
+                  onReact={() => setReactSource(reactionSourceFromPost(post))}
                 />
-                {/* Long-press picker on mobile, single-tap = ❤️ everywhere.
-                    Component owns its own emoji-picker overlay; we feed
-                    it the optimistic state + handlers. */}
-                <ReactionButton
-                  liked={liked}
-                  reactionEmoji={reactionEmoji}
-                  count={likeCount}
-                  onSetReaction={(e) => void setReaction(e)}
-                  onClear={() => void clearReaction()}
-                />
+                {/* Reply → the post detail page, EXCEPT on a fixture post,
+                    which has no Post row for /posts/[id] to find: it goes
+                    inert there (same treatment as 📣 below) rather than
+                    handing the seeded feed a link that always 404s. */}
                 <ActionButton
-                  icon={
-                    bookmarked ? (
-                      <BookmarkCheck size={16} fill="currentColor" />
-                    ) : (
-                      <Bookmark size={16} />
-                    )
-                  }
-                  count={bookmarkCount}
-                  active={bookmarked}
-                  activeClass="text-white"
-                  hoverClass="hover:text-white"
-                  onClick={toggleBookmark}
-                  label={bookmarked ? "Remove bookmark" : "Bookmark"}
+                  icon={<MessageCircle size={16} />}
+                  count={initialCounts.comments}
+                  hoverClass="hover:text-blue-400"
+                  label="Reply"
+                  href={replyHref ?? undefined}
+                  disabled={!replyHref}
+                  disabledTitle="Replies aren't available on demo posts"
                 />
+                {/* 📣 Callout — RENDERED on every post so the six-slot
+                    rhythm never breaks, but INERT on a regular post: a
+                    call is a claim about a token's market cap, and this
+                    post has no token subject to call. Token / market
+                    Q-cards get the live 📣 from MarketEngagementRow
+                    instead (this bar doesn't render for them at all). */}
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  aria-label="Call"
+                  title="Callouts are only available on token posts"
+                  className="inline-flex items-center gap-1.5 text-sm text-ink-600 cursor-not-allowed"
+                >
+                  <span className="h-8 w-8 rounded-full inline-flex items-center justify-center">
+                    <Megaphone size={16} />
+                  </span>
+                </button>
               </div>
+              {/* ◆ diamond counter — earned diamonds for this post, on the
+                  bottom row right before the ⋮ menu; a fresh heart mints one
+                  (count pops). */}
+              <span
+                ref={diamondChipRef}
+                // Same stable hook MarketEngagementRow's ◆ carries: it is how
+                // a cue card embedded in this post (whose timeline layout owns
+                // no in-card ◆) resolves "the item's diamond counter" as the
+                // destination for its star's flying diamond — see
+                // findItemDiamondRect in CueCardStar. Presentation unchanged.
+                data-testid="engagement-diamonds"
+                className="inline-flex shrink-0 items-center gap-1 text-[13px] font-bold text-green-300"
+                title={`${diamondCount} diamonds earned`}
+              >
+                <DiamondGlyph size={13} />
+                <span key={diamondCount} className="sigma-count-pop tabular-nums">
+                  {diamondCount >= 1000
+                    ? `${(diamondCount / 1000).toFixed(1)}K`
+                    : diamondCount}
+                </span>
+              </span>
               {!embedded && (
                 <PostActionsMenu
                   postId={post.id}
@@ -593,6 +1011,17 @@ export function PostCard({
                   replyAudience={post.replyAudience}
                   contentDisclosure={post.contentDisclosure}
                   promotionalLabel={post.promotionalLabel}
+                  // "View analytics" / "View interactions" both route to a
+                  // /posts/[id]/… page that findUnique()s the id and
+                  // notFound()s when it misses — so on a fixture post they
+                  // are dead-end 404s. Same gate the Reply link uses.
+                  analyticsAvailable={!isFixturePost}
+                  // Bookmark moved OUT of the engagement row and into
+                  // this menu (founder, 2026-08-03). Same toggle, same
+                  // amber active state, same count — new home.
+                  bookmarked={bookmarked}
+                  bookmarkCount={bookmarkCount}
+                  onToggleBookmark={toggleBookmark}
                   onDeleted={
                     onDeleted ? () => onDeleted(post.id) : undefined
                   }
@@ -602,7 +1031,80 @@ export function PostCard({
           )}
         </div>
       </div>
+
+      {/* Clip Studio in reaction mode — opened from the repost menu's
+          React action. Lazy: nothing mounts until the first open. */}
+      {!embedded && (
+        <ReactStudioLauncher
+          source={reactSource}
+          onClose={() => setReactSource(null)}
+        />
+      )}
     </article>
+  );
+});
+
+/* ── GatedContentWall ──────────────────────────────────────────────
+ * The locked-content stand-in for redacted subscriber-only posts —
+ * the LiveHero blur + community Lock-wall precedents fused: a blurred
+ * shimmer layer sized like content (taller when the post carries
+ * media), the lock + "Subscribers only · $X/mo" line, and the
+ * Subscribe CTA opening the item-2 USDC checkout. The body/media were
+ * stripped SERVER-side (nothing here to hide — this is presentation,
+ * not security). */
+export function GatedContentWall({ post }: { post: PostCardData }) {
+  const [subOpen, setSubOpen] = useState(false);
+  const hasMedia = post.media.length > 0;
+  return (
+    <div
+      className={cn(
+        "relative mt-2 rounded-2xl border border-green-500/25 overflow-hidden",
+        hasMedia ? "h-[220px]" : "h-[120px]"
+      )}
+      // Stop the row's open-post-detail click navigation — the wall's
+      // only action is Subscribe.
+      onClick={(e) => e.stopPropagation()}
+    >
+      {/* Blur layer — abstract green-on-ink shimmer standing in for the
+          hidden content (urls never reached the client). */}
+      <div
+        aria-hidden
+        className="absolute inset-0 bg-gradient-to-br from-green-500/20 via-ink-800 to-green-400/10 blur-2xl scale-110"
+      />
+      <div className="absolute inset-0 bg-black/45 backdrop-blur-sm" />
+      <div className="relative h-full flex flex-col items-center justify-center gap-2 px-4 text-center">
+        <span className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-green-400/50 bg-green-400/10 text-green-300">
+          <Lock size={15} />
+        </span>
+        <div className="text-[13px] font-extrabold text-white">
+          Subscribers only
+          {post.gate?.priceUsd != null && (
+            <span className="text-green-300"> · ${post.gate.priceUsd}/mo</span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => setSubOpen(true)}
+          className="h-8 px-3.5 rounded-full bg-green-500 hover:bg-green-400 text-black text-[12px] font-extrabold transition active:scale-[0.97]"
+        >
+          Subscribe to @{post.author.username}
+        </button>
+      </div>
+      <CreatorSubscribeModal
+        creator={{
+          username: post.author.username,
+          displayName: post.author.displayName,
+        }}
+        open={subOpen}
+        onClose={() => setSubOpen(false)}
+        onSubscribed={() => {
+          // Content is unlocked server-side now — the simplest honest
+          // refresh is a reload (matches the composer's post-create
+          // convention).
+          if (typeof window !== "undefined") window.location.reload();
+        }}
+      />
+    </div>
   );
 }
 
@@ -637,6 +1139,8 @@ function ActionButton({
   hoverClass,
   label,
   href,
+  disabled,
+  disabledTitle,
 }: {
   icon: React.ReactNode;
   count: number;
@@ -647,13 +1151,17 @@ function ActionButton({
   label: string;
   /** When provided, the action renders as a Link (e.g. comments → /posts/[id]) */
   href?: string;
+  /** Keeps the slot rendered — the engagement bar's rhythm depends on a
+   *  fixed slot count — but drops the link/handler and dims it. */
+  disabled?: boolean;
+  disabledTitle?: string;
 }) {
   const inner = (
     <>
       <span
         className={cn(
           "h-8 w-8 rounded-full inline-flex items-center justify-center transition",
-          hoverClass && "group-hover:bg-ink-800/60"
+          hoverClass && !disabled && "group-hover:bg-ink-800/60"
         )}
       >
         {icon}
@@ -664,8 +1172,23 @@ function ActionButton({
   const className = cn(
     "flex items-center gap-1.5 text-sm transition group",
     active ? activeClass : "text-ink-400",
-    hoverClass
+    !disabled && hoverClass,
+    disabled && "text-ink-600 cursor-not-allowed"
   );
+  if (disabled) {
+    return (
+      <button
+        type="button"
+        disabled
+        aria-disabled="true"
+        aria-label={label}
+        title={disabledTitle}
+        className={className}
+      >
+        {inner}
+      </button>
+    );
+  }
   if (href) {
     return (
       <Link href={href} aria-label={label} className={className}>
@@ -685,15 +1208,29 @@ function RepostMenu({
   count,
   onRepost,
   onQuote,
+  canQuote = true,
+  onReact,
 }: {
   reposted: boolean;
   count: number;
   onRepost: () => void;
   onQuote: () => void;
+  /** False when the post has no Post row for the API to quote against
+   *  (DEMO_MODE fixtures) — the item then renders disabled instead of
+   *  handing the composer a request that always 404s. */
+  canQuote?: boolean;
+  /** Opens the Clip Studio in reaction mode over this post (camera
+   *  green-screen/PiP — same system as clip reactions). */
+  onReact: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  /** Trigger wrapper — the anchor the portaled panel is measured against. */
+  const anchorRef = useRef<HTMLDivElement>(null);
+  /** The portaled panel. REQUIRED by PortalDropdown, which measures it to
+   *  place itself. */
+  const menuRef = useRef<HTMLDivElement>(null);
   return (
-    <div className="relative">
+    <div className="relative" ref={anchorRef}>
       <button
         onClick={() => setOpen((v) => !v)}
         aria-label="Repost"
@@ -709,11 +1246,34 @@ function RepostMenu({
       </button>
       {open && (
         <>
+          {/* z-[200]/z-[210]: at z-30/z-40 the mobile bottom nav (z-[100])
+              painted over this menu, so on a post near the bottom of the
+              viewport the Repost/Quote/React items were covered and
+              untappable. Scrim stays one tier below the panel. */}
           <div
-            className="fixed inset-0 z-30"
+            className="fixed inset-0 z-[200]"
             onClick={() => setOpen(false)}
           />
-          <div className="absolute z-40 mt-1 w-44 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 left-0">
+          {/* PORTALED, not `absolute`. As an inline `absolute mt-1` panel this
+              opened DOWNWARD inside [data-testid="feed-scroll-region"]
+              (lg:overflow-y-auto on both the feed and the profile), so on a
+              post near the bottom of the scroller "Quote Post" and "React"
+              fell outside the clip box and were never painted — measured at
+              1440×790: panel 766→884 against a 790 cut, both items returning
+              null from elementFromPoint. An overflow clip ignores z-index, and
+              the scrim above means wheeling can't bring them back. Same escape
+              hatch the ⋮ menu already uses: PortalDropdown lifts the panel to
+              document.body, position:fixed, and flips it ABOVE the trigger when
+              there's no room below. `side="below" align="left" w-44` reproduce
+              this menu's original geometry exactly. */}
+          <PortalDropdown
+            anchorRef={anchorRef}
+            menuRef={menuRef}
+            ariaLabel="Repost options"
+            side="below"
+            align="left"
+            widthClass="w-44"
+          >
             <button
               onClick={() => {
                 setOpen(false);
@@ -724,17 +1284,40 @@ function RepostMenu({
               <Repeat2 size={14} />
               {reposted ? "Undo repost" : "Repost"}
             </button>
+            {canQuote ? (
+              <button
+                onClick={() => {
+                  setOpen(false);
+                  onQuote();
+                }}
+                className="w-full text-left px-3 py-2 text-sm hover:bg-ink-800 inline-flex items-center gap-2"
+              >
+                <Quote size={14} />
+                Quote Post
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled
+                aria-disabled="true"
+                title="Quotes aren't available on demo posts"
+                className="w-full text-left px-3 py-2 text-sm text-ink-600 cursor-not-allowed inline-flex items-center gap-2"
+              >
+                <Quote size={14} />
+                Quote Post
+              </button>
+            )}
             <button
               onClick={() => {
                 setOpen(false);
-                onQuote();
+                onReact();
               }}
               className="w-full text-left px-3 py-2 text-sm hover:bg-ink-800 inline-flex items-center gap-2"
             >
-              <Quote size={14} />
-              Quote post
+              <PictureInPicture2 size={14} />
+              React
             </button>
-          </div>
+          </PortalDropdown>
         </>
       )}
     </div>
@@ -750,34 +1333,78 @@ function formatNumber(n: number): string {
 /**
  * Live-space card embedded inside a Post when post.streamId is set.
  *
- * Three states with three different shapes:
- *   • LIVE  — big aspect-[16/9] card. Glowing LIVE pill + title on
- *             the left, headphones + listener count + audience
- *             stack on the right, host avatar + @handle + "Host"
- *             pill at the bottom. The wrapping Link is the entire
- *             tap target.
- *   • ENDED — same big card as LIVE so past spaces feel like part
- *             of the same visual family. Differences vs LIVE:
+ * Three states, but only TWO shapes:
+ *   • LIVE + ENDED — the SAME big 16:9 graphic-overlay card (founder
+ *             reference screenshot, 2026-08-03). Four elements painted
+ *             on the art: phase pill top-LEFT (glowing LIVE / quiet
+ *             ENDED), listener chip top-RIGHT (live count / "Tuned In"
+ *             total), the title CENTERED in the card (both axes), and
+ *             the host row (avatar · @handle · HOST) bottom-LEFT.
+ *             LIVE still joins the v2 room through LiveRoomController —
+ *             the Link href is new-tab semantics only; a plain click is
+ *             intercepted into openRoom() exactly like LiveSpaceCard.
+ *   • ENDED-only differences vs LIVE:
  *               - "Ended" badge replaces the LIVE pill (top-left)
  *               - Headphones + "Tuned In" + total count pill
  *                 replaces the live-listener pill (top-right)
  *               - No live audience stack (those listeners are gone)
- *               - Whole card links to the recording when present,
- *                 otherwise to the room page
+ *               - Whole card opens the in-app ReplayModal when a
+ *                 recording is present (the recordingUrl is an HLS
+ *                 .m3u8 manifest browsers can't play natively — it
+ *                 must never be a navigation target), otherwise
+ *                 links to the room page
+ *               - the blue Σ Clip button, bottom-RIGHT, on RECORDED
+ *                 ended spaces only (never on LIVE — `hasRecording`
+ *                 is the load-bearing gate now that LIVE renders
+ *                 this same branch)
  *   • SCHEDULED — keeps the tighter 200px layout (no listeners yet,
  *             no Join CTA, just title + reminder button + date).
  */
-function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
+export function LiveSpaceCardOverlay({
+  stream,
+  onReminderRemoved,
+}: {
+  stream: LinkedStream;
+  /** Fired after the viewer un-sets their reminder, with the id of the
+   *  reminder post the server deleted (null when there wasn't one). */
+  onReminderRemoved?: (deletedPostId: string | null) => void;
+}) {
   const isLive = stream.status === "LIVE";
   const isScheduled = stream.status === "SCHEDULED";
   const isEnded = stream.status === "ENDED";
   const hasRecording = isEnded && !!stream.recordingUrl;
   const primaryHost = stream.hosts[0];
-  const targetHref = isLive
-    ? `/streams/${stream.id}`
-    : hasRecording
-      ? stream.recordingUrl!
-      : `/streams/${stream.id}`;
+  // ENDED-with-recording cards play the VOD in the in-app ReplayModal
+  // (same viewer the /streams ReplayCards use) — recordingUrl is an
+  // HLS playlist, which a browser navigation would download as a raw
+  // .m3u8 file instead of playing.
+  const [replayOpen, setReplayOpen] = useState(false);
+  // The v2 room controller — the SAME join path the canonical
+  // LiveSpaceCard uses. Every (app) route (and the /preview harness)
+  // mounts LiveRoomProvider via AppShell; outside one the hook's own
+  // fallback hard-navigates to /streams/[id], which is exactly what
+  // this card's href did before.
+  const { openRoom } = useLiveRoom();
+
+  // 2026-08-03 (founder reference screenshot) — REVERSES round 38 item 2.
+  // R38 moved LIVE timeline shares onto the canonical LiveSpaceCard
+  // (info printed BELOW the art, no graphic overlay). The founder has now
+  // asked for the graphic-overlay card on LIVE **and** ENDED: "apply this
+  // exact graphic overlay style to both live and ended spaces". So there
+  // is no LIVE early return any more — LIVE falls through to the big card
+  // below, which keeps the two things r38 was actually buying:
+  //   • the v2 join path — `openRoom` above is called from the card's
+  //     onClick instead of letting the Link navigate to legacy /streams;
+  //   • the ♥/◆ de-duplication — this overlay card renders NO in-card
+  //     metric row at all, so the post engagement bar underneath stays
+  //     the only ♥/◆ pair (the d49be19 convention, satisfied by absence
+  //     rather than by `hideMetrics`).
+  // SCHEDULED keeps its own reminder layout — it is not a space card.
+
+  // Always the room page — never the raw recordingUrl manifest. When a
+  // recording exists the plain click is intercepted below to open the
+  // ReplayModal; the href keeps sane new-tab/middle-click semantics.
+  const targetHref = `/streams/${stream.id}`;
 
   // (No local clip state needed — the <ClipButton> component
   // owns its own modal open/close so the host card stays
@@ -826,6 +1453,43 @@ function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
         // is gone. AUDIO mode keeps the meme/background graphic
         // untouched, which is the visual we want on past spaces too.
         viewMode={isEnded ? "AUDIO" : (stream.viewMode ?? "AUDIO")}
+        // Plain clicks never navigate:
+        //   • LIVE → joins the v2 room through LiveRoomController (the
+        //     canonical LiveSpaceCard's exact behaviour — this is what
+        //     the removed r38 early return was buying).
+        //   • ENDED + recorded → opens the in-app ReplayModal.
+        // Modified clicks (cmd/ctrl/shift/alt) keep native new-tab
+        // semantics on the room page for both.
+        onClick={
+          isLive
+            ? (e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                openRoom(stream.id, {
+                  // Platform rule (same as Go Live / the drawer): populate the
+                  // Docking Station where a dock column exists — the
+                  // controller's effectiveHome falls back to the modal when it
+                  // doesn't — instead of always modal.
+                  surface: "dock",
+                  meta: {
+                    title: stream.title,
+                    hostName:
+                      primaryHost?.displayName ?? primaryHost?.username,
+                    hostUsername: primaryHost?.username,
+                    hostUserId: primaryHost?.id,
+                    hostAvatarUrl: primaryHost?.avatarUrl,
+                    listenerCount,
+                  },
+                });
+              }
+            : hasRecording
+              ? (e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                  e.preventDefault();
+                  setReplayOpen(true);
+                }
+              : undefined
+        }
       >
         <div
           className={
@@ -835,11 +1499,33 @@ function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
           }
         />
         <div className="relative h-full flex flex-col justify-between px-7 py-6">
-          {/* TOP — phase pill + title left; phase-aware listener
-              chip on the right. LIVE shows the glowing green pill +
-              live count + audience stack; ENDED shows a quieter
-              "Ended" pill + total "Tuned In" count (no audience
-              stack since those listeners are no longer present). */}
+          {/* TITLE — its own centered layer (founder reference), NOT a
+              sibling of the pill: absolutely positioned with SYMMETRIC
+              insets so its box centre is the CARD's centre on both axes
+              while the pills stay pinned top-left/top-right and the host
+              row bottom-left. The 76px vertical insets clear the pill
+              (~48px from the top) and the 44px host avatar (~68px from
+              the bottom), so a long title can never collide with either
+              — it clamps to two lines instead. `pointer-events-none`
+              keeps the whole layer transparent to the wrapping Link.
+              Both phases share the ENDED size treatment now that they
+              share the layout: text-xl on mobile, text-4xl at lg. */}
+          <div className="pointer-events-none absolute inset-x-7 top-[76px] bottom-[76px] flex items-center justify-center">
+            <h3
+              className={cn(
+                "text-white drop-shadow text-center leading-tight line-clamp-2",
+                "text-xl lg:text-4xl font-extrabold lg:leading-[1.1] tracking-tight"
+              )}
+            >
+              {stream.title}
+            </h3>
+          </div>
+
+          {/* TOP — phase pill left; phase-aware listener chip on the
+              right. LIVE shows the glowing green pill + live count +
+              audience stack; ENDED shows a quieter "Ended" pill +
+              total "Tuned In" count (no audience stack since those
+              listeners are no longer present). */}
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-col gap-3 min-w-0 flex-1">
               {isLive ? (
@@ -868,24 +1554,6 @@ function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
                   ENDED
                 </span>
               )}
-              {/* Title — LIVE keeps the existing text-xl (20px) so the
-                  card chrome stays balanced with the listener pill /
-                  audience stack. ENDED jumps to text-4xl on desktop
-                  (~1.8× larger) so past spaces still read weightier
-                  than live ones in a mixed feed but don't dominate
-                  the column. Mobile keeps text-xl on both — the
-                  smaller viewport doesn't have room for the larger
-                  desktop treatment. */}
-              <h3
-                className={cn(
-                  "text-white drop-shadow leading-tight line-clamp-2",
-                  isLive
-                    ? "text-xl font-bold"
-                    : "text-xl lg:text-4xl font-extrabold lg:leading-[1.1] tracking-tight"
-                )}
-              >
-                {stream.title}
-              </h3>
             </div>
             <div className="shrink-0 flex items-center gap-2">
               {tunedInTotal !== null && (
@@ -932,7 +1600,7 @@ function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
               left; "Clip" button on the right (ENDED + recorded
               only). The wrapping LiveCardWrapper IS the Link, so
               the Clip button stops propagation + preventDefault to
-              avoid navigating to the recording. The button is
+              avoid opening the replay. The button is
               visible to everyone — not gated to the host — so any
               viewer can clip a recorded space and help it spread. */}
           <div className="flex items-center justify-between gap-3 min-w-0">
@@ -945,8 +1613,29 @@ function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
                     size={44}
                     className="ring-2 ring-black shrink-0"
                   />
-                  <span className="text-sm font-semibold text-white truncate">
-                    @{primaryHost.username}
+                  {/* NAME then HANDLE — the ask says "host avatar bottom-left
+                      with name and handle", and this row used to print the
+                      handle alone. Stacked rather than inline so the pair reads
+                      as one identity block against the art and stays legible at
+                      the card's narrow widths; the name is dropped entirely
+                      when the host has no displayName, leaving the original
+                      handle-only row rather than an empty line. */}
+                  <span className="flex min-w-0 flex-col leading-tight">
+                    {primaryHost.displayName && (
+                      <span className="truncate text-sm font-semibold text-white">
+                        {primaryHost.displayName}
+                      </span>
+                    )}
+                    <span
+                      className={cn(
+                        "truncate",
+                        primaryHost.displayName
+                          ? "text-xs text-ink-300"
+                          : "text-sm font-semibold text-white"
+                      )}
+                    >
+                      @{primaryHost.username}
+                    </span>
                   </span>
                   <span className="text-[10px] uppercase tracking-wider font-extrabold px-2 py-0.5 rounded-md bg-white/10 border border-white/30 text-white shrink-0">
                     Host
@@ -955,8 +1644,20 @@ function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
               )}
             </div>
 
+            {/* `hasRecording` is `isEnded && recordingUrl` — LOAD-BEARING
+                now that LIVE renders this same branch: it is the ONLY
+                thing keeping the Σ clip button off live cards.
+                `variant="blue" compact` = the Σ glyph alone in a 32px
+                rounded square, no "Create Clip" label — the founder asked
+                for the logo symbol only. This is the SAME pair
+                /streams ReplayCard already passes (ReplayCard.tsx:129), so
+                the two recorded-space surfaces now render an identical
+                button. (ClipButton's `green` default is left alone, but
+                note it now has no call sites at all.) */}
             {hasRecording && (
               <ClipButton
+                variant="blue"
+                compact
                 space={{
                   id: stream.id,
                   title: stream.title,
@@ -973,59 +1674,71 @@ function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
           </div>
         </div>
       </LiveCardWrapper>
+      {/* Full-recording playback — mounted only after a click. Same
+          in-app viewer the /streams ReplayCards open (HlsVideo plays
+          both the finalized .m3u8 playlist and plain .mp4 files). */}
+      {hasRecording && replayOpen && (
+        <ReplayModal
+          title={stream.title}
+          recordingUrl={stream.recordingUrl!}
+          poster={stream.backgroundUrl}
+          onClose={() => setReplayOpen(false)}
+        />
+      )}
       </>
     );
   }
 
-  // ─── SCHEDULED state — compact 200px layout with Reminder CTA ────
+  // ─── SCHEDULED state — compact layout with Reminder CTA ────
   // (LIVE + ENDED both render the big card above; this branch is
   // SCHEDULED-only.)
+  // Locked cue-card grammar (this was the LAST card on the retired
+  // pre-r32 overlay): the GRAPHIC is its own clean rounded block — the
+  // only bordered element — and the title / host / schedule / CTA sit
+  // BELOW it on plain surface, matching every sibling timeline card.
   return (
-    <Link
-      href={targetHref}
-      className={wrapperClass}
-      style={
-        stream.backgroundUrl
-          ? {
-              backgroundImage: `url(${stream.backgroundUrl})`,
-              backgroundSize: "cover",
-              backgroundPosition: "center",
-            }
-          : undefined
-      }
-    >
+    <Link href={targetHref} className="group mt-4 block">
       <div
-        className={
+        className="relative h-[132px] overflow-hidden rounded-2xl border border-ink-600 transition group-hover:border-white"
+        style={
           stream.backgroundUrl
-            ? "absolute inset-0 bg-gradient-to-b from-black/35 via-black/55 to-black/85"
-            : "absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-900"
+            ? {
+                backgroundImage: `url(${stream.backgroundUrl})`,
+                backgroundSize: "cover",
+                backgroundPosition: "center",
+              }
+            : undefined
         }
-      />
-      <div className="relative px-6 py-7 flex flex-col gap-5 min-h-[200px]">
-        <div>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-ink-600 text-ink-200 text-[10px] font-extrabold tracking-wider">
-            Upcoming
-          </span>
-        </div>
+      >
+        <div
+          className={
+            stream.backgroundUrl
+              ? "absolute inset-0 bg-gradient-to-b from-black/10 via-black/20 to-black/45"
+              : "absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-900"
+          }
+        />
+        {/* Canonical CuePill (top-right, pulse dot) — was a bespoke
+            top-LEFT chip, the one live-space pill off the V15 grammar. */}
+        <CuePill label="Upcoming" />
+      </div>
 
-        <div className="space-y-2">
-          <h3 className="text-lg font-bold text-white drop-shadow leading-snug line-clamp-2">
-            {stream.title}
-          </h3>
-          {primaryHost && (
-            <div className="flex items-center gap-2">
-              <Avatar
-                src={primaryHost.avatarUrl}
-                alt={primaryHost.username}
-                size={24}
-                className="ring-2 ring-black"
-              />
-              <span className="text-sm text-white/90 truncate">
-                {primaryHost.displayName ?? `@${primaryHost.username}`}
-              </span>
-            </div>
-          )}
-        </div>
+      <div className="mt-3 flex flex-col gap-2">
+        <h3 className="text-lg font-bold text-white leading-snug line-clamp-2">
+          {stream.title}
+        </h3>
+        {primaryHost && (
+          <div className="flex items-center gap-2">
+            <Avatar
+              src={primaryHost.avatarUrl}
+              alt={primaryHost.username}
+              size={24}
+              className="ring-2 ring-black"
+            />
+            <span className="text-sm text-white/90 truncate">
+              {primaryHost.displayName ?? `@${primaryHost.username}`}
+            </span>
+          </div>
+        )}
 
         <div className="flex items-center justify-between gap-3 pt-1">
           <span className="text-sm text-white/90 inline-flex items-center gap-1.5 truncate">
@@ -1040,6 +1753,7 @@ function LiveSpaceCardOverlay({ stream }: { stream: LinkedStream }) {
           <ReminderToggleButton
             streamId={stream.id}
             initialReminded={!!stream.viewerHasReminder}
+            onUnreminded={onReminderRemoved}
             primary
           />
         </div>
@@ -1063,6 +1777,7 @@ export function ReminderToggleButton({
   initialReminded,
   primary,
   size = "md",
+  onUnreminded,
 }: {
   streamId: string;
   initialReminded: boolean;
@@ -1070,6 +1785,10 @@ export function ReminderToggleButton({
   primary?: boolean;
   /** "sm" — compact pill for grid cards. "md" — full-height button. */
   size?: "sm" | "md";
+  /** Fired after a successful un-set, carrying the id of the reminder post
+   *  the server deleted (null when the reminder had none). Hosts that render
+   *  that post use it to drop the now-dead bubble. */
+  onUnreminded?: (deletedPostId: string | null) => void;
 }) {
   const [reminded, setReminded] = useState(initialReminded);
   const [busy, setBusy] = useState(false);
@@ -1095,6 +1814,15 @@ export function ReminderToggleButton({
         return;
       }
       if (!res.ok) throw new Error();
+      // Un-setting also DELETES the auto-created reminder post. Hand its id
+      // up so a host rendering that post can drop the bubble — leaving it
+      // mounted makes ♥ / bookmark / Reply act on a deleted row.
+      if (!next && onUnreminded) {
+        const data: { deletedPostId?: string | null } | null = await res
+          .json()
+          .catch(() => null);
+        onUnreminded(data?.deletedPostId ?? null);
+      }
     } catch {
       setReminded(!next); // rollback
     } finally {
@@ -1155,7 +1883,7 @@ export function ReminderToggleButton({
  * overlays sit on top of it; the gradient veil rendered by the parent
  * keeps the text legible whatever shows underneath.
  */
-function LiveCardWrapper({
+export function LiveCardWrapper({
   href,
   className,
   backgroundUrl,
@@ -1164,6 +1892,7 @@ function LiveCardWrapper({
   cameraHostIdentity,
   hostCameraOn,
   viewMode,
+  onClick,
   children,
 }: {
   href: string;
@@ -1175,6 +1904,10 @@ function LiveCardWrapper({
   hostCameraOn: boolean;
   /** Defaults to "AUDIO" upstream so this is always populated. */
   viewMode: "AUDIO" | "STAGE" | "PODCAST" | "TRADE";
+  /** Optional click interception on the card's Link — the ENDED-with-
+   *  recording card preventDefaults a plain click to open the in-app
+   *  ReplayModal instead of navigating. */
+  onClick?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
   children: React.ReactNode;
 }) {
   const { ref, inView } = useInViewport<HTMLAnchorElement>();
@@ -1195,6 +1928,7 @@ function LiveCardWrapper({
     <Link
       ref={ref as any}
       href={href}
+      onClick={onClick}
       className={className}
       style={
         backgroundUrl

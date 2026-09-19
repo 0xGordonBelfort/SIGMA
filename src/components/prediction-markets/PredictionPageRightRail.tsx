@@ -25,18 +25,24 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  DEFAULT_CREATOR_FEE_BPS,
+  DEFAULT_PLATFORM_FEE_BPS,
+} from "@/lib/parimutuel";
+import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
   ChevronLeft,
   Loader2,
   Maximize2,
+  PictureInPicture2,
   Quote,
   Repeat2,
   TrendingUp,
   Users,
   X,
 } from "lucide-react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { cn } from "@/lib/utils";
 import {
   resolveDiamondReward,
@@ -48,42 +54,60 @@ import {
 } from "./PredictionBuyForm";
 import { ParimutuelBetSheet } from "./ParimutuelBetSheet";
 import { ParimutuelOddsStrip } from "./ParimutuelOdds";
+import { MarketResolutionPanel } from "./MarketResolutionPanel";
 import {
   ParimutuelClaimButton,
   ParimutuelResolveControl,
 } from "./ParimutuelActions";
 import { useEscrow } from "@/lib/escrow/useEscrow";
+import { mirrorEscrowBet } from "@/lib/escrow/mirrorBet";
+import {
+  isPaperMarket,
+  PAPER_PNL_NOTE,
+} from "@/lib/predictions/marketMode";
+import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 import { PredictionPriceChart } from "./PredictionPriceChart";
 import { CryptoMicroLiveChart } from "./CryptoMicroLiveChart";
 import { MarketChatNewsPanel } from "./MarketChatNewsPanel";
 import { MarketQuoteComposer } from "./MarketQuoteComposer";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { reactionSourceFromMarket } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
-import { seededBondingPct } from "@/components/launchpad/CreatorTokenCard";
 
 export interface PredictionPageRightRailProps {
   /** Currently focused market — drives DETAIL mode. Null = DEFAULT mode. */
   selectedMarket: LivePredictionCardData | null;
+  /** Round 29 (ws3): market whose chat/news renders in DEFAULT mode (no
+   *  selection) — usually the top market, so the surface is never empty. */
+  fallbackMarket?: LivePredictionCardData | null;
   /** Clear the selection (go back to DEFAULT mode). */
   onClearSelection: () => void;
   /** Click handler for the expand button in the pinned-detail
    *  header. The page layout owns the modal state; the rail just
    *  fires the request. */
   onExpand?: (marketId: string) => void;
+  /** Round 18 (Terminal embed): suppress every paper-trading cue in
+   *  the rail (Paper P&L chip/note, market paper badge/explainer, the
+   *  trade form's paper copy). Default false — standalone unchanged. */
+  hidePaper?: boolean;
 }
 
 export function PredictionPageRightRail({
   selectedMarket,
+  fallbackMarket = null,
   onClearSelection,
   onExpand,
+  hidePaper = false,
 }: PredictionPageRightRailProps) {
-  // DETAIL mode (a market is pinned) renders three distinct
-  // sections, each its own rounded plate — pinned market detail,
-  // chat/news toggle, crypto-micro mini cue card. The chat panel
-  // gets `flex-1` so it absorbs all spare vertical space, which
-  // is the right behavior for a scrolling messages surface.
+  // Round 29 (ws3, user): the 5-minute crypto up/down (SOL/BTC) section is
+  // GONE from both modes — the rail is live chat + news instead.
   //
-  // DEFAULT mode (no selection) collapses sections 1+2 into the
-  // top-traders surface, with the same crypto-micro panel below.
+  // DETAIL mode (a market is pinned): pinned detail plate + the chat/news
+  // toggle filling the rest.
+  // DEFAULT mode (no selection): top-traders surface + chat/news for the
+  // top market (fallbackMarket), so the conversation surface is always
+  // present.
   if (selectedMarket) {
     return (
       <div className="h-full w-full flex flex-col gap-3">
@@ -93,15 +117,12 @@ export function PredictionPageRightRail({
             market={selectedMarket}
             onClearSelection={onClearSelection}
             onExpand={onExpand}
+            hidePaper={hidePaper}
           />
         </div>
         {/* Section 2 — chat / news toggle (fills remaining space). */}
         <div className="flex-1 min-h-0 rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm overflow-hidden flex flex-col">
           <MarketChatNewsPanel market={selectedMarket} />
-        </div>
-        {/* Section 3 — crypto micro mini cue card. */}
-        <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm">
-          <CryptoMicroPanel />
         </div>
       </div>
     );
@@ -109,11 +130,13 @@ export function PredictionPageRightRail({
   return (
     <div className="h-full w-full flex flex-col gap-3">
       <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm">
-        <DefaultModeContent />
+        <DefaultModeContent hidePaper={hidePaper} />
       </div>
-      <div className="shrink-0 rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm">
-        <CryptoMicroPanel />
-      </div>
+      {fallbackMarket && (
+        <div className="flex-1 min-h-0 rounded-2xl border border-ink-700 bg-ink-800 backdrop-blur-sm overflow-hidden flex flex-col">
+          <MarketChatNewsPanel market={fallbackMarket} />
+        </div>
+      )}
     </div>
   );
 }
@@ -181,7 +204,7 @@ export function useTraders(url: string | null): UseTradersState {
 
 /* ── DEFAULT mode — platform-wide stats + leaderboard ─────────── */
 
-function DefaultModeContent() {
+function DefaultModeContent({ hidePaper = false }: { hidePaper?: boolean }) {
   const { traders, loading, error } = useTraders(
     "/api/prediction-markets/traders/top"
   );
@@ -189,12 +212,19 @@ function DefaultModeContent() {
   return (
     <div className="p-4 space-y-4">
       <header className="space-y-1">
-        <h2 className="text-[16px] font-extrabold text-white leading-tight">
+        {/* "Paper P&L" chip — /traders/top filters its aggregation to
+            markets WITHOUT an escrowAddress, so this list is the
+            play-money AMM ledger only. (Escrow bets ARE mirrored into
+            PredictionBet by /api/predictions/escrow/bets — the server
+            filter, not this comment, is what keeps them out.) */}
+        <h2 className="text-[16px] font-extrabold text-white leading-tight flex items-center gap-2">
           Today's top traders
+          {!hidePaper && <PaperBadge label="Paper P&L" />}
         </h2>
         <p className="text-[11px] text-ink-400 leading-snug">
           Highest-volume contributors across every open market.
         </p>
+        {!hidePaper && <PaperExplainerLine text={PAPER_PNL_NOTE} />}
       </header>
 
       <div className="space-y-1">
@@ -249,10 +279,12 @@ function PinnedDetailSection({
   market,
   onClearSelection,
   onExpand,
+  hidePaper = false,
 }: {
   market: LivePredictionCardData;
   onClearSelection: () => void;
   onExpand?: (marketId: string) => void;
+  hidePaper?: boolean;
 }) {
   // Local overrides so the displayed prices refresh from the bet
   // route's response without a refetch. Reset when the market id
@@ -265,9 +297,15 @@ function PinnedDetailSection({
   const [yes, no] = localOutcomes;
   const yesPct = pricePct(yes?.currentPrice);
   const noPct = pricePct(no?.currentPrice);
-  // Bonding-curve progress toward $69K graduation — same seeded helper
-  // Creator Tokens use, so markets + tokens share one graduation system.
-  const bondingPct = seededBondingPct(market.id);
+  // Progress toward $69K graduation — the market's REAL volume, the exact
+  // expression ExpandedMarketModal's BondingCurveBar uses. It used to be
+  // seededBondingPct(), a deterministic ~22–97% MOCK (CreatorTokenCard.tsx),
+  // so the rail and the modal opened from this same rail disagreed on screen
+  // for every market.
+  const bondingPct = Math.min(
+    100,
+    ((Number(market.volumeUsdc) || 0) / 69_000) * 100
+  );
 
   // Consolidated actions menu — replaces the three separate
   // header buttons (Expand, Repost, Clear) with a single
@@ -278,6 +316,12 @@ function PinnedDetailSection({
   const [reposted, setReposted] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [quoteOpen, setQuoteOpen] = useState(false);
+  // Clip Studio in reaction mode over the pinned market (actions
+  // menu → React). State-held so the source stays referentially
+  // stable while the studio is open.
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
   const [flash, setFlash] = useState<string | null>(null);
   const menuRootRef = useRef<HTMLDivElement>(null);
 
@@ -316,6 +360,10 @@ function PinnedDetailSection({
   function handleQuotePost() {
     setMenuOpen(false);
     setQuoteOpen(true);
+  }
+  function handleReact() {
+    setMenuOpen(false);
+    setReactSource(reactionSourceFromMarket(market));
   }
   function handleQuoteSubmit(caption: string) {
     setReposted(true);
@@ -413,7 +461,7 @@ function PinnedDetailSection({
                 <div
                   role="menu"
                   aria-label="Pinned market actions"
-                  className="absolute z-50 top-full right-0 mt-1.5 w-48 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in"
+                  className="absolute z-50 top-full right-0 mt-1.5 w-48 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-pop-in"
                 >
                   {onExpand && (
                     <button
@@ -442,7 +490,16 @@ function PinnedDetailSection({
                     className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
                   >
                     <Quote size={14} />
-                    Quote post
+                    Quote Post
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleReact}
+                    className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                  >
+                    <PictureInPicture2 size={14} />
+                    React
                   </button>
                   <div className="my-1 border-t border-ink-700/60" />
                   <button
@@ -462,10 +519,21 @@ function PinnedDetailSection({
         <h2 className="text-[15px] font-extrabold text-white leading-snug">
           {market.question}
         </h2>
-        <BigLeadDisplay yesPct={yesPct} noPct={noPct} />
-        <div className="text-[11px] text-ink-400 tabular-nums">
-          {formatUsdc(market.volumeUsdc)} volume
+        <BigLeadDisplay
+          yesPct={yesPct}
+          noPct={noPct}
+          yesLabel={outcomeDisplayLabel(yes?.label, "YES")}
+          noLabel={outcomeDisplayLabel(no?.label, "NO")}
+        />
+        <div className="flex items-center gap-1.5 text-[11px] text-ink-400 tabular-nums">
+          {/* Paper chip beside the header's $ volume — one badge +
+              one explainer line for the whole detail surface; the
+              inline trade form below carries its own stake-level
+              labeling. Escrow markets render clean (real money). */}
+          {!hidePaper && isPaperMarket(market) && <PaperBadge />}
+          <span>{formatUsdc(market.volumeUsdc)} volume</span>
         </div>
+        {!hidePaper && isPaperMarket(market) && <PaperExplainerLine />}
       </header>
 
       {/* Bonding curve → $69K graduation, directly above the chart
@@ -502,6 +570,7 @@ function PinnedDetailSection({
       <InlineTrade
         marketId={market.id}
         market={market}
+        hidePaper={hidePaper}
         outcomes={localOutcomes}
         onSuccess={(result) => {
           setLocalOutcomes(
@@ -532,9 +601,18 @@ function PinnedDetailSection({
         market={market}
         onSubmit={handleQuoteSubmit}
       />
+
+      {/* Clip Studio in reaction mode — opened from the actions
+          menu's React item. Lazy: nothing mounts until the first
+          open. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
     </div>
   );
 }
+
 
 /* ── SECTION 2 — Chat / News dual-mode panel ──────────────────
  *
@@ -546,38 +624,15 @@ function PinnedDetailSection({
 
 /* ── Inline trade — Buy YES / Buy NO buttons swap for the form ─ */
 
-export function InlineTrade({
-  marketId,
-  outcomes,
-  onSuccess,
-  market,
-}: {
-  marketId: string;
-  outcomes: LivePredictionCardData["outcomes"];
-  onSuccess: (result: BuyFormSuccessPayload) => void;
-  /** Full market — when present and `engine === "PARIMUTUEL"`, Buy YES/NO
-   *  route to the wallet-signed ParimutuelBetSheet instead of the AMM form. */
-  market?: LivePredictionCardData;
-}) {
-  const [activeOutcomeId, setActiveOutcomeId] = useState<string | null>(null);
-  const activeOutcome = activeOutcomeId
-    ? outcomes.find((o) => o.id === activeOutcomeId) ?? null
-    : null;
-
-  const [successBanner, setSuccessBanner] = useState<{
-    side: string;
-    stake: number;
-  } | null>(null);
-
-  // ── Parimutuel (V3) branch ──
-  const isParimutuel = market?.engine === "PARIMUTUEL";
-  const pmFeeBps =
-    (market?.platformFeeBps ?? 400) + (market?.creatorFeeBps ?? 100);
-  const pmResolved = isParimutuel && (!!market?.winningSide || !!market?.voided);
-  const [pmSide, setPmSide] = useState<"YES" | "NO" | null>(null);
-
+/** The parimutuel escrow bet CEREMONY, extracted whole (2026-08-24) so
+ *  the dock semi modal's bet ticket can reuse it byte-for-byte: on-chain
+ *  placeBet, then the DB mirror. mirrorEscrowBet retries transient
+ *  failures and otherwise throws a "bet IS placed, don't re-submit"
+ *  error the caller surfaces (never a silent divergence). Returns the
+ *  confirmed signature for the success receipt. */
+export function useParimutuelPlaceBet(market?: LivePredictionCardData | null) {
   const escrow = useEscrow();
-  const handlePlaceBet = useCallback(
+  return useCallback(
     async (intent: {
       side: "YES" | "NO";
       currency: "SOL" | "USDC";
@@ -591,20 +646,58 @@ export function InlineTrade({
         amount: BigInt(intent.stakeRaw),
         currency: intent.currency,
       });
-      await fetch("/api/predictions/escrow/bets", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          escrowAddress,
-          side: intent.side,
-          stakeRaw: intent.stakeRaw,
-          signature: res.signature,
-          userWallet: escrow.walletAddress,
-        }),
-      }).catch(() => {});
+      await mirrorEscrowBet({
+        escrowAddress,
+        side: intent.side,
+        stakeRaw: intent.stakeRaw,
+        signature: res.signature,
+        userWallet: escrow.walletAddress,
+      });
+      return { signature: res.signature };
     },
     [market?.escrowAddress, escrow]
   );
+}
+
+export function InlineTrade({
+  marketId,
+  outcomes,
+  onSuccess,
+  market,
+  hidePaper = false,
+}: {
+  marketId: string;
+  outcomes: LivePredictionCardData["outcomes"];
+  onSuccess: (result: BuyFormSuccessPayload) => void;
+  /** Full market — when present and `engine === "PARIMUTUEL"`, Buy YES/NO
+   *  route to the wallet-signed ParimutuelBetSheet instead of the AMM form. */
+  market?: LivePredictionCardData;
+  /** Round 18 (Terminal embed): suppress the AMM form's paper cues. */
+  hidePaper?: boolean;
+}) {
+  const [activeOutcomeId, setActiveOutcomeId] = useState<string | null>(null);
+  const activeOutcome = activeOutcomeId
+    ? outcomes.find((o) => o.id === activeOutcomeId) ?? null
+    : null;
+
+  const [successBanner, setSuccessBanner] = useState<{
+    side: string;
+    stake: number;
+  } | null>(null);
+
+  // ── Parimutuel (V3) branch ──
+  const isParimutuel = market?.engine === "PARIMUTUEL";
+  // Named constants, not re-typed literals. The identical `?? 400` + `?? 100`
+  // lived here and in LivePredictionCard, and ParimutuelBetSheet typed their
+  // sum as 500 — three copies of the parimutuel defaults sharing no source.
+  // PREDICTION-MARKET schedule; nothing to do with launchpad swap fees.
+  const pmFeeBps =
+    (market?.platformFeeBps ?? DEFAULT_PLATFORM_FEE_BPS) +
+    (market?.creatorFeeBps ?? DEFAULT_CREATOR_FEE_BPS);
+  const pmResolved = isParimutuel && (!!market?.winningSide || !!market?.voided);
+  const [pmSide, setPmSide] = useState<"YES" | "NO" | null>(null);
+
+  const handlePlaceBet = useParimutuelPlaceBet(market);
 
   if (isParimutuel && market) {
     return (
@@ -617,6 +710,12 @@ export function InlineTrade({
           winningSide={market.winningSide}
           voided={market.voided ?? false}
         />
+        {/* How this market settles: the source, the proposed call and its
+            evidence, the challenge countdown, and the Challenge action.
+            Mounted here rather than in a new slot — this is where the old
+            host "declare the winner" control lived, and it is what replaces
+            it. */}
+        {market.slug ? <MarketResolutionPanel slug={market.slug} /> : null}
         {!pmResolved && market.escrowAddress && (
           <ParimutuelResolveControl
             escrowAddress={market.escrowAddress}
@@ -674,8 +773,14 @@ export function InlineTrade({
     return (
       <div className="rounded-xl border border-ink-700 bg-ink-950/60 p-3 space-y-3">
         <div className="flex items-center justify-between">
-          <span className="text-[11px] uppercase font-extrabold tracking-wider text-ink-300">
+          {/* This branch is the AMM (paper-ledger) form — escrow
+              markets returned above via the parimutuel branch, so
+              everything that reaches here is paper by construction.
+              The form body carries the badge at the stake input +
+              the explainer line. */}
+          <span className="text-[11px] uppercase font-extrabold tracking-wider text-ink-300 inline-flex items-center gap-1.5">
             Place bet
+            {!hidePaper && <PaperBadge />}
           </span>
           <button
             type="button"
@@ -690,6 +795,7 @@ export function InlineTrade({
           marketId={marketId}
           outcome={activeOutcome}
           compact
+          hidePaper={hidePaper}
           onSuccess={(result) => {
             onSuccess(result);
             setSuccessBanner({
@@ -706,29 +812,50 @@ export function InlineTrade({
 
   return (
     <div className="space-y-2">
+      {/* Resolution + challenge, on the PAPER branch too.
+          
+          This was missed on the first pass: the panel was mounted only in the
+          parimutuel branch above, so paper markets — which are exactly the
+          ones classified DISPUTE_ONLY, where the window and arbitration are
+          the ONLY protection because no trustless feed decides them — had no
+          way to see the proposed outcome or challenge it. The surface that
+          needs the dispute UI most was the one without it. */}
+      {market?.slug ? <MarketResolutionPanel slug={market.slug} className="mb-2.5" /> : null}
+
       {/* Polymarket-style outline plates with refined micro-
           interactions — hover lifts + brightens + shadows, active
-          press scales down for tactile feedback. */}
+          press scales down for tactile feedback. One button PER
+          outcome, labeled with the real outcome name: binary markets
+          render the classic Buy YES / Buy NO pair unchanged, while
+          SPORTS (team names) and MULTI_OUTCOME (N candidates) get
+          every outcome reachable under its own label instead of a
+          mislabeled positional YES/NO pair. */}
       <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          onClick={() => outcomes[0] && setActiveOutcomeId(outcomes[0].id)}
-          className="h-11 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/45 hover:border-emerald-400/70 text-emerald-200 hover:text-emerald-100 text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 hover:-translate-y-px hover:shadow-lg active:scale-[0.97]"
-        >
-          Buy YES
-        </button>
-        <button
-          type="button"
-          onClick={() => outcomes[1] && setActiveOutcomeId(outcomes[1].id)}
-          className="h-11 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/45 hover:border-rose-400/70 text-rose-200 hover:text-rose-100 text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 hover:-translate-y-px hover:shadow-lg active:scale-[0.97]"
-        >
-          Buy NO
-        </button>
+        {outcomes.map((o, i) => (
+          <button
+            key={o.id}
+            type="button"
+            onClick={() => setActiveOutcomeId(o.id)}
+            className={cn(
+              "h-11 rounded-xl px-2 truncate border text-[13px] font-extrabold uppercase tracking-wider transition-all duration-150 hover:-translate-y-px hover:shadow-lg active:scale-[0.97]",
+              i % 2 === 0
+                ? "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/45 hover:border-emerald-400/70 text-emerald-200 hover:text-emerald-100"
+                : "bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/45 hover:border-rose-400/70 text-rose-200 hover:text-rose-100"
+            )}
+            title={`Buy ${o.label}`}
+          >
+            Buy {outcomeDisplayLabel(o.label, i % 2 === 0 ? "YES" : "NO")}
+          </button>
+        ))}
       </div>
       {successBanner && (
         <div className="rounded-lg border border-blue-400/45 bg-blue-500/12 px-2.5 py-1.5 text-[11px] text-blue-200 text-center font-bold">
-          Bet placed — ${successBanner.stake.toLocaleString()} on{" "}
-          {successBanner.side}
+          {/* Fills from this branch come from the paper AMM ledger — say so
+              on EVERY surface. This is the confirmation the user reads after
+              committing; the Terminal embed used to claim "Bet placed" for a
+              fill that moved no money. hidePaper still drops the chip above. */}
+          Paper bet placed — $
+          {successBanner.stake.toLocaleString()} on {successBanner.side}
         </div>
       )}
     </div>
@@ -776,36 +903,55 @@ function CryptoMicroPanel() {
           <span className="text-[11px] uppercase tracking-wider font-bold text-ink-300">
             {asset === "SOL" ? "Will SOL be UP in 5m?" : "Will BTC be UP in 5m?"}
           </span>
-          <span className="text-[10px] text-ink-400 tabular-nums inline-flex items-center gap-1">
-            <span className="relative flex h-1.5 w-1.5">
-              <span className="absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75 animate-ping" />
-              <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-red-500" />
+          {/* The pulsing "live" dot + countdown are demo dressing —
+              no price feed exists yet. Real path: honest "Coming
+              soon" chip instead of a fake live signal. */}
+          {DEMO_MODE ? (
+            <span className="text-[10px] text-ink-400 tabular-nums inline-flex items-center gap-1">
+              <span className="relative flex h-1.5 w-1.5">
+                <span className="absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75 animate-ping" />
+                <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-red-500" />
+              </span>
+              closes 4:08
             </span>
-            closes 4:08
-          </span>
+          ) : (
+            // Same chip grammar as the portfolio's "Preview data"
+            // DemoChip (PortfolioPanels.tsx).
+            <span className="rounded-full border border-ink-700 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink-500">
+              Coming soon
+            </span>
+          )}
         </div>
-        <div className="flex items-baseline gap-2">
-          <span
-            className="text-2xl font-extrabold text-white tabular-nums leading-none"
-            style={{
-              // Amber glow matches the orange CryptoMicroLiveChart
-              // stroke below — keeps the price + chart visually
-              // bonded as one unit instead of fighting on green.
-              textShadow: "0 0 14px rgba(251, 146, 60, 0.45)",
-            }}
-          >
-            {asset === "SOL" ? "$189.40" : "$73,438"}
-          </span>
-          <span className="text-[11px] text-amber-300 font-bold tabular-nums">
-            +0.4%
-          </span>
-        </div>
-        {/* Real-time animated green-glow chart. Client-side random
-            walk drives the visual until the Pyth/Coinbase feed
-            worker lands. */}
-        <div className="-mx-1">
-          <CryptoMicroLiveChart asset={asset} />
-        </div>
+        {/* Hardcoded price/pct + the client-side random-walk chart are
+            DEMO-ONLY — they styled fabricated numbers as a live feed.
+            Hidden on the real path until the Pyth/Coinbase price-feed
+            worker lands (the disabled Up/Down buttons below stay). */}
+        {DEMO_MODE && (
+          <>
+            <div className="flex items-baseline gap-2">
+              <span
+                className="text-2xl font-extrabold text-white tabular-nums leading-none"
+                style={{
+                  // Amber glow matches the orange CryptoMicroLiveChart
+                  // stroke below — keeps the price + chart visually
+                  // bonded as one unit instead of fighting on green.
+                  textShadow: "0 0 14px rgba(251, 146, 60, 0.45)",
+                }}
+              >
+                {asset === "SOL" ? "$189.40" : "$73,438"}
+              </span>
+              <span className="text-[11px] text-amber-300 font-bold tabular-nums">
+                +0.4%
+              </span>
+            </div>
+            {/* Real-time animated green-glow chart. Client-side random
+                walk drives the visual until the Pyth/Coinbase feed
+                worker lands. */}
+            <div className="-mx-1">
+              <CryptoMicroLiveChart asset={asset} />
+            </div>
+          </>
+        )}
         {/* Polymarket-style Up/Down. Soft tinted fills + 1px border
             in place of the saturated -700 solid blocks the earlier
             slice shipped (which read as Christmas red/green and
@@ -983,6 +1129,22 @@ function aggregate24h(traders: TraderRow[]): string {
   return total.toFixed(0);
 }
 
+/** Display label for a positional outcome slot. Binary Yes/No labels
+ *  keep the classic uppercase YES/NO copy (pixel-identical to the old
+ *  hardcoded strings); any other outcome shape (SPORTS team names,
+ *  MULTI_OUTCOME candidates, Up/Down) surfaces the REAL outcome label
+ *  so headers and trade buttons never mislabel a team price as "YES". */
+export function outcomeDisplayLabel(
+  label: string | null | undefined,
+  fallback: "YES" | "NO"
+): string {
+  const trimmed = label?.trim();
+  if (!trimmed) return fallback;
+  const lower = trimmed.toLowerCase();
+  if (lower === "yes" || lower === "no") return lower.toUpperCase();
+  return trimmed;
+}
+
 export function pricePct(price?: string): number {
   if (!price) return 0;
   const n = Number(price);
@@ -1014,9 +1176,18 @@ export function formatCategory(c: string): string {
 export function BigLeadDisplay({
   yesPct,
   noPct,
+  yesLabel = "YES",
+  noLabel = "NO",
 }: {
   yesPct: number;
   noPct: number;
+  /** Real outcome labels for the two positional slots — pass
+   *  `outcomeDisplayLabel(outcomes[0]?.label, "YES")` (and the NO
+   *  twin) so SPORTS/MULTI_OUTCOME markets show their actual outcome
+   *  names instead of a hardcoded YES/NO. Defaults keep the binary
+   *  copy byte-identical for callers that don't pass them. */
+  yesLabel?: string;
+  noLabel?: string;
 }) {
   // Tone follows Polymarket: YES leader shows in primary blue,
   // NO leader shows in secondary orange. The previous emerald/red
@@ -1026,8 +1197,8 @@ export function BigLeadDisplay({
   const yesLeading = yesPct >= noPct;
   const leadPct = yesLeading ? yesPct : noPct;
   const trailPct = yesLeading ? noPct : yesPct;
-  const leadLabel = yesLeading ? "YES" : "NO";
-  const trailLabel = yesLeading ? "NO" : "YES";
+  const leadLabel = yesLeading ? yesLabel : noLabel;
+  const trailLabel = yesLeading ? noLabel : yesLabel;
   const toneClass = yesLeading ? "text-blue-300" : "text-orange-300";
   const shadowColor = yesLeading
     ? "0 0 16px rgba(96, 165, 250, 0.45)"

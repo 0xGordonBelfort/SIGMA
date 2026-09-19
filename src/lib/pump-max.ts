@@ -15,8 +15,9 @@ import type { LaunchCardData } from "./launchpad/serialize";
 /* ── Constants ─────────────────────────────────────────────────── */
 
 export const PUMP_MAX = {
-  /** Flat fee paid by the creator to spin up a launch. */
-  CREATION_FEE_SOL: 0.1,
+  // (No creation fee — the deployed program's create_launch charges
+  // nothing. The retired /pump-max CreateForm used to quote a
+  // CREATION_FEE_SOL from here; don't reintroduce one.)
 
   /** Hard cap on how much SOL a single launch can raise. */
   MAX_RAISE_SOL: 60,
@@ -45,14 +46,30 @@ export const PUMP_MAX = {
    *  mint before the server validates. */
   MIN_TICKER_LENGTH: 3,
   MAX_TICKER_LENGTH: 6,
+
+  /**
+   * Default pre-sale duration (founder 2026-08-24): every raise runs 10
+   * days from its on-chain create — a ~100 SOL/day pace against the
+   * 1,000 SOL graduation target. The indexer stamps
+   * `presaleEndsAt = liveAt + this` when it observes the create; the
+   * semi modal's RAISE ENDS clock counts down to it. The on-chain
+   * deadline + refund-all enforcement is a separate (pre-mainnet)
+   * program change — until it ships this is display + app-layer policy.
+   */
+  PRESALE_DURATION_DAYS: 10,
 } as const;
 
-export type PumpMaxRevenueMode = "SOL" | "TOKENS";
+/** `liveAt + 10 days` — the one place the presale deadline is derived. */
+export function presaleDeadlineFrom(liveAt: Date): Date {
+  return new Date(
+    liveAt.getTime() + PUMP_MAX.PRESALE_DURATION_DAYS * 24 * 60 * 60 * 1000
+  );
+}
 
 /* ── Feed entry shape + adapter ────────────────────────────────── */
 
 /**
- * What the Pump.Max card surfaces (MaxFeed, PumpMaxCard, the action
+ * What the Pump.Max card surfaces (PumpMaxCard, the action
  * modal, the live-room Presale drawer) render. Same shape as the
  * DEMO_MODE fixtures, extended with the fields only real DB-backed
  * launches carry.

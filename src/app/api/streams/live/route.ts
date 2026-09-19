@@ -9,17 +9,35 @@ import { getCurrentUser } from "@/lib/auth";
 import { DEMO_MODE } from "@/lib/demoMode";
 // DEMO_MODE-ONLY: shared placeholder data — see src/lib/fake-live-spaces.ts.
 import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
+// DEMO_MODE-ONLY: one identity per @handle across every live surface.
+import { canonicalDemoHost } from "@/lib/streams/demoHosts";
 
 export async function GET() {
   const me = await getCurrentUser();
+  // ── ALLOWLIST, NEVER `include` ──
+  // This route is unauthenticated AND returns every LIVE room in one call, so
+  // it is the widest of the three stream reads — there is not even an id to
+  // guess. Naming each column makes the projection the QUERY rather than a
+  // convention in the mapper below: an `include` pulls every Stream scalar
+  // into scope (coPilotContext, superChatReceiverWallet, egressId, roomName,
+  // recordingUrl, pinnedState) and every StreamHost scalar — including
+  // mutedAt, "who has been force-muted", which streams/[id]/route.ts
+  // explicitly refuses to publish. Only the .map kept those off the wire, so
+  // any future spread would have widened the response silently.
   const streams = await prisma.stream.findMany({
     where: { status: "LIVE" },
-    include: {
+    select: {
+      id: true,
+      title: true,
+      mode: true,
+      backgroundUrl: true,
+      startedAt: true,
+      coPilotEnabled: true,
       creator: {
         select: { id: true, username: true, displayName: true, avatarUrl: true },
       },
       hosts: {
-        include: {
+        select: {
           user: {
             select: { id: true, username: true, displayName: true, avatarUrl: true },
           },
@@ -61,14 +79,33 @@ export async function GET() {
     mode: f.mode,
     backgroundUrl: f.backgroundUrl,
     startedAt: f.startedAt,
-    creator: f.creator,
-    hosts: f.hosts,
+    // The fixture writes canonical @handles but its own ids + avatar seeds,
+    // so @shippingdaily wore one face here (the dock's Live Spaces module,
+    // the /feed Live tab) and a different one on the feed and her profile.
+    // Resolve to the cohort: same handle ⇒ same person. Ids, titles and
+    // listener counts are untouched, so every existing consumer of these
+    // rows keeps working.
+    creator: canonicalDemoHost(f.creator.username, {
+      id: f.creator.id,
+      displayName: f.creator.displayName,
+      avatarUrl: f.creator.avatarUrl,
+    }),
+    hosts: f.hosts.map((h) =>
+      canonicalDemoHost(h.username, {
+        id: h.id,
+        displayName: h.displayName,
+        avatarUrl: h.avatarUrl,
+      })
+    ),
     listenerEstimate: f.listenerCount,
     viewerHasReminder: false,
-    // Max AI Co-Pilot — surface the flag so LiveSpaceCardData on the
-    // client reflects the demo space's "Max in the room" state.
+    // Max AI Co-Pilot — the flag only, matching the real rows below so both
+    // halves of this array keep ONE shape. The fixture's context blurb is
+    // dropped even though it is not private: leaving it here would leave a
+    // row shape that still carries the field, which is how the next person
+    // copying a line reintroduces the leak. The demo room reads its own
+    // context straight from FAKE_LIVE_SPACES, never from this payload.
     coPilotEnabled: f.coPilotEnabled ?? false,
-    coPilotContext: f.coPilotContext ?? null,
   }));
 
   return NextResponse.json({
@@ -85,12 +122,22 @@ export async function GET() {
         // Listener count derived from LiveKit on the client; fallback heuristic here.
         listenerEstimate: 0,
         viewerHasReminder: reminderSet.has(s.id),
-        // Max AI Co-Pilot — `(s as any).coPilotEnabled` so the route
-        // compiles even before `prisma generate` repopulates the
-        // client types. The field is a real scalar column once the
-        // migration runs; the cast is purely a TS bridge.
-        coPilotEnabled: (s as any).coPilotEnabled ?? false,
-        coPilotContext: (s as any).coPilotContext ?? null,
+        // Max AI Co-Pilot — the FLAG, and only the flag.
+        //
+        // coPilotContext is the host's private seed prompt for Max, up to
+        // 1000 chars of free host-authored text. GET /api/streams/[id]
+        // strips it from every non-host response and GET /api/streams never
+        // selects it, its header naming it "the host's private AI co-pilot
+        // instructions". This route needs no id to guess and returns every
+        // LIVE room at once, so it has to be at least as tight as those two;
+        // instead it published the field for all 50 rows to anonymous
+        // callers. Nothing client-side ever read it from here — Max loads
+        // the seed server-side, and the real room gets it through
+        // loadStreamRoomData — so removing it changes no behaviour.
+        //
+        // The `as any` bridges are gone because the select above names the
+        // column, so the type is real.
+        coPilotEnabled: s.coPilotEnabled,
       })),
     ],
   });

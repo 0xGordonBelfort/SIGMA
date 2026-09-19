@@ -4,13 +4,21 @@
 // So the server debits the Green cost, rolls the outcome, and (on a win) delivers a REAL
 // diamond cNFT from the dispenser to the user's wallet. Flow:
 //   1. auth + a client idempotency `nonce` (a repeat returns the first result).
-//   2. atomic DB tx: check balance >= cost, debit 500 Green, roll the outcome, write the
-//      DiamondVaultScan ledger row.
+//   2. atomic DB tx: resolve THIS user's tiered price from the server's own badge view,
+//      check balance >= that price, debit it, roll the outcome, write the DiamondVaultScan
+//      ledger row with the amount charged.
 //   3. loss → done. win → transfer a cNFT of the won tier (outside the tx; it's slow).
-//      out-of-stock / transfer-failure → refund the 500 and report it.
+//      out-of-stock / transfer-failure → refund WHAT THE ROW SAYS WAS CHARGED and report it.
+//
+// PRICING: tiered by badge — 500 gold check / 1,000 Δ-or-Matrix / 2,000 free (cheapest
+// qualifying tier wins). Resolved SERVER-SIDE from getBadgesForUser via resolveVaultCharge;
+// the request body carries no price and no entitlement claim, so a client asserting "I am gold
+// check" is simply ignored. The resolved amount is used for the balance gate, the decrement and
+// the persisted `cost` — one variable, three uses, so the charge and the record can never
+// disagree, and every later refund reads that record.
 //
 // Body: { nonce: string }
-// Returns: { ok, outcome, assetId?, txSig?, refunded?, reason?, newBalance, scanId }
+// Returns: { ok, outcome, cost, tier, assetId?, txSig?, refunded?, reason?, newBalance, scanId }
 //
 // Crash-safety + concurrency (closed by the per-scan asset/signature reservation breadcrumb):
 //  - If the process dies AFTER the debit commits but BEFORE the award/refund, the row is left
@@ -28,11 +36,12 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { scanResult, VAULT_COST, type VaultOutcome } from "@/lib/diamonds/vault";
+import { scanResult, type VaultCostTier, type VaultOutcome } from "@/lib/diamonds/vault";
 import { isDiamondsReadConfigured } from "@/lib/diamonds/onchain/config";
 import { getDispenserKeypair } from "@/lib/diamonds/server/dispenser";
 import { awardDiamond } from "@/lib/diamonds/server/award";
 import { refundPendingScan } from "@/lib/diamonds/server/vaultLedger";
+import { resolveVaultCharge } from "@/lib/diamonds/server/vaultCost";
 import type { DiamondTier } from "@/lib/diamonds/tiers";
 
 // Needs the Solana/umi server libs + the dispenser secret — Node runtime, never edge.
@@ -48,17 +57,30 @@ const Schema = z.object({ nonce: z.string().min(8).max(128) });
 const SCAN_LIMIT = 10;
 const SCAN_WINDOW_MINUTES = 10;
 
+// How far back the AWARDED half of the award-time exclusion snapshot reaches (see the query
+// at the win path). An awarded leaf is dispenser-owned no longer, so awardDiamond's own
+// `ownership.owner !== dispenser` filter drops it for free — the DB exclusion only has to
+// cover the window where the DAS indexer still reports the OLD owner. Without a bound the
+// query grew with every win ever recorded, on the latency-sensitive interactive path. A day is
+// orders of magnitude beyond any observed indexer lag; do not shrink it to minutes, because a
+// missed exclusion here costs a wasted transfer attempt on a leaf that is already gone.
+const AWARDED_EXCLUDE_HOURS = 24;
+
 async function balanceOf(userId: string): Promise<number> {
   const u = await prisma.user.findUnique({ where: { id: userId }, select: { greenDiamonds: true } });
-  return u?.greenDiamonds ?? 0;
+  // Number()-wrapped: BigInt post-migration; the balance is JSON-serialized.
+  return Number(u?.greenDiamonds ?? 0);
 }
 
-// Credit the cost back and mark the scan refunded (a win we couldn't fulfil). The shared
-// helper is idempotent (only credits when the row is still PENDING), so a double-refund — or
-// the reconciliation sweeper racing this path — can never over-credit. Returns the balance
-// for the response.
+// Credit the cost back and mark the scan refunded (a win we couldn't fulfil). The amount is
+// NOT passed and NOT recomputed: refundPendingScan reads DiamondVaultScan.cost — the tiered
+// amount this scan actually paid — from the persisted row. Recomputing it here would be wrong
+// the moment a user's badge changed between the charge and the refund, and refunding a flat
+// constant would over-credit a free-tier scanner by 1,500. The shared helper is idempotent
+// (only credits while the row is still PENDING), so a double-refund — or the reconciliation
+// sweeper racing this path — can never over-credit. Returns the balance for the response.
 async function refund(userId: string, scanId: string): Promise<number> {
-  await refundPendingScan(scanId, userId, VAULT_COST);
+  await refundPendingScan(scanId, userId);
   return balanceOf(userId);
 }
 
@@ -98,6 +120,9 @@ export async function POST(req: Request) {
       ok: true,
       deduped: true,
       outcome: prior.outcome,
+      // What that scan was actually charged (persisted), not today's tier — a replay must
+      // report the original price even if the user's badge changed since.
+      cost: prior.cost,
       assetId: prior.assetId,
       txSig: prior.txSig,
       status: prior.status,
@@ -126,17 +151,35 @@ export async function POST(req: Request) {
   const winner = user.embeddedWalletAddress ?? user.walletAddress;
   if (!winner) return NextResponse.json({ error: "NO_WALLET" }, { status: 400 });
 
-  // 1) Atomic: debit, roll the outcome, write the ledger row.
+  // 1) Atomic: resolve the tiered price, debit it, roll the outcome, write the ledger row.
+  // The resolved charge is mirrored out here so the INSUFFICIENT response can tell the client
+  // what it actually needed (a holder object, not a `let`, so the assignment inside the tx
+  // callback survives TypeScript's control-flow narrowing).
+  const charge: { cost: number; tier: VaultCostTier } = { cost: 0, tier: "FREE" };
   let outcome: VaultOutcome;
   let scanId: string;
   try {
     const out = await prisma.$transaction(async (tx) => {
+      // ── THE LINE THAT DECIDES THE TIER ──
+      // Server-side, from the server's OWN badge view (getBadgesForUser), keyed only by the
+      // session user id — the request body has no say. Resolved here, at the top of the
+      // debiting transaction, so the value the balance gate uses, the value decremented and
+      // the value persisted are one and the same. (Prisma runs these badge reads on the pooled
+      // client rather than `tx`'s connection — badges.ts owns its own queries and duplicating
+      // them to thread `tx` through would recreate exactly the entitlement drift we are
+      // avoiding. They are reads taken at the top of the tx, before any lock is held, and the
+      // single resolved `cost` below is what the debit and the ledger row both use.)
+      const resolved = await resolveVaultCharge(user!.id);
+      const cost = resolved.cost;
+      charge.cost = cost;
+      charge.tier = resolved.tier;
+
       // Race-proof debit: a CONDITIONAL decrement (not read-then-write) so two concurrent
       // scans can't both pass a stale balance check and drive it negative. `updateMany`
       // returns count=0 when the WHERE doesn't match — i.e. insufficient or frozen.
       const debit = await tx.user.updateMany({
-        where: { id: user!.id, greenDiamonds: { gte: VAULT_COST }, frozenAt: null },
-        data: { greenDiamonds: { decrement: VAULT_COST } },
+        where: { id: user!.id, greenDiamonds: { gte: cost }, frozenAt: null },
+        data: { greenDiamonds: { decrement: cost } },
       });
       if (debit.count === 0) throw new Error("INSUFFICIENT");
 
@@ -157,7 +200,9 @@ export async function POST(req: Request) {
         data: {
           userId: user!.id,
           nonce: body.nonce,
-          cost: VAULT_COST,
+          // The SAME resolved amount that was just decremented — this is the number every
+          // future refund/reconcile reads back.
+          cost,
           outcome: rolled,
           status: rolled === "nothing" ? "SETTLED" : "PENDING",
           settledAt: rolled === "nothing" ? new Date() : null,
@@ -170,7 +215,12 @@ export async function POST(req: Request) {
     scanId = out.scanId;
   } catch (e) {
     if (e instanceof Error && e.message === "INSUFFICIENT") {
-      return NextResponse.json({ error: "INSUFFICIENT_DIAMONDS" }, { status: 400 });
+      // Report the price the server resolved, so a client showing a stale (cheaper) tier can
+      // correct itself instead of re-quoting a discount it no longer qualifies for.
+      return NextResponse.json(
+        { error: "INSUFFICIENT_DIAMONDS", required: charge.cost, tier: charge.tier },
+        { status: 400 }
+      );
     }
     // The authoritative in-tx rate guard tripped: the debit rolled back, so this attempt cost no
     // Green and wrote no row. Same shape as the fast-path 429.
@@ -189,7 +239,7 @@ export async function POST(req: Request) {
 
   // 2) Loss — nothing to deliver.
   if (outcome === "nothing") {
-    return NextResponse.json({ ok: true, outcome, newBalance: balanceAfterDebit, scanId });
+    return NextResponse.json({ ok: true, outcome, cost: charge.cost, tier: charge.tier, newBalance: balanceAfterDebit, scanId });
   }
 
   // 3) Win — deliver a real cNFT. Refund on out-of-stock / transfer failure.
@@ -197,10 +247,14 @@ export async function POST(req: Request) {
     // Pre-filter leaves already AWARDED or reserved by another in-flight PENDING scan, so we
     // don't even attempt a leaf a concurrent win is mid-claiming. (The reservation's unique
     // index below is the hard guarantee; this snapshot is the cheap optimization.)
+    // The AWARDED half is time-bounded — every AWARDED writer stamps settledAt, and older wins
+    // are already excluded by dispenser ownership. PENDING reservations need no bound: a refund
+    // releases reservedAssetId, so only in-flight (and briefly stranded) rows ever match.
+    const awardedSince = new Date(Date.now() - AWARDED_EXCLUDE_HOURS * 3_600_000);
     const heldRows = await prisma.diamondVaultScan.findMany({
       where: {
         OR: [
-          { status: "AWARDED", assetId: { not: null } },
+          { status: "AWARDED", assetId: { not: null }, settledAt: { gte: awardedSince } },
           { status: "PENDING", reservedAssetId: { not: null } },
         ],
       },
@@ -243,6 +297,8 @@ export async function POST(req: Request) {
       return NextResponse.json({
         ok: true,
         outcome,
+        cost: charge.cost,
+        tier: charge.tier,
         refunded: true,
         reason: "OUT_OF_STOCK",
         newBalance: await refund(user.id, scanId),
@@ -274,6 +330,8 @@ export async function POST(req: Request) {
     return NextResponse.json({
       ok: true,
       outcome,
+      cost: charge.cost,
+      tier: charge.tier,
       assetId: result.assetId,
       txSig: result.signature,
       newBalance: await balanceOf(user.id),
@@ -283,6 +341,8 @@ export async function POST(req: Request) {
     return NextResponse.json({
       ok: true,
       outcome,
+      cost: charge.cost,
+      tier: charge.tier,
       refunded: true,
       reason: "TRANSFER_FAILED",
       newBalance: await refund(user.id, scanId),

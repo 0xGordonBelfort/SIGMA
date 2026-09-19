@@ -8,20 +8,25 @@
 //
 //   ┌─────────────────────────────────┐  ← drawer top edge
 //   │  •  (drag handle)               │
-//   │  [orb] MAX AI         [X close] │  ← header
+//   │  [Σ]  MAX AI          [X close] │  ← header
 //   │ ─────────────────────────────── │
 //   │                                 │
-//   │       [orb fires up here]       │  ← sticky awakening
-//   │      (fades to chat below)      │
-//   │ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ │     parallax fade
-//   │                                 │
 //   │  Max: Hey, I'm here…            │  ← scrollable chat
-//   │  You: What's the topic?         │     (scrolls UNDER the
-//   │  Max: Looks like…               │      orb area via the
-//   │                                 │      fade gradient)
+//   │  You: What's the topic?         │     (whole surface fades
+//   │  Max: Looks like…               │      in over CHAT_FADE_IN_MS
+//   │                                 │      on open)
 //   │ ─────────────────────────────── │
 //   │ [text input]            [send]  │  ← composer
 //   └─────────────────────────────────┘
+//
+// [Σ] in the header is the glowing particle ORB (`<MaxOrb />`) — the
+// same visual the Docking Station orb and the room's MaxCoHostTile
+// wear. Item 14 had swapped it for the flat Σ mark; the founder
+// reverted that for the live surfaces, and this drawer opens from the
+// room's Max tile, so it follows the tile. The per-MESSAGE avatars in
+// the chat rows below deliberately stay `<MaxAvatar />`: each orb owns
+// a <canvas> + rAF loop, so one per reply would put N live loops in a
+// scrolling thread — the exact cost item 14 called out.
 //
 // Why a drawer instead of the full MaxAIModal:
 //   The MaxAIModal is a fullscreen overlay — designed for the
@@ -41,9 +46,9 @@
 //   • Suggestion chips ("How does Sigma work?" / "Pin a ticker"
 //     / etc.) above the empty composer. Quick to add once we
 //     decide which suggestions belong in-room.
-//   • Voice ripples around the orb while Max is speaking. The orb
-//     supports `talking` — we'd flip it on around speakText
-//     callbacks. ~10 minutes to wire.
+//   • A speaking indicator while Max talks. Both `<MaxOrb />` and
+//     `<MaxAvatar />` take a `talking` prop — we'd flip it on around
+//     the speakText callbacks. ~10 minutes to wire.
 //
 // Conversation logic mirrors MaxAIModal — fetch /api/max/chat
 // with { message, history, spaceContext }, render reply, optionally
@@ -64,6 +69,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { MaxAvatar } from "@/components/max/MaxAvatar";
 import { MaxOrb } from "@/components/max/MaxOrb";
 import { MaxIdentityName } from "@/components/max/MaxIdentityName";
 import { speakText, cancelSpeech } from "@/components/max/maxVoice";
@@ -516,25 +522,14 @@ export function MaxCoPilotDrawer({
           />
         </div>
 
-        {/* Header — small Max orb + "MAX AI" label on the left,
-            voice toggle + close X on the right.
-            The orb is rendered at 40px (was 28 — too small to look
-            crisp at that scale: the trail+ring were only ~12px
-            wide and read as a soft blob against the haze). At 40px
-            the canvas gets 60 actual pixels of resolution and the
-            ring radius works out to ~18px on canvas, ~12px
-            displayed — clearly visible AS a ring rather than a
-            fuzzy ball.
-            No `overflow-hidden`, no background, no border — the
-            orb is naturally circular (Haze layer + ParticleLayer
-            ring) and we let its halo bleed freely. Brightness /
-            saturate filter is preserved so the orb pops with the
-            same vividness as the chat row + cohost tile.
-            The header stays mounted during awakening (so the close
-            X is always available) but its orb + name fade in only
-            once the chat layer takes over — during the intro the
-            big orb in the body is the visual centerpiece and a
-            small one up here would just compete with it. */}
+        {/* Header — Max's mark + "MAX AI" label on the left, voice
+            toggle + close X on the right.
+
+            The canvas particle orb is BACK here (founder revert of
+            item 14 for the live surfaces). 40px is the original size:
+            below that the orb reads as a fuzzy blob. The per-message
+            avatars further down deliberately stay `<MaxAvatar />` —
+            see the note at the message rows. */}
         <div className="shrink-0 flex items-center justify-between px-4 pb-2">
           <div
             className={cn(
@@ -548,26 +543,31 @@ export function MaxCoPilotDrawer({
             )}
             style={{ transitionDuration: `${CHAT_FADE_IN_MS}ms` }}
           >
+            {/* THE ORB — restored with the co-host tile (founder revert
+                of item 14 for the live surfaces). This drawer opens
+                FROM the room's Max tile, so a Σ mark here beside an orb
+                there would split Max's identity mid-flow.
+
+                Filter tuning is the original: the orb's trail leaves
+                dim partial-alpha pixels behind the bright particle
+                head, and an aggressive brightness boost amplifies those
+                dim grays disproportionately, so the orb reads
+                washed-out. Pull brightness back (1.55 → 1.25) and push
+                saturation hard (1.55 → 2.4) so remaining grayish trail
+                pixels get pulled toward green; the contrast bump
+                deepens the dark space between trails so the bright head
+                still pops. This is why it differs from the cohost
+                tile's filter — do not unify them. */}
             <span
               className="inline-flex items-center justify-center shrink-0"
               aria-hidden
               style={{
-                // Filter tuning: the orb's trail leaves dim
-                // partial-alpha pixels behind the bright particle
-                // head; an aggressive brightness boost amplifies
-                // those dim grays disproportionately and the orb
-                // reads as washed-out. Solution: pull brightness
-                // back (1.6 → 1.25) and push saturation hard
-                // (1.5 → 2.4) so any remaining grayish trail
-                // pixels get pulled toward the green hue. Contrast
-                // bump (1.1 → 1.25) deepens the dark space
-                // between trails so the bright head still pops.
-                filter:
-                  "brightness(1.25) saturate(2.4) contrast(1.25)",
+                filter: "brightness(1.25) saturate(2.4) contrast(1.25)",
               }}
             >
               <MaxOrb size={40} glow breathing />
             </span>
+
             <MaxIdentityName className="text-[14px] font-extrabold text-white leading-tight" />
           </div>
           <div className="flex items-center gap-1 shrink-0">
@@ -663,32 +663,14 @@ export function MaxCoPilotDrawer({
                   // smoothly instead of popping in.
                   className="group relative flex items-start gap-2 pr-8 animate-max-message-in"
                 >
-                  {/* PFP wrapper. Cloned from the pinned MAX-AI
-                      card's pattern verbatim — same filter combo,
-                      no explicit width/height on the wrapper
-                      span (lets the MaxOrb's natural dimensions
-                      and halo bleed flow without getting clipped
-                      at a hard-coded box boundary, which was
-                      reading as a "cutoff line" around the orb).
-                      brightness(1.25) is gentler than the
-                      brightness(1.55) cohost-tile filter — too
-                      much brightness amplifies the halo's outer
-                      alpha falloff and creates a visible edge
-                      where the brightened pixels meet the
-                      unbrightened background. saturate(2.4) +
-                      contrast(1.25) do most of the "make the
-                      green pop" work without the artifact. */}
+                  {/* PFP. Max wears his Σ mark at the same 32px the
+                      human `<Avatar>` uses in the else-branch, so
+                      the two row types line up exactly. (The old
+                      orb needed a colour-correction filter and an
+                      unsized wrapper span to keep its halo from
+                      clipping — neither applies to a vector mark.) */}
                   {isMax ? (
-                    <span
-                      className="shrink-0 inline-flex items-center justify-center"
-                      aria-hidden
-                      style={{
-                        filter:
-                          "brightness(1.25) saturate(2.4) contrast(1.25)",
-                      }}
-                    >
-                      <MaxOrb size={32} glow breathing />
-                    </span>
+                    <MaxAvatar size={32} glow breathing className="shrink-0" />
                   ) : (
                     <Avatar
                       src={currentUserAvatarUrl ?? undefined}
@@ -884,20 +866,9 @@ export function MaxCoPilotDrawer({
               // immediately on send so the user feels Max is
               // actively processing instead of just "loading".
               <div className="flex items-start gap-2" aria-live="polite">
-                <span
-                  className="shrink-0 inline-flex items-center justify-center"
-                  aria-hidden
-                  style={{
-                    // Match the pinned-card orb pattern (no
-                    // explicit width/height + gentler filter) so
-                    // the thinking row's PFP renders identically
-                    // to the message PFPs above.
-                    filter:
-                      "brightness(1.25) saturate(2.4) contrast(1.25)",
-                  }}
-                >
-                  <MaxOrb size={32} glow breathing />
-                </span>
+                {/* Identical to the message-row PFP above so the
+                    thinking row doesn't shift when the reply lands. */}
+                <MaxAvatar size={32} glow breathing className="shrink-0" />
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1 text-[11px] font-bold leading-tight">
                     <MaxIdentityName className="text-[11px] font-extrabold leading-tight" />

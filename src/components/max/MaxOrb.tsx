@@ -52,6 +52,13 @@ interface MaxOrbProps {
   talking?: boolean;
   awakening?: boolean;
   live?: boolean;
+  /** Static snapshot mode — paint the fully formed steady-state
+   *  shell ONCE and never start the per-instance rAF loop. Used
+   *  for the small per-message avatars in the Max chat (every
+   *  bubble mounts its own orb; N live canvas loops would degrade
+   *  the whole app as the conversation grows). CSS wrapper
+   *  animations (breathe / voice-pulse) still apply. */
+  frozen?: boolean;
   className?: string;
 }
 
@@ -62,6 +69,7 @@ export function MaxOrb({
   talking = false,
   awakening = false,
   live = false,
+  frozen = false,
   className,
 }: MaxOrbProps) {
   return (
@@ -87,6 +95,7 @@ export function MaxOrb({
         awakening={awakening}
         breathing={breathing}
         talking={talking}
+        frozen={frozen}
       />
 
       {/* Voice ripples — outward expanding rings during speech */}
@@ -197,14 +206,25 @@ function ParticleLayer({
   awakening,
   breathing,
   talking,
+  frozen,
 }: {
   size: number;
   glow: boolean;
   awakening: boolean;
   breathing: boolean;
   talking: boolean;
+  frozen: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // On-screen gate for the particle loop. Every mounted orb otherwise runs a
+  // full 60fps canvas loop (up to ~1000 drawImage calls/frame) forever — and
+  // the app mounts dozens (chat bubbles, tiles, avatars). While the orb is
+  // scrolled OUT OF VIEW the rAF loop is stopped outright (it used to keep
+  // ticking a do-nothing frame); the virtual clock is shifted by the paused
+  // duration on restart, so the animation's timeline never jumps. An orb that
+  // is on screen draws exactly as before — no visual change. Mirrored into a
+  // ref purely so the current answer is readable outside the effect.
+  const onScreenRef = useRef(true);
   // Captured once at mount. Subsequent prop changes (e.g. the
   // 'powering' → 'done' flip) MUST NOT restart the canvas — it's
   // already in steady state by then. Wrapper CSS state still
@@ -236,6 +256,9 @@ function ParticleLayer({
     // `desynchronized: true` lets the browser skip some
     // composite synchronization for this canvas, reducing the
     // first-frame latency. Falls back gracefully if unsupported.
+    // (Measured 2026-08-12: removing it changes in-room hover
+    // presentation delay by less than the run-to-run noise, so it
+    // stays for its first-frame benefit.)
     const ctx = canvas.getContext("2d", {
       desynchronized: true,
     } as CanvasRenderingContext2DSettings);
@@ -291,8 +314,9 @@ function ParticleLayer({
       tt < 0.5 ? 4 * tt * tt * tt : 1 - Math.pow(-2 * tt + 2, 3) / 2;
 
     // If we are NOT playing the awakening, skip directly to the
-    // steady state. Captured once at mount.
-    const SKIP_AWAKENING = !initialAwakeningRef.current;
+    // steady state. Captured once at mount. A frozen snapshot is
+    // always steady-state (it pre-paints the formed shell below).
+    const SKIP_AWAKENING = frozen || !initialAwakeningRef.current;
 
     // Orbital angular speed (revolutions per second). A short
     // SLOW → ACCEL ramp during the awakening intro; once at peak,
@@ -530,21 +554,27 @@ function ParticleLayer({
     const T_OFFSET = SKIP_AWAKENING ? T_END : 0;
     let lastT = T_OFFSET;
 
-    const drawFrame = (t: number, dt: number) => {
+    // Sample new sub-frame positions and push them into the trail
+    // buffer (oldest entries get overwritten as we wrap). Split out
+    // from the painting below so a HIDDEN orb can keep its trail
+    // buffer current for a few pennies of trig while doing none of
+    // the expensive canvas work — it then resumes with a correct
+    // trail instead of a stale one.
+    const advance = (dt: number) => {
+      const stepDt = dt / SUBSTEPS;
+      for (let s = 1; s <= SUBSTEPS; s++) {
+        const ts = lastT + s * stepDt;
+        sampleParticleAt(ts);
+      }
+    };
+
+    const paint = (t: number) => {
       // Clear the canvas to fully transparent every frame. No
       // composite-out fade trick, no accumulated residue —
       // anywhere the trail buffer isn't being drawn, the
       // canvas is genuinely transparent and the dark modal
       // background shows through cleanly.
       ctx.clearRect(0, 0, W, H);
-
-      // Sample new sub-frame positions and push into the trail
-      // buffer (oldest entries get overwritten as we wrap).
-      const stepDt = dt / SUBSTEPS;
-      for (let s = 1; s <= SUBSTEPS; s++) {
-        const ts = lastT + s * stepDt;
-        sampleParticleAt(ts);
-      }
 
       if (trailCount === 0) return;
 
@@ -589,9 +619,132 @@ function ParticleLayer({
       ctx.globalAlpha = 1;
     };
 
+    const drawFrame = (t: number, dt: number) => {
+      advance(dt);
+      paint(t);
+    };
+
+    /* ── Is the orb actually SEEN? ──────────────────────────────
+     * An IntersectionObserver answers "is it in the viewport", NOT
+     * "is anything drawn on top of it". The live room slides
+     * full-width opaque drawers (Chat / Decks) over the speaker
+     * grid, so the co-host orb sits behind a solid panel while
+     * still repainting its canvas on every frame.
+     *
+     * That repaint is NOT free even though nobody can see it: a
+     * canvas whose contents change every frame keeps the
+     * compositor in a continuously-animating pipeline, and that
+     * pipeline presents input-driven updates ~2 frames late.
+     * Measured on /liveroom-v2-preview 2026-08-12, hovering a deck
+     * tab with the Decks drawer open (which fully covers the orb):
+     *
+     *   orb repainting  →  pointerover 56 ms, 41.6 ms of it
+     *                      presentation delay (processing 0.2 ms)
+     *   orb repaint off →  pointerover 16 ms, 1.3 ms presentation
+     *
+     * Nothing else moved that number: removing every
+     * backdrop-filter, removing the orb's drop-shadow + brightness
+     * filters, dropping the sprite count 4x, and dropping
+     * `desynchronized` were all inside the noise.
+     *
+     * Hit-testing is the only way to detect occlusion here —
+     * IntersectionObserver v2 (`trackVisibility`) reports any
+     * filtered subtree as invisible, and this orb is wrapped in a
+     * drop-shadow filter, so it would freeze a perfectly visible
+     * orb.
+     *
+     * The test FAILS OPEN: anything ambiguous counts as visible,
+     * so the worst case is exactly today's behaviour. Transparent
+     * layers (the room's full-frame click-outside catcher sits
+     * over the whole stage whenever a drawer is open) are looked
+     * THROUGH — only something that actually paints an opaque
+     * background counts as covering the orb. */
+    const isUnoccluded = (): boolean => {
+      const r = canvas.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return true;
+      // Two probes down the orb's vertical centre, so a panel that
+      // covers only part of the tile still leaves it "visible".
+      const pts: Array<[number, number]> = [
+        [r.left + r.width / 2, r.top + r.height * 0.32],
+        [r.left + r.width / 2, r.top + r.height * 0.68],
+      ];
+      // True when nothing that actually PAINTS sits above the orb at
+      // this point. Ambiguity resolves to true.
+      const clearAt = (px: number, py: number): boolean => {
+        const stack =
+          typeof document.elementsFromPoint === "function"
+            ? document.elementsFromPoint(px, py)
+            : ([document.elementFromPoint(px, py)].filter(
+                Boolean
+              ) as Element[]);
+        if (!stack.length) return true;
+        for (const el of stack) {
+          // Reached the orb (the wrapper is pointer-events:none, so
+          // the hit is normally an ANCESTOR of the canvas) without
+          // passing through anything solid → it is on show.
+          if (el === canvas || el.contains(canvas) || canvas.contains(el))
+            return true;
+          const cs = window.getComputedStyle(el);
+          // Only something effectively OPAQUE hides the orb. A tint,
+          // a scrim or a translucent panel still lets it read
+          // through, and freezing it under one would be a visible
+          // regression — so the bar is deliberately high.
+          const elemAlpha = parseFloat(cs.opacity);
+          if (!(elemAlpha >= 0.9)) continue;
+          const bg = cs.backgroundColor;
+          const m = bg && /^rgba?\(([^)]+)\)/.exec(bg);
+          const bgAlpha = m
+            ? m[1].split(",").length > 3
+              ? parseFloat(m[1].split(",")[3])
+              : 1
+            : 0;
+          const paintsBg =
+            bgAlpha >= 0.9 ||
+            (!!cs.backgroundImage && cs.backgroundImage !== "none");
+          if (paintsBg) return false; // something solid is on top
+        }
+        return true; // ran out of stack without hitting anything solid
+      };
+
+      let tested = 0;
+      for (const [px, py] of pts) {
+        if (
+          px < 0 ||
+          py < 0 ||
+          px > window.innerWidth ||
+          py > window.innerHeight
+        )
+          continue;
+        tested++;
+        // ANY clear probe means part of the orb is on show — keep
+        // painting. Only when every probe we could take is blocked do
+        // we call it covered.
+        if (clearAt(px, py)) return true;
+      }
+      return tested === 0;
+    };
+
     let rafId = 0;
     let loopStart = 0;
     let startTime = 0;
+    let pausedAt = 0;
+    let seen = true;
+    // Primed so the FIRST drawn frame tests occlusion — an orb that
+    // mounts already behind an open drawer never paints at all.
+    let occlusionTick = Number.MAX_SAFE_INTEGER;
+    // How often to re-test occlusion, in frames at ~75 Hz. The test
+    // runs at rAF time, when layout is already clean from the frame
+    // the browser just rendered, so it does not force a fresh
+    // layout. Deliberately asymmetric:
+    //
+    //   • While the orb is ON SHOW the hit test is the only extra
+    //     cost we add, so keep it rare (~0.6 s).
+    //   • While it is COVERED we are already saving a full canvas
+    //     repaint every frame, so we can afford to look much more
+    //     often (~0.16 s) — that is what keeps the orb from sitting
+    //     frozen for half a second after a drawer slides away.
+    const OCCLUSION_EVERY_SEEN = 45;
+    const OCCLUSION_EVERY_HIDDEN = 12;
     // Wall-clock delay before the particle does ANY work. For a
     // fresh awakening we hold the canvas completely blank /
     // transparent for ~900 ms so the browser can finish all the
@@ -619,18 +772,98 @@ function ParticleLayer({
       if (!startTime) startTime = now;
       const t = T_OFFSET + (now - startTime) / 1000;
       const dt = Math.min(0.05, Math.max(0.0001, t - lastT));
-      drawFrame(t, dt);
+      // Re-test occlusion a few times a second rather than every
+      // frame — the answer only changes when a drawer or modal
+      // opens.
+      if (
+        occlusionTick++ >=
+        (seen ? OCCLUSION_EVERY_SEEN : OCCLUSION_EVERY_HIDDEN)
+      ) {
+        occlusionTick = 0;
+        seen = isUnoccluded();
+      }
+      // Always keep the trail buffer current (cheap trig); only
+      // repaint the canvas when the orb is actually on show. An
+      // orb behind an opaque drawer therefore resumes instantly
+      // with a correct trail, having cost the compositor nothing
+      // while it was hidden.
+      //
+      // Deliberately NOT gated on document.hidden: browsers already
+      // suspend rAF in a hidden tab, and adding that check only
+      // risks a blank orb on surfaces whose visibility state is
+      // unusual (embedded panes, prerender).
+      advance(dt);
+      if (seen) paint(t);
       lastT = t;
       rafId = requestAnimationFrame(loop);
     };
-    rafId = requestAnimationFrame(loop);
+    // Frozen snapshot mode: the trail buffer is already pre-
+    // populated with the steady-state shell (SKIP_AWAKENING above),
+    // so paint it exactly once and never start the rAF loop — a
+    // chat full of bubble avatars costs zero per-frame work.
+    if (frozen) {
+      drawFrame(T_OFFSET + 0.0001, 0.0001);
+      return;
+    }
 
-    return () => cancelAnimationFrame(rafId);
-    // Intentionally only depend on `size`: we don't want the
-    // 'powering' → 'done' flip (which changes `awakening`) to
+    // Scrolled out of view → stop the loop OUTRIGHT rather than
+    // ticking a do-nothing rAF forever. Restarting shifts the time
+    // base by exactly the paused duration, so the particle's
+    // virtual clock (and therefore the visual) continues from where
+    // it left off instead of jumping.
+    const startLoop = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(function resume(now) {
+        if (pausedAt) {
+          const delta = now - pausedAt;
+          if (loopStart) loopStart += delta;
+          if (startTime) startTime += delta;
+          pausedAt = 0;
+        }
+        loop(now);
+      });
+    };
+    const stopLoop = () => {
+      if (!rafId) return;
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+      pausedAt = performance.now();
+    };
+
+    startLoop();
+
+    // rootMargin keeps an orb "live" slightly before it scrolls in, so it is
+    // never caught mid-pop at the viewport edge.
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== "undefined" && canvas) {
+      io = new IntersectionObserver(
+        (entries) => {
+          const on = entries.some((e) => e.isIntersecting);
+          onScreenRef.current = on;
+          if (on) {
+            // Re-check occlusion on the very next frame so an orb
+            // that scrolls back in doesn't wait out the tick.
+            occlusionTick = Number.MAX_SAFE_INTEGER;
+            startLoop();
+          } else {
+            stopLoop();
+          }
+        },
+        { rootMargin: "120px" }
+      );
+      io.observe(canvas);
+    }
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+      io?.disconnect();
+    };
+    // Intentionally only depend on `size` + `frozen`: we don't want
+    // the 'powering' → 'done' flip (which changes `awakening`) to
     // restart the canvas. The captured ref handles initial mode.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size]);
+  }, [size, frozen]);
 
   // Wrapper animation class. During the awakening the canvas
   // handles its own internal animation, so the wrapper holds no

@@ -4,10 +4,20 @@
 // Both are gated to admins. Two extra invariants:
 //   - The founder cannot freeze or delete themselves (prevents lockout).
 //   - The acting admin cannot freeze themselves either.
+//
+// DELETE additionally runs the SAME preconditions as self-serve deletion —
+// balance, withdrawal history, in-flight Vault scan, live Stripe billing — from
+// src/lib/accountDeletion.ts. It previously ran none of them.
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireAdmin, FOUNDER_EMAIL } from "@/lib/admin";
+import {
+  accountDeletionBlocker,
+  cancelLiveStripeBilling,
+  deleteSupabaseAuthUser,
+  deleteUserWithRestrictRelations,
+} from "@/lib/accountDeletion";
 
 const PatchSchema = z.object({
   action: z.enum(["freeze", "unfreeze"]),
@@ -95,8 +105,73 @@ export async function DELETE(
     );
   }
 
-  // Cascades on Post / Like / Repost / Bookmark / Follow / etc are set
-  // up at the schema level — Prisma walks them automatically.
-  await prisma.user.delete({ where: { id } });
-  return NextResponse.json({ ok: true });
+  // ── THE SAME PRECONDITIONS AS SELF-SERVE DELETION ──
+  // This was a bare prisma.user.delete(). Being an admin does not change what
+  // destroying a funded row does to the ledger: the wallet rows cascade, the
+  // LedgerAccount legs do not (ownerId has no FK), and the custody reconciler
+  // then reports a CRITICAL SHORTFALL on every pass forever. That does NOT
+  // halt withdrawals — checkCustody is deliberately outside solvencyBlock, so
+  // the exits stay open and the one alarm that means theft is pinned red for a
+  // benign cause, which is worse than a refusal, not safer. See
+  // src/lib/accountDeletion.ts for the full list and why none of it is
+  // ceremony. An admin who needs the account gone settles the balance first.
+  const blocked = await accountDeletionBlocker(id);
+  if (blocked) {
+    return NextResponse.json(
+      { error: blocked.error, detail: blocked.detail },
+      { status: blocked.status }
+    );
+  }
+
+  // Stop live billing BEFORE the row goes, and fail closed if we cannot: a
+  // deleted user with a live Stripe subscription is billed with no DB record
+  // and no cancellation path.
+  try {
+    await cancelLiveStripeBilling(id);
+  } catch (err) {
+    console.error(`[admin/users] Stripe cancel failed for ${id}:`, err);
+    return NextResponse.json(
+      {
+        error: "STRIPE_CANCEL_FAILED",
+        detail:
+          "Could not cancel this account's live Stripe billing, so nothing " +
+          "was deleted. Try again once Stripe is reachable.",
+      },
+      { status: 502 }
+    );
+  }
+
+  // Cascades on Post / Like / Repost / Bookmark / Follow / etc are set up at
+  // the schema level. The prediction relations are onDelete: Restrict, and are
+  // NOT cleared for you: bets, and markets anyone has wagered on, are refused
+  // up front by accountDeletionBlocker above (HAS_PREDICTION_HISTORY), because
+  // clearing them used to delete OTHER users' bets and the markets those bets
+  // settle against. Only a market nobody bet on is removed in the transaction.
+  // Capture the auth id BEFORE the row goes — it is only on the User row.
+  const supabaseId = target.supabaseId ?? null;
+  try {
+    await deleteUserWithRestrictRelations(id);
+  } catch (err) {
+    console.error(`[admin/users] delete failed for ${id}:`, err);
+    return NextResponse.json(
+      {
+        error: "DELETE_FAILED",
+        detail:
+          "The database refused the delete. Nothing was removed; the server " +
+          "log has the constraint that blocked it.",
+      },
+      { status: 500 }
+    );
+  }
+  // ── AND THE CREDENTIAL, OR THE DELETE UNDOES ITSELF ──
+  // getCurrentUser re-provisions a User row for any valid Supabase session it
+  // does not recognise, so leaving the auth user alive means the target's next
+  // page load mints a fresh, unfrozen account on the same login. The H6 pass
+  // harmonized this route onto the shared PRECONDITIONS but stopped short of
+  // the teardown the self-serve route has always done.
+  const { orphanedAuthUser } = await deleteSupabaseAuthUser(supabaseId);
+  return NextResponse.json({
+    ok: true,
+    ...(orphanedAuthUser ? { orphanedAuthUser } : {}),
+  });
 }

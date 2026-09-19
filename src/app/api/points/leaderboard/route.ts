@@ -1,39 +1,71 @@
 // Top-N leaderboard + viewer's rank.
 //
-// We compute points in-memory by aggregating engagement counts across all
-// users. For larger scale this would be a materialized column, but for MVP
-// the parallel COUNT(*) queries are plenty fast.
+// The board is read from getRankedLeaderboard — the SAME 60s unstable_cache
+// the /leaderboard page and the app layout's nav rank already share. This
+// route used to inline the identical scan (every User row, then
+// computePointsForUsers' ~10 engagement aggregates across it) and run it
+// UNCACHED on every request, while DiamondLeaderboardPanel fetches this route
+// on every mount — so opening the dock board cost a full O(users ×
+// engagement rows) pass each time. Reading the shared cache costs one scan
+// per 60s window across all three surfaces and leaves the payload identical.
+//
+// DEMO_MODE. This database has two real users, both on 0 points, so the
+// board (the /leaderboard page AND its dock/modal twin
+// DiamondLeaderboardPanel) reads as broken rather than empty. Behind the
+// flag the shared persona cohort is MERGED IN — not substituted — by
+// fetchRankedLeaderboard, so the viewer's own account still appears and
+// still ranks honestly against the demo names. With the flag off that merge
+// is a no-op and every figure on this route stays real.
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
-import { computePointsForUsers } from "@/lib/points";
+import { getRankedLeaderboard } from "@/lib/points-leaderboard";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const limit = Math.min(50, Number(url.searchParams.get("limit") ?? 20));
+  // ── CLAMP BOTH ENDS: THE CAP IS APPLIED BY `slice`, NOT BY PRISMA ──
+  // `Math.min(50, Number(x))` bounds the value from above only, and the result
+  // goes to `ranked.slice(0, limit)` over a list that holds EVERY user. Two
+  // reachable outcomes, both measured against the live route:
+  //   ?limit=-1   -> Math.min gives -1, and slice(0, -1) means "all but the
+  //                  last" — 22 of 23 rows, so the 50-row cap is defeated by
+  //                  a single unauthenticated request.
+  //   ?limit=abc  -> NaN, and slice(0, NaN) is [] — an empty board served
+  //                  with a populated totalUsers, i.e. a blank leaderboard
+  //                  rather than an error.
+  //
+  // Deliberately NOT the comment the sibling routes carry. Theirs explains a
+  // NaN reaching Prisma `take` as a client-triggerable 500 — there is no
+  // Prisma take on this path and no 500; the mechanism here is entirely
+  // Array.prototype.slice's negative `end`. Pasting that rationale would have
+  // shipped a description of a mechanism this file does not have.
+  //
+  // Cap stays 50: the only consumer is DiamondLeaderboardPanel, which requests
+  // limit=25 and renders "Top 25", so anything below that would silently
+  // truncate its own header. Ordering is safe for slice — getRankedLeaderboard
+  // returns points DESC with a username tie-break, so slice(0, n) really is
+  // the top n.
+  const rawLimit = Number(url.searchParams.get("limit") ?? 20);
+  const limit = Math.min(
+    50,
+    Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 20)
+  );
   const me = await getCurrentUser();
 
-  // Pull all users that have any activity. For now, just all users —
-  // later we can filter by lastActiveAt for performance.
-  const allUsers = await prisma.user.findMany({
-    select: {
-      id: true,
-      username: true,
-      displayName: true,
-      avatarUrl: true,
-    },
-  });
-
-  const pointsMap = await computePointsForUsers(allUsers.map((u) => u.id));
-
-  // Sort everyone, then slice top N
-  const ranked = allUsers
-    .map((u) => ({ ...u, points: pointsMap.get(u.id) ?? 0 }))
-    .sort((a, b) => b.points - a.points || a.username.localeCompare(b.username));
+  // ONE implementation, shared with the /leaderboard PAGE, the layout's nav
+  // counter and Max AI's router (src/lib/points-leaderboard.ts). The scan,
+  // the sort and the DEMO_MODE merge all live there — this route used to
+  // duplicate them, which is exactly why the docked board once showed 22 rows
+  // while the full page showed 2.
+  const ranked = await getRankedLeaderboard();
 
   const top = ranked.slice(0, limit);
-  const myRank = me ? ranked.findIndex((u) => u.id === me.id) + 1 : null;
-  const myPoints = me ? pointsMap.get(me.id) ?? 0 : null;
+  // Derive the viewer's position from the shared list rather than paying a
+  // second scan — same trick the layout's diamond-rank counter uses. A miss
+  // (-1 → rank 0) is only reachable for an account created inside the 60s
+  // cache window; DiamondLeaderboardPanel already treats rank 0 as "unranked".
+  const myIndex = me ? ranked.findIndex((u) => u.id === me.id) : -1;
+  const myRank = me ? myIndex + 1 : null;
+  const myPoints = me ? (myIndex >= 0 ? ranked[myIndex].points : 0) : null;
 
   return NextResponse.json({
     top,

@@ -11,7 +11,51 @@ import "server-only";
 import { cache } from "react";
 import { Prisma } from "@prisma/client";
 import { createClient } from "@/lib/supabase/server";
+import { describeHandleProblem } from "@/lib/reserved-handles";
+import { validateHandleFull } from "@/lib/handle-validation";
 import { prisma } from "@/lib/prisma";
+
+// Mirrors HANDLE_REGEX (/^[a-z0-9_]{3,20}$/) in @/lib/reserved-handles.
+// Auto-provisioning used to allow 30, minting handles that no other path
+// could even validate — check-handle answers a 21-char query with
+// "Handle must be 20 characters or fewer."
+const HANDLE_MAX = 20;
+
+function randomToken() {
+  return Math.random().toString(36).slice(2, 6);
+}
+
+/** Neutral by construction: format-valid, in no brand/official namespace. */
+function lastResortHandle() {
+  return `u_${Date.now().toString(36)}${randomToken()}`.slice(0, HANDLE_MAX);
+}
+
+/**
+ * The handle gate for auto-provisioning — the SAME gate the signup form and
+ * /api/users/check-handle run: static format + static reserved list + the
+ * DB-backed BlacklistedHandle table.
+ *
+ * Provisioning previously called `isReservedHandle` alone, which is a pure
+ * in-memory Set/regex and NEVER reads BlacklistedHandle. So the founder could
+ * blacklist "nike" in the dashboard and a scammer signing up as nike@… was
+ * still handed @nike on first request — brand squats are exactly what that
+ * table exists to stop.
+ *
+ * getCurrentUser() runs on essentially every authenticated request, so this
+ * MUST NOT throw. If the blacklist lookup fails (P2021 missing table, a
+ * connection blip) we degrade to the static-only check — losing the admin
+ * blacklist for one provisioning attempt is a far smaller failure than a 500
+ * on every authenticated request. Note `validateHandleFull` runs the static
+ * check FIRST and returns before touching the DB, so re-running
+ * `describeHandleProblem` in the catch is both correct and free.
+ */
+async function handleProblem(candidate: string): Promise<string | null> {
+  try {
+    return await validateHandleFull(candidate);
+  } catch {
+    return describeHandleProblem(candidate);
+  }
+}
 
 // cache(): the (app) layout AND most pages call this during the same
 // server render pass — without request-level memoization each call repeats
@@ -35,40 +79,86 @@ export const getCurrentUser = cache(async () => {
   });
   let created = false;
   if (!user) {
-    try {
-      user = await prisma.user.create({
-        data: {
-          supabaseId: authUser.id,
-          email: authUser.email ?? `${authUser.id}@anon.sigma`,
-          username: (authUser.email?.split("@")[0] ?? authUser.id.slice(0, 8))
-            .toLowerCase()
-            .replace(/[^a-z0-9_]/g, "")
-            .slice(0, 20),
-        },
-      });
-      created = true;
-    } catch (err) {
-      // Two concurrent first-login requests can race the create. The old
-      // atomic upsert absorbed that — fall back to the row the winner
-      // provisioned and let the email-sync below reconcile it.
-      if (
-        !(
-          err instanceof Prisma.PrismaClientKnownRequestError &&
-          err.code === "P2002"
-        )
-      ) {
-        throw err;
-      }
-      user = await prisma.user.findUnique({
-        where: { supabaseId: authUser.id },
-      });
-      if (!user) throw err;
+    // A NEUTRAL, id-derived handle — the landing spot for any base the gate
+    // rejects. Suffixing a rejected base does NOT launder it: `admin_a1b2c3`
+    // still matches the /^admin[_-]?/ pattern (check-handle answers RESERVED
+    // for it), and `nike_a1b2c3` is still a Nike squat. So we leave that
+    // namespace entirely rather than trying to salvage it.
+    const neutralBase = `user_${
+      authUser.id.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 10) ||
+      randomToken()
+    }`;
+    // Base handle from the email local-part. Can be EMPTY after stripping
+    // (e.g. "总裁@qq.com") — fall back to the id-derived handle.
+    const rawBase =
+      (authUser.email?.split("@")[0] ?? authUser.id.slice(0, 8))
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, "")
+        .slice(0, HANDLE_MAX) || neutralBase;
+    // Run the FULL gate (format + reserved list + admin blacklist), the same
+    // one every other handle path enforces. Decided once, up front, so that
+    // the collision retries below stay inside whichever namespace we chose.
+    let base = rawBase;
+    if (await handleProblem(base)) {
+      base = neutralBase;
+      // Re-validated, not assumed: an admin could in principle have
+      // blacklisted this exact string.
+      if (await handleProblem(base)) base = lastResortHandle();
     }
+    // P2002 here has TWO distinct causes and they need opposite handling:
+    //   • concurrent first-login race on THIS account (supabaseId unique) →
+    //     adopt the row the winning request provisioned;
+    //   • username taken by a DIFFERENT account (max@gmail vs max@yahoo) →
+    //     retry with a suffixed handle. The old code treated every P2002 as
+    //     the race, found no row for this supabaseId, and rethrew — bricking
+    //     the login with a permanent 500 on every request.
+    for (let attempt = 0; attempt < 4 && !user; attempt++) {
+      // 15 + "_" + 4 = 20 = HANDLE_MAX, so a retry can never overflow either.
+      let username =
+        attempt === 0 ? base : `${base.slice(0, 15)}_${randomToken()}`;
+      // Re-validate every RETRY: `base` passing does not make `base_x9k2`
+      // acceptable — it is a different string and could be blacklisted on its
+      // own. (attempt 0 is `base`, already gated above.)
+      if (attempt > 0 && (await handleProblem(username))) {
+        username = `${neutralBase.slice(0, 15)}_${randomToken()}`;
+        if (await handleProblem(username)) username = lastResortHandle();
+      }
+      try {
+        user = await prisma.user.create({
+          data: {
+            supabaseId: authUser.id,
+            email: authUser.email ?? `${authUser.id}@anon.sigma`,
+            username,
+          },
+        });
+        created = true;
+      } catch (err) {
+        if (
+          !(
+            err instanceof Prisma.PrismaClientKnownRequestError &&
+            err.code === "P2002"
+          )
+        ) {
+          throw err;
+        }
+        const winner = await prisma.user.findUnique({
+          where: { supabaseId: authUser.id },
+        });
+        if (winner) {
+          user = winner;
+          break;
+        }
+        if (attempt === 3) throw err;
+      }
+    }
+    if (!user) return null; // unreachable, but keeps the types honest
   }
   // Email-sync — mirrors the old upsert's update branch (a fresh create is
   // skipped so a no-email signup keeps its @anon.sigma placeholder, exactly
-  // as before).
-  if (!created && user.email !== syncedEmail) {
+  // as before). `syncedEmail &&` guards the no-email case: without it a
+  // second no-email account blanks its placeholder and 500s on the email
+  // unique constraint.
+  if (!created && syncedEmail && user.email !== syncedEmail) {
     user = await prisma.user.update({
       where: { supabaseId: authUser.id },
       data: { email: syncedEmail },
@@ -80,6 +170,32 @@ export const getCurrentUser = cache(async () => {
   if ((user as any).frozenAt) return null;
   return user;
 });
+
+/**
+ * True when a VALID Supabase session exists but the app row is frozen.
+ *
+ * getCurrentUser() returns null for both "signed out" and "frozen", which
+ * made the two indistinguishable — and that produced a lockout loop:
+ * (app)/layout redirected the frozen user to /login, and the middleware
+ * bounced them straight back to /feed because the Supabase session was still
+ * valid. Callers use this to route frozen users somewhere terminal instead.
+ */
+export async function isFrozenSession(): Promise<boolean> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user: authUser },
+    } = await supabase.auth.getUser();
+    if (!authUser) return false;
+    const row = await prisma.user.findUnique({
+      where: { supabaseId: authUser.id },
+      select: { frozenAt: true },
+    });
+    return Boolean(row?.frozenAt);
+  } catch {
+    return false;
+  }
+}
 
 export async function requireUser() {
   const user = await getCurrentUser();

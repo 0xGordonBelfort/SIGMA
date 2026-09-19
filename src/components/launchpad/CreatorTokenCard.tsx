@@ -29,6 +29,11 @@ import {
   type ReactNode,
 } from "react";
 import { Headphones, Heart, Star } from "lucide-react";
+import { toFeeChain } from "@/lib/launchpad/fees";
+import {
+  bondingProgressPct,
+  NATIVE_RAW_PER_UNIT,
+} from "@/lib/launchpad/bondingProgress";
 import { cn } from "@/lib/utils";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
@@ -275,7 +280,12 @@ export function CreatorTokenCard({
             dense ? "left-1.5" : "right-1.5",
             starred
               ? "opacity-100 bg-yellow-500/20 border-yellow-400/55 text-yellow-300"
-              : "opacity-0 group-hover:opacity-100 bg-black/45 border-white/15 text-ink-100 hover:bg-black/65"
+              // TOUCH: hover-reveal has no tap equivalent, so on a phone this
+              // button was invisible but still hit-testable — a tap anywhere
+              // near the card corner silently (un)favorited the token. Show it
+              // outright below md; the md: pair restores the exact hover
+              // behaviour on pointer devices.
+              : "opacity-100 md:opacity-0 md:group-hover:opacity-100 bg-black/45 border-white/15 text-ink-100 hover:bg-black/65"
           )}
         >
           <Star size={11} fill={starred ? "currentColor" : "none"} strokeWidth={1.8} />
@@ -454,13 +464,15 @@ export function CreatorTokenCard({
           <span className="shrink-0 tabular-nums">{formatAge(launch.launchedAt)}</span>
         </div>
 
-        {/* Bonding curve — thin flat bar pinned to the bottom. */}
+        {/* Bonding curve — thin flat bar pinned to the bottom. An unmeasurable
+            curve renders an EMPTY track and an em dash: a bar at some width is
+            a claim about how far along the token is, and we do not have one. */}
         <div className={cn("mt-auto flex items-center gap-2", dense ? "pt-2" : "pt-2.5")}>
           <div className="h-1 flex-1 rounded-full bg-ink-700 overflow-hidden">
             <div
               className="h-full rounded-full transition-all duration-500"
               style={{
-                width: `${bondingPct}%`,
+                width: `${bondingPct ?? 0}%`,
                 background: isPresale
                   ? "linear-gradient(90deg, rgba(59,130,246,0.9), rgba(96,165,250,0.7))"
                   : "linear-gradient(90deg, rgba(34,197,94,0.9), rgba(134,239,172,0.7))",
@@ -468,7 +480,7 @@ export function CreatorTokenCard({
             />
           </div>
           <span className="shrink-0 text-[10px] font-bold tabular-nums text-ink-500">
-            {bondingPct >= 100 ? "100%" : `${Math.round(bondingPct)}%`}
+            {bondingPct == null ? "—" : bondingPct >= 100 ? "100%" : `${Math.round(bondingPct)}%`}
           </span>
         </div>
       </div>
@@ -498,13 +510,37 @@ export function CreatorTokenCard({
  *  climb (the app models the bonding curve as a mock progress separate
  *  from market cap — same as the live modal's BondingCurveBar). Exported
  *  so the page right rail shows the SAME value for a given token. */
-export function bondingCurvePct(launch: FakeSigmaLaunch): number {
+/**
+ * Bonding-curve progress, 0-100 — or NULL when it cannot be measured.
+ *
+ * ⚠️ THIS RETURNED A HASH OF THE MINT ADDRESS FOR EVERY NON-PRESALE LAUNCH.
+ * `seededBondingPct` is an FNV-1a hash mapped to 22-97%, written when this card
+ * only ever rendered fixtures — its docstring still says "our fake dataset sits
+ * past it". The card now takes real serializeForCard rows, so a live token
+ * showed a confident filled bar and a percentage that had nothing to do with
+ * its curve: a token 4% along rendered "67% bonded", and it never moved,
+ * because the mint never changes.
+ *
+ * Null, never a plausible number. The bar hides rather than inventing one.
+ */
+export function bondingCurvePct(launch: FakeSigmaLaunch): number | null {
   const isPresale = launch.kind === "max" && launch.phase === "presale";
   if (isPresale) {
-    const target = launch.graduationSol || 1;
-    return clampPct(((launch.raisedSol ?? 0) / target) * 100);
+    // A presale has a fixed target and a real raise; both are SOL, and the
+    // presale mode is Solana-only.
+    if (launch.raisedSol == null || !(launch.graduationSol > 0)) return null;
+    return clampPct((launch.raisedSol / launch.graduationSol) * 100);
   }
-  return seededBondingPct(launch.mint);
+  if (launch.phase === "graduated") return 100;
+  // A live curve's progress is the raise against ITS OWN chain's graduation
+  // point — 85 SOL on Solana, 4.2 ETH on Robinhood. raisedSol is whole native
+  // coins here (fixtures and serializeForCard both), so scale it back to raw
+  // and let the one chain-aware module do the comparison.
+  const chain = toFeeChain(launch.chain);
+  if (launch.raisedSol == null) return null;
+  const perCoin = Number(NATIVE_RAW_PER_UNIT[chain]);
+  const raisedRaw = BigInt(Math.round(launch.raisedSol * perCoin));
+  return bondingProgressPct(chain, raisedRaw);
 }
 
 function clampPct(n: number): number {

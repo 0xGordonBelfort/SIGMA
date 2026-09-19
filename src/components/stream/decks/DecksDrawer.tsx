@@ -19,6 +19,7 @@
 //    Created markets live in local state and can be pinned to the room.
 
 import { useEffect, useMemo, useState } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   ArrowLeft,
   Check,
@@ -42,6 +43,7 @@ import {
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useTokenChart } from "@/lib/launchpad/useTokenChart";
 import { Sparkline } from "@/components/streams/Sparkline";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 // ── Compact market model (drawer-local; the full LivePredictionCardData is far
 //    heavier than this surface needs). Yes-probability 0..100. ──
@@ -180,7 +182,15 @@ export function DecksDrawer({
   const markets = useMemo(() => {
     const seen = new Set<string>();
     const out: DeckMarket[] = [];
-    for (const m of [...localMarkets, ...pinnedMarkets, ...DEMO_MARKETS]) {
+    // DEMO_MARKETS are three invented markets with invented volumes,
+    // presented in a real room as if there were live trading on them — and a
+    // host could Pin one, broadcasting the fiction to everyone. The DEX list
+    // in this file was gated in ed0fc38; this list was missed.
+    for (const m of [
+      ...localMarkets,
+      ...pinnedMarkets,
+      ...(DEMO_MODE ? DEMO_MARKETS : []),
+    ]) {
       if (seen.has(m.id)) continue;
       seen.add(m.id);
       out.push(m);
@@ -300,7 +310,15 @@ function DexBrowse({
 }) {
   const [q, setQ] = useState("");
   const list = useMemo(() => {
-    const base = q.trim() ? searchFakePumpFunTokens(q) : FAKE_PUMPFUN_TOKENS;
+    // FAKE_PUMPFUN_TOKENS carries REAL mints with STALE fixture prices, and
+    // this drawer wires straight into the live trade path — the worst
+    // combination. Demo seam only; outside demo the picker lists just the
+    // host's pinned tokens.
+    const base = !DEMO_MODE
+      ? []
+      : q.trim()
+        ? searchFakePumpFunTokens(q)
+        : FAKE_PUMPFUN_TOKENS;
     // Pinned first (deduped), then the rest.
     const seen = new Set(pinned.map((t) => t.address));
     return [...pinned.filter((t) => !q.trim() || t.ticker.toLowerCase().includes(q.trim().toLowerCase())), ...base.filter((t) => !seen.has(t.address))];
@@ -347,7 +365,11 @@ function DexBrowse({
           );
         })}
         {list.length === 0 && (
-          <div className="px-2 py-10 text-center text-[12px] text-ink-500">No tokens match “{q}”.</div>
+          <div className="px-2 py-10 text-center text-[12px] text-ink-500">
+            {q.trim()
+              ? `No tokens match “${q}”.`
+              : "Nothing pinned yet — the host's pinned tokens show up here."}
+          </div>
         )}
       </div>
     </div>
@@ -397,6 +419,9 @@ function DexTokenDetail({
 }) {
   // Real fixture tokens represent graduated tokens → AMM route.
   const trade = useTokenTrade({ mint: token.address, phase: "graduated" });
+  // USD-first (founder 2026-08-23): amounts are typed in dollars; the SOL
+  // leg is sized at the live rate and fails closed without it.
+  const { price: drawerSolUsd } = useSolUsd();
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);
@@ -404,19 +429,24 @@ function DexTokenDetail({
   const [pinned, setPinned] = useState(false);
   const up = token.change24h >= 0;
 
-  const buyChips = ["0.1", "0.5", "1", "2"];
-  // Sell is denominated in SOL-WORTH. We can't read the wallet's token balance
-  // in this pass, so %-of-holdings chips would be misleading; tokensForSol()
-  // converts this SOL amount → raw tokens for the sell, keeping units correct.
-  const sellChips = ["0.25", "0.5", "1"];
+  const buyChips = ["20", "50", "100", "250"];
+  // Sell is denominated in USD-WORTH. We can't read the wallet's token
+  // balance in this pass, so %-of-holdings chips would be misleading;
+  // dollars → SOL at the live rate → tokensForSol() keeps units correct.
+  const sellChips = ["25", "50", "100"];
 
   async function execute() {
     setStatus(null);
-    const amt = parseFloat(amount);
-    if (!amt || amt <= 0) {
+    const usdAmt = parseFloat(amount);
+    if (!usdAmt || usdAmt <= 0) {
       setStatus("Enter an amount.");
       return;
     }
+    if (drawerSolUsd == null || drawerSolUsd <= 0) {
+      setStatus("Live price unavailable — try again in a moment.");
+      return;
+    }
+    const amt = usdAmt / drawerSolUsd;
     if (!trade.configured) {
       setStatus("Trading goes live when the Sigma DEX launches.");
       return;
@@ -493,10 +523,10 @@ function DexTokenDetail({
           value={amount}
           onChange={(e) => setAmount(decimalOnly(e.target.value))}
           inputMode="decimal"
-          placeholder={side === "buy" ? "Amount in SOL" : "SOL worth to sell"}
+          placeholder={side === "buy" ? "Amount in USD" : "USD worth to sell"}
           className="h-11 w-full rounded-xl border border-ink-700 bg-ink-950 px-3 text-[14px] font-semibold text-white placeholder:text-ink-500 focus:border-green-400/50 focus:outline-none"
         />
-        <span className="shrink-0 text-[12px] font-bold text-ink-400">SOL</span>
+        <span className="shrink-0 text-[12px] font-bold text-ink-400">USD</span>
       </div>
       <div className="mt-2 flex gap-1.5">
         {(side === "buy" ? buyChips : sellChips).map((c) => (
@@ -506,7 +536,7 @@ function DexTokenDetail({
             onClick={() => setAmount(c)}
             className="flex-1 rounded-lg bg-ink-800 py-1.5 text-[12px] font-bold text-ink-300 ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 hover:text-white"
           >
-            {c}
+            ${c}
           </button>
         ))}
       </div>

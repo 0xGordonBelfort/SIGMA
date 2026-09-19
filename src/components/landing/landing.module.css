@@ -10,17 +10,22 @@
 }
 
 /* Each bubble fades in, holds briefly, then fades out — staggered per-bubble
-   via an inline animation-delay so only ~1–2 are ever on screen at once. */
+   via an inline animation-delay so only ~1–2 are ever on screen at once.
+   The loop is 30s (12 activity entries at 2.5s apart); the percentages below
+   keep each bubble's visible window at ~3.3s, the same as the original 15s
+   cycle — only the gap before the list repeats got longer.
+   `backwards` fill matters: delays are POSITIVE, and without it every bubble
+   would paint at full opacity until its animation started. */
 .bubble {
-  animation: bubbleFade 15s ease-in-out infinite;
+  animation: bubbleFade 30s ease-in-out infinite backwards;
   will-change: opacity, transform;
 }
 
 @keyframes bubbleFade {
   0% { opacity: 0; transform: translateY(12px) scale(0.94); }
-  4% { opacity: 1; transform: translateY(0) scale(1); }
-  15% { opacity: 1; transform: translateY(0); }
-  21% { opacity: 0; transform: translateY(-10px) scale(0.97); }
+  2% { opacity: 1; transform: translateY(0) scale(1); }
+  7.5% { opacity: 1; transform: translateY(0); }
+  10.5% { opacity: 0; transform: translateY(-10px) scale(0.97); }
   100% { opacity: 0; }
 }
 

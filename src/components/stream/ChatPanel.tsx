@@ -49,20 +49,55 @@ export function ChatPanel({
 }) {
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [draft, setDraft] = useState("");
+  // Separates "nobody has spoken yet" from "we never got the transcript".
+  // The GET can legitimately 403 (private / token-gated / subscriber-only
+  // rooms are gated by checkStreamAccess), and showing the invitational
+  // empty state over that would tell the user the room is quiet when it
+  // isn't.
+  const [loadError, setLoadError] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const supabase = createClient();
 
   useEffect(() => {
+    let cancelled = false;
+    setLoadError(false);
     fetch(`/api/streams/${streamId}/chat`)
-      .then((r) => r.json())
-      .then((d) => setMessages(d.messages ?? []));
+      .then(async (r) => {
+        if (!r.ok) throw new Error(`chat history ${r.status}`);
+        return (await r.json()) as { messages?: ChatMsg[] };
+      })
+      .then((d) => {
+        if (!cancelled) setMessages(d.messages ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setLoadError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [streamId]);
 
   useEffect(() => {
     const channel = supabase
       .channel(`chat:${streamId}`)
-      .on("broadcast", { event: "message" }, (payload) => {
-        setMessages((m) => [...m, payload.payload as ChatMsg]);
+      // ── THE BROADCAST IS A SIGNAL, NOT THE MESSAGE ──
+      // `payload.payload as ChatMsg` was an unchecked cast off a default-public
+      // channel: anyone with the bundled anon key could render a line under the
+      // creator's handle — or as Max AI — in a room they were 403'd out of,
+      // with nothing persisted so it never reached the moderator transcript.
+      // The server now sends {messageId} only; the rows come from the gated GET.
+      .on("broadcast", { event: "message" }, () => {
+        void (async () => {
+          try {
+            const res = await fetch(`/api/streams/${streamId}/chat`);
+            if (!res.ok) return;
+            const d = await res.json();
+            if (Array.isArray(d?.messages)) setMessages(d.messages);
+          } catch {
+            /* a failed refetch just means this tick shows nothing new */
+          }
+        })();
       })
       .subscribe();
     return () => {
@@ -79,11 +114,23 @@ export function ChatPanel({
     const body = draft.trim();
     if (!body) return;
     setDraft("");
-    await fetch(`/api/streams/${streamId}/chat`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ body }),
-    });
+    setSendError(null);
+    try {
+      const res = await fetch(`/api/streams/${streamId}/chat`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ body }),
+      });
+      if (!res.ok) throw new Error(`chat send ${res.status}`);
+    } catch {
+      // Rows only ever paint from the Supabase broadcast echo, so a
+      // failed POST (401 expired session, 403 gate, offline) leaves
+      // nothing on screen at all — the text would simply vanish. Put it
+      // back in the composer so a retry is one tap away, unless the user
+      // already started typing something else in the meantime.
+      setDraft((d) => (d.trim() ? d : body));
+      setSendError("Message not sent. Try again.");
+    }
   }
 
   return (
@@ -103,7 +150,9 @@ export function ChatPanel({
       >
         {messages.length === 0 && (
           <div className="text-ink-400 text-xs px-1 py-2">
-            Be the first to say something.
+            {loadError
+              ? "Couldn't load chat history."
+              : "Be the first to say something."}
           </div>
         )}
         {messages.map((m) => {
@@ -147,6 +196,15 @@ export function ChatPanel({
           );
         })}
       </div>
+
+      {sendError && (
+        <div
+          role="status"
+          className="px-3 pt-1.5 text-[11px] font-semibold text-rose-300"
+        >
+          {sendError}
+        </div>
+      )}
 
       <form
         onSubmit={send}

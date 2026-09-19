@@ -1,8 +1,16 @@
 // /api/launchpad/metadata — off-chain metadata writer for token
-// launches. The client POSTs here BEFORE signing the on-chain
-// create tx so the row exists in PENDING status. The indexer
-// worker later flips it to LIVE when it observes the on-chain
-// confirmation.
+// launches.
+//
+// CHAIN-FIRST (founder 2026-08-30). The client now signs create_launch FIRST
+// and POSTs here with the resulting signature; this route verifies that
+// signature on chain (verifyCreateLaunch) and writes the row straight to LIVE,
+// stamping createTxHash / liveAt / creatorAddress.
+//
+// Without a signature the original behaviour is unchanged — the row is written
+// PENDING and the indexer worker flips it to LIVE when it observes the
+// on-chain confirmation. That path still matters, because the indexer is a
+// hand-run sidecar (scripts/sigma-indexer.ts) that appears in NONE of
+// vercel.json's crons, which is why a launch could sit PENDING indefinitely.
 //
 // Two methods:
 //   • POST  — create a new pending TokenLaunch row. Requires
@@ -26,10 +34,15 @@
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { verifyCreateLaunch } from "@/lib/launchpad/verifyCreateLaunch";
 import { requireUser } from "@/lib/auth";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { degenWindowMs } from "@/lib/launchpad/degen";
 import { parseHandleList } from "@/lib/launchpad/whitelist";
-import { generateAgentDepositAddress } from "@/lib/launchpad/agent";
+import {
+  clampBuybackPct,
+  generateAgentDepositAddress,
+} from "@/lib/launchpad/agent";
 import type { TokenLaunchKind } from "@prisma/client";
 
 const TICKER_REGEX = /^[A-Z0-9]{3,6}$/;
@@ -47,6 +60,11 @@ function normalizeMediaType(v: unknown): MediaType | null {
 }
 
 interface MetadataPostBody {
+  /** Confirmed create_launch signature from the chain-first pipeline.
+   *  Optional: absent keeps the original PENDING behaviour. */
+  createTxSig?: string;
+  whitelistWallets?: { handle: string; wallet: string }[];
+  whitelistRoot?: string | null;
   mint: string;
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
   name: string;
@@ -88,7 +106,30 @@ interface MetadataPostBody {
   whitelistBondingCurve?: boolean;
   whitelistHandles?: string[];
   customGraduationAt?: string;
+  /** Community-chat gate: minimum hold to enter, in RAW base units (the
+   *  launch's 6 decimals) as a decimal STRING — JSON can't carry BigInt.
+   *  Absent/"0" = any holder (the Community schema default). */
+  communityMinHoldRaw?: string;
+  /** Launch timer in hours (0–24). >0 stamps launchOpensAt = now + h;
+   *  Sigma surfaces refuse buys before that instant (app-layer policy —
+   *  the program has no time logic; see TokenLaunch.launchOpensAt). */
+  launchTimerHours?: number;
+  /** Tokenized Agent persona — only read when tokenizedAgent is true.
+   *  Launch metadata is frozen once the row leaves PENDING, so this
+   *  write is the persona's only chance to be captured. Each field is
+   *  validated when present; clients that predate persona persistence
+   *  send none and the columns stay null. */
+  agentName?: string;
+  agentPersonality?: string;
+  agentSkills?: string;
+  /** Buyback share 0..100 as entered (decimals allowed). Also seeds the
+   *  whole-number agentBuybackPct control field. */
+  agentRevenueSharePct?: number;
 }
+
+/** Fixed total supply in raw base units: 1B tokens × 10^6 decimals.
+ *  Upper bound for the community min-hold gate. */
+const TOTAL_RAW_SUPPLY = 1_000_000_000_000_000n;
 
 export async function POST(req: Request) {
   let user;
@@ -97,6 +138,18 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
+
+  // Each accepted POST upserts a PENDING TokenLaunch (+ a Community row), and
+  // GET /api/launchpad/live returns PENDING rows newest-first — so an
+  // unbounded loop here fills the public presale feed and the dock module
+  // with fabricated coin cards, burying every genuine pending launch.
+  // requireUser alone is NOT a rate limit (the header comment used to claim
+  // it was). A real creator saves a draft a handful of times.
+  const gate = rateLimit(`launchpad:metadata:${user.id}`, {
+    max: 30,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   let body: MetadataPostBody;
   try {
@@ -147,14 +200,54 @@ export async function POST(req: Request) {
     ["twitterUrl", body.twitterUrl],
     ["telegramUrl", body.telegramUrl],
     ["websiteUrl", body.websiteUrl],
-    // bannerUrl is server-produced (like imageUrl) but, unlike imageUrl, we
-    // validate its shape since it's a newer field and cheap to guard.
+    // imageUrl and bannerUrl are PRODUCED by /api/upload/* (an S3 https URL),
+    // but they arrive on this POST body like any other client field — nothing
+    // here ties the value to that upload. The comment that used to sit on
+    // this line called imageUrl "server-produced" and skipped it on that
+    // basis, so it was stored raw and echoed by the anonymous GET below.
+    // Both get the same shape check now. This is not an SSRF fix — the server
+    // never fetches either URL — it is just: do not persist and re-serve a
+    // string nobody looked at. isValidUrl is a shape test, not an allowlist:
+    // it rejects javascript:/data: and empty hosts and passes real S3 URLs.
+    ["imageUrl", body.imageUrl],
     ["bannerUrl", body.bannerUrl],
   ] as const) {
     if (url && !isValidUrl(url)) {
       issues.push(`${field} must be a valid URL`);
     }
   }
+  // ── BOTH IMAGES ARE REQUIRED, matching the collections rule ──
+  // Every launch ships with a profile page, and a page with no main graphic and
+  // no banner is not a profile — it is a blank. POST /api/collections has
+  // enforced this for NFT collections since it existed (bannerUrl and avatarUrl
+  // are non-optional there); tokens were the gap. Enforced on the SERVER, not
+  // only in the form, because a client-side requirement is a suggestion.
+  //
+  // ⚠️ NEW ROWS ONLY. This POST runs AFTER the on-chain create, so a hard
+  // rejection here strands a market that is already live and paid for. The
+  // client refuses to submit without both (LaunchCreateInline's `valid`), which
+  // is what makes requiring them here safe — but a PENDING row written before
+  // this rule existed must still be able to retry, or the rule would brick
+  // exactly the launches it cannot help. `existingRow` is resolved below.
+  //
+  // ⚠️ ONLY A MINT THAT PASSED VALIDATION IS LOOKED UP. This queried Prisma with
+  // whatever `body.mint` held — undefined for `{}` — before the issues gathered
+  // above were returned and outside any try, so Prisma threw, the handler
+  // answered a bare 500, and the issues assembled to say what was wrong were
+  // never sent. 500 is not terminal to launchPipeline's retry either, so a
+  // malformed body burned every attempt. An invalid mint is already an issue.
+  const mintIsValid = typeof body.mint === "string" && MINT_BASE58_REGEX.test(body.mint);
+  const isNewLaunch = mintIsValid
+    ? !(await prisma.tokenLaunch.findUnique({
+        where: { mint: body.mint },
+        select: { id: true },
+      }))
+    : false;
+  if (isNewLaunch) {
+    if (!body.imageUrl) issues.push("imageUrl is required — every launch needs a main graphic");
+    if (!body.bannerUrl) issues.push("bannerUrl is required — every launch needs a banner");
+  }
+
   // Media-type discriminators, when present, must be one of the known kinds.
   for (const [field, v] of [
     ["imageMediaType", body.imageMediaType],
@@ -163,6 +256,22 @@ export async function POST(req: Request) {
     if (v != null && normalizeMediaType(v) === null) {
       issues.push(`${field} must be one of ${MEDIA_TYPES.join(", ")}`);
     }
+  }
+
+  // ── Degen Mode gate ──
+  // Degen Mode is "Coming soon": the Create card renders disabled and the
+  // form hard-codes the flag to false, so no first-party client sends true.
+  // Refuse it server-side as well, because the three lifecycle actions in
+  // lib/launchpad/degen.ts are non-executing stubs that return
+  // `skipped: true`. An armed row still gets walked PENDING_MINT → TRADING →
+  // BURNING → COMPLETE by the 5-minute cron, so the DB — and every surface
+  // reading degenState — would narrate a mint, 24h of agent trading and a
+  // burn that never touched the chain. Drop this check only when those seams
+  // actually execute, not merely when the UI card is re-enabled.
+  if (body.degenMode) {
+    issues.push(
+      "degenMode is not available yet — Degen Mode is coming soon"
+    );
   }
 
   // ── Whitelist-Only Bonding Curve validation ──
@@ -197,6 +306,89 @@ export async function POST(req: Request) {
     }
   }
 
+  // ── Community gate + launch timer validation ──
+  // minHold rides in as a digits-only string (raw base units); the 16-digit
+  // cap admits every value up to the 1B×10^6 supply, and the BigInt compare
+  // catches 16-digit values past it.
+  let communityMinHoldRaw = 0n;
+  if (body.communityMinHoldRaw != null) {
+    if (
+      typeof body.communityMinHoldRaw !== "string" ||
+      !/^\d{1,16}$/.test(body.communityMinHoldRaw)
+    ) {
+      issues.push(
+        "communityMinHoldRaw must be a digits-only string of raw base units"
+      );
+    } else if (BigInt(body.communityMinHoldRaw) > TOTAL_RAW_SUPPLY) {
+      issues.push(
+        "communityMinHoldRaw must not exceed the 1B-token total supply"
+      );
+    } else {
+      communityMinHoldRaw = BigInt(body.communityMinHoldRaw);
+    }
+  }
+  let launchOpensAt: Date | null = null;
+  if (body.launchTimerHours != null) {
+    const h = body.launchTimerHours;
+    if (typeof h !== "number" || !Number.isFinite(h) || h < 0 || h > 24) {
+      issues.push("launchTimerHours must be a number between 0 and 24");
+    } else if (h > 0) {
+      launchOpensAt = new Date(Date.now() + h * 3_600_000);
+    }
+  }
+
+  // ── Tokenized Agent persona validation ──
+  // Only when the agent is on (off → the fields are ignored entirely).
+  // Bounds mirror the create form's own rules (name 2..48, personality
+  // 10..400, skills ≥10 chars / ≤100KB — the form's .md upload cap).
+  // Fields are validated when PRESENT rather than required: the current
+  // client always sends all four, but a stale bundle that predates
+  // persona persistence must still be able to create (its columns just
+  // stay null, which is the pre-fix status quo).
+  if (body.tokenizedAgent) {
+    for (const [field, v, min, max] of [
+      ["agentName", body.agentName, 2, 48],
+      ["agentPersonality", body.agentPersonality, 10, 400],
+      ["agentSkills", body.agentSkills, 10, 100 * 1024],
+    ] as const) {
+      if (v == null) continue;
+      if (
+        typeof v !== "string" ||
+        v.trim().length < min ||
+        v.trim().length > max
+      ) {
+        issues.push(`${field} must be a string of ${min}..${max} chars`);
+      }
+    }
+    if (
+      body.agentRevenueSharePct != null &&
+      (typeof body.agentRevenueSharePct !== "number" ||
+        !Number.isFinite(body.agentRevenueSharePct) ||
+        body.agentRevenueSharePct < 0 ||
+        body.agentRevenueSharePct > 100)
+    ) {
+      issues.push("agentRevenueSharePct must be a number in 0..100");
+    }
+  }
+
+  // ⚠️ CASHBACK IS REFUSED HERE, WHERE THE ROW IS ACTUALLY WRITTEN.
+  // The refusal was a client-side check in LaunchCreateInline's handleSubmit
+  // and nowhere else, so "fail closed" was one call site of three: this route
+  // wrote `cashback: !!body.cashback` in BOTH the create and the PENDING-retry
+  // branch with no validation, and GET served it straight back. A direct POST
+  // — or any launch created before that client guard landed — persisted the
+  // flag and every trader on that coin was shown a rebate.
+  //
+  // Nothing pays it. `git grep -i cashback -- programs/ contracts/` returns
+  // NOTHING on either chain: split_trade_fee pays the creator their full
+  // CREATOR_FEE_BPS on every trade, and no EVM contract has a cashback branch
+  // at all. An unhonoured promise about money is worse than a missing feature.
+  if (body.cashback) {
+    issues.push(
+      "cashback is not available: no launchpad program pays it on either chain"
+    );
+  }
+
   if (issues.length > 0) {
     return NextResponse.json(
       { error: "VALIDATION_FAILED", issues },
@@ -213,6 +405,19 @@ export async function POST(req: Request) {
   });
 
   if (existing && existing.status !== "PENDING") {
+    // ⚠️ A RETRY OF A WRITE THAT ALREADY LANDED IS NOT A CONFLICT.
+    // launchPipeline retries a lost metadata POST, and the commonest lost POST
+    // is a network failure AFTER this route committed. The retry found the row
+    // LIVE and got 409 LAUNCH_LIVE — terminal to the pipeline — so the creator
+    // was told to contact support about a launch recorded perfectly. The EVM
+    // record route answers the same situation with an idempotent 200. So does
+    // this one, for the SAME creator re-sending the SAME signature; a different
+    // user, or a different signature, is still the conflict the message names.
+    const retrySig =
+      typeof body.createTxSig === "string" && body.createTxSig.trim() ? body.createTxSig.trim() : null;
+    if (existing.createdById === user.id && (!retrySig || existing.createTxHash === retrySig)) {
+      return NextResponse.json({ ok: true, launch: serializeLaunch(existing), alreadyRecorded: true });
+    }
     return NextResponse.json(
       {
         error: "LAUNCH_LIVE",
@@ -278,99 +483,266 @@ export async function POST(req: Request) {
     ? existing?.agentDepositAddress ?? generateAgentDepositAddress()
     : null;
 
-  try {
-    const row = await prisma.tokenLaunch.upsert({
-      where: { mint: body.mint },
-      create: {
-        mint: body.mint,
-        kind: body.kind as TokenLaunchKind,
-        name: body.name.trim(),
-        ticker: body.ticker.toUpperCase(),
-        tagline: body.tagline.trim(),
-        description: body.description?.trim() || null,
-        imageUrl: body.imageUrl || null,
-        imageMediaType: normalizeMediaType(body.imageMediaType),
-        bannerUrl: body.bannerUrl || null,
-        bannerMediaType: normalizeMediaType(body.bannerMediaType),
-        twitterUrl: body.twitterUrl || null,
-        telegramUrl: body.telegramUrl || null,
-        websiteUrl: body.websiteUrl || null,
-        createdById: user.id,
-        status: "PENDING",
-        degenMode: !!body.degenMode,
-        degenUntil,
-        // Arm the lifecycle now; the cron mints + opens the window once
-        // the launch goes LIVE. Non-Degen launches stay at NONE.
-        degenState: body.degenMode ? "PENDING_MINT" : "NONE",
-        tokenizedAgent: agentOn,
-        agentDepositAddress,
-        cashback: !!body.cashback,
-        pairUsdc: !!body.pairUsdc,
-        bigRedButton: bigRedOn,
-        bigRedMode,
-        bigRedTargetMcapUsd,
-        goldenHour: !!body.goldenHour,
-        whitelistBondingCurve: whitelistOn,
-        customGraduationAt: whitelistOn ? customGraduationAt : null,
-        // Auto-create the launch's token-gated community (1:1) so every new
-        // coin has a home at /c/[mint] from creation. Nested create fires
-        // only on INSERT (not the PENDING-retry update branch below), so we
-        // never double-create; the gate defaults to holding the coin itself.
-        community: { create: { gateMint: body.mint } },
-      },
-      update: {
-        kind: body.kind as TokenLaunchKind,
-        name: body.name.trim(),
-        ticker: body.ticker.toUpperCase(),
-        tagline: body.tagline.trim(),
-        description: body.description?.trim() || null,
-        imageUrl: body.imageUrl || null,
-        imageMediaType: normalizeMediaType(body.imageMediaType),
-        bannerUrl: body.bannerUrl || null,
-        bannerMediaType: normalizeMediaType(body.bannerMediaType),
-        twitterUrl: body.twitterUrl || null,
-        telegramUrl: body.telegramUrl || null,
-        // Only re-arm while still PENDING (the SELECT above 409s past
-        // PENDING), so we never clobber an in-flight Degen lifecycle.
-        degenMode: !!body.degenMode,
-        degenUntil,
-        degenState: body.degenMode ? "PENDING_MINT" : "NONE",
-        tokenizedAgent: agentOn,
-        agentDepositAddress,
-        cashback: !!body.cashback,
-        pairUsdc: !!body.pairUsdc,
-        bigRedButton: bigRedOn,
-        bigRedMode,
-        bigRedTargetMcapUsd,
-        goldenHour: !!body.goldenHour,
-        whitelistBondingCurve: whitelistOn,
-        customGraduationAt: whitelistOn ? customGraduationAt : null,
-      },
-    });
+  // Agent persona — the creation-time capture (validated above when the
+  // agent is on). Written on both upsert branches: a PENDING retry is a
+  // form resubmit and therefore authoritative, same as every other
+  // field. Off → all null.
+  // Shared by both upsert branches (create + PENDING retry) so a draft
+  // resave keeps the persona in sync like every other creator setting.
+  // Off (agentOn false) → all four null, matching legacy rows.
+  const agentPersona = {
+    agentName: (agentOn && body.agentName?.trim()) || null,
+    agentPersonality: (agentOn && body.agentPersonality?.trim()) || null,
+    agentSkills: (agentOn && body.agentSkills?.trim()) || null,
+    agentRevenueSharePct:
+      agentOn && typeof body.agentRevenueSharePct === "number"
+        ? body.agentRevenueSharePct
+        : null,
+  };
+  // The creator's buyback % also SEEDS the live control field the
+  // dashboard edits and the (seam) runner honors — otherwise a creator
+  // who picked 30% at creation would see the schema-default 50%.
+  // Whole-number clamp via the same helper the config route uses; when
+  // the client sent no pct (stale bundle), the field is left untouched
+  // (schema default on create, existing value on retry).
+  const seededBuybackPct = agentOn
+    ? clampBuybackPct(body.agentRevenueSharePct)
+    : null;
+  const seededBuyback =
+    seededBuybackPct != null ? { agentBuybackPct: seededBuybackPct } : {};
 
-    // Sync the allowlist rows. Replace-all (delete + recreate) keeps the
-    // PENDING-retry path simple: re-submitting the form is authoritative
-    // for the handle set. Resolve each @handle → User.id eagerly when it
-    // already maps to a registered user (re-resolvable later by username
-    // if not). No-op when whitelisting is off (clears any stale rows).
-    await prisma.launchWhitelistEntry.deleteMany({ where: { mint: body.mint } });
-    if (whitelistOn && whitelistHandles.length > 0) {
-      const users = await prisma.user.findMany({
-        where: { username: { in: whitelistHandles } },
-        select: { id: true, username: true },
-      });
-      const idByName = new Map(
-        users.map((u) => [u.username.toLowerCase(), u.id] as const)
+  // The regex + "ends with sigma" checks above only constrain the SHAPE of
+  // the string — any base58-looking value ending in "sigma" passed. Require
+  // that the mint was actually claimed from the grinder pool BY THIS USER, so
+  // launches can't be conjured for arbitrary addresses (and can't be created
+  // against another creator's claimed mint).
+  // Editing a row you already own stays allowed even if its mint predates
+  // pool tracking — otherwise this check would lock creators out of their own
+  // existing drafts.
+  // ── CHAIN-FIRST verification (founder 2026-08-30) ────────────────────
+  // The pipeline now signs create_launch BEFORE this POST and sends the
+  // signature. When it is present we confirm on chain that the launch really
+  // landed for THIS mint, and the row is written LIVE rather than PENDING —
+  // which is also what stops a launch lingering in PENDING when the indexer
+  // sidecar (scripts/sigma-indexer.ts, absent from vercel.json) is not running.
+  //
+  // A signature is a CLAIM until verified: without this check any client could
+  // POST an arbitrary string and have its row marked live.
+  //
+  // Absent signature keeps the original behaviour (PENDING, indexer flips it),
+  // so any other caller and any in-flight older client still work.
+  const claimedSig =
+    typeof body.createTxSig === "string" && body.createTxSig.trim()
+      ? body.createTxSig.trim()
+      : null;
+  let verifiedCreator: string | null = null;
+  let chainVerified = false;
+  if (claimedSig) {
+    const check = await verifyCreateLaunch({
+      signature: claimedSig,
+      mint: body.mint,
+      creatorWallet: null,
+    });
+    if (check.ok) {
+      chainVerified = true;
+      verifiedCreator = check.creatorAddress;
+    } else if (check.reason.startsWith("RPC_ERROR")) {
+      // An RPC outage is not a failed launch. Fall through and write PENDING;
+      // the indexer reconciles. Never reject a launch that already happened.
+      console.warn("[launchpad/metadata] create verify RPC error:", check.reason);
+    } else {
+      // `message` matters now that CREATE_TX_UNVERIFIED is TERMINAL in the
+      // pipeline's retry set: this is a one-shot, final error for the worst
+      // outcome on this path — mint on chain, money spent, whitelist entries
+      // lost — and postMetadata reads `message`, never `reason`. Without it
+      // the creator saw "Metadata write failed: " (res.statusText is "" over
+      // HTTP/2) with nothing separating MINT_DID_NOT_SIGN from TX_FAILED.
+      return NextResponse.json(
+        {
+          error: "CREATE_TX_UNVERIFIED",
+          reason: check.reason,
+          message: `Couldn't verify the create transaction on chain (${check.reason}).`,
+        },
+        { status: 400 }
       );
-      await prisma.launchWhitelistEntry.createMany({
-        data: whitelistHandles.map((username) => ({
-          mint: body.mint,
-          username,
-          userId: idByName.get(username) ?? null,
-        })),
-        skipDuplicates: true,
-      });
     }
+  }
+
+  const ownsExisting = existing?.createdById === user.id;
+  const claimed = ownsExisting
+    ? null
+    : await prisma.grindedMint.findUnique({
+        where: { publicKey: body.mint },
+        select: { claimedBy: true },
+      });
+  if (!ownsExisting && (!claimed || claimed.claimedBy !== user.id)) {
+    return NextResponse.json(
+      {
+        error: "MINT_NOT_CLAIMED",
+        message:
+          "Claim a mint from /api/mint/grinded before saving launch metadata.",
+      },
+      { status: 403 }
+    );
+  }
+
+  try {
+    // The launch row and its allowlist are written in ONE interactive
+    // transaction. The allowlist sync below is replace-all (delete then
+    // recreate); as two separate statements, a crash or DB error between them
+    // left a whitelist-gated presale with ZERO entries — which
+    // /api/launchpad/whitelist/check reads as nobody-can-buy — until the
+    // creator happened to resubmit the form.
+    const row = await prisma.$transaction(async (tx) => {
+      const launch = await tx.tokenLaunch.upsert({
+        where: { mint: body.mint },
+        create: {
+          mint: body.mint,
+          kind: body.kind as TokenLaunchKind,
+          name: body.name.trim(),
+          ticker: body.ticker.toUpperCase(),
+          tagline: body.tagline.trim(),
+          description: body.description?.trim() || null,
+          imageUrl: body.imageUrl || null,
+          imageMediaType: normalizeMediaType(body.imageMediaType),
+          bannerUrl: body.bannerUrl || null,
+          bannerMediaType: normalizeMediaType(body.bannerMediaType),
+          twitterUrl: body.twitterUrl || null,
+          telegramUrl: body.telegramUrl || null,
+          websiteUrl: body.websiteUrl || null,
+          createdById: user.id,
+          // LIVE only on a chain-verified create; PENDING otherwise, exactly
+          // as before, so the indexer still owns the un-verified path.
+          status: chainVerified ? "LIVE" : "PENDING",
+          // Hex of the root actually signed into create_launch, when this is a
+          // whitelist presale. Lets the proof endpoint prove it is serving
+          // against the same tree the chain holds instead of assuming it.
+          whitelistRoot:
+            typeof body.whitelistRoot === "string" && body.whitelistRoot.trim()
+              ? body.whitelistRoot.trim()
+              : null,
+          ...(chainVerified
+            ? {
+                createTxHash: claimedSig,
+                liveAt: new Date(),
+                creatorAddress: verifiedCreator,
+              }
+            : {}),
+          degenMode: !!body.degenMode,
+          degenUntil,
+          // Arm the lifecycle now; the cron mints + opens the window once
+          // the launch goes LIVE. Non-Degen launches stay at NONE.
+          degenState: body.degenMode ? "PENDING_MINT" : "NONE",
+          tokenizedAgent: agentOn,
+          agentDepositAddress,
+          ...agentPersona,
+          ...seededBuyback,
+          cashback: !!body.cashback,
+          pairUsdc: !!body.pairUsdc,
+          bigRedButton: bigRedOn,
+          bigRedMode,
+          bigRedTargetMcapUsd,
+          goldenHour: !!body.goldenHour,
+          whitelistBondingCurve: whitelistOn,
+          customGraduationAt: whitelistOn ? customGraduationAt : null,
+          launchOpensAt,
+          // Auto-create the launch's token-gated community (1:1) so every new
+          // coin has a home at /c/[mint] from creation. Nested create fires
+          // only on INSERT (not the PENDING-retry update branch below), so we
+          // never double-create; the gate defaults to holding the coin itself,
+          // at the creator's chosen minimum (0 = any holder).
+          community: {
+            create: { gateMint: body.mint, minHoldRaw: communityMinHoldRaw },
+          },
+        },
+        update: {
+          kind: body.kind as TokenLaunchKind,
+          name: body.name.trim(),
+          ticker: body.ticker.toUpperCase(),
+          tagline: body.tagline.trim(),
+          description: body.description?.trim() || null,
+          imageUrl: body.imageUrl || null,
+          imageMediaType: normalizeMediaType(body.imageMediaType),
+          bannerUrl: body.bannerUrl || null,
+          bannerMediaType: normalizeMediaType(body.bannerMediaType),
+          twitterUrl: body.twitterUrl || null,
+          telegramUrl: body.telegramUrl || null,
+          websiteUrl: body.websiteUrl || null,
+          // Re-anchored to THIS save on a PENDING retry (the timer counts
+          // from the latest accepted metadata write); null clears it.
+          launchOpensAt,
+          // Only re-arm while still PENDING (the SELECT above 409s past
+          // PENDING), so we never clobber an in-flight Degen lifecycle.
+          degenMode: !!body.degenMode,
+          degenUntil,
+          degenState: body.degenMode ? "PENDING_MINT" : "NONE",
+          tokenizedAgent: agentOn,
+          agentDepositAddress,
+          ...agentPersona,
+          ...seededBuyback,
+          cashback: !!body.cashback,
+          pairUsdc: !!body.pairUsdc,
+          bigRedButton: bigRedOn,
+          bigRedMode,
+          bigRedTargetMcapUsd,
+          goldenHour: !!body.goldenHour,
+          whitelistBondingCurve: whitelistOn,
+          customGraduationAt: whitelistOn ? customGraduationAt : null,
+          // A PENDING retry is a full resave of creator settings — the
+          // community gate must follow the latest accepted value like
+          // everything else (it previously kept the FIRST save's gate
+          // silently). Upsert covers pre-feature rows missing the
+          // nested-created Community.
+          community: {
+            upsert: {
+              create: { gateMint: body.mint, minHoldRaw: communityMinHoldRaw },
+              update: { minHoldRaw: communityMinHoldRaw },
+            },
+          },
+        },
+      });
+
+      // Sync the allowlist rows. Replace-all (delete + recreate) keeps the
+      // PENDING-retry path simple: re-submitting the form is authoritative
+      // for the handle set. Resolve each @handle → User.id eagerly when it
+      // already maps to a registered user (re-resolvable later by username
+      // if not). No-op when whitelisting is off (clears any stale rows).
+      await tx.launchWhitelistEntry.deleteMany({ where: { mint: body.mint } });
+      if (whitelistOn && whitelistHandles.length > 0) {
+        const users = await tx.user.findMany({
+          where: { username: { in: whitelistHandles } },
+          select: { id: true, username: true },
+        });
+        const idByName = new Map(
+          users.map((u) => [u.username.toLowerCase(), u.id] as const)
+        );
+        // The client sends the wallet each handle resolved to at create time
+        // — the exact leaves that went into the on-chain merkle root. Stored
+        // so the proof endpoint can rebuild THAT set rather than re-resolving
+        // usernames later and silently producing a different tree.
+        const walletByHandle = new Map(
+          (Array.isArray(body.whitelistWallets) ? body.whitelistWallets : [])
+            .filter(
+              (w): w is { handle: string; wallet: string } =>
+                !!w &&
+                typeof w.handle === "string" &&
+                typeof w.wallet === "string"
+            )
+            .map((w) => [w.handle.trim().toLowerCase(), w.wallet.trim()])
+        );
+        await tx.launchWhitelistEntry.createMany({
+          data: whitelistHandles.map((username) => ({
+            mint: body.mint,
+            username,
+            userId: idByName.get(username) ?? null,
+            wallet: walletByHandle.get(username) ?? null,
+          })),
+          skipDuplicates: true,
+        });
+      }
+
+      return launch;
+    });
 
     return NextResponse.json({ ok: true, launch: serializeLaunch(row) });
   } catch (e) {
@@ -409,12 +781,79 @@ function isValidUrl(s: string): boolean {
 
 /** Serialize a TokenLaunch row for the wire — BigInt → string so
  *  the response is valid JSON (BigInt isn't JSON-serializable). */
+/**
+ * The PUBLIC view of a launch.
+ *
+ * This was `{ ...row, <bigint fixups> }`, and GET below is fully anonymous —
+ * no session, no check, just ?mint=<base58>. So every column on TokenLaunch
+ * was readable by anyone who knew a mint, including things that are not the
+ * token's public identity:
+ *
+ *   agentDepositAddress      a unique wallet address, straight out of the DB
+ *   bigRedTargetMcapUsd      the market cap the creator's buyback is aimed at
+ *   bigRedMode               and how it is configured to fire
+ *   agentPersonality/Skills  the creator's agent configuration
+ *   agentRevenueSharePct     their revenue split
+ *   agentBuybackPct, agentPaused, agentLastRunAt   operational state
+ *   createdById              an internal user id
+ *   whitelistBondingCurve, bondingMaxDays, customGraduationAt,
+ *   bondingGraduationFiredAt, degenStateAt          internal scheduling
+ *
+ * An ALLOWLIST rather than a denylist, matching PUBLIC_USER_SELECT and the
+ * hosts projection in the streams routes: a column added to TokenLaunch later
+ * is private by default and has to be named here to become public. A denylist
+ * would leak every future column exactly the way this spread did.
+ *
+ * Deliberately KEPT public: the curve state and price aggregates (all of it is
+ * readable on chain anyway and the cards need it), the socials, the media, the
+ * feature flags a card renders, and the agent's buyback/burn TOTALS, which are
+ * the product's own advertised stats. Its deposit address and its config are
+ * not the same thing as its results.
+ *
+ * NOT justified as front-running protection, despite bigRedTargetMcapUsd
+ * looking like it: bigRed.ts:10-13 says the buyback is a non-executing stub,
+ * so there is nothing to front-run today. It is withheld because a creator's
+ * configured trigger is theirs, not because a trade turns on it.
+ */
 function serializeLaunch(
   row: Awaited<ReturnType<typeof prisma.tokenLaunch.findUnique>>
 ) {
   if (!row) return null;
   return {
-    ...row,
+    id: row.id,
+    mint: row.mint,
+    creatorAddress: row.creatorAddress,
+    name: row.name,
+    ticker: row.ticker,
+    tagline: row.tagline,
+    description: row.description,
+    imageUrl: row.imageUrl,
+    bannerUrl: row.bannerUrl,
+    imageMediaType: row.imageMediaType,
+    bannerMediaType: row.bannerMediaType,
+    twitterUrl: row.twitterUrl,
+    telegramUrl: row.telegramUrl,
+    websiteUrl: row.websiteUrl,
+    kind: row.kind,
+    status: row.status,
+    liveAt: row.liveAt,
+    presaleEndsAt: row.presaleEndsAt,
+    launchOpensAt: row.launchOpensAt,
+    graduatedAt: row.graduatedAt,
+    createTxHash: row.createTxHash,
+    graduateTxHash: row.graduateTxHash,
+    holderCount: row.holderCount,
+    degenMode: row.degenMode,
+    degenUntil: row.degenUntil,
+    degenState: row.degenState,
+    tokenizedAgent: row.tokenizedAgent,
+    agentName: row.agentName,
+    cashback: row.cashback,
+    pairUsdc: row.pairUsdc,
+    bigRedButton: row.bigRedButton,
+    goldenHour: row.goldenHour,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
     virtualSolLamports: row.virtualSolLamports.toString(),
     virtualTokenRaw: row.virtualTokenRaw.toString(),
     raisedLamports: row.raisedLamports.toString(),

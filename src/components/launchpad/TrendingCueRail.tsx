@@ -25,23 +25,18 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
+import { useMemo } from "react";
 import { cn } from "@/lib/utils";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
-import { CueCardAvatar, CueHoverBubble } from "./CueCardAvatar";
+import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import { TrendingRailCard } from "./TrendingRailCard";
+import { seedDiamonds, seedHearts } from "./EngagementCounters";
 import { type TerminalEntry } from "./terminalData";
 import { rankEntriesByTrending } from "@/lib/terminal/trendingScore";
 import {
   useTerminalColumns,
   type TerminalColumns,
 } from "@/lib/terminal/useTerminalColumns";
-
-function fmtCompact(n: number): string {
-  if (!Number.isFinite(n)) return "—";
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return Math.round(n).toString();
-}
 
 /* ── Top-rail categories ───────────────────────────────────────────
  * The top "what's hot" strip can swap its CONTENT (not its layout)
@@ -305,6 +300,9 @@ export function TrendingCueRail({
   onOpen,
   category = "trending",
   presaleEntries = [],
+  active = true,
+  onLoopComplete,
+  columns: columnsOverride,
 }: {
   onOpen: (entry: TerminalEntry) => void;
   /** Which signal the top rail surfaces. Driven by the dropdown next to
@@ -313,10 +311,49 @@ export function TrendingCueRail({
   /** Pre-sale tokens (as board entries) — surfaced when the "Pre-Sales"
    *  category is picked. Kept separate from the lifecycle board columns. */
   presaleEntries?: TerminalEntry[];
+  /** When false (the alternating rail slot hides this rail behind Dex
+   *  Boost) the marquee animation is removed entirely — not just paused —
+   *  so re-activating restarts a FULL rotation from the loop seam.
+   *  Defaults to true so standalone mounts behave exactly as before. */
+  active?: boolean;
+  /** Fires each time the marquee finishes one full rotation (one
+   *  `animationiteration` of the infinite keyframe loop). The alternating
+   *  rail slot uses it to hand the line over to the Dex Boost rail. */
+  onLoopComplete?: () => void;
+  /** Optional host-supplied board columns. Non-Terminal mounts (Profile, For
+   *  You, Communities) pass DEMO_MODE fixtures through here so the carousel
+   *  can be design-iterated WITHOUT flipping the Terminal's own data source —
+   *  NEXT_PUBLIC_TERMINAL_DATA_SOURCE stays an independent, safe-by-default
+   *  opt-in (see lib/terminal/source.ts). Absent → the live/mock board feed
+   *  exactly as before. */
+  columns?: TerminalColumns;
 }) {
-  const { columns } = useTerminalColumns("trending");
+  // The board feed still runs (one shared hook per mount); an override simply
+  // wins for this rail, so the Terminal's behaviour is untouched.
+  const { columns: feedColumns } = useTerminalColumns("trending");
+  const columns = columnsOverride ?? feedColumns;
   const meta = CATEGORY_BY_ID[category] ?? CATEGORY_BY_ID.trending;
-  const entries = computeRail(columns, category, presaleEntries);
+  // Memoized so re-renders from engagement taps don't re-rank (the
+  // trending score ages against Date.now() — recomputing per render
+  // could reshuffle the marquee mid-loop).
+  const entries = useMemo(
+    () => computeRail(columns, category, presaleEntries),
+    [columns, category, presaleEntries]
+  );
+  // ◆/♥ engagement for the rail cards — the SAME seedHearts/seedDiamonds
+  // the trading modal + cue grids use (◆0/♥0 outside DEMO_MODE), lifted
+  // here so one tap updates both marquee copies of a token. Rides the
+  // DiamondRewards bus with the 1h sigma:heart:<mint> cooldown.
+  const baselines = useMemo(
+    () =>
+      entries.map((e) => ({
+        id: e.launch.mint,
+        hearts: seedHearts(e.launch.mint),
+        diamonds: seedDiamonds(e.launch.mint),
+      })),
+    [entries]
+  );
+  const engagement = useCardEngagement(baselines);
   if (entries.length === 0) return null;
 
   // Doubled so the marquee can translate -50% and loop seamlessly.
@@ -363,121 +400,51 @@ export function TrendingCueRail({
       <div className="group/marquee relative overflow-x-clip overflow-y-visible">
         <div
           className="flex w-max gap-2 group-hover/marquee:[animation-play-state:paused]"
-          style={{ animation: "sigma-cue-marquee 48s linear infinite" }}
+          // Longhands, NOT the `animation` shorthand: the shorthand would pin
+          // `animation-play-state: running` at inline priority and silently
+          // defeat the class-based pause-on-hover above.
+          style={
+            active
+              ? {
+                  animationName: "sigma-cue-marquee",
+                  animationDuration: "48s",
+                  animationTimingFunction: "linear",
+                  animationIterationCount: "infinite",
+                }
+              : undefined
+          }
+          onAnimationIteration={(e) => {
+            // Card-level animations (the pulsing LIVE dot) bubble their own
+            // iterations up here — only the marquee loop counts as a rotation.
+            if (e.animationName === "sigma-cue-marquee") onLoopComplete?.();
+          }}
         >
           {loop.map((entry, i) => {
             const { launch } = entry;
             const rank = (i % entries.length) + 1;
-            const up = launch.change24h >= 0;
             return (
-              <div
+              // Large rectangular graphic card (pump.fun-trending shape in
+              // the Sigma ink language). Resting: rank + LIVE chip + $TICKER
+              // + green-glow MC; hover reveals 24h / volume / holders. Same
+              // click-through + marquee mechanics as the old pill; the old
+              // CueHoverBubble mini-modal is superseded by the on-card
+              // hover reveal (the art is already large).
+              <TrendingRailCard
                 key={`${launch.mint}-${i}`}
-                role="button"
-                tabIndex={0}
-                onClick={() => onOpen(entry)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onOpen(entry);
-                  }
-                }}
-                className="group/cue relative shrink-0 w-[256px] h-14 flex items-center gap-2.5 rounded-xl border border-white/10 bg-ink-800 px-2.5 text-left cursor-pointer transition-colors duration-150 hover:border-white/30 hover:bg-ink-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70"
-              >
-                {/* Rank — clean plain numeral in its own left gutter (no
-                    colored badge), matching the reference card design. */}
-                <span className="shrink-0 w-4 text-center text-[14px] font-bold tabular-nums text-ink-500">
-                  {rank}
-                </span>
-
-                {/* Avatar + hover overlays (diamond count · star · heart). */}
-                <CueCardAvatar entry={entry} />
-
-                {/* Identity — $TICKER bold on top, token name muted below. */}
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-extrabold text-white leading-tight">
-                    ${launch.ticker}
-                  </span>
-                  <span className="block truncate text-[11px] text-ink-400 leading-tight">
-                    {launch.name}
-                  </span>
-                </span>
-
-                {/* Stats — market cap bold on top, 24h change with a
-                    direction arrow below, right-aligned. */}
-                <span className="shrink-0 text-right">
-                  <span className="block text-[13px] font-extrabold tabular-nums text-white leading-tight">
-                    ${fmtCompact(launch.marketCapUsd)}
-                  </span>
-                  <span
-                    className={cn(
-                      "mt-0.5 flex items-center justify-end gap-0.5 text-[11px] font-bold tabular-nums leading-tight",
-                      up ? "text-green-400" : "text-rose-400"
-                    )}
-                  >
-                    <span className="text-[7px] leading-none">
-                      {up ? "▲" : "▼"}
-                    </span>
-                    {Math.abs(launch.change24h).toFixed(1)}%
-                  </span>
-                </span>
-
-                {/* Hover-expand bubble — bigger art + action overlays + stats. */}
-                <CueHoverBubble
-                  entry={entry}
-                  rank={rank}
-                  badgeClass={meta.accent.badge}
-                  subline={`$${launch.ticker}`}
-                  stats={
-                    <>
-                      <Stat label="Market cap" value={`$${fmtCompact(launch.marketCapUsd)}`} />
-                      <Stat
-                        label="24h"
-                        value={`${up ? "+" : ""}${launch.change24h.toFixed(1)}%`}
-                        tone={up ? "green" : "rose"}
-                      />
-                      <Stat label="Volume 24h" value={`$${fmtCompact(launch.volumeUsd24h)}`} />
-                      <Stat
-                        label="Holders"
-                        value={fmtCompact(launch.holders)}
-                        icon={<Users size={9} />}
-                      />
-                    </>
-                  }
-                />
-              </div>
+                entry={entry}
+                rank={rank}
+                onOpen={onOpen}
+                rankClass={meta.accent.text}
+                hearts={engagement.heartsOf(launch.mint, seedHearts(launch.mint))}
+                hearted={engagement.isHearted(launch.mint)}
+                onHeart={engagement.onHeart}
+                onStar={engagement.onStar}
+              />
             );
           })}
         </div>
       </div>
+      {engagement.toastPortal}
     </div>
-  );
-}
-
-function Stat({
-  label,
-  value,
-  tone,
-  icon,
-}: {
-  label: string;
-  value: string;
-  tone?: "green" | "rose";
-  icon?: React.ReactNode;
-}) {
-  return (
-    <span className="block rounded-lg bg-white/[0.04] px-1.5 py-1">
-      <span className="block text-[7.5px] font-bold uppercase tracking-wide text-ink-500">
-        {label}
-      </span>
-      <span
-        className={cn(
-          "mt-0.5 flex items-center gap-0.5 text-[11px] font-extrabold tabular-nums",
-          tone === "green" ? "text-green-400" : tone === "rose" ? "text-rose-400" : "text-white"
-        )}
-      >
-        {icon}
-        {value}
-      </span>
-    </span>
   );
 }

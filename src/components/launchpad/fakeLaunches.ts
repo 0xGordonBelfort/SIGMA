@@ -29,6 +29,11 @@ export type LaunchPhase = "presale" | "live" | "graduated";
 export interface FakeSigmaLaunch {
   /** Mint pubkey (always ends with "sigma" in production). */
   mint: string;
+  /** The blockchain the token lives on. Optional on fixtures — absent
+   *  means "solana" for Sigma-launched rows; the DEX screener seeds
+   *  variety for its invented external pairs. Real rows carry the
+   *  server-stamped LaunchCardData.chain. */
+  chain?: "solana" | "base" | "bnb" | "robinhood";
   /** Ticker symbol — uppercase, 3–6 chars. */
   ticker: string;
   /** Long-form token name. */
@@ -77,15 +82,47 @@ export interface FakeSigmaLaunch {
   /** 24h trading volume in USD. */
   volumeUsd24h: number;
   /** All-time-high price in USD. Surfaced as a small glow-green
-   *  chip on the cue card next to volume. When missing, the card
-   *  derives a deterministic placeholder from priceUsd + change24h
-   *  so cards never render a blank ATH. */
-  athUsd?: number;
+   *  chip on the cue card next to volume. Tri-state:
+   *    • number    — real/explicit ATH, rendered as-is.
+   *    • undefined — legacy fixture rows; the card derives a
+   *                  deterministic placeholder from priceUsd +
+   *                  change24h so demo cards never render blank.
+   *    • null      — REAL TokenLaunch rows (serializeForCard): the
+   *                  indexer has no ATH column yet, so honest
+   *                  surfaces HIDE the ATH readout instead of
+   *                  fabricating one. */
+  athUsd?: number | null;
+  /** Diamond-reward chip value on the cue card. Same tri-state
+   *  contract as athUsd:
+   *    • number    — explicit reward, rendered as-is.
+   *    • undefined — legacy fixture rows; the card derives a
+   *                  deterministic seed via resolveDiamondReward.
+   *    • null      — REAL TokenLaunch rows (serializeForCard): no
+   *                  reward pipeline exists yet, so honest surfaces
+   *                  HIDE the chip instead of hashing up a number. */
+  diamondReward?: number | null;
+  /** Hearts (likes) chip value on the cue card. Tri-state mirror of
+   *  diamondReward: number = explicit, undefined = fixture rows seed
+   *  via resolveHeartCount, null = REAL rows → hide the chip (no
+   *  per-mint heart aggregate is indexed yet; real engagement
+   *  hydrates through MarketEngagementRow's GET /engagement). */
+  heartCount?: number | null;
   /** Total holder count — fed into the bubble map's bubble size. */
   holders: number;
   /** SOL raised so far (Sigma Presales) — null for fair launches. */
   raisedSol: number | null;
-  /** SOL graduation target (Sigma Presale = 1000, Fair = ~116). */
+  /** SOL graduation target (Sigma Presale = 1000, Fair = 85).
+   *  85 MIRRORS GRADUATION_SOL_THRESHOLD in
+   *  programs/sigma-launchpad/src/constants.rs — the same value
+   *  /api/terminal/board and lib/terminal/source.ts serve for real rows.
+   *  Fixtures must agree with it or a token's "SOL to graduation" readout
+   *  contradicts the board's percentage for the same mint. Do NOT restore
+   *  the stale 116 figure that still lingers in other fixture files. */
+  /** Presale/curve target in SOL. ZERO off Solana — Robinhood graduates at
+   *  4.2 ETH and has no SOL expression, and 0 is this codebase's existing
+   *  "no target" sentinel (DecksDrawer already guards `graduationSol > 0`).
+   *  It is a TARGET, not a measurement: 0 means the chain has none here,
+   *  which is unambiguous, unlike a measured 0. */
   graduationSol: number;
   /** Sparkline points — last ~24h of prices, oldest → newest. */
   chartSeries: number[];
@@ -192,7 +229,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     athUsd: 1.36,
     holders: 48_212,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85,
     chartSeries: seededWalk("GOAT", 48, 1.4),
     launchedAt: "2026-05-15T14:00:00Z",
     socials: {
@@ -247,7 +284,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     athUsd: 4.83,
     holders: 188_402,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85,
     chartSeries: seededWalk("WIF", 48, -0.4),
     launchedAt: "2026-05-12T09:00:00Z",
     socials: {
@@ -276,7 +313,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     athUsd: 0.00006841,
     holders: 712_000,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85,
     chartSeries: seededWalk("BONK", 48, 0.9),
     launchedAt: "2026-05-10T20:00:00Z",
     socials: {
@@ -325,7 +362,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     athUsd: 0.142,
     holders: 22_404,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85,
     chartSeries: seededWalk("FWOG", 48, 0.6),
     launchedAt: "2026-05-14T12:00:00Z",
     socials: { twitter: "https://twitter.com/fwogfren" },
@@ -347,7 +384,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     athUsd: 0.7384,
     holders: 64_300,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85,
     chartSeries: seededWalk("MOODENG", 48, 1.1),
     launchedAt: "2026-05-13T16:00:00Z",
     socials: {
@@ -376,7 +413,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     athUsd: 0.485,
     holders: 34_120,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85,
     chartSeries: seededWalk("MICHI", 48, -0.2),
     launchedAt: "2026-05-11T11:00:00Z",
     socials: { twitter: "https://twitter.com/michicoin" },

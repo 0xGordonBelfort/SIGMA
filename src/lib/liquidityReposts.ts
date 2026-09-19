@@ -7,6 +7,7 @@
 // the rest of the launchpad's deterministic preview data.
 
 import { useEffect, useState } from "react";
+import type { CueCreator } from "@/lib/cuecards/types";
 
 export interface LiquidityRepost {
   id: string;
@@ -15,6 +16,10 @@ export interface LiquidityRepost {
   quote: string;
   emoji: string;
   imageUrl: string | null;
+  /** The creator/author whose add-liquidity repost this is — surfaced as a
+   *  pfp + @handle row on the card. Optional (older localStorage records and
+   *  the SigmaPool source predate it; the card renders the row only when set). */
+  creator?: CueCreator;
   feeBps: number;
   tvlUsd: number;
   apr: number;

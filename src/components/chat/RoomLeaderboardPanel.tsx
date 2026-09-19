@@ -1,0 +1,580 @@
+"use client";
+
+// RoomLeaderboardPanel — the Docking Station's "Leaderboard" tab for a
+// chat room. Founder 2026-08-18 v2: styled like the Sigma Syndicates
+// board — ranks 1–3 wear the hollow tilted gold/silver/bronze crowns
+// with the italic 1ST/2ND/3RD marks (the SyndicatesBoard rank-cell
+// grammar verbatim), values in the board's green-300/rose-300 mono
+// glow — plus an ✕ in the top-right to clear the panel from the dock.
+
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Check,
+  Copy,
+  Crown,
+  ExternalLink,
+  Megaphone,
+  MoreVertical,
+  Plus,
+  Wallet,
+  X,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Avatar } from "@/components/ui/Avatar";
+import { formatCompact } from "@/lib/communities/format";
+
+// The SyndicatesBoard tones (local redeclaration per the house pattern).
+const MEDAL_TONES = [
+  {
+    rank: "text-yellow-400",
+    label: "1ST",
+    crownGlow: "drop-shadow(0 2px 2px rgba(0,0,0,0.85)) drop-shadow(0 0 10px rgba(250,204,21,0.6))",
+    textGlow: "0 1px 4px rgba(0,0,0,0.9), 0 0 8px rgba(250,204,21,0.6)",
+  },
+  {
+    rank: "text-zinc-200",
+    label: "2ND",
+    crownGlow: "drop-shadow(0 2px 2px rgba(0,0,0,0.85)) drop-shadow(0 0 10px rgba(228,228,231,0.5))",
+    textGlow: "0 1px 4px rgba(0,0,0,0.9), 0 0 8px rgba(228,228,231,0.5)",
+  },
+  {
+    rank: "text-amber-500",
+    label: "3RD",
+    crownGlow: "drop-shadow(0 2px 2px rgba(0,0,0,0.85)) drop-shadow(0 0 10px rgba(217,119,6,0.55))",
+    textGlow: "0 1px 4px rgba(0,0,0,0.9), 0 0 8px rgba(217,119,6,0.55)",
+  },
+] as const;
+
+export interface RoomActivityRow {
+  id: string;
+  kind: "buy" | "sell" | "call";
+  handle: string;
+  /** e.g. "12.4K $GRIND · ◎2.1" or "called $GRIND @ $12.8M MC". */
+  headline: string;
+  /** e.g. "2m ago". */
+  time: string;
+}
+
+const MENU_PANEL_CLASS =
+  "z-30 w-[150px] overflow-hidden rounded-xl border border-ink-600 bg-ink-800 py-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]";
+const MENU_ITEM_CLASS =
+  "flex w-full items-center gap-2.5 px-3 py-2 text-left text-[13px] font-semibold text-white transition hover:bg-white/[0.06]";
+
+export interface RoomLeaderRow {
+  handle: string;
+  displayName: string;
+  avatarUrl: string | null;
+  /** Right-aligned value, pre-formatted (e.g. "12.4%" / "+$402,061.07"). */
+  value: string;
+  /** Sub-label under the value (e.g. "held" / "7d PnL"). A node is
+   *  accepted (dock semi round 32b) so a host can tint part of it — the
+   *  holders drawer prints "64.0M · +$32.9M" with the PnL in green/rose. */
+  valueSub?: ReactNode;
+  /** Additive (dock semi round 32): replaces the "@handle" sub-line for
+   *  the rare holder with no Sigma identity (prints the wallet). */
+  sub?: string;
+  /** Additive (dock semi Predictions): rendered right after the display
+   *  name — the trader's affiliate / Δ badges. */
+  nameSuffix?: ReactNode;
+}
+
+export interface DevWalletFooter {
+  /** Truncated for display; the full value rides in title/href. */
+  address: string;
+  /** Solscan destination (account page for a real dev wallet, the token
+   *  page for demo mints). */
+  href: string;
+  holds: string;
+  /** Creator-viewing-own-room extra (founder 2026-08-18): fees paid. */
+  feesPaid?: string;
+  /** Full contract address — the footer's copy button target. */
+  contractAddress: string;
+}
+
+export function RoomLeaderboardPanel({
+  title,
+  subtitle,
+  rows,
+  holdersMint,
+  onClose,
+  devWallet,
+  activity,
+  composeCall,
+  hideHeader = false,
+}: {
+  title: string;
+  subtitle: string;
+  rows: RoomLeaderRow[];
+  /** Founder vision 2026-08-27: when set, the panel fetches the REAL top
+   *  holders (/api/launchpad/[mint]/holders — chain-read, Sigma-identity
+   *  resolved) and swaps them in over the passed rows. Demo-cohort mints
+   *  and failed chain reads keep the passed rows — the honest split. */
+  holdersMint?: string | null;
+  /** Additive (dock semi round 32): the host draws its own header (the
+   *  dock's bottom drawers carry their own title + ✕); the list and
+   *  footer render unchanged. Default off = the shipped panel. */
+  hideHeader?: boolean;
+  /** ✕ top-right — hands the Docking Station back to its module stack. */
+  onClose?: () => void;
+  /** Persistent ~40px footer band: the token's dev-wallet metrics +
+   *  Solscan. The list scrolls independently above it. */
+  devWallet?: DevWalletFooter;
+  /** Token activity for the bottom section — Buys & Sells ⇄ Calls
+   *  toggle (founder 2026-08-18). Omitted (syndicates) → no section. */
+  activity?: { buysSells: RoomActivityRow[]; calls: RoomActivityRow[] };
+  /** Founder direction change 2026-08-18: an INLINE pre-filled call
+   *  composer as the bottom window's DEFAULT tab — no blacked-out modal.
+   *  Posting drops the call into the Calls tab optimistically. */
+  composeCall?: {
+    ticker: string;
+    name: string;
+    imageUrl: string | null;
+    viewerHandle: string | null;
+  };
+}) {
+  // Real top holders override (holdersMint prop): one fetch per mint;
+  // null = keep the passed rows. Amounts print compact under the pct,
+  // wallet-only holders print their wallet via the `sub` slot.
+  const [realRows, setRealRows] = useState<RoomLeaderRow[] | null>(null);
+  useEffect(() => {
+    setRealRows(null);
+    if (!holdersMint) return;
+    let stop = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/launchpad/${encodeURIComponent(holdersMint)}/holders`,
+          { cache: "no-store" }
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          holders?: {
+            owner: string | null;
+            tokenAccount: string;
+            amount: number;
+            pct: number;
+            handle: string | null;
+            displayName: string | null;
+            avatarUrl: string | null;
+          }[];
+          error?: string;
+        };
+        if (stop || data.error || !data.holders || data.holders.length === 0)
+          return;
+        const short = (s: string) =>
+          s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
+        setRealRows(
+          data.holders.map((h) => ({
+            handle: h.handle ?? "",
+            displayName:
+              h.displayName ??
+              (h.handle ? `@${h.handle}` : short(h.owner ?? h.tokenAccount)),
+            avatarUrl: h.avatarUrl,
+            value: `${h.pct.toFixed(1)}%`,
+            valueSub: formatCompact(h.amount),
+            sub: h.handle ? undefined : short(h.owner ?? h.tokenAccount),
+          }))
+        );
+      } catch {
+        /* chain read failed — passed rows stay. */
+      }
+    })();
+    return () => {
+      stop = true;
+    };
+  }, [holdersMint]);
+  const listRows = realRows ?? rows;
+
+  const [shareFor, setShareFor] = useState<string | null>(null);
+  // Rows near the BOTTOM of the list scroller clip a downward menu
+  // (overflow clips both axes) — measure at open time and flip UP there.
+  const [shareUp, setShareUp] = useState(false);
+  const [activityMode, setActivityMode] = useState<
+    "call" | "calls" | "buysSells"
+  >(composeCall ? "call" : "buysSells");
+  const [thesis, setThesis] = useState("");
+  const [postedCalls, setPostedCalls] = useState<RoomActivityRow[]>([]);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = (text: string) => {
+    setToast(text);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2200);
+  };
+  return (
+    <section className="flex h-full flex-col overflow-hidden">
+      {!hideHeader && (
+      <div className="flex items-center gap-2 border-b border-white/[0.06] px-2.5 pb-2.5 pt-3">
+        {/* The station's + seat stays visible over this panel (founder
+            2026-08-18): it returns to the module stack, where the full
+            add-module flow lives. */}
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Back to dock modules"
+          title="Dock modules"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+        <span className="ml-1 text-[13px] font-extrabold tracking-tight text-white">
+          {title}
+        </span>
+        <span className="ml-auto text-[10.5px] font-semibold text-ink-500">
+          {subtitle}
+        </span>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Clear leaderboard from the Docking Station"
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
+          >
+            <X size={14} />
+          </button>
+        )}
+      </div>
+      )}
+      {/* Contained list — side borders + padding so rows never drift to
+          the panel edges; scrolls independently above the footer. */}
+      <div className="mx-2.5 my-2 max-h-[524px] min-h-0 flex-1 overflow-hidden rounded-xl border border-ink-700/70 bg-ink-900/40">
+      <ol className="h-full space-y-1.5 overflow-y-auto p-2">
+        {listRows.map((r, i) => {
+          const medal = i < 3 ? MEDAL_TONES[i] : null;
+          const down = r.value.startsWith("−") || r.value.startsWith("-");
+          return (
+            <li
+              // Wallet-only real holders have handle "" — fall back to the
+              // wallet sub, then the rank slot, so keys stay unique.
+              key={r.handle || r.sub || `row-${i}`}
+              // The DEX drawer's callout-bubble charcoal (founder pick).
+              className="flex items-center gap-3 rounded-xl border border-ink-800/70 bg-white/[0.02] py-2.5 pl-2.5 pr-3.5 transition-colors hover:border-ink-700 hover:bg-white/[0.05]"
+            >
+              {medal ? (
+                // The Syndicates board's crown rank cell, verbatim.
+                <span
+                  className={cn(
+                    "flex w-10 shrink-0 flex-col items-center",
+                    medal.rank
+                  )}
+                >
+                  <Crown
+                    size={16}
+                    strokeWidth={2.25}
+                    aria-hidden
+                    style={{ transform: "rotate(-14deg)", filter: medal.crownGlow }}
+                  />
+                  <span
+                    className="mt-0.5 text-[9.5px] font-black italic leading-none tracking-[0.14em]"
+                    style={{ textShadow: medal.textGlow }}
+                  >
+                    {medal.label}
+                  </span>
+                </span>
+              ) : (
+                <span className="w-10 shrink-0 text-center text-[12.5px] font-bold tabular-nums text-ink-500">
+                  {i + 1}.
+                </span>
+              )}
+              <Avatar
+                src={r.avatarUrl}
+                alt={r.displayName}
+                size={34}
+                className="!rounded-lg shrink-0"
+              />
+              <span className="min-w-0 flex-1">
+                <span className="flex min-w-0 items-center gap-1 text-[13px] font-bold text-white">
+                  <span className="truncate">{r.displayName}</span>
+                  {r.nameSuffix}
+                </span>
+                <span className="block truncate text-[11px] font-semibold text-ink-500">
+                  {r.sub ?? `@${r.handle}`}
+                </span>
+              </span>
+              <span className="shrink-0 text-right">
+                <span
+                  className={cn(
+                    "block font-mono text-[13px] font-extrabold tabular-nums",
+                    down ? "text-rose-300" : "text-green-300"
+                  )}
+                  style={{
+                    textShadow: down
+                      ? "0 0 8px rgba(251,113,133,0.25)"
+                      : "0 0 8px rgba(74,222,128,0.35)",
+                  }}
+                >
+                  {r.value}
+                </span>
+                {r.valueSub && (
+                  <span className="block text-[10px] font-semibold text-ink-500">
+                    {r.valueSub}
+                  </span>
+                )}
+              </span>
+              {/* Borderless vertical ⋮ — the standard sharing options. */}
+              <span className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    const scroller = e.currentTarget.closest("ol");
+                    if (scroller) {
+                      const room =
+                        scroller.getBoundingClientRect().bottom -
+                        e.currentTarget.getBoundingClientRect().bottom;
+                      setShareUp(room < 175);
+                    }
+                    setShareFor(shareFor === r.handle ? null : r.handle);
+                  }}
+                  aria-label={`Share @${r.handle}'s row`}
+                  className="grid h-6 w-6 place-items-center rounded-[7px] text-ink-500 transition hover:bg-white/10 hover:text-white"
+                >
+                  <MoreVertical size={13} />
+                </button>
+                {shareFor === r.handle && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="Close menu"
+                      onClick={() => setShareFor(null)}
+                      className="fixed inset-0 z-20 cursor-default"
+                      tabIndex={-1}
+                    />
+                    <div
+                      role="menu"
+                      className={cn(
+                        "absolute right-0",
+                        shareUp ? "bottom-7" : "top-7",
+                        MENU_PANEL_CLASS
+                      )}
+                    >
+                      {["Repost", "Quote post", "Send via DM", "Copy link"].map(
+                        (label) => (
+                          <button
+                            key={label}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setShareFor(null);
+                              showToast(
+                                label === "Copy link"
+                                  ? "Link copied"
+                                  : `${label} — queued to your timeline`
+                              );
+                            }}
+                            className={MENU_ITEM_CLASS}
+                          >
+                            {label}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+      </div>
+
+      {/* Bottom window — Call (default, inline composer) / Calls /
+          Buys & Sells (founder direction change 2026-08-18). */}
+      {activity && (
+        <div className="mx-2.5 mb-2 shrink-0 overflow-hidden rounded-xl border border-ink-700/70 bg-ink-900/40">
+          <div className="flex items-center gap-1 border-b border-white/[0.06] p-1.5">
+            {(
+              [
+                ...(composeCall ? ([["call", "__icon__"]] as const) : []),
+                ["calls", "Recent Calls"],
+                ["buysSells", "Buys & Sells"],
+              ] as ReadonlyArray<readonly [typeof activityMode, string]>
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setActivityMode(mode)}
+                aria-pressed={activityMode === mode}
+                className={cn(
+                  "h-7 rounded-lg px-2.5 text-[10.5px] font-extrabold transition",
+                  activityMode === mode
+                    ? "bg-green-500 text-black"
+                    : "text-ink-400 hover:bg-white/[0.05] hover:text-white"
+                )}
+              >
+                {label === "__icon__" ? (
+                  <Megaphone size={13} aria-label="Call" />
+                ) : (
+                  label
+                )}
+              </button>
+            ))}
+          </div>
+
+          {activityMode === "call" && composeCall ? (
+            /* Inline pre-filled composer — token locked in, one thesis
+               line, post. */
+            <div className="space-y-2 p-2.5">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-ink-900 ring-1 ring-ink-700">
+                  {composeCall.imageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={composeCall.imageUrl}
+                      alt=""
+                      aria-hidden
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <Megaphone size={13} className="text-green-300" />
+                  )}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[12px] font-bold text-white">
+                  Calling{" "}
+                  <span className="text-green-300">${composeCall.ticker}</span>
+                </span>
+              </div>
+              <textarea
+                value={thesis}
+                onChange={(e) => setThesis(e.target.value.slice(0, 180))}
+                rows={3}
+                placeholder={`Your thesis on $${composeCall.ticker}…`}
+                aria-label="Call thesis"
+                className="w-full resize-none rounded-lg border border-ink-700 bg-ink-800 px-2.5 py-2 text-[12.5px] text-white placeholder:text-ink-500 transition-colors focus:border-green-400/55 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={thesis.trim() === ""}
+                onClick={() => {
+                  const row: RoomActivityRow = {
+                    id: `posted-${Date.now().toString(36)}`,
+                    kind: "call",
+                    handle: composeCall.viewerHandle ?? "you",
+                    headline: `called $${composeCall.ticker} — “${thesis.trim()}”`,
+                    time: "now",
+                  };
+                  setPostedCalls((prev) => [row, ...prev]);
+                  setThesis("");
+                  setActivityMode("calls");
+                  showToast(`Call posted on $${composeCall.ticker}`);
+                }}
+                className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-green-500 text-[12px] font-bold text-black transition hover:bg-green-400 disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-500"
+              >
+                <Megaphone size={13} /> Post Call
+              </button>
+            </div>
+          ) : (
+            <ul className="max-h-[150px] space-y-1 overflow-y-auto p-1.5 min-[1680px]:max-h-[190px]">
+              {(activityMode === "calls"
+                ? [...postedCalls, ...activity.calls]
+                : activity.buysSells
+              ).map((a) => (
+                <li
+                  key={a.id}
+                  className="flex items-center gap-2 rounded-lg border border-ink-800/70 bg-white/[0.02] px-2.5 py-1.5"
+                >
+                  {a.kind === "call" ? (
+                    <span className="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-green-500/10 text-green-300">
+                      <Megaphone size={11} />
+                    </span>
+                  ) : (
+                    <span
+                      className={cn(
+                        "shrink-0 rounded px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wider",
+                        a.kind === "buy"
+                          ? "bg-green-500/15 text-green-300"
+                          : "bg-rose-500/15 text-rose-300"
+                      )}
+                    >
+                      {a.kind}
+                    </span>
+                  )}
+                  <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-ink-200">
+                    <span className="font-bold text-white">@{a.handle}</span>{" "}
+                    {a.headline}
+                  </span>
+                  <span className="shrink-0 text-[10px] font-semibold tabular-nums text-ink-500">
+                    {a.time}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {toast && (
+        <div className="pointer-events-none flex justify-center pb-1">
+          <span className="animate-sigma-pop-in rounded-xl border border-ink-600 bg-ink-800 px-4 py-2 text-[12px] font-semibold text-white shadow-2xl">
+            {toast}
+          </span>
+        </div>
+      )}
+
+      {/* Dev-wallet footer — a proper bordered bubble (founder v3:
+          bigger + bolder), pinned under the independently-scrolling
+          list, with a copy-CA button. */}
+      {devWallet && <DevWalletBubble devWallet={devWallet} />}
+    </section>
+  );
+}
+
+function DevWalletBubble({ devWallet }: { devWallet: DevWalletFooter }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="mx-2.5 mb-3 mt-0.5 flex h-12 shrink-0 items-center gap-2.5 rounded-xl border border-ink-600 bg-ink-850 px-3.5 shadow-[0_1px_0_rgba(255,255,255,0.04)]">
+      <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-green-400/30 bg-green-500/10 text-green-400">
+        <Wallet size={14} />
+      </span>
+      <span className="min-w-0">
+        <span className="block font-mono text-[9px] font-extrabold uppercase tracking-[0.14em] text-ink-400">
+          Dev wallet
+        </span>
+        <span className="flex items-center gap-2">
+          <span
+            className="truncate font-mono text-[12px] font-bold text-white"
+            title={devWallet.address}
+          >
+            {devWallet.address}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard
+                .writeText(devWallet.contractAddress)
+                .then(() => {
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                })
+                .catch(() => {});
+            }}
+            aria-label="Copy contract address"
+            title="Copy contract address"
+            className="grid h-5 w-5 shrink-0 place-items-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white"
+          >
+            {copied ? (
+              <Check size={11} className="text-green-300" />
+            ) : (
+              <Copy size={11} />
+            )}
+          </button>
+        </span>
+      </span>
+      <span className="shrink-0 text-[12px] font-extrabold tabular-nums text-green-300">
+        {devWallet.holds}
+      </span>
+      {devWallet.feesPaid && (
+        <span className="shrink-0 text-[12px] font-bold tabular-nums text-ink-200">
+          · fees {devWallet.feesPaid}
+        </span>
+      )}
+      <a
+        href={devWallet.href}
+        target="_blank"
+        rel="noreferrer"
+        className="ml-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-ink-600 bg-ink-800 px-2.5 text-[12px] font-bold text-white transition hover:border-green-400/50 hover:text-green-300"
+      >
+        Solscan <ExternalLink size={12} />
+      </a>
+    </div>
+  );
+}

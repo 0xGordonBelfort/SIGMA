@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Template for the USDC DEPOSIT WATCHER launchd agent.
+
+  ── WHY THIS EXISTS ──
+  This is the money path. Its own header says it plainly: "while this is
+  down, deposits that have already landed on chain are simply not credited,
+  with no error anywhere." Until now scripts/ops/run-sidecars.sh was its ONLY
+  supervisor, so the watcher ran when someone started it by hand and died on
+  reboot — a silent outage with no alarm attached.
+
+  DO NOT put real secrets here. The placeholder tokens are filled by
+  scripts/ops/install-launchd.sh from the untracked repo-root .env, and the
+  REAL plist is written to ~/Library/LaunchAgents/ (OUTSIDE the repo).
+
+  The watcher reads process.env directly (npm run watch:deposits is bare
+  `tsx`, with no --env-file and no dotenv import), so EVERY value it needs
+  must be injected here. A missing one does not warn — it changes behaviour.
+
+  ⚠️⚠️ SOLANA_RPC_URL HERE IS **MAINNET**, AND IS *NOT* THE .env VALUE.
+  .env pins SOLANA_RPC_URL at DEVNET for the app's own DEX, while the USD
+  ledger and the USDC mint in src/lib/ledger/assets.ts are MAINNET. Handing
+  this agent the .env value would point it at a chain where that mint does
+  not exist. The watcher asserts the cluster at boot and refuses to start, so
+  it would fail loudly rather than silently — but with KeepAlive that becomes
+  a permanent crash-loop. install-launchd.sh therefore fills this from
+  SOLANA_MAINNET_RPC_URL and REFUSES to install this agent when that is
+  unset, rather than installing one that can only fail. Same override
+  run-sidecars.sh applies.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.sigma.deposits</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NPM_BIN__</string>
+    <string>run</string>
+    <string>watch:deposits</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__REPO_DIR__</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__PATH__</string>
+    <!-- MAINNET. See the header — this is deliberately not .env's value. -->
+    <key>SOLANA_RPC_URL</key>
+    <string>__WATCHER_SOLANA_RPC_URL__</string>
+    <!-- EVM endpoints. evmRpc.ts falls back to public nodes whose failure
+         modes are documented there (BSC dataseed refuses eth_getLogs;
+         publicnode refuses archive ranges). Pass the operator's values so
+         the agent does not quietly inherit a fallback that cannot catch up. -->
+    <key>BASE_RPC_URL</key>
+    <string>__BASE_RPC_URL__</string>
+    <key>BSC_RPC_URL</key>
+    <string>__BSC_RPC_URL__</string>
+    <key>ROBINHOOD_RPC_URL</key>
+    <string>__ROBINHOOD_RPC_URL__</string>
+    <key>ETHEREUM_RPC_URL</key>
+    <string>__ETHEREUM_RPC_URL__</string>
+    <key>HYPEREVM_RPC_URL</key>
+    <string>__HYPEREVM_RPC_URL__</string>
+    <!-- Which chains this agent credits. Empty = the script's own default,
+         derived from CHAINS[c].depositsWatched in src/lib/wallets/chains.ts,
+         which today is "solana,base,bsc,robinhood,ethereum".
+         HyperEVM is the one chain left out, and it is NOT moneyEnabled:false —
+         it was money-enabled on 2026-08-28 (founder), so withdrawals and
+         cross-chain buys DO run against it. It is excluded because its public
+         RPC caps filtered getLogs at 1,000 blocks (~16 min at 0.98s blocks),
+         so a watcher that fell behind could never catch up. Adding it here
+         WITHOUT also setting depositsWatched:true leaves the app refusing
+         sells on it; this agent prints a warning naming both. Do it after
+         `npm run verify:money-ready -- hyperevm` says GO and HYPEREVM_RPC_URL
+         points at a paid archive endpoint. -->
+    <key>DEPOSIT_CHAINS</key>
+    <string>__DEPOSIT_CHAINS__</string>
+    <key>DATABASE_URL</key>
+    <string>__DATABASE_URL__</string>
+    <key>DIRECT_URL</key>
+    <string>__DIRECT_URL__</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- ⚠️ KeepAlive is UNCONDITIONAL on purpose, and the alternative was
+       considered and rejected.
+
+       Losing the lease election is a CLEAN EXIT 0 ("losing the election is
+       expected, not a failure a supervisor should crash-loop on"), so the
+       obvious choice is KeepAlive={SuccessfulExit:false} to avoid respawning
+       a loser. That is wrong here: it would make the FIRST lost election
+       permanent. If run-sidecars.sh happens to hold the lease when this agent
+       loads, the agent would exit 0, never be retried, and then never take
+       over when that shell is closed — leaving the money path unsupervised,
+       which is the exact gap this file exists to close.
+
+       Unconditional KeepAlive + a 60s throttle means a losing instance
+       retries about once a minute. The lease TTL is 90s, so recovery after
+       the holder disappears takes ~1-2 minutes. The cost is one short-lived
+       process per minute WHILE two supervisors overlap, which is not the
+       normal state and is visible in the log. Availability of the money path
+       beats tidiness. -->
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+
+  <!-- Same log run-sidecars.sh writes, so history is continuous across
+       whichever supervisor started it. -->
+  <key>StandardOutPath</key>
+  <string>__REPO_DIR__/logs/deposit-watcher.log</string>
+  <key>StandardErrorPath</key>
+  <string>__REPO_DIR__/logs/deposit-watcher.log</string>
+</dict>
+</plist>

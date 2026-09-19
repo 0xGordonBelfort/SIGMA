@@ -5,6 +5,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { resolvePostGates } from "@/lib/creatorSubs";
 
 export async function GET(req: Request) {
   let me;
@@ -16,10 +17,25 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url);
   const cursor = url.searchParams.get("cursor");
-  const limit = Math.min(50, Number(url.searchParams.get("limit") ?? 30));
+  // Clamp before Prisma sees it: `?limit=abc` reaches `take` as NaN (a
+  // client-triggerable 500) and a negative one is read by Prisma as "from the
+  // end", silently serving the last page as if it were the first. Same idiom
+  // as posts/route.ts, where this was fixed and then never propagated.
+  const rawLimit = Number(url.searchParams.get("limit") ?? 30);
+  const limit = Math.min(
+    50,
+    Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 30)
+  );
 
   const where: any = { recipientId: me.id };
-  if (cursor) where.createdAt = { lt: new Date(cursor) };
+  // An unparseable cursor becomes an Invalid Date and throws inside the Prisma
+  // filter. Reject it rather than dropping the filter and serving page one
+  // dressed as page N — the INVALID_CURSOR rule from posts/route.ts.
+  const cursorAt = cursor ? new Date(cursor) : null;
+  if (cursorAt && Number.isNaN(cursorAt.getTime())) {
+    return NextResponse.json({ error: "INVALID_CURSOR" }, { status: 400 });
+  }
+  if (cursorAt) where.createdAt = { lt: cursorAt };
 
   const rows = await prisma.notification.findMany({
     where,
@@ -35,7 +51,7 @@ export async function GET(req: Request) {
         },
       },
       post: {
-        select: { id: true, body: true, parentPostId: true },
+        select: { id: true, body: true, parentPostId: true, authorId: true },
       },
       stream: {
         select: {
@@ -49,7 +65,32 @@ export async function GET(req: Request) {
       callout: {
         select: { id: true, subjectKind: true, subjectName: true },
       },
+      // PRICE_ALERT rows carry alertId and nothing else usable — without this
+      // the bell cannot name the token, the threshold or the tripped value,
+      // so the row fell through to "did something."
+      alert: {
+        select: {
+          subjectId: true,
+          subjectLabel: true,
+          metric: true,
+          direction: true,
+          threshold: true,
+          triggeredValue: true,
+        },
+      },
     },
+  });
+
+  // Subscriber-only redaction (P4 security sweep) — a MENTION/QUOTE
+  // notification can reference someone ELSE's gated post; the preview
+  // snippet must not leak its body to a non-subscribing recipient.
+  // (Like/comment notifications reference the RECIPIENT's own post,
+  // which resolvePostGates lets the author read — unaffected.)
+  const { locked } = await resolvePostGates({
+    viewerId: me.id,
+    posts: rows
+      .filter((n) => n.post)
+      .map((n) => ({ id: n.post!.id, authorId: n.post!.authorId })),
   });
 
   return NextResponse.json({
@@ -62,10 +103,12 @@ export async function GET(req: Request) {
       post: n.post
         ? {
             id: n.post.id,
-            body: n.post.body
-              ? n.post.body.slice(0, 140) +
-                (n.post.body.length > 140 ? "…" : "")
-              : null,
+            body:
+              n.post.body && !locked.has(n.post.id)
+                ? n.post.body.slice(0, 140) +
+                  (n.post.body.length > 140 ? "…" : "")
+                : null,
+            gated: locked.has(n.post.id),
             isReply: !!n.post.parentPostId,
           }
         : null,
@@ -83,6 +126,19 @@ export async function GET(req: Request) {
             id: n.callout.id,
             subjectKind: n.callout.subjectKind,
             subjectName: n.callout.subjectName,
+          }
+        : null,
+      // Decimal → string, the same rule /api/alerts states: a float here
+      // would round a sub-cent threshold into a different number than the
+      // one the user armed.
+      alert: n.alert
+        ? {
+            subjectId: n.alert.subjectId,
+            subjectLabel: n.alert.subjectLabel,
+            metric: n.alert.metric,
+            direction: n.alert.direction,
+            threshold: n.alert.threshold.toString(),
+            triggeredValue: n.alert.triggeredValue?.toString() ?? null,
           }
         : null,
     })),

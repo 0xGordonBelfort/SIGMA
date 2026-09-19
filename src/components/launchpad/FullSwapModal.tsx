@@ -1,7 +1,14 @@
 "use client";
 
-// FullSwapModal — the dedicated, full-size buy/sell surface opened from
-// the DEX detail view's "Full trade" button. A centered modal with the
+// ⚠️ NOT MOUNTED — DEAD CODE (verified 2026-08-29). Nothing in the app
+// imports FullSwapModal; the only other mention of the name in src/ is a
+// z-index note in PriorityFeeModal.tsx. The "Full trade" button that used to
+// open it is gone, so the SimpleSwapPanel mount below never renders. Do not
+// cite this file as evidence that a trade surface is live; re-grep before
+// treating it as one.
+//
+// FullSwapModal — the dedicated, full-size buy/sell surface that WAS opened
+// from the DEX detail view's "Full trade" button. A centered modal with the
 // token header, a tall chart, and the full (non-compact) Sigma swap.
 // Portals to usePortalRoot() ?? document.body so it sits above the Stage
 // Chat drawer; contained to the modal frame when one is provided.

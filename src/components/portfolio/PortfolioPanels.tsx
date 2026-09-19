@@ -16,17 +16,22 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   ArrowRight,
+  BadgeCheck,
+  Coins,
   Droplets,
   Gem,
   Minus,
   Plus,
   Radar,
+  UserPlus,
+  Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TierDiamondVideo } from "@/components/diamonds/TierDiamondVideo";
 import { TIERS, TIER_LIST, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
-import { formatSol } from "@/lib/diamonds/format";
-import { formatUsd, formatPct, deltaColor } from "@/lib/portfolio/format";
+import { VAULT_COST_BY_TIER, VAULT_COST_MAX } from "@/lib/diamonds/vault";
+import { useUsdDisplay } from "@/lib/launchpad/usdDisplay";
+import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/format";
 import type {
   PortfolioData,
   TokenHoldingVM,
@@ -34,6 +39,8 @@ import type {
   LpPositionVM,
   ActivityVM,
   ActivityKind,
+  PortfolioPnlVM,
+  PortfolioRewardsVM,
 } from "@/lib/portfolio/types";
 import type { PortfolioTab } from "./PortfolioTabs";
 
@@ -129,7 +136,17 @@ const ROW_HOVER =
 
 /* ── Token holding row ─────────────────────────────────────────────── */
 
-export function TokenRow({ holding }: { holding: TokenHoldingVM }) {
+export function TokenRow({
+  holding,
+  withPnl,
+}: {
+  holding: TokenHoldingVM;
+  /** Show the cost-basis / P&L column. Ignored when the row carries no cost
+   *  basis (the real read layer has none — see TokenHoldingVM). */
+  withPnl?: boolean;
+}) {
+  const hasPnl =
+    withPnl && holding.costBasisUsd != null && holding.pnlUsd != null;
   return (
     <div className={cn("flex items-center gap-3 px-4 py-3", ROW_HOVER)}>
       <TokenAvatar
@@ -144,6 +161,27 @@ export function TokenRow({ holding }: { holding: TokenHoldingVM }) {
         </div>
         <div className="truncate text-[11px] text-ink-500">{holding.balanceLabel}</div>
       </div>
+      {hasPnl ? (
+        <div className="hidden w-32 text-right sm:block">
+          <div className="text-[11px] text-ink-500">
+            cost {formatUsd(holding.costBasisUsd!)}
+          </div>
+          <div
+            className={cn(
+              "text-[12px] font-bold tabular-nums",
+              deltaColor(holding.pnlUsd!)
+            )}
+          >
+            {holding.pnlUsd! >= 0 ? "+" : "−"}
+            {formatUsd(Math.abs(holding.pnlUsd!))}
+            {holding.pnlPct != null ? (
+              <span className="ml-1 font-semibold opacity-80">
+                {formatPct(holding.pnlPct)}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       <div className="text-right">
         <div className="text-[13px] font-bold tabular-nums text-white">
           {formatUsd(holding.valueUsd)}
@@ -152,6 +190,98 @@ export function TokenRow({ holding }: { holding: TokenHoldingVM }) {
           {formatPct(holding.change24hPct)}
         </div>
       </div>
+    </div>
+  );
+}
+
+/* ── P&L summary ───────────────────────────────────────────────────── */
+
+/** Cost basis / unrealized / realized roll-up. Rendered only when the view
+ *  model carries `pnl` — the real read layers never do, so a real portfolio
+ *  shows no invented entry price. */
+export function PnlSummary({ pnl }: { pnl: PortfolioPnlVM }) {
+  return (
+    <div className={cn(CARD, "grid gap-px overflow-hidden sm:grid-cols-4")}>
+      <PnlCell label="Cost basis" value={formatUsd(pnl.costBasisUsd)} />
+      <PnlCell
+        label="Unrealized P&L"
+        value={`${pnl.unrealizedUsd >= 0 ? "+" : "−"}${formatUsd(Math.abs(pnl.unrealizedUsd))}`}
+        sub={formatPct(pnl.unrealizedPct)}
+        valueClass={deltaColor(pnl.unrealizedUsd)}
+      />
+      <PnlCell
+        label="Realized P&L"
+        value={`${pnl.realizedUsd >= 0 ? "+" : "−"}${formatUsd(Math.abs(pnl.realizedUsd))}`}
+        sub="lifetime, closed positions"
+        valueClass={deltaColor(pnl.realizedUsd)}
+      />
+      <PnlCell
+        label="Best / worst"
+        value={`$${pnl.bestTicker} / $${pnl.worstTicker}`}
+        sub="by return"
+      />
+    </div>
+  );
+}
+
+function PnlCell({
+  label,
+  value,
+  sub,
+  valueClass,
+}: {
+  label: string;
+  value: string;
+  sub?: string;
+  valueClass?: string;
+}) {
+  return (
+    <div className="bg-ink-800 p-4">
+      <div className="text-[11px] text-ink-500">{label}</div>
+      <div
+        className={cn(
+          "mt-1 text-[18px] font-extrabold tabular-nums",
+          valueClass ?? "text-white"
+        )}
+      >
+        {value}
+      </div>
+      <div className="mt-0.5 text-[11px] text-ink-500">{sub ?? " "}</div>
+    </div>
+  );
+}
+
+/* ── Rewards & earnings strip ──────────────────────────────────────── */
+
+/** The money the viewer EARNS rather than holds. Every figure comes from
+ *  lib/portfolio/demoStory, the same module /dashboard reads, so the two pages
+ *  quote one set of numbers. Hidden entirely when `rewards` is absent. */
+export function RewardsStrip({ rewards }: { rewards: PortfolioRewardsVM }) {
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {rewards.streams.map((s) => (
+        <div key={s.key} className={cn(CARD, "p-4")}>
+          <div className="flex items-center gap-2">
+            <span
+              className="grid h-7 w-7 place-items-center rounded-lg"
+              style={{ background: `rgba(${s.rgb},0.14)`, color: `rgb(${s.rgb})` }}
+            >
+              <Coins size={15} />
+            </span>
+            <span className="text-[11px] font-semibold text-ink-400">{s.label}</span>
+          </div>
+          {/* Cents matter under $1,000: the Dashboard prints the recurring
+              streams to the cent ($595.20 / $102.78) and a rounded "$595" here
+              would read as a different number on the next page. */}
+          <div className="mt-2 text-[20px] font-extrabold tabular-nums text-white">
+            {s.amountUsd < 1000 ? formatUsd2(s.amountUsd) : formatUsd(s.amountUsd)}
+          </div>
+          <div className="text-[11px] font-semibold" style={{ color: `rgb(${s.rgb})` }}>
+            {s.period}
+          </div>
+          <div className="mt-1 text-[11px] leading-snug text-ink-500">{s.note}</div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -181,7 +311,7 @@ export function LpRow({
     <div className={cn("flex items-center gap-3 px-4 py-3", ROW_HOVER)}>
       <PairAvatars colorRgb={pos.colorRgb} />
       <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-bold text-white">{pos.ticker} / SOL</div>
+        <div className="text-[13px] font-bold text-white">{pos.ticker} pool</div>
         <div className="text-[11px] text-ink-500">
           Share {pos.sharePct.toFixed(2)}% · {formatUsd(pos.feesEarnedUsd)} fees
         </div>
@@ -195,21 +325,26 @@ export function LpRow({
         </div>
       </div>
       {withActions ? (
+        // Add / Remove route to the Terminal's liquidity flow — same
+        // destination DashboardPanels' LiquidityPanel uses for its
+        // Add/Remove controls (no in-page LP flow exists yet).
         <div className="ml-1 flex items-center gap-1.5">
-          <button
-            type="button"
+          <Link
+            href="/launchpad"
             aria-label="Add liquidity"
+            title="Add liquidity on the Terminal"
             className="grid h-8 w-8 place-items-center rounded-xl bg-ink-700/70 text-white transition-colors hover:bg-ink-700"
           >
             <Plus size={15} />
-          </button>
-          <button
-            type="button"
+          </Link>
+          <Link
+            href="/launchpad"
             aria-label="Remove liquidity"
+            title="Remove liquidity on the Terminal"
             className="grid h-8 w-8 place-items-center rounded-xl bg-ink-700/70 text-white transition-colors hover:bg-ink-700"
           >
             <Minus size={15} />
-          </button>
+          </Link>
         </div>
       ) : null}
     </div>
@@ -229,6 +364,11 @@ const ACTIVITY_ICON: Record<
   vault_scan: { icon: Radar, rgb: "251,191,36" },
   diamond_buy: { icon: Gem, rgb: "96,165,250" },
   diamond_sell: { icon: Gem, rgb: "251,113,133" },
+  // Earning rows — money arriving rather than a trade.
+  super_chat: { icon: Zap, rgb: "251,191,36" },
+  creator_fee: { icon: Coins, rgb: "74,222,128" },
+  referral_claim: { icon: UserPlus, rgb: "45,212,191" },
+  subscription: { icon: BadgeCheck, rgb: "96,165,250" },
 };
 
 export function ActivityRow({ item }: { item: ActivityVM }) {
@@ -268,15 +408,22 @@ export function CollectibleCard({
   serial: number;
 }) {
   const meta = TIERS[tier];
+  const [revealed, setRevealed] = useState(false);
   return (
     <div
-      className="group overflow-hidden rounded-2xl border transition-transform duration-150 ease-out will-change-transform hover:-translate-y-0.5"
+      className="group relative overflow-hidden rounded-2xl border transition-transform duration-150 ease-out will-change-transform hover:-translate-y-0.5"
       style={{ borderColor: `rgba(${meta.rgb},0.3)` }}
+      onClick={() => setRevealed((v) => !v)}
     >
       <div className="aspect-square" style={{ background: meta.cardBg }}>
         <TierDiamondVideo tier={meta} gemSize={52} />
       </div>
-      <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+      <div
+        className={cn(
+          "absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-3 pb-2.5 pt-6 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100",
+          revealed && "opacity-100"
+        )}
+      >
         <div>
           <div className="text-[12px] font-bold" style={{ color: `rgb(${meta.rgb})` }}>
             {meta.short}
@@ -323,11 +470,28 @@ export function OverviewPanel({
             </button>
           }
         />
-        <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
-          {topTokens.map((t) => (
-            <TokenRow key={t.mint} holding={t} />
-          ))}
-        </div>
+        {topTokens.length === 0 ? (
+          // Same empty copy as TokensPanel — a fresh wallet's real read
+          // layers load empty arrays; a bare card frame reads as broken.
+          <div className={cn(CARD, "px-6 py-10 text-center")}>
+            <div className="text-sm font-semibold text-white">No token holdings yet</div>
+            <div className="mt-1 text-xs text-ink-400">
+              Sigma tokens you buy will show up here. Explore launches on the{" "}
+              <span className="text-green-400">Terminal</span>.
+            </div>
+          </div>
+        ) : (
+          <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+            {topTokens.map((t) => (
+              <TokenRow key={t.mint} holding={t} withPnl />
+            ))}
+          </div>
+        )}
+        {data.pnl ? (
+          <div className="mt-3">
+            <PnlSummary pnl={data.pnl} />
+          </div>
+        ) : null}
       </section>
 
       {/* LP + recent activity */}
@@ -345,11 +509,19 @@ export function OverviewPanel({
               </button>
             }
           />
-          <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
-            {topLp.map((p) => (
-              <LpRow key={p.poolId} pos={p} />
-            ))}
-          </div>
+          {topLp.length === 0 ? (
+            <EmptyState
+              icon={<Droplets size={22} />}
+              title="No liquidity positions"
+              body="Add liquidity to a graduated pool to start earning fees."
+            />
+          ) : (
+            <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+              {topLp.map((p) => (
+                <LpRow key={p.poolId} pos={p} />
+              ))}
+            </div>
+          )}
         </section>
         <section>
           <SectionHeader
@@ -364,13 +536,37 @@ export function OverviewPanel({
               </button>
             }
           />
-          <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
-            {recent.map((a) => (
-              <ActivityRow key={a.id} item={a} />
-            ))}
-          </div>
+          {recent.length === 0 ? (
+            <EmptyState
+              icon={<Radar size={22} />}
+              title="No activity yet"
+              body="Your trades, liquidity moves, and Vault scans will show up here."
+            />
+          ) : (
+            <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+              {recent.map((a) => (
+                <ActivityRow key={a.id} item={a} />
+              ))}
+            </div>
+          )}
         </section>
       </div>
+
+      {/* Rewards & earnings — the same figures /dashboard prints. */}
+      {data.rewards ? (
+        <section>
+          <SectionHeader
+            title="Rewards & earnings"
+            demo={data.demo}
+            action={
+              <span className="text-sm font-semibold text-ink-400">
+                {formatUsd(data.rewards.totalUsd)} across 4 streams
+              </span>
+            }
+          />
+          <RewardsStrip rewards={data.rewards} />
+        </section>
+      ) : null}
 
       {/* Diamonds & collectibles strip */}
       <section>
@@ -398,6 +594,11 @@ export function TokensPanel({ data }: { data: PortfolioData }) {
           </span>
         }
       />
+      {data.pnl ? (
+        <div className="mb-3">
+          <PnlSummary pnl={data.pnl} />
+        </div>
+      ) : null}
       {data.tokens.length === 0 ? (
         <div className={cn(CARD, "px-6 py-10 text-center")}>
           <div className="text-sm font-semibold text-white">No token holdings yet</div>
@@ -409,7 +610,7 @@ export function TokensPanel({ data }: { data: PortfolioData }) {
       ) : (
         <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
           {data.tokens.map((t) => (
-            <TokenRow key={t.mint} holding={t} />
+            <TokenRow key={t.mint} holding={t} withPnl />
           ))}
         </div>
       )}
@@ -440,17 +641,50 @@ function GreenDiamondCard({ greenDiamonds }: { greenDiamonds: number }) {
   );
 }
 
+// ── Vault scan price on this panel ─────────────────────────────────────
+// The scan-in price is TIERED and resolved SERVER-SIDE from the scanner's
+// badges (500 gold check / 1,000 Δ or Matrix / 2,000 free — see
+// lib/diamonds/vault.ts and lib/diamonds/server/vaultCost.ts). This panel is
+// fed by PortfolioData, which carries no badge information, so it genuinely
+// cannot know the viewer's rate — and a UI must NEVER quote a price cheaper
+// than the server will charge. It therefore states the honest RANGE, both
+// ends derived from the exported tier table so the copy cannot drift, and
+// leaves the exact figure to the Vault itself: /diamonds resolves the charge
+// with resolveVaultCharge() and DiamondVault prints "<cost> Green per scan"
+// beside the scan button before anything is spent.
+const VAULT_COST_MIN = Math.min(...Object.values(VAULT_COST_BY_TIER));
+
 export function DiamondsPanel({ data }: { data: PortfolioData }) {
   return (
-    <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
+    <div className="space-y-6">
+      {/* Earning streams sit beside the points balance: both are "what Sigma
+          paid me", and these are the same figures the Creator Dashboard shows. */}
+      {data.rewards ? (
+        <section>
+          <SectionHeader
+            title="Rewards & earnings"
+            demo={data.demo}
+            action={
+              <span className="text-sm font-semibold text-ink-400">
+                {formatUsd(data.rewards.totalUsd)} across 4 streams
+              </span>
+            }
+          />
+          <RewardsStrip rewards={data.rewards} />
+        </section>
+      ) : null}
+      <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
       <GreenDiamondCard greenDiamonds={data.greenDiamonds} />
       <div className="rounded-2xl border border-white/[0.08] bg-ink-800 p-5">
         <div className="flex items-center gap-2 text-[15px] font-bold text-white">
           <Radar size={18} className="text-green-400" /> The Vault
         </div>
         <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-400">
-          Spend 500 Green Diamonds per scan for a chance to reveal a rare
-          collectible. Wins are delivered as real cNFTs to your wallet.
+          Scans cost {VAULT_COST_MIN.toLocaleString()}–
+          {VAULT_COST_MAX.toLocaleString()} Green Diamonds depending on your
+          badge — the Vault shows your exact rate before you scan. Each scan is
+          a chance to reveal a rare collectible, delivered as a real cNFT to
+          your wallet.
         </p>
         <div className="mt-4 grid grid-cols-3 gap-2.5">
           {TIER_LIST.map((t) => (
@@ -475,11 +709,13 @@ export function DiamondsPanel({ data }: { data: PortfolioData }) {
           Open the Vault <ArrowRight size={15} />
         </Link>
       </div>
+      </div>
     </div>
   );
 }
 
 export function CollectiblesPanel({ data }: { data: PortfolioData }) {
+  const usd = useUsdDisplay();
   const [filter, setFilter] = useState<DiamondTier | "all">("all");
   const visible = useMemo(
     () =>
@@ -502,7 +738,7 @@ export function CollectiblesPanel({ data }: { data: PortfolioData }) {
         title="Your collectibles"
         action={
           <span className="text-sm font-semibold text-ink-400">
-            {data.collectibles.length} owned · floor {formatSol(data.collectiblesFloorSol)} ◎
+            {data.collectibles.length} owned · floor {usd.compact(data.collectiblesFloorSol)}
           </span>
         }
       />
@@ -550,8 +786,31 @@ export function CollectiblesPanel({ data }: { data: PortfolioData }) {
 }
 
 export function LiquidityPanel({ data }: { data: PortfolioData }) {
-  const totalValue = data.lpPositions.reduce((s, p) => s + p.valueUsd, 0);
+  // ONE unvalued position makes all three ROLL-UPS unknowable: summing it as 0
+  // understates the total, and a value-weighted APR and a "largest pool" are
+  // both undefined without every weight. They degrade to "—" together rather
+  // than one of them quietly answering off a partial set.
+  const anyUnvalued = data.lpPositions.some((p) => p.valueUsd == null);
+  const totalValue: number | null = anyUnvalued
+    ? null
+    : data.lpPositions.reduce((s, p) => s + (p.valueUsd ?? 0), 0);
   const totalFees = data.lpPositions.reduce((s, p) => s + p.feesEarnedUsd, 0);
+  // Value-weighted blended APR — the honest way to roll up per-pool rates.
+  const blendedApr: number | null = anyUnvalued
+    ? null
+    : totalValue != null && totalValue > 0
+      ? data.lpPositions.reduce((s, p) => s + (p.valueUsd ?? 0) * p.aprPct, 0) /
+        totalValue
+      : 0;
+  // Computed, not lpPositions[0] — the real /api/portfolio/lp sorts by value but
+  // this panel must not depend on that to name the biggest pool.
+  const largest = anyUnvalued
+    ? null
+    : data.lpPositions.reduce<LpPositionVM | null>(
+        (best, p) =>
+          best == null || (p.valueUsd ?? 0) > (best.valueUsd ?? 0) ? p : best,
+        null
+      );
   return (
     <section>
       <SectionHeader
@@ -563,6 +822,28 @@ export function LiquidityPanel({ data }: { data: PortfolioData }) {
           </span>
         }
       />
+      {data.lpPositions.length > 0 ? (
+        <div className={cn(CARD, "mb-3 grid gap-px overflow-hidden sm:grid-cols-4")}>
+          <PnlCell label="Position value" value={formatUsd(totalValue)} sub={`${data.lpPositions.length} pools`} />
+          <PnlCell
+            label="Fees earned"
+            value={formatUsd(totalFees)}
+            sub="to date"
+            valueClass="text-green-400"
+          />
+          <PnlCell
+            label="Blended APR"
+            value={blendedApr == null ? "—" : `${blendedApr.toFixed(1)}%`}
+            sub="value-weighted"
+            valueClass="text-green-400"
+          />
+          <PnlCell
+            label="Largest pool"
+            value={`$${largest?.ticker ?? "—"}`}
+            sub={formatUsd(largest?.valueUsd ?? null)}
+          />
+        </div>
+      ) : null}
       {data.lpPositions.length > 0 ? (
         <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
           {data.lpPositions.map((p) => (
@@ -583,7 +864,17 @@ export function LiquidityPanel({ data }: { data: PortfolioData }) {
 export function ActivityPanel({ data }: { data: PortfolioData }) {
   return (
     <section>
-      <SectionHeader title="Activity" demo={data.demo} />
+      <SectionHeader
+        title="Activity"
+        demo={data.demo}
+        action={
+          data.activity.length > 0 ? (
+            <span className="text-sm font-semibold text-ink-400">
+              {data.activity.length} events
+            </span>
+          ) : undefined
+        }
+      />
       {data.activity.length === 0 ? (
         <EmptyState
           icon={<Radar size={22} />}

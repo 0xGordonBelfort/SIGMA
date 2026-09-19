@@ -20,11 +20,17 @@ function signatureMatches(sigHeader: string | null, secret: string): boolean {
 }
 
 export async function POST(req: Request) {
+  // Fail CLOSED when the secret is unset (same as /api/launchpad/degen/webhook).
+  // Skipping the guard on a missing env var would mean a deploy that forgot
+  // HELIUS_WEBHOOK_SECRET silently accepts unauthenticated payment notifications
+  // the moment the TODO below is implemented — do not relax this back to an
+  // `if (secret && ...)` opt-in check.
+  const secret = process.env.HELIUS_WEBHOOK_SECRET;
+  if (!secret) {
+    return NextResponse.json({ error: "NOT_CONFIGURED" }, { status: 401 });
+  }
   const sigHeader = req.headers.get("x-helius-signature");
-  if (
-    process.env.HELIUS_WEBHOOK_SECRET &&
-    !signatureMatches(sigHeader, process.env.HELIUS_WEBHOOK_SECRET)
-  ) {
+  if (!signatureMatches(sigHeader, secret)) {
     return NextResponse.json({ error: "INVALID_SIGNATURE" }, { status: 401 });
   }
   // TODO: parse Helius enhanced webhook payload, verify, and create Payment row

@@ -9,9 +9,14 @@ import { onStreamLive } from "@/lib/max/bot-lifecycle";
 import { startStreamEgress } from "@/lib/streams/egress";
 import { endOtherLiveStreamsForHost } from "@/lib/streams/endStream";
 import { isAgentCreator } from "@/lib/launchpad/agent";
+import {
+  getCreatorSubSettings,
+  setStreamSubscriberGate,
+} from "@/lib/creatorSubs";
 import { parsePinnedState } from "@/lib/pinned-state";
 import { syncStreamTokens } from "@/lib/stream/streamTokens";
 import { PUBLIC_USER_SELECT } from "@/lib/streams/publicUser";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 // Solana mints are base58, 32–44 chars. Guard before we index a tag.
 function looksLikeMint(s: string): boolean {
@@ -19,16 +24,102 @@ function looksLikeMint(s: string): boolean {
 }
 
 export async function GET() {
+  // ── PROJECT, NEVER `include` A WHOLE ROW ──
+  // This used to be a bare `include`, which ships EVERY Stream scalar and
+  // every StreamHost scalar to any caller. That published, for every live
+  // stream:
+  //   superChatReceiverWallet / charityWalletAddress — where a host's money
+  //     is sent, and a ready-made target for a spoofed "pay here" message;
+  //   coPilotContext — the host's private AI co-pilot instructions;
+  //   egressId, roomName, pinnedState, recordingUrl — internal plumbing;
+  //   and via `hosts: { include: … }`, StreamHost.mutedAt — who has been
+  //     force-muted, for every live room at once.
+  //
+  // That last one is the sharp part, because the sibling route ALREADY says
+  // so: GET /api/streams/[id] projects hosts explicitly and its comment
+  // (streams/[id]/route.ts:30-34) states that an `include` there "would
+  // publish 'who has been force-muted in this space' to anyone who can guess
+  // a stream id". The reasoning was written down, and the directory route —
+  // which needs no guessing at all, it lists every live stream — kept the
+  // `include`.
+  //
+  // Check C before narrowing: GET /api/streams has ZERO in-app readers. The
+  // only reference to this path is NewStreamComposer.tsx:1020, which is the
+  // POST below; every live-directory consumer (LiveSpacesGrid,
+  // LiveSpacesModule) reads /api/streams/live instead. So no rendered surface
+  // can regress, and nothing in the UI moves.
   const streams = await prisma.stream.findMany({
     where: { status: "LIVE" },
-    include: {
+    select: {
+      id: true,
+      title: true,
+      description: true,
+      mode: true,
+      status: true,
+      backgroundUrl: true,
+      thumbnailUrl: true,
+      hlsUrl: true,
+      spaceType: true,
+      peakListenerCount: true,
+      recordingEnabled: true,
+      requestAccessRequired: true,
+      subscriberGateEnabled: true,
+      superChatsEnabled: true,
+      // The token gate is advertised on purpose — a viewer has to be able to
+      // see what they must hold. The RECEIVER wallets are not part of that.
+      tokenGateEnabled: true,
+      tokenGateChain: true,
+      tokenGateMint: true,
+      tokenGateMinAmount: true,
+      showTradingViewDefault: true,
+      startedAt: true,
+      scheduledFor: true,
+      createdAt: true,
+      creatorId: true,
       creator: { select: PUBLIC_USER_SELECT },
-      hosts: { include: { user: { select: PUBLIC_USER_SELECT } } },
+      // Same projection as streams/[id], and for the same stated reason:
+      // mutedAt is moderation state and does not belong in a public list.
+      hosts: {
+        select: {
+          id: true,
+          streamId: true,
+          userId: true,
+          slot: true,
+          joinedAt: true,
+          leftAt: true,
+          user: { select: PUBLIC_USER_SELECT },
+        },
+      },
     },
     orderBy: { startedAt: "desc" },
     take: 50,
   });
-  return NextResponse.json({ streams });
+
+  // ── A GATED ROOM'S PLAYBACK URL DOES NOT BELONG IN A PUBLIC DIRECTORY ──
+  // This route is unauthenticated and lists 50 rooms at a time, and it selects
+  // hlsUrl. The by-id route was hardened to withhold that from callers outside
+  // a room's gate; the directory was not, so the same live-video URL for a
+  // private, token-gated or subscriber-only space was still one list request
+  // away — which makes the by-id gate decorative for anyone willing to read
+  // this response instead.
+  //
+  // The gate FLAGS stay, deliberately: a viewer has to be able to see what a
+  // room requires in order to be asked for it, and the surrounding comment
+  // already makes that distinction for the token gate. Only the playback URL
+  // is withheld.
+  //
+  // Deliberately a FLAG CHECK, not checkStreamAccess: evaluating the real gate
+  // costs a token-balance RPC per room per caller, which on a 50-row public
+  // directory is the amplification the community-gate TTL exists to avoid.
+  // Withholding on "is this room gated at all" needs no session and no RPC, and
+  // for a gated room the answer is the same either way — the entitled viewer
+  // gets the URL from the by-id route, which does run the real gate.
+  const listed = streams.map((s) =>
+    s.requestAccessRequired || s.subscriberGateEnabled || s.tokenGateEnabled
+      ? { ...s, hlsUrl: null }
+      : s
+  );
+  return NextResponse.json({ streams: listed });
 }
 
 const CreateSchema = z.object({
@@ -65,6 +156,10 @@ const CreateSchema = z.object({
   // / DOGE_INSCRIPTION / ERC20 are reserved placeholders. We still accept
   // the legacy "SOLANA_NFT" value so streams created before the rename keep
   // working — the token endpoint treats them the same as SOLANA_SPL.
+  // Creator subscriptions (phase 3): flag the room subscribers-only.
+  // Requires the creator's subs to be enabled; enforced at token time,
+  // written via the raw-SQL bridge (pre-migration it can't be set).
+  subscriberGateEnabled: z.boolean().default(false),
   tokenGateEnabled: z.boolean().default(false),
   tokenGateChain: z
     .enum([
@@ -108,6 +203,16 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
 
+  // ── CREATE LIMIT ──
+  // Rooms are free to create, and each one carries its OWN per-stream Max
+  // cooldown — so an unlimited create endpoint is what let a single account
+  // multiply its billable LLM spend by the number of rooms it opened. The
+  // per-user budget in max/respond.ts closes that directly; this closes the
+  // multiplier. convoCreate's shape (20 / 10 min) fits: generous for anyone
+  // genuinely hosting, closed to a loop.
+  const gate = rateLimit(`stream:create:${user.id}`, SOCIAL_LIMITS.convoCreate);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   // Malformed or invalid bodies are the client's fault — surface a 400
   // instead of letting the ZodError bubble up as an opaque 500.
   let data: z.infer<typeof CreateSchema>;
@@ -116,6 +221,19 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
+  // Subscribers-only rooms require the creator's subs to be enabled
+  // (same rule as subscriber-only posts; also false pre-migration, so
+  // the flag honestly can't be set before the rollout).
+  if (data.subscriberGateEnabled) {
+    const settings = await getCreatorSubSettings(user.id);
+    if (!settings?.enabled) {
+      return NextResponse.json(
+        { error: "CREATOR_SUBS_NOT_ENABLED" },
+        { status: 403 }
+      );
+    }
+  }
+
   const tmpId = `s_${Date.now().toString(36)}`;
   const roomName = generateRoomName(tmpId);
 
@@ -222,6 +340,19 @@ export async function POST(req: Request) {
     },
     include: { hosts: true },
   });
+
+  // Subscribers-only flag — written via the raw-SQL bridge (the stale
+  // client doesn't know Stream.subscriberGateEnabled). Pre-migration
+  // the write refuses and the room stays public — consistent with the
+  // create form never offering the option then.
+  if (data.subscriberGateEnabled) {
+    const marked = await setStreamSubscriberGate(stream.id, true);
+    if (!marked) {
+      console.warn(
+        `[streams] subscriberGateEnabled column not migrated — stream ${stream.id} created public`
+      );
+    }
+  }
 
   // Index the tagged token into StreamToken so the launchpad counts this room
   // under the token's Live Spaces the moment it's LIVE (the count endpoint

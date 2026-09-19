@@ -1,0 +1,138 @@
+// /collections/[slug] — a collection's profile page.
+//
+// Every NFT collection ships with one. That is the point of Bug 4: a
+// collection is not a row in a grid, it is a place — the same way a pre-sale
+// or a creator token gets a community and a page. The create flow requires the
+// banner and the graphic precisely so this page always has something to render.
+//
+// The two images do different jobs and are NOT interchangeable:
+//   bannerUrl — the wide hero at the top of THIS page.
+//   avatarUrl — the main graphic, which fronts the collection everywhere it is
+//               browsed (the marketplace grid, the carousel, the cue card).
+//
+// Chat lives at the room key `col-<collectionId>`, added to the room parser
+// alongside c- / p- / sq-. Deliberately NOT token-gated: gating would mean
+// "holds an item from this collection", which reads the Mint catalog — and no
+// mint adapter is wired yet, so a gate would refuse everyone including the
+// creator. Recorded rather than silently left open.
+
+import { notFound } from "next/navigation";
+import Link from "next/link";
+import { getCurrentUser } from "@/lib/auth";
+import { getCollectionBySlug } from "@/lib/collections/getCollections";
+import { CollectionCommunity } from "@/components/collections/CollectionCommunity";
+import { CollectionItemGrid } from "@/components/collections/CollectionItemGrid";
+import { CollectionRenderPanel } from "@/components/collections/CollectionRenderPanel";
+
+export const dynamic = "force-dynamic";
+
+export default async function CollectionProfilePage({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
+  const viewer = await getCurrentUser();
+  const c = await getCollectionBySlug(slug, viewer?.id ?? null);
+  if (!c) notFound();
+
+  const minted = c.supply > 0 ? Math.round((c.minted / c.supply) * 100) : 0;
+
+  return (
+    <div className="mx-auto w-full max-w-[900px] pb-16">
+      {/* ── Banner hero ── */}
+      <div className="relative h-[180px] w-full overflow-hidden rounded-2xl border border-ink-700 bg-ink-800 sm:h-[220px]">
+        {c.bannerUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={c.bannerUrl}
+            alt=""
+            aria-hidden
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+        ) : null}
+        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+      </div>
+
+      {/* ── Identity row: the GRAPHIC, not the banner ── */}
+      <div className="-mt-10 flex items-end gap-4 px-4 sm:px-6">
+        <div className="h-20 w-20 shrink-0 overflow-hidden rounded-2xl border-2 border-ink-900 bg-ink-800 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.9)]">
+          {c.avatarUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={c.avatarUrl} alt="" aria-hidden className="h-full w-full object-cover" />
+          ) : (
+            <div className="grid h-full w-full place-items-center text-[34px]">{c.glyph}</div>
+          )}
+        </div>
+        <div className="min-w-0 flex-1 pb-1">
+          <h1 className="truncate text-[22px] font-extrabold tracking-tight text-white">
+            {c.name}
+          </h1>
+          <p className="truncate text-[12.5px] text-ink-400">
+            {c.symbol ? `${c.symbol} · ` : ""}by{" "}
+            <Link href={`/${c.creator.username}`} className="text-blue-400 hover:underline">
+              @{c.creator.username}
+            </Link>
+          </p>
+        </div>
+      </div>
+
+      {c.description ? (
+        <p className="mt-4 max-w-[65ch] px-4 text-[14px] leading-relaxed text-ink-200 sm:px-6">
+          {c.description}
+        </p>
+      ) : null}
+
+      {/* ── Stats. USD only: mintPrice is already display-USD from the
+             serializer, and no native unit appears anywhere on this page. ── */}
+      <div className="mt-6 grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-ink-700 bg-ink-700 px-0 sm:grid-cols-4">
+        <Stat label="Items" value={c.supply.toLocaleString()} />
+        <Stat label="Minted" value={`${c.minted.toLocaleString()} · ${minted}%`} />
+        <Stat
+          label="Mint price"
+          // mintPriceUsd IS dollars. `mintPrice` is NATIVE (SOL/diamonds), so
+          // prefixing it with "$" would print a SOL figure as a price — the
+          // exact unit lie the USD rule exists to stop. Withheld when absent
+          // rather than converted here: this is a server component with no
+          // live rate, and inventing one is worse than an em-dash.
+          value={
+            c.mintPriceUsd != null
+              ? c.mintPriceUsd > 0
+                ? `$${c.mintPriceUsd.toLocaleString("en-US", { maximumFractionDigits: 2 })}`
+                : "Free"
+              : "—"
+          }
+        />
+        <Stat label="Status" value={c.status.replace("_", " ")} />
+      </div>
+
+      {/* Render controls — creator only. Enqueues and polls; the button
+          never waits for the job. */}
+      {c.viewerIsCreator ? (
+        <div className="mt-6 px-4 sm:px-6">
+          <CollectionRenderPanel collectionId={c.id} />
+        </div>
+      ) : null}
+
+      {/* Items — paginated and lazy-loaded from the first render. A
+          10,000-piece collection must open as fast as a 40-piece one, so this
+          never asks for "all items". */}
+      <CollectionItemGrid collectionId={c.id} glyph={c.glyph} />
+
+      <div className="mt-8 px-4 sm:px-6">
+        <CollectionCommunity collectionId={c.id} name={c.name} />
+      </div>
+    </div>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="bg-ink-900 px-4 py-3">
+      <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-ink-500">
+        {label}
+      </div>
+      <div className="mt-0.5 text-[15px] font-bold tabular-nums text-white">{value}</div>
+    </div>
+  );
+}

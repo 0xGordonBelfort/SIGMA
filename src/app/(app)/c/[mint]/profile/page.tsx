@@ -1,0 +1,144 @@
+// Community Profile (/c/[mint]/profile) — founder vision 2026-08-27:
+// every launch gets a profile page in the user-profile grammar (banner
+// hero, square art stagger, stats, description, socials). Thin server
+// shell mirroring /c/[mint]/page.tsx's resolution: real TokenLaunch row
+// first, then the DEMO_MODE cohort fallback (those mints cannot exist in
+// the frozen database), honest notFound() otherwise. Read-only — unlike
+// the chat page this never upserts the Community row, so a profile view
+// can't create state.
+import { notFound } from "next/navigation";
+import { prisma } from "@/lib/prisma";
+import { getBadgesForUser } from "@/lib/badges";
+import {
+  CommunityProfile,
+  type CommunityProfileData,
+} from "@/components/communities/CommunityProfile";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { demoFairLaunches, demoPresales } from "@/lib/launchpad/demoLaunches";
+import { demoExtrasFor } from "@/lib/communities/demo";
+import { getPersonaByHandle } from "@/lib/mock-content";
+
+export const dynamic = "force-dynamic";
+
+export default async function CommunityProfilePage({
+  params,
+}: {
+  params: Promise<{ mint: string }>;
+}) {
+  const { mint } = await params;
+
+  const launch = await prisma.tokenLaunch.findUnique({
+    where: { mint },
+    select: {
+      mint: true,
+      name: true,
+      ticker: true,
+      tagline: true,
+      description: true,
+      imageUrl: true,
+      bannerUrl: true,
+      bannerMediaType: true,
+      twitterUrl: true,
+      telegramUrl: true,
+      websiteUrl: true,
+      holderCount: true,
+      marketCapUsd: true,
+      change24hPct: true,
+      createdById: true,
+      creatorAddress: true,
+      createdBy: { select: { username: true, avatarUrl: true } },
+      community: { select: { memberCount: true } },
+    },
+  });
+
+  if (!launch) {
+    // DEMO FALLBACK — same contract as /c/[mint]: the /communities cards
+    // are built from the demo cohort under DEMO_MODE and every one links
+    // through here, but those mints cannot exist in the frozen database.
+    const demoLaunch = DEMO_MODE
+      ? [...demoFairLaunches(), ...demoPresales()].find((l) => l.mint === mint)
+      : undefined;
+    if (!demoLaunch) notFound();
+    const persona = getPersonaByHandle(demoLaunch.creator);
+    const extras = demoExtrasFor(demoLaunch.ticker);
+    const data: CommunityProfileData = {
+      mint: demoLaunch.mint,
+      name: demoLaunch.name,
+      ticker: demoLaunch.ticker,
+      // The token's OWN logo (discovery's rule) — launch.imageUrl on a demo
+      // row is the CREATOR's face, never the token graphic.
+      imageUrl: demoLaunch.logoUrl ?? null,
+      bannerUrl: demoLaunch.bannerUrl ?? null,
+      bannerMediaType: demoLaunch.bannerMediaType ?? null,
+      description: demoLaunch.tagline || null,
+      creator: {
+        handle: demoLaunch.creator,
+        avatarUrl: demoLaunch.mockHost?.avatarUrl ?? persona?.avatarUrl ?? null,
+        isReal: persona != null,
+      },
+      badges: demoLaunch.mockHost?.badges ?? persona?.badges ?? [],
+      marketCapUsd: demoLaunch.marketCapUsd || null,
+      change24hPct: demoLaunch.change24h,
+      holderCount: demoLaunch.holders,
+      // A token-gated community's membership IS its holder base — the
+      // /c/[mint] demo fallback's exact equivalence.
+      memberCount: demoLaunch.holders,
+      socials: demoLaunch.socials ?? {},
+      motif: extras.motif,
+      hue: extras.hue,
+    };
+    return <CommunityProfile data={data} />;
+  }
+
+  // Real badges only for a resolvable Sigma creator (the discovery cards'
+  // pipeline); a wallet-only or unknown creator honestly shows none.
+  const badges = launch.createdById
+    ? await getBadgesForUser(launch.createdById)
+    : [];
+  const extras = demoExtrasFor(launch.ticker);
+
+  const data: CommunityProfileData = {
+    mint: launch.mint,
+    name: launch.name,
+    ticker: launch.ticker,
+    imageUrl: launch.imageUrl,
+    bannerUrl: launch.bannerUrl,
+    bannerMediaType: launch.bannerMediaType,
+    description: launch.description || launch.tagline || null,
+    // Creator identity in descending order of truth — /c/[mint]'s exact
+    // rules (Sigma owner → truncated on-chain wallet → DEMO_MODE demo
+    // handle → empty ⇒ "Creator unknown").
+    creator: launch.createdBy
+      ? {
+          handle: launch.createdBy.username,
+          avatarUrl: launch.createdBy.avatarUrl,
+          isReal: true,
+        }
+      : launch.creatorAddress
+        ? {
+            handle: `${launch.creatorAddress.slice(0, 4)}…${launch.creatorAddress.slice(-4)}`,
+            avatarUrl: null,
+            isReal: false,
+          }
+        : DEMO_MODE
+          ? { handle: extras.demoHandle, avatarUrl: null, isReal: false }
+          : { handle: "", avatarUrl: null, isReal: false },
+    badges: launch.createdBy ? badges : [],
+    marketCapUsd:
+      launch.marketCapUsd != null ? Number(launch.marketCapUsd) : null,
+    change24hPct:
+      launch.change24hPct != null ? Number(launch.change24hPct) : null,
+    holderCount: launch.holderCount,
+    // No Community row yet (pre-backfill launch) → "—", never a false 0.
+    memberCount: launch.community?.memberCount ?? null,
+    socials: {
+      twitter: launch.twitterUrl ?? undefined,
+      telegram: launch.telegramUrl ?? undefined,
+      website: launch.websiteUrl ?? undefined,
+    },
+    motif: extras.motif,
+    hue: extras.hue,
+  };
+
+  return <CommunityProfile data={data} />;
+}

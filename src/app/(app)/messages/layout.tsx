@@ -18,8 +18,23 @@ export default function MessagesLayout({
   const pathname = usePathname();
   const isThread = pathname !== "/messages";
 
+  // lg subtracts the 60px ShellTopBar (SigmaTopBar h-[60px]) exactly like the
+  // mobile branch subtracts its 56px bar — lg:h-screen overflowed the
+  // viewport by the bar height, hiding the composer's bottom band at every
+  // desktop size.
+  //
+  // Below lg the shell chrome is different and the old desktop tokens broke
+  // it at 375px, so -mb-20/-mt-4 now live behind lg: and the mobile branch
+  // gets its own values:
+  //   • -mb-20 cancelled MainColumn's pb-[calc(5rem+safe-area)], burying the
+  //     DM composer (the last non-scrolling child) under the z-[100]
+  //     BottomMobileNav; the explicit pb- here restores that clearance.
+  //   • 100vh is the LARGE viewport — with the browser chrome showing, that
+  //     much of the column hangs below the fold; 100dvh tracks it.
+  //   • -mt-4 pulled the header 8px up under the opaque h-14 MobileTopBar,
+  //     hence 4rem (56px bar + the 8px this used to eat).
   return (
-    <div className="-mx-4 -mb-20 -mt-4 flex h-[calc(100vh-3.5rem)] overflow-hidden lg:-mb-6 lg:h-screen">
+    <div className="-mx-4 flex h-[calc(100dvh-4rem)] overflow-hidden pb-[calc(4.25rem+env(safe-area-inset-bottom))] lg:-mb-6 lg:-mt-4 lg:h-[calc(100vh-60px)] lg:pb-0">
       {/* Middle column — conversation list (≈40% wider than the w-72 nav). */}
       <aside
         className={cn(

@@ -23,11 +23,28 @@
 // of main with snap-scrolling parallax. A bottom-anchored sticky
 // trade sheet lands in a follow-up slice.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Search, X } from "lucide-react";
+import { Plus, Search, TrendingUp, X } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
+import {
+  DOCK_MIN_WIDTH_PX,
+  useDockGridFourCol,
+  useDockUx,
+  useWideDesktop,
+} from "@/components/dock/DockUxContext";
+import {
+  DockMarketSemiRedesign,
+  isLocalOnlyMarket,
+} from "@/components/dock/DockMarketSemiRedesign";
+import {
+  DockTakeoverFrame,
+  TakeoverModalShell,
+} from "@/components/dock/useDockOrModal";
+import { TV2_DEMO_ADS } from "@/components/launchpad/tradeViewV2/TradeViewV2";
+import { readQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
 import { useEscrow } from "@/lib/escrow/useEscrow";
+import { postEscrowMirror } from "@/lib/escrow/mirrorBet";
 import type { CreateMarketPayload } from "./CreatePredictionComposer";
 import {
   LivePredictionCard,
@@ -36,13 +53,26 @@ import {
 import { PredictionPageRightRail } from "./PredictionPageRightRail";
 import { CreatePredictionComposer } from "./CreatePredictionComposer";
 import { ExpandedMarketModal } from "./ExpandedMarketModal";
+import { MarketViewV2 } from "./MarketViewV2";
+import { isPaperMarket } from "@/lib/predictions/marketMode";
+import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 import { cn } from "@/lib/utils";
+import { PredictionMarketCueCard } from "@/components/cuecards/PredictionMarketCueCard";
+import { useGridFlip } from "@/components/cuecards/useGridFlip";
+import {
+  CUE_GRID_DOCK_OPEN_CLASS,
+  CUE_GRID_5COL_CLASS,
+} from "@/components/cuecards/PageChrome";
+import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import { marketToCueVM } from "@/components/cuecards/adapters";
 
 export function PredictionMarketsPageLayout({
   markets,
   autoSuggest = false,
   onSuggestConsumed,
   wide = false,
+  autoOpenMarketId = null,
+  onV2MarketChange,
 }: {
   markets: LivePredictionCardData[];
   /** When flipped true (e.g. by the universal "Create Prediction
@@ -51,10 +81,25 @@ export function PredictionMarketsPageLayout({
    *  `onSuggestConsumed` so a subsequent click re-opens it. */
   autoSuggest?: boolean;
   onSuggestConsumed?: () => void;
-  /** Wide embed mode — set when this layout is mounted inside the
-   *  Sigma Terminal (which drops AppShell's max-w-[640px] reading
-   *  cap). In wide mode the card grid fans out to 4 columns. */
+  /** Terminal-embed mode — set only when this layout is mounted inside
+   *  the Sigma Terminal (which drops AppShell's max-w-[640px] reading
+   *  cap). Round 7 (user): the embed DROPS the PageChrome block (the
+   *  "Predictions" title + Paper-trading badge/explainer + search pill)
+   *  entirely — the Terminal has its own header — and the grid caps at
+   *  exactly 5 per row instead of auto-filling ~7 across the wide
+   *  column. The standalone /prediction-markets page is unchanged. */
   wide?: boolean;
+  /** Terminal-embed deep link (the /prediction-markets redirect forwards
+   *  its ?market=<id> through the Terminal): open this market once on
+   *  mount, exactly where a cue-card tap lands — the dock semi ticket on
+   *  a dock-bearing viewport, the in-page MarketViewV2 below it. The
+   *  standalone (!wide) mount keeps its own window.location ?market=
+   *  read instead. */
+  autoOpenMarketId?: string | null;
+  /** Round 35/36 (Terminal embed): reports the in-page MarketViewV2
+   *  takeover's OPEN MARKET (null when closed) so the parent can drop
+   *  the dock column beside it + scope the Live Spaces drawer to it. */
+  onV2MarketChange?: (market: LivePredictionCardData | null) => void;
 }) {
   // Selected-market state. First card wins by default so users see
   // a real DETAIL right rail on page load, not the bare DEFAULT
@@ -80,6 +125,26 @@ export function PredictionMarketsPageLayout({
   const escrow = useEscrow();
   const handleCreateMarket = useCallback(
     async (payload: CreateMarketPayload) => {
+      // ── REFUSE BEFORE THE WALLET IS ASKED TO SIGN ──
+      //
+      // A non-price market creates on chain as Resolution::HOST, and
+      // create_market sets `market.resolver = creator` — the creator would
+      // decide their own payout. The mirror route refuses to record such a
+      // market, and that refusal ALONE is not enough here: postEscrowMirror is
+      // best-effort by design (the create is already paid, so a mirror failure
+      // must not read as "nothing happened"). Signing first and being refused
+      // second would leave the user having paid a create fee for a market that
+      // never appears — a stranded funded market, which is strictly worse than
+      // the hole being closed.
+      //
+      // So the check runs BEFORE createMarket, and it throws, which the
+      // composer surfaces as an error without any wallet prompt or fee.
+      if (payload.resolutionKind !== "PRICE_PYTH") {
+        throw new Error(
+          "Host-resolved markets can't be created on chain — the program would name you as the resolver of your own market. Use a price market for on-chain settlement, or suggest a social market, which runs on the platform ledger where its outcome can be challenged."
+        );
+      }
+
       const res = await escrow.createMarket({
         currency: payload.currency,
         resolution:
@@ -91,19 +156,23 @@ export function PredictionMarketsPageLayout({
           : 0,
         durationSecs: payload.durationSeconds,
       });
-      // Persist the off-chain row so the card mapper shows it.
-      await fetch("/api/predictions/escrow/markets", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          marketId: res.marketId,
-          signature: res.signature,
-          question: payload.question,
-          imageUrl: payload.imageUrl ?? null,
-          durationSeconds: payload.durationSeconds,
-        }),
+      // Persist the off-chain row so the card mapper shows it. Best-effort by
+      // design: the on-chain create is already signed and PAID, so a mirror
+      // failure must not surface as "Could not create market" — that reads as
+      // "nothing happened" and invites a second paid create. postEscrowMirror
+      // retries transient failures, swallows the rest, and logs; the route is
+      // idempotent, so the row can be re-mirrored later.
+      await postEscrowMirror("/api/predictions/escrow/markets", {
+        marketId: res.marketId,
+        signature: res.signature,
+        question: payload.question,
+        imageUrl: payload.imageUrl ?? null,
+        durationSeconds: payload.durationSeconds,
       });
       router.refresh();
+      // Hand the confirmed signature back so the composer's success
+      // state renders the REAL on-chain receipt (tx + explorer link).
+      return { signature: res.signature };
     },
     [escrow, router]
   );
@@ -116,7 +185,12 @@ export function PredictionMarketsPageLayout({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const saved = window.localStorage.getItem("pred-markets-layout");
-    if (saved === "grid" || saved === "banner") setCardLayout(saved);
+    // MIGRATE ON READ. "banner" lost its toggle in the V3 direction (see
+    // PageChrome), so a value written by an older build rehydrated the page
+    // into banner mode — fixed 440px tiles, one card per row, no cue cards —
+    // with no control anywhere to get back out. Only "grid" is honoured now;
+    // the persist effect below rewrites the stored key on this same mount.
+    setCardLayout(saved === "grid" ? saved : "grid");
   }, []);
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -135,6 +209,177 @@ export function PredictionMarketsPageLayout({
       ? null
       : markets.find((m) => m.id === expandedMarketId) ?? null;
 
+  // Round 29 (ws2, user): clicking a market CUE CARD goes STRAIGHT to the
+  // expanded TradeView V2 market page (MarketViewV2) — an in-page takeover
+  // replacing this whole layout (back square / Esc return to the grid).
+  // ExpandedMarketModal remains reachable from the right rail's Expand and
+  // the non-binary tiles. FLAGGED: no URL deep-link OUT yet (the takeover
+  // stays state-only) — but a deep-link IN is honored, see below.
+  const [v2MarketId, setV2MarketId] = useState<string | null>(null);
+  // Deep-link IN — off-page surfaces that reference ONE market (the dock's
+  // Predictions module YES/NO) link /prediction-markets?market=<id>. Read
+  // once on mount and land exactly where a cue-card tap lands: the market
+  // selected in the rail AND its V2 market page open. Query read off
+  // window.location (the streams/new precedent) rather than
+  // useSearchParams so no Suspense boundary is required. Applied once so a
+  // router.refresh() can't re-open the takeover after the user backs out.
+  const deepLinkApplied = useRef(false);
+  useEffect(() => {
+    if (wide || deepLinkApplied.current || typeof window === "undefined") return;
+    const id = new URLSearchParams(window.location.search).get("market");
+    if (!id || !markets.some((m) => m.id === id)) return;
+    deepLinkApplied.current = true;
+    setSelectedId(id);
+    setV2MarketId(id);
+  }, [wide, markets]);
+  const v2Market =
+    v2MarketId == null
+      ? null
+      : markets.find((m) => m.id === v2MarketId) ?? null;
+  const v2Active = v2Market != null;
+  // Browser Back collapses the takeover instead of leaving the page
+  // (audit 2026-08-10). Opening pushes ONE history marker (spreading the
+  // router's own state so Next's internals survive the entry); popstate
+  // closes the takeover; a UI close (back square / Esc) consumes the
+  // marker — but only when it is still the CURRENT entry, so a close that
+  // rides a real navigation can't cancel that navigation. The URL itself
+  // stays put — deep-link OUT remains the flagged follow-up above.
+  const v2PoppedRef = useRef(false);
+  useEffect(() => {
+    if (!v2Active) return;
+    v2PoppedRef.current = false;
+    window.history.pushState(
+      { ...window.history.state, sigmaMarketTakeover: true },
+      ""
+    );
+    const onPop = () => {
+      v2PoppedRef.current = true;
+      setV2MarketId(null);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      const state = window.history.state as {
+        sigmaMarketTakeover?: boolean;
+      } | null;
+      if (!v2PoppedRef.current && state?.sigmaMarketTakeover) {
+        window.history.back();
+      }
+    };
+  }, [v2Active]);
+  // Round 35/36 (Terminal embed): report the open V2 market up so the
+  // Terminal can drop the dock column beside the full market page and
+  // scope the Live Spaces drawer to it.
+  useEffect(() => {
+    onV2MarketChange?.(v2Market);
+    return () => onV2MarketChange?.(null);
+  }, [v2Market, onV2MarketChange]);
+
+  // Round 35 (item 4, Terminal embed): the DOCK's semi-expanded market.
+  // Set by a cue-card click (wide mode only); stays null until the first
+  // click so the dock keeps its module stack on arrival. Clicking another
+  // card swaps it; the ⤢ Expand inside lands on the full MarketViewV2.
+  const [dockSemiId, setDockSemiId] = useState<string | null>(null);
+  const {
+    setDockOverride,
+    setDockExtended: setDockExtendedUx,
+    dockExtended,
+    pageDock,
+  } = useDockUx();
+  const wideDesktop = useWideDesktop();
+  // Round 42: the dock-open grid is 3-up below DOCK_GRID_4COL_MIN_PX and
+  // 4-up at/above it. The visual step lives in CUE_GRID_DOCK_OPEN_CLASS's
+  // own media query; this boolean exists only to keep `data-cols` honest
+  // (CSS cannot write an attribute). Same treatment as the Creators /
+  // Pre-Sales grids — the founder asked for the tiers on the cue card
+  // grids plural, and this embed is one of them.
+  const dockFourCol = useDockGridFourCol();
+  // ── SUB-1200 (NO-DOCK) FALLBACK IS THE SAME SEMI TICKET, IN A MODAL ──
+  // Founder 2026-08-24: the semi-expanded modal is THE prediction
+  // experience on ALL desktop widths — never a switch to the full
+  // MarketViewV2 just because the dock column has nowhere to render.
+  // Below the dock breakpoint the ticket mounts in TakeoverModalShell
+  // instead (the exact fallback useOpenTokenSemi ships for tokens: the
+  // shell clamps to 90dvh / 560px and the semi's useDockFrameHeight
+  // sizes it to fit — the "slightly narrower on a 13-inch" behavior).
+  const [modalSemiId, setModalSemiId] = useState<string | null>(null);
+  const modalSemiMarket =
+    wide && modalSemiId
+      ? markets.find((m) => m.id === modalSemiId) ?? null
+      : null;
+  /** Where a market opens RIGHT NOW: the dock column when the viewport
+   *  can show one, the takeover modal below that. matchMedia is read
+   *  SYNCHRONOUSLY: useWideDesktop() seeds false and settles in a
+   *  post-mount effect, so trusting the hook here would route a wide
+   *  screen's first-paint click/deep-link into the modal. */
+  const openMarketSemi = useCallback(
+    (id: string) => {
+      const dockable =
+        typeof window !== "undefined" &&
+        window.matchMedia(`(min-width: ${DOCK_MIN_WIDTH_PX}px)`).matches;
+      if (dockable) {
+        setModalSemiId(null);
+        setDockSemiId(id);
+        setDockExtendedUx(true);
+      } else {
+        setDockSemiId(null);
+        setModalSemiId(id);
+      }
+    },
+    [setDockExtendedUx]
+  );
+  // Deep-link IN, Terminal-embed edition — the /prediction-markets →
+  // /launchpad?tab=predictions redirect forwards ?market=<id> as the
+  // autoOpenMarketId prop. Lands exactly where a cue-card tap lands.
+  // Applied once per mount, same contract as the standalone
+  // deepLinkApplied ref above.
+  const autoOpenApplied = useRef(false);
+  useEffect(() => {
+    if (!wide || !autoOpenMarketId || autoOpenApplied.current) return;
+    if (!markets.some((m) => m.id === autoOpenMarketId)) return;
+    autoOpenApplied.current = true;
+    openMarketSemi(autoOpenMarketId);
+  }, [wide, autoOpenMarketId, markets, openMarketSemi]);
+  const dockSemiMarket =
+    wide && dockSemiId
+      ? markets.find((m) => m.id === dockSemiId) ?? null
+      : null;
+  useEffect(() => {
+    if (!wide) return;
+    if (!dockSemiMarket || v2Active) {
+      setDockOverride(null);
+      return;
+    }
+    setDockOverride(
+      // Flipped live 2026-08-24: the redesigned prediction modal (the one
+      // the founder locked on /dock-semi-preview) replaces the legacy
+      // DockMarketSemiView here. Same full-bleed seamless frame recipe as
+      // the preview and useOpenTokenSemi; keyed by market id so a card
+      // swap remounts with fresh per-market state (the lockdown's
+      // cross-subject-leak rule).
+      <DockTakeoverFrame
+        key={`market-${dockSemiMarket.id}`}
+        label="Prediction market"
+        bare
+        seamless
+        onClose={() => setDockSemiId(null)}
+      >
+        <DockMarketSemiRedesign
+          market={dockSemiMarket}
+          // The banner is an AD SLOT — demo markets rotate the demo
+          // creatives, real markets keep the plain plate (TradeViewV2's
+          // own TV2_DEMO_ADS discipline).
+          ads={isLocalOnlyMarket(dockSemiMarket) ? TV2_DEMO_ADS : []}
+          onExpand={() => setV2MarketId(dockSemiMarket.id)}
+          // ✕ hands the dock back to the module stack — without it the
+          // override stayed for the rest of the tab visit.
+          onClose={() => setDockSemiId(null)}
+        />
+      </DockTakeoverFrame>
+    );
+    return () => setDockOverride(null);
+  }, [wide, dockSemiMarket, v2Active, setDockOverride]);
+
   // Free-text search over the loaded market set. Layered on TOP of
   // the category tab filter so the two compose: "Crypto + 'sol'"
   // returns only Crypto-tagged markets whose question contains
@@ -150,6 +395,46 @@ export function PredictionMarketsPageLayout({
     return markets.filter((m) => m.question.toLowerCase().includes(q));
   }, [markets, searchQuery]);
 
+  // LOCKED cue-card VMs for the grid layout (banner mode keeps the full
+  // LivePredictionCard). Non-binary rows map to null and keep the
+  // existing compact tile so multi-outcome markets don't lose their UI.
+  const cueVMById = useMemo(() => {
+    const map = new Map<string, NonNullable<ReturnType<typeof marketToCueVM>>>();
+    for (const m of markets) {
+      const vm = marketToCueVM(m);
+      if (vm) map.set(m.id, vm);
+    }
+    return map;
+  }, [markets]);
+  const cueBaselines = useMemo(
+    () =>
+      [...cueVMById.values()].map((v) => ({
+        id: v.id,
+        hearts: v.hearts,
+        diamonds: v.diamonds,
+      })),
+    [cueVMById]
+  );
+  // ◆/♥ engagement for the cue tiles — DiamondRewards bus + the standard
+  // 1h sigma:heart:<id> cooldown. TODO: also POST to the market
+  // engagement endpoint so hearts persist server-side.
+  const engagement = useCardEngagement(cueBaselines);
+  // Round 23 — the Terminal embed is BINARY-ONLY: rows without a cue VM
+  // (multi-outcome / malformed → the old LivePredictionCard fallback
+  // tiles, whose nested OutcomeButtons caused the long-standing
+  // hydration warning + whose compact tile carried a bonding-curve bar)
+  // are excluded from the embed grid entirely. Standalone
+  // /prediction-markets keeps the fallback tiles unchanged.
+  const gridMarkets = useMemo(
+    () =>
+      wide ? filteredMarkets.filter((m) => cueVMById.has(m.id)) : filteredMarkets,
+    [wide, filteredMarkets, cueVMById]
+  );
+
+  // Round 19 — conveyor FLIP on the market grid (insertions slide in,
+  // survivors shift a slot). Keys = market ids, cue + fallback tiles.
+  const registerFlip = useGridFlip(gridMarkets.map((m) => m.id));
+
   // Lookup pool for the right rail.
   const selectedMarket =
     filteredMarkets.find((m) => m.id === selectedId) ??
@@ -160,32 +445,44 @@ export function PredictionMarketsPageLayout({
   // Re-registers whenever selectedId or markets change so the rail
   // always reflects current state. Clears on unmount so navigating
   // away restores the default <RightSidebar />.
-  const { setRightRail } = useRightRailOverride();
+  const { setRightRail, railOpen } = useRightRailOverride();
   useEffect(() => {
+    // Round 35 (item 4): the Terminal embed registers NO right rail — the
+    // dock column replaces it. Standalone /prediction-markets keeps its
+    // pinned rail unchanged.
+    if (wide) return;
     setRightRail(
       <div
         // Mirror the standard RightSidebar's slot dimensions + position
         // so the override lands in the same place. AppShell renders
-        // the right-rail slot above xl breakpoint only.
-        className="hidden xl:flex shrink-0 w-[432px] sticky top-0 h-screen p-4 pl-2"
+        // the right-rail slot above xl breakpoint only (round 29 ws3:
+        // behind the slide toggle — hidden until slid out).
+        className="flex shrink-0 w-[432px] sticky top-0 h-[calc(100vh-60px)] p-4 pl-2"
       >
         <PredictionPageRightRail
           selectedMarket={selectedMarket}
+          // Round 29 (ws3): chat + news need a market even with nothing
+          // pinned — fall back to the top market.
+          fallbackMarket={markets[0] ?? null}
           onClearSelection={() => setSelectedId(null)}
           onExpand={(id) => setExpandedMarketId(id)}
+          // Terminal embed (wide): the rail reads paper-free (round 18).
+          hidePaper={wide}
         />
       </div>
     );
     return () => setRightRail(null);
-  }, [setRightRail, selectedMarket]);
+  }, [setRightRail, selectedMarket, markets, wide]);
 
   if (markets.length === 0) {
     return (
       <>
-        <PageChrome
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-        />
+        {!wide && (
+          <PageChrome
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+          />
+        )}
         <div className="py-20 text-center space-y-3">
           <p className="text-base font-bold text-white">No open markets yet</p>
           <p className="text-sm text-ink-300">
@@ -209,6 +506,19 @@ export function PredictionMarketsPageLayout({
     );
   }
 
+  // Round 29 (ws2): the V2 market page takes over the whole layout when a
+  // cue card is clicked. Placed after every hook (all hooks above run
+  // unconditionally); back square / Esc pops back to the grid state.
+  if (v2Market) {
+    return (
+      <MarketViewV2
+        market={v2Market}
+        onBack={() => setV2MarketId(null)}
+        hidePaper={wide}
+      />
+    );
+  }
+
   return (
     // Middle column — lives inside AppShell's <main> (max-w-[640px]).
     // Each card sits in its own vertically-stacked container so the
@@ -217,62 +527,192 @@ export function PredictionMarketsPageLayout({
     // page is meant to be browsed top-to-bottom; the drawer is the
     // one-card-at-a-time surface.
     <>
-      <PageChrome searchQuery={searchQuery} onSearchChange={setSearchQuery} />
-      {/* Card grid */}
+      {/* Terminal embed (wide): NO PageChrome — the paper-trading search
+          bar (title + Paper badge/explainer + search pill) is gone from
+          the Terminal's Predictions tab per round-7 review. Standalone
+          /prediction-markets keeps it. */}
+      {!wide && (
+        <PageChrome
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          // One page-level explainer when any paper (no-escrow AMM)
+          // markets are in the list — per-card badges mark the rows.
+          hasPaperMarkets={markets.some(isPaperMarket)}
+        />
+      )}
+      {/* Card grid — the @container wrapper anchors the grid classes'
+          @[...]px column tiers to this column's width. */}
+      <div className="@container">
       <div
+        data-testid="predictions-cue-grid"
+        // Round 42: three tiers, not two — dock open + narrow = 3, dock
+        // open + wide = 4, dock closed = 5. The 3/4 half is a media query
+        // inside the class, so `dockFourCol` is here purely to mirror it
+        // into this test hook.
+        data-cols={
+          cardLayout === "grid" && wide
+            ? pageDock && dockExtended && wideDesktop
+              ? dockFourCol
+                ? "4"
+                : "3"
+              : "5"
+            : undefined
+        }
         className={cn(
           "py-3",
-          // Grid mode renders columns of compact tiles. The standalone
-          // page caps main at max-w-[640px] → 2 columns. In wide embed
-          // mode (Sigma Terminal) the grid fans out to 4 columns so the
-          // middle section reads as a dense cue-card board.
+          // Grid mode: the standalone page keeps the LOCKED auto-fill cue
+          // grid (it adapts to the max-w-[640px] column); the Terminal
+          // embed caps at exactly 5 per row (round-7 review — auto-fill
+          // flowed ~7 across the wide column) and narrows while the DOCK
+          // column is open (round 35; was the r29 rail-driven drop) so
+          // cards keep their size — round 42 makes that dock-open state
+          // 3-up under 1850px and 4-up at or above it.
           cardLayout === "grid"
             ? wide
-              ? "grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3"
-              : "grid grid-cols-2 gap-3"
+              ? pageDock && dockExtended && wideDesktop
+                ? CUE_GRID_DOCK_OPEN_CLASS
+                : CUE_GRID_5COL_CLASS
+              : "grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-4 gap-y-[26px]"
             : "space-y-3"
         )}
       >
-      {filteredMarkets.length === 0 ? (
+      {gridMarkets.length === 0 ? (
         <div className={cn(cardLayout === "grid" && "col-span-full")}>
           <div className="py-12 text-center text-sm text-ink-400">
             No markets match your search yet.
           </div>
         </div>
       ) : null}
-      {filteredMarkets.map((m) => {
+      {gridMarkets.map((m) => {
         const selected = m.id === selectedId;
+        // GRID mode renders the LOCKED PredictionMarketCueCard (V15
+        // grammar). The wrapper is a div[role=button] (not <button>) so
+        // the card's own interactive children (⋮ / ♥ / YES / NO) don't
+        // nest buttons — the old nested-button hydration warning goes
+        // away on this path. Click-to-select + the three border states
+        // are preserved exactly. YES/NO route into the market's REAL
+        // bet surface: select + open the ExpandedMarketModal.
+        const cueVM = cardLayout === "grid" ? cueVMById.get(m.id) : undefined;
+        if (cueVM) {
+          // Round 29 (ws2): a body click keeps the rail selection AND lands
+          // on the full V2 market page. Round 35 (item 4): in the Terminal
+          // embed the click populates the DOCK's semi-expanded ticket
+          // instead (extending the dock if retracted); the full V2 is the
+          // semi-view's ⤢ Expand. Standalone keeps the direct V2 landing.
+          const select = () => {
+            setSelectedId(m.id);
+            // Founder 2026-08-24: the semi ticket on EVERY desktop width —
+            // openMarketSemi puts it in the dock column when one can
+            // render, in the TakeoverModalShell below that. Never the
+            // full MarketViewV2 (predictions are semi-only; the old
+            // sub-1200 V2 fallback is gone). Standalone (!wide, the dev
+            // preview mount) keeps its direct V2 landing.
+            if (wide) {
+              openMarketSemi(m.id);
+            } else {
+              setV2MarketId(m.id);
+            }
+          };
+          return (
+            <div
+              key={m.id}
+              ref={registerFlip(m.id)}
+              role="button"
+              tabIndex={0}
+              onClick={(e) => {
+                // CueCardMenu portals its composer/DM/React-Studio modals
+                // to <body>; their clicks bubble through the REACT tree to
+                // this wrapper. Only select when the click actually landed
+                // inside the tile's own DOM.
+                if (!e.currentTarget.contains(e.target as Node)) return;
+                select();
+              }}
+              onKeyDown={(e) => {
+                // Only when the TILE itself is focused — not a nested
+                // control (the card's YES/NO keep native Enter activation)
+                // or a portaled modal (preventDefault here would swallow
+                // Space/newlines typed into the composer).
+                if (e.target !== e.currentTarget) return;
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  select();
+                }
+              }}
+              className={cn(
+                // Round 8 (user): borderless like the token/presale cue
+                // cards (locked grammar) — no resting border, no hover
+                // border/shadow plate; the raise is the hover/selected cue.
+                "w-full block rounded-2xl p-2 transition-all duration-200 cursor-pointer active:scale-[0.99] focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/70",
+                selected ? "-translate-y-0.5" : "hover:-translate-y-0.5"
+              )}
+            >
+              <PredictionMarketCueCard
+                vm={cueVM}
+                hearts={engagement.heartsOf(cueVM.id, cueVM.hearts)}
+                diamonds={engagement.diamondsOf(cueVM.id, cueVM.diamonds)}
+                hearted={engagement.isHearted(cueVM.id)}
+                onHeart={engagement.onHeart}
+                onStar={engagement.onStar}
+                onDemoProfile={engagement.onDemoProfile}
+                onToast={engagement.showToast}
+                hoverLift={false}
+                onBet={(betSide) => {
+                  // Founder 2026-08-24: a YES/NO tap opens the semi with
+                  // THAT side already highlighted. The semi's side is the
+                  // shared quickBuy store's mode (buy=YES / sell=NO) — the
+                  // exact write its own band buttons perform — so seeding
+                  // it here lights the band pair, the bolt and the ticket
+                  // tabs at once; from there the user double-taps the ⚡
+                  // bolt or opens the $ ticket to execute.
+                  writeQuickBuy({
+                    ...readQuickBuy(),
+                    mode: betSide === "YES" ? "buy" : "sell",
+                  });
+                  select();
+                }}
+              />
+            </div>
+          );
+        }
         return (
-          <button
+          // div[role=button] like the cue path above — the wrapped
+          // LivePredictionCard renders REAL <button> children (YES/NO
+          // OutcomeButtons on SPORTS cards, BetButtons in banner mode),
+          // so a <button> wrapper nested buttons → the long-standing
+          // hydration error + full client re-render.
+          <div
             key={m.id}
-            type="button"
+            ref={registerFlip(m.id)}
+            role="button"
+            tabIndex={0}
             onClick={() => setSelectedId(m.id)}
+            onKeyDown={(e) => {
+              // Only when the TILE itself is focused — not the card's own
+              // outcome buttons (their Enter/Space keep native activation
+              // instead of being preventDefault-ed here).
+              if (e.target !== e.currentTarget) return;
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setSelectedId(m.id);
+              }
+            }}
             className={cn(
-              // Three border states for clear interactive
-              // feedback:
-              //   • default: subtle `border-white/10` so every
-              //     card has visible definition at rest (the
-              //     prior transparent default made cards feel
-              //     unframed). Polymarket-style micro-line.
-              //   • hover: brightens to `border-white/30` + lifts
-              //     -translate-y-0.5 + soft shadow — clear "this
-              //     is interactive" cue.
-              //   • selected: brightest at `border-white/45` so
-              //     the active card stays the strongest visual
-              //     emphasis. Same lift the hover state uses.
-              // `active:scale-[0.99]` is the press-down ack on
-              // click. All driven by 200ms transition-all so the
-              // motion stays smooth, never jumpy.
-              "w-full block rounded-2xl overflow-hidden transition-all duration-200",
+              // Round 8 (user): borderless like the rest of the locked
+              // cue-card grammar — the old three-border-state plate
+              // (rest white/10 · hover white/30 + shadow · selected
+              // white/45) is gone; the -translate-y raise is the whole
+              // hover/selected cue. `active:scale-[0.99]` stays as the
+              // press-down ack.
+              // cursor + focus ring: same grammar as the cue tile above
+              // (a div wrapper carries neither natively, unlike <button>).
+              "w-full block rounded-2xl overflow-hidden transition-all duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/70",
               // Grid mode uses the new image-top CreatorTokenCard-style
               // compact card, which sizes to its own content (image +
               // metrics) — no fixed height. Banner keeps the full-bleed
               // card's fixed height.
               cardLayout === "grid" ? "" : "h-[440px]",
               "active:scale-[0.99]",
-              selected
-                ? "border border-white/45 -translate-y-0.5 shadow-[0_8px_28px_-10px_rgba(255,255,255,0.22)]"
-                : "border border-white/10 hover:border-white/30 hover:-translate-y-0.5 hover:shadow-[0_8px_24px_-12px_rgba(255,255,255,0.18)]"
+              selected ? "-translate-y-0.5" : "hover:-translate-y-0.5"
             )}
           >
             {/* Same LivePredictionCard the drawer uses — no fork.
@@ -285,10 +725,13 @@ export function PredictionMarketsPageLayout({
               market={m}
               pinned={selected}
               compact={cardLayout === "grid"}
+              // Terminal embed (wide): no paper badges/copy (round 18).
+              hidePaper={wide}
             />
-          </button>
+          </div>
         );
       })}
+      </div>
       </div>
       <CreatePredictionComposer
         open={suggestOpen}
@@ -299,8 +742,34 @@ export function PredictionMarketsPageLayout({
         <ExpandedMarketModal
           market={expandedMarket}
           onClose={() => setExpandedMarketId(null)}
+          // Terminal embed (wide): the modal + its inline trade form
+          // read paper-free (round 18) — incl. the "Paper trading —
+          // practice market" explainer line.
+          hidePaper={wide}
         />
       )}
+      {/* Sub-1200 semi ticket — the SAME redesigned modal the dock
+          mounts, in the token flow's TakeoverModalShell (founder
+          2026-08-24: the semi is the experience on all desktop widths;
+          the shell clamps to the viewport and the ticket scales inside). */}
+      {modalSemiMarket && (
+        <TakeoverModalShell
+          icon={<TrendingUp size={14} />}
+          title="Prediction market"
+          ariaLabel="Prediction market ticket"
+          onClose={() => setModalSemiId(null)}
+        >
+          <DockMarketSemiRedesign
+            key={`modal-market-${modalSemiMarket.id}`}
+            market={modalSemiMarket}
+            // Same ad-slot rule as the dock mount: demo creatives on demo
+            // markets only, plain plate on real ones.
+            ads={isLocalOnlyMarket(modalSemiMarket) ? TV2_DEMO_ADS : []}
+            onClose={() => setModalSemiId(null)}
+          />
+        </TakeoverModalShell>
+      )}
+      {engagement.toastPortal}
     </>
   );
 }
@@ -312,17 +781,27 @@ export function PredictionMarketsPageLayout({
 function PageChrome({
   searchQuery,
   onSearchChange,
+  hasPaperMarkets = false,
 }: {
   searchQuery: string;
   onSearchChange: (q: string) => void;
+  /** True when the list contains paper (no-escrow AMM) markets —
+   *  shows the page-level paper-trading explainer under the title. */
+  hasPaperMarkets?: boolean;
 }) {
   return (
-    <div className="sticky top-0 z-20 -mx-4 border-b border-ink-700/60 bg-ink-800 px-4 pb-3 pt-3">
+    // top-14 below lg: the opaque MobileTopBar (lg:hidden, fixed top-0,
+    // h-14) sits above this chrome, so a top-0 sticky slides UNDER it on
+    // scroll — the title vanishes and the top 14px of the search pill is
+    // eaten. z-index can't fix that; the offset can.
+    <div className="sticky top-14 lg:top-0 z-20 -mx-4 border-b border-ink-700/60 bg-ink-800 px-4 pb-3 pt-3">
       <div className="mb-2.5 flex items-center justify-between">
-        <h1 className="text-[15px] font-extrabold tracking-tight text-white">
+        <h1 className="text-[15px] font-extrabold tracking-tight text-white inline-flex items-center gap-2">
           Predictions
+          {hasPaperMarkets && <PaperBadge label="Paper trading" />}
         </h1>
       </div>
+      {hasPaperMarkets && <PaperExplainerLine className="mb-2.5 -mt-1.5" />}
       {/* Search — clean Sigma pill */}
       <div className="flex h-10 items-center gap-2 rounded-full border border-ink-700 bg-ink-900 px-4 transition-colors focus-within:border-blue-400/55">
         <Search size={15} className="shrink-0 text-ink-500" />

@@ -1,5 +1,6 @@
 // Stripe Checkout for the $18/mo GREEN_MATRIX badge subscription — the
-// hollow matrix-green checkmark + 2x Diamond rewards personal tier.
+// hollow matrix-green checkmark personal tier (badge only: the 2x
+// Diamond multiplier belongs to the org tiers — subscriptionPerks.ts).
 //
 // Contract (frozen — the settings/badge UI builds against this):
 //   200 { url }                         → redirect the browser to Stripe
@@ -11,18 +12,61 @@
 // repurposed from the retired ACCESS tier to mint this same GREEN_MATRIX
 // session shape), this returns JSON like the org checkout does; the client
 // window.location's to `url`. The webhook's enforceSingleLiveMatrixSub
-// backstop covers the check-then-act window of the 409 guard below.
+// backstop covers the check-then-act window of the 409 guard below ONLY
+// for Stripe-vs-Stripe duplicates: its query is scoped to method "STRIPE"
+// on purpose (see the banner in src/lib/stripe-webhook.ts — the unscoped
+// version marked settled USDC rows CANCELED with no refund path). The 409
+// guard below is method-agnostic, so the cross-rail overlap it can miss —
+// a Checkout session opened before a USDC Matrix purchase and completed
+// after — leaves BOTH rows live and Stripe billing monthly. That case is
+// console.warn'd for ops and left intact by design; resolving it (fold the
+// months, or refund) is a pending product decision, not a webhook's call.
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { stripe, matrixPriceId } from "@/lib/stripe";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { resolveReferrer } from "@/lib/referral";
 
-export async function POST() {
+// Optional body — { referral } is the purchase-time referral entry
+// (code or @handle). The body may be absent entirely (legacy callers).
+const BodySchema = z.object({
+  referral: z.string().max(40).nullable().optional(),
+});
+
+export async function POST(req: Request) {
   let user;
   try {
     user = await requireUser();
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  // Purchase-time referral (optional). Resolved server-side and stamped
+  // into the Checkout metadata; the webhook stamps it onto the purchased
+  // Subscription row (setSubscriptionReferrer — unconditional), and
+  // resolvePayoutPayee ranks that purchase referrer ABOVE the signup
+  // Affiliate row. This is per-purchase attribution: the signup referrer
+  // does NOT win, it is the legacy last-resort fallback. What stays
+  // immutable is the Affiliate ROW itself (referredId is @unique and is
+  // only ever created, never re-pointed), so a stale submit cannot rewrite
+  // signup attribution — but it DOES take this purchase's payouts. An
+  // INVALID entry is a 400 (never silently drop attribution the buyer
+  // typed); the UI locks the field for a buyer who already has a referrer.
+  let referralInput: string | null = null;
+  try {
+    const raw = await req.text();
+    if (raw) referralInput = BodySchema.parse(JSON.parse(raw)).referral ?? null;
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+  let purchaseReferrer: { id: string; referralCode: string } | null = null;
+  if (referralInput?.trim()) {
+    const resolved = await resolveReferrer(referralInput, user.id);
+    if (!resolved) {
+      return NextResponse.json({ error: "REFERRAL_INVALID" }, { status: 400 });
+    }
+    purchaseReferrer = { id: resolved.id, referralCode: resolved.referralCode };
   }
 
   // Honest 503 when the rails aren't wired: no secret key, or neither
@@ -40,8 +84,8 @@ export async function POST() {
   }
 
   // One live Matrix sub per user. GRACE_PERIOD still counts as subscribed —
-  // the badge/multiplier honor it, so selling a second sub during the grace
-  // window would double-bill.
+  // the badge honors it, so selling a second sub during the grace window
+  // would double-bill.
   const existing = await prisma.subscription.findFirst({
     where: {
       userId: user.id,
@@ -84,11 +128,19 @@ export async function POST() {
         kind: "GREEN_MATRIX",
         affiliateId: affiliate?.id ?? "",
         referrerId: affiliate?.referrerId ?? "",
+        // Purchase-time referral — resolved above; the webhook attaches
+        // it (empty-update upsert) before the first payout lookup.
+        purchaseReferrerId: purchaseReferrer?.id ?? "",
+        purchaseReferralCode: purchaseReferrer?.referralCode ?? "",
       },
       subscription_data: {
         metadata: {
           sigmaUserId: user.id,
           kind: "GREEN_MATRIX",
+          // Duplicated onto the subscription itself so the invoice.paid
+          // self-heal path (session event lost/late) can still attach.
+          purchaseReferrerId: purchaseReferrer?.id ?? "",
+          purchaseReferralCode: purchaseReferrer?.referralCode ?? "",
         },
       },
       success_url: `${process.env.NEXT_PUBLIC_APP_URL}/settings?matrix=success`,

@@ -22,16 +22,19 @@ import { cn } from "@/lib/utils";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
-import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { getActivePreset, useTradePresets } from "@/lib/launchpad/tradePresets";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { PriorityFeeModal } from "./PriorityFeeModal";
 import { TokenGraphic } from "./TokenGraphic";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
-type SwapCurrency = "USD" | "USDC" | "SOL";
+// USD-first (founder 2026-08-23): the SOL input unit is GONE — users
+// type dollars (USD or USDC), and the SOL leg is sized at submit via the
+// live oracle (toSol fails closed).
+type SwapCurrency = "USD" | "USDC";
 const CURRENCY_CYCLE: Record<SwapCurrency, SwapCurrency> = {
   USD: "USDC",
-  USDC: "SOL",
-  SOL: "USD",
+  USDC: "USD",
 };
 
 // Brighter "active" green used when the swap is following a DEX
@@ -62,6 +65,12 @@ export function SimpleSwapPanel({
   const trade = useTokenTrade(launch);
   // Referral payout wallet (?ref= link or signup referrer) — AMM swaps only.
   const referrer = useReferrerWallet();
+  // Active trade preset — the ticket applies its slippage as the on-chain
+  // min-out guard, so the number is shown here rather than left invisible.
+  // Editing lives in ONE place (⚡ Trade Settings) so the two can't diverge.
+  const tradePresets = useTradePresets();
+  const activeSlippagePct =
+    tradePresets.presets[tradePresets.active].slippagePct;
   // Live SOL/USD from the shared oracle hook — null until first load.
   // USD/USDC-denominated submits fail closed (inline error) while null.
   const { price: solUsd } = useSolUsd();
@@ -77,6 +86,10 @@ export function SimpleSwapPanel({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // Trade settings (the cog next to the preset chips) — opens the app's
+  // real Transaction Priority Fee modal, whose saved config the on-chain
+  // trade path applies via a ComputeBudget instruction.
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   // Reset whenever the user pins a different launch so prior
   // input doesn't bleed forward.
@@ -90,28 +103,15 @@ export function SimpleSwapPanel({
   // calls. USD/USDC both divide by the live SOL→USD rate; null when
   // the oracle hasn't loaded (callers surface an inline error).
   function toSol(value: number): number | null {
-    if (currency === "SOL") return value;
     if (solUsd === null || solUsd <= 0) return null;
     return value / solUsd;
   }
 
-  // Slider max + preset chips swap by currency. Presale caps
-  // are tighter than live ones. USD/USDC caps at $20K so the
-  // drag bar tops out at a "normal" buy; switching to SOL
-  // opens the lane up to 1000 SOL (~$150K) for users who want
-  // to go bigger via the drag bar.
-  const maxSol = isPresale ? 10 : 1000;
-  const maxUsd = isPresale ? 1500 : 20000;
-  const max = currency === "SOL" ? maxSol : maxUsd;
-  const sliderStep = currency === "SOL" ? 0.05 : 1;
-  const presets: number[] =
-    currency === "SOL"
-      ? isPresale
-        ? [0.5, 1, 5]
-        : [0.1, 0.5, 1]
-      : isPresale
-        ? [50, 250, 1000]
-        : [25, 100, 250];
+  // Slider max + preset chips — dollars only. Presale caps are
+  // tighter than live ones; the drag bar tops out at a "normal" buy.
+  const max = isPresale ? 1500 : 20000;
+  const sliderStep = 1;
+  const presets: number[] = isPresale ? [50, 250, 1000] : [25, 100, 250];
 
   // Cycle: USD → USDC → SOL → USD. Clears the typed amount so
   // we don't accidentally interpret a USD figure as SOL.
@@ -159,9 +159,7 @@ export function SimpleSwapPanel({
       // when USD/USDC is selected and the oracle hasn't loaded.
       const solValue = toSol(numeric);
       if (solValue === null) {
-        setError(
-          "SOL/USD price unavailable — try again in a moment or switch the input to SOL."
-        );
+        setError("Live price unavailable — try again in a moment.");
         return;
       }
       const slippagePct = getActivePreset().slippagePct;
@@ -211,8 +209,8 @@ export function SimpleSwapPanel({
         : `Sell ${launch.ticker}`;
   const ctaDisabled = trade.ready && (!valid || submitting);
 
-  // Prefix glyph for the big display: $ for USD/USDC, ◎ for SOL.
-  const prefix = currency === "SOL" ? "◎" : "$";
+  // Prefix glyph for the big display — always dollars.
+  const prefix = "$";
   // Display value — "0" placeholder when empty, otherwise the
   // user's typed amount. Always rendered as a span (no input
   // chrome) since the input field sits invisibly behind it.
@@ -339,8 +337,7 @@ export function SimpleSwapPanel({
         <div className="flex items-center gap-3">
           {presets.map((amt) => {
             const selected = amount === String(amt);
-            const label =
-              currency === "SOL" ? `${amt}` : `$${amt}`;
+            const label = `$${amt}`;
             return (
               <button
                 key={amt}
@@ -358,15 +355,28 @@ export function SimpleSwapPanel({
             );
           })}
         </div>
+        <span
+          className="ml-auto mr-1 text-[10px] font-semibold tabular-nums text-ink-400"
+          title={`Slippage ${activeSlippagePct}% — from the active ⚡ Trade Settings preset (${tradePresets.active}). Change it there.`}
+        >
+          {activeSlippagePct}% slip
+        </span>
         <button
           type="button"
           aria-label="Trade settings"
           title="Trade settings"
+          onClick={() => setSettingsOpen(true)}
           className="h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 hover:text-white hover:bg-white/[0.06] transition"
         >
           <Settings size={14} />
         </button>
       </div>
+
+      {/* Priority-fee settings — self-portalling modal (null when closed). */}
+      <PriorityFeeModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+      />
 
       {/* Drag/purchase slider */}
       <div className="px-1">

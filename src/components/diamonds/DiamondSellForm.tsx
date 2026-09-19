@@ -7,12 +7,20 @@
 // collection is demo data and "List for sale" is product-gated (listings + settlement
 // TBD), so it just confirms locally.
 import { useMemo, useState } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { Gem } from "lucide-react";
 import { formatSol } from "@/lib/diamonds/format";
 import { TIERS, TIER_LIST, type DiamondTier } from "@/lib/diamonds/tiers";
 
 // Demo "your collection" — what the viewer has revealed in The Vault and can list.
-const OWNED: Record<DiamondTier, number> = { gold: 1, blue: 2, green: 5 };
+// INVENTED holdings. This drives which tiers the "List a collectible" flow
+// offers, so outside demo it claimed the viewer owns diamonds they may never
+// have revealed — and listing one then reported success without any listing
+// being created. Demo seam only; with nothing owned the form shows its
+// empty state instead.
+const OWNED: Record<DiamondTier, number> = DEMO_MODE
+  ? { gold: 1, blue: 2, green: 5 }
+  : { gold: 0, blue: 0, green: 0 };
 
 const INPUT_CLASS =
   "h-11 w-full rounded-xl border border-ink-600 bg-ink-900 px-3.5 text-sm font-semibold tabular-nums text-white placeholder:text-ink-500 transition focus:border-white focus:outline-none";
@@ -33,8 +41,9 @@ export function DiamondSellForm({ defaultTier }: { defaultTier?: DiamondTier | n
   const t = TIERS[tier];
   const ac = (a: number) => `rgba(${t.rgb},${a})`;
 
+  // USD-first: the demo listing price is typed in dollars.
   const summary = useMemo(
-    () => (priceNum > 0 ? `${formatSol(priceNum)} SOL` : "—"),
+    () => (priceNum > 0 ? `$${priceNum.toLocaleString()}` : "—"),
     [priceNum]
   );
 
@@ -49,7 +58,7 @@ export function DiamondSellForm({ defaultTier }: { defaultTier?: DiamondTier | n
         <div>
           <h2 className="text-lg font-extrabold text-white">List a collectible for sale</h2>
           <p className="mt-1 text-sm text-ink-400">
-            Sell a rare diamond you&apos;ve won at a fixed price in SOL.
+            Sell a rare diamond you&apos;ve won at a fixed dollar price.
           </p>
         </div>
 
@@ -110,7 +119,7 @@ export function DiamondSellForm({ defaultTier }: { defaultTier?: DiamondTier | n
               className={`${INPUT_CLASS} pr-14`}
             />
             <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-ink-400">
-              SOL
+              USD
             </span>
           </div>
         </div>
@@ -140,7 +149,7 @@ export function DiamondSellForm({ defaultTier }: { defaultTier?: DiamondTier | n
           {listed ? "Listed ✓" : "List for sale"}
         </button>
         <p className="text-center text-[12px] text-ink-500">
-          Fixed-price listing · settled in SOL. You can cancel any time before it sells.
+          Fixed-price listing. You can cancel any time before it sells.
         </p>
       </div>
     </div>

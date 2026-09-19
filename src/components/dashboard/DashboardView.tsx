@@ -22,18 +22,34 @@ import {
 import { cn } from "@/lib/utils";
 import { formatUsd, formatCompactUsd, formatPct, deltaColor } from "@/lib/portfolio/format";
 import type { DashboardData } from "@/lib/dashboard/types";
+import type { MembershipDemo } from "@/components/wallet/PanelMembershipTab";
+import type { CreatorSubsState } from "@/app/(app)/settings/CreatorSubsCard";
 import { DashboardTabs, type DashboardTab } from "./DashboardTabs";
 import {
   OverviewPanel,
   TokensPanel,
+  MembershipPanel,
   EarningsPanel,
+  EngagementPanel,
+  GoldenHourPanel,
   ToolsPanel,
   PerTokenPanel,
   BigRedPanel,
   LiquidityPanel,
 } from "./DashboardPanels";
 
-export function DashboardView({ data }: { data: DashboardData }) {
+export function DashboardView({
+  data,
+  membershipDemo,
+  creatorSubsDemo,
+}: {
+  data: DashboardData;
+  /** Dev previews only — freeze the Membership section on canned data
+   *  (the real page lets PanelMembershipTab fetch /api/me/subscriptions). */
+  membershipDemo?: MembershipDemo;
+  /** Dev previews only — freeze the creator-subs card on canned data. */
+  creatorSubsDemo?: CreatorSubsState;
+}) {
   const [tab, setTab] = useState<DashboardTab>("overview");
   const [selected, setSelected] = useState<string>(
     () => data.launches[0]?.mint ?? ""
@@ -120,6 +136,16 @@ export function DashboardView({ data }: { data: DashboardData }) {
         <OverviewPanel data={data} onTab={setTab} onManage={onManage} />
       )}
       {tab === "tokens" && <TokensPanel data={data} onManage={onManage} />}
+      {tab === "membership" && <MembershipPanel membershipDemo={membershipDemo} />}
+      {tab === "goldenhour" && (
+        <PerTokenPanel
+          data={data}
+          selected={selected}
+          onSelect={setSelected}
+          render={(l) => <GoldenHourPanel launch={l} preview={data.demo} />}
+        />
+      )}
+      {tab === "engagement" && <EngagementPanel data={data} />}
       {tab === "liquidity" && (
         <PerTokenPanel
           data={data}
@@ -136,7 +162,9 @@ export function DashboardView({ data }: { data: DashboardData }) {
           render={(l) => <BigRedPanel launch={l} preview={data.demo} />}
         />
       )}
-      {tab === "earnings" && <EarningsPanel data={data} />}
+      {tab === "earnings" && (
+        <EarningsPanel data={data} creatorSubsDemo={creatorSubsDemo} />
+      )}
       {tab === "tools" && <ToolsPanel />}
     </div>
   );

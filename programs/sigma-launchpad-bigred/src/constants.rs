@@ -28,23 +28,58 @@ pub const GRADUATION_SOL_THRESHOLD: u64 = 85 * 1_000_000_000; // ~85 SOL
 /// Fixed-raise presale hard cap.
 pub const PRESALE_FIXED_TARGET_LAMPORTS: u64 = 1_000 * 1_000_000_000; // 1,000 SOL
 
-/// Fees (bps). MIRRORS the master revenue model in
-/// `src/lib/launchpad/fees.ts` — keep the two in lockstep.
+/// Fees (bps) — BONDING CURVE, PLATFORM-LAUNCHED TOKENS. Founder-locked
+/// 2026-09-06. Total 1.30%, FLAT FOREVER, NO CLIFF: the $15M tier applies only
+/// after graduation, on the AMM, where a pool and a market cap exist.
 ///
-/// BONDING CURVE / PRESALE — total 1.30% (130 bps):
-///   ├─ Creator   0.45% ( 45 bps)
-///   ├─ Referral  0.15% ( 15 bps)
-///   └─ House     0.70% ( 70 bps)
-/// On an unreferred trade the referral share stays with the House. The
-/// per-recipient split distribution (separate transfers) is future work;
-/// today the program charges the total and routes it to platform_treasury.
+///   ├─ Creator   0.50% ( 50 bps)  → the creator's wallet, or the Big Red vault
+///   ├─ Referral  0.10% ( 10 bps)  → HELD IN TREASURY for now
+///   ├─ LP        0.20% ( 20 bps)  → stays in the Market PDA, seeds the pool
+///   └─ Treasury  0.50% ( 50 bps)  → Sigma treasury
+///                ─────
+///      Total     1.30% (130 bps)
+///
+/// ⚠️ THIS DOCBLOCK WAS THE LAST PLACE THE OLD FEE MODEL SURVIVED.
+/// It described the superseded three-way creator/referral/house split, and
+/// stated that per-recipient distribution was future work — that the program
+/// charged the total and sent it onward undivided. Both claims were false by
+/// then: the constants six lines below already carried the current split, and
+/// lib.rs already applied it on every trade. Anyone sizing the Big Red
+/// redirect, whose entire mechanism is rerouting CREATOR_FEE_BPS, read one
+/// creator share from the prose and a different one from the code in the same
+/// file.
+///
+/// The ⚠️ note below records that the CONSTANTS drifted once and were fixed.
+/// The prose above them drifted at the same moment and was not — the same
+/// defect wearing the only clothes a compiler cannot check. verify-fork-parity
+/// §4c is strict enough that restating the old model even to explain it fails
+/// the gate, which is why this paragraph describes it rather than quoting it.
 pub const BPS_DENOMINATOR: u64 = 10_000;
+// ⚠️ MUST MATCH programs/sigma-launchpad/src/constants.rs. The fork is deployed
+// AT THE SAME LAUNCHPAD ID as the original (that is what NEXT_PUBLIC_LAUNCHPAD_BIGRED
+// switches), so the two cannot charge different fees without the app quoting
+// one and the chain taking the other. These were left at 45/15/70 when the main
+// program moved to 50/10/20/50, which would have made Big Red redirect 45 bps
+// while the dashboard promised 50.
 pub const TRADE_FEE_BPS: u16 = 130; // 1.30% total bonding-curve trading fee
-pub const CREATOR_FEE_BPS: u16 = 45; // 0.45% → token creator
-pub const REFERRAL_FEE_BPS: u16 = 15; // 0.15% → referrer (else House)
-pub const HOUSE_FEE_BPS: u16 = 70; // 0.70% → House (Sigma)
+pub const CREATOR_FEE_BPS: u16 = 50; // 0.50% → token creator (or the Big Red vault)
+pub const REFERRAL_FEE_BPS: u16 = 10; // 0.10% → referrals (held in treasury)
+pub const LP_FEE_BPS: u16 = 20; // 0.20% → LP reserve, seeds the pool
+pub const TREASURY_FEE_BPS: u16 = 50; // 0.50% → Sigma treasury
+// HOUSE_FEE_BPS is GONE. It claimed to be "kept for the fork's own call sites"
+// and had none — a grep across this crate returned only its own declaration.
+// That is precisely the dead-constant shape the main program's constants.rs
+// describes deleting, reintroduced here under an alias. A named constant nobody
+// reads is a second source of truth waiting to disagree with the first.
 pub const GRADUATION_FEE_BPS: u16 = 0; // optional fee skimmed at graduation
 pub const MAX_FEE_BPS: u16 = 500; // safety cap on configurable fees
+
+/// Same compile-time proof the main program carries: a split that does not add
+/// up fails `cargo check` rather than reaching a validator.
+const _: () = assert!(
+    CREATOR_FEE_BPS + REFERRAL_FEE_BPS + LP_FEE_BPS + TREASURY_FEE_BPS == TRADE_FEE_BPS,
+    "bonding-curve fee legs must sum to TRADE_FEE_BPS"
+);
 
 /// Min trade so dust can't spam the curve.
 pub const MIN_BUY_LAMPORTS: u64 = 1_000_000; // 0.001 SOL
@@ -60,6 +95,10 @@ pub const MIN_BUY_LAMPORTS: u64 = 1_000_000; // 0.001 SOL
 /// `system_program::transfer(from = user)`, whose source must be system-owned —
 /// a program-owned data account (like Market) can never be that source.
 pub const BIG_RED_SEED: &[u8] = b"bigred";
+/// PDA seed for BigRedState — the sibling account that holds this fork's Big
+/// Red config and latch. Keeping them OFF `Market` is what makes the two
+/// programs' Market layouts byte-identical. See docs/market-layout-migration.md.
+pub const BIG_RED_STATE_SEED: &[u8] = b"bigred_state";
 
 /// Max deviation (bps) the realized buy/LP output may fall below the on-chain
 /// quote derived from the pool's CURRENT reserves. NOTE: this is NOT a sandwich
@@ -91,3 +130,31 @@ pub const MIN_BIGRED_POT_LAMPORTS: u64 = 10_000_000; // 0.01 SOL
 /// this much since the last fire. Doubles as the anti-spam "re-arm" gate for the
 /// creator's repeatable manual presses.
 pub const MIN_BIGRED_MANUAL_REFIRE_LAMPORTS: u64 = 100_000_000; // 0.1 SOL
+
+/// How long a market may sit un-graduated before its accrued LP reserve can be
+/// swept to the treasury by ANYONE.
+///
+/// The LP leg accrues on every trade but has no recipient until graduation —
+/// during bonding the curve IS the liquidity. Without a sweep, a launch that
+/// never graduates (most of them) strands that reserve in a program-owned PDA
+/// forever. 90 days is long enough that it can never be used against a launch
+/// that is merely slow, which is why the sweep can safely be permissionless.
+pub const STALL_PERIOD_SECONDS: i64 = 90 * 24 * 60 * 60;
+
+/// Byte-layout version of the `Market` account.
+///
+/// ⚠️ THE SAME AS THE MAIN PROGRAM'S, AND THAT IS THE POINT.
+/// This fork adds NO fields to `Market`. Its four Big Red fields live in the
+/// sibling BigRedState PDA, so a Market written by either program is readable
+/// by the other — which is what lets this fork be deployed at the main
+/// launchpad's id without stranding the markets that already exist there.
+///
+/// It was briefly 2, when those fields were appended to `Market` and took it
+/// from 190 bytes to 202. That was an account-layout break wearing a refactor's
+/// clothes. verify-fork-parity §4e now asserts BOTH programs at 190 bytes and
+/// the SAME version — the invariant the sibling-PDA design guarantees.
+pub const MARKET_LAYOUT_VERSION: u8 = 1; // 190 bytes payload, 198 allocated
+
+/// Byte-layout version of the `BigRedState` account. Independent of Market's:
+/// this account is fork-only, so growing it breaks nothing in the main program.
+pub const BIG_RED_STATE_LAYOUT_VERSION: u8 = 1;

@@ -5,7 +5,15 @@
 // Author-only options (edit/delete/pin/highlight/reply audience/disclosure/
 // promo) only show when viewerUserId === author.id. Edit specifically
 // disappears 10 minutes after creation — the server enforces the same window.
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import {
   MoreHorizontal,
@@ -21,9 +29,143 @@ import {
   X,
   Check,
   Loader2,
+  Bookmark,
+  BookmarkCheck,
 } from "lucide-react";
 
 const EDIT_WINDOW_MS = 10 * 60 * 1000;
+
+/**
+ * PortalDropdown — the ⋮ menu (and its two submenu panels), lifted OUT of the
+ * feed's scroll container.
+ *
+ * WHY. All three panels used to render inline as `absolute z-50 right-0
+ * bottom-full mb-2`. On /preview?view=foryou and /preview?view=profile the
+ * timeline scrolls inside `[data-testid="feed-scroll-region"]`
+ * (position:relative, overflow-y:auto, z-index:auto), whose clip box starts
+ * BELOW the trending carousel — so an upward-opening menu on a post near the
+ * top of the scroller is simply not painted. Measured on the identical defect
+ * in MarketEngagementRow: 147 of the menu's 154px fell outside the clip box and
+ * `document.elementFromPoint` over the menu's own rect returned the CAROUSEL's
+ * art span. That is overflow clipping, NOT z-order — the carousel's z-index is
+ * `auto` and the menu's was 50, so raising the number could never have helped.
+ *
+ * The house escape hatch (ItemActionsMenu, MarketEngagementRow): portal to
+ * document.body, position:fixed, menu tier z-[210] — above page chrome, still
+ * UNDER the reward flyer (z-[300]) and the modals (z-[320]). Anchor tracking
+ * recomputes on resize + capture-phase scroll so the menu stays glued to its
+ * trigger while the feed scrolls.
+ *
+ * NOTE the deliberate omission of `animate-sigma-fade-in`: that keyframe ends
+ * on `transform: translate(-50%, 0)` with fill-mode forwards (globals.css), a
+ * centering hack for `left-1/2` popovers that would park this right-aligned
+ * menu half its own width to the left. These panels never animated, and the
+ * house menu (ItemActionsMenu) doesn't either, so they stay un-animated.
+ *
+ * Dismissal stays with the caller's outside-mousedown effect — the portal node
+ * is handed back through `menuRef` so that effect can tell "inside the menu"
+ * from "outside".
+ *
+ * EXPORTED (2026-08-12) so PostCard's RepostMenu — an identical panel with an
+ * identical overflow-clip defect, just opening DOWN-LEFT and narrower — reuses
+ * this one implementation instead of growing a second copy. The `side`,
+ * `align` and `widthClass` props exist ONLY to describe that second geometry;
+ * their defaults reproduce the ⋮ menu's original above/right/w-64 placement
+ * byte-for-byte, so this menu is unchanged.
+ */
+export function PortalDropdown({
+  anchorRef,
+  menuRef,
+  ariaLabel,
+  children,
+  side = "above",
+  align = "right",
+  widthClass = "w-64",
+}: {
+  /** The trigger wrapper the menu hangs off. */
+  anchorRef: React.RefObject<HTMLElement | null>;
+  /** Filled with the portaled menu node (outside-tap discrimination). */
+  menuRef: React.RefObject<HTMLDivElement | null>;
+  ariaLabel: string;
+  children: ReactNode;
+  /** Preferred vertical side. "above" = the ⋮ menu's `bottom-full mb-2`;
+   *  "below" = the repost menu's `mt-1`. Either flips to the other when
+   *  there is no room, then clamps into the viewport. */
+  side?: "above" | "below";
+  /** Which edge lines up with the anchor's: "right" = `right-0`,
+   *  "left" = `left-0`. */
+  align?: "left" | "right";
+  /** Tailwind width class for the panel. */
+  widthClass?: string;
+}) {
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+
+  const recompute = useCallback(() => {
+    const anchor = anchorRef.current;
+    const menu = menuRef.current;
+    if (!anchor || !menu) return;
+    const a = anchor.getBoundingClientRect();
+    const m = menu.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    // Same geometry the inline `bottom-full right-0 mb-2` / `mt-1 left-0`
+    // produced, then flipped to the other side when there is no room, then
+    // clamped inside the viewport.
+    let top: number;
+    if (side === "above") {
+      top = a.top - m.height - 8;
+      if (top < 8) {
+        const below = a.bottom + 8;
+        top =
+          below + m.height <= vh - 8 ? below : Math.max(8, vh - m.height - 8);
+      }
+    } else {
+      top = a.bottom + 4;
+      if (top + m.height > vh - 8) {
+        const above = a.top - m.height - 4;
+        top = above >= 8 ? above : Math.max(8, vh - m.height - 8);
+      }
+    }
+    const rawLeft = align === "right" ? a.right - m.width : a.left;
+    const left = Math.max(8, Math.min(rawLeft, vw - m.width - 8));
+    setPos((p) => (p && p.top === top && p.left === left ? p : { top, left }));
+  }, [anchorRef, menuRef, side, align]);
+
+  useLayoutEffect(() => {
+    recompute();
+  }, [recompute]);
+
+  useEffect(() => {
+    const onChange = () => recompute();
+    window.addEventListener("resize", onChange);
+    window.addEventListener("scroll", onChange, true);
+    return () => {
+      window.removeEventListener("resize", onChange);
+      window.removeEventListener("scroll", onChange, true);
+    };
+  }, [recompute]);
+
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label={ariaLabel}
+      style={{
+        position: "fixed",
+        top: pos ? pos.top : 0,
+        left: pos ? pos.left : 0,
+        // Never flash at (0,0) before the first measure.
+        visibility: pos ? "visible" : "hidden",
+      }}
+      className={`z-[210] ${widthClass} rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 text-sm`}
+    >
+      {children}
+    </div>,
+    document.body
+  );
+}
 
 type ReplyAudience = "PUBLIC" | "FOLLOWERS" | "MENTIONED";
 type ContentDisclosure = "NONE" | "SENSITIVE" | "AI_GENERATED" | "GRAPHIC";
@@ -39,8 +181,32 @@ interface PostActionsMenuProps {
   replyAudience?: ReplyAudience;
   contentDisclosure?: ContentDisclosure;
   promotionalLabel?: boolean;
+  /** Whether a real Post row stands behind `postId`. FALSE on DEMO_MODE
+   *  fixture posts (`p_fy_…`, `p_tr_…`, `demo-…`, `clip-post-…`, `__fake_…`),
+   *  which have no row: /posts/[id]/analytics and /posts/[id]/interactions
+   *  both resolve the id with prisma.post.findUnique and notFound() when it
+   *  misses, so on a seeded feed BOTH items were a guaranteed 404 — and with
+   *  NEXT_PUBLIC_DEMO_MODE=1 that is every post a beta tester opens. Same
+   *  seam the card's Reply link already uses (replyHref = null on a fixture).
+   *  Omitted → treated as true, so callers that never had fixtures are
+   *  byte-identical. */
+  analyticsAvailable?: boolean;
+  /** BOOKMARK — moved off the engagement row into this menu (founder,
+   *  2026-08-03). The parent still owns the toggle + its optimistic
+   *  state and count; the menu only renders the item and calls back.
+   *  Omit `onToggleBookmark` and the item disappears entirely, so
+   *  surfaces that never had a bookmark affordance are unchanged. */
+  bookmarked?: boolean;
+  bookmarkCount?: number;
+  onToggleBookmark?: () => void;
   /** Called after a successful delete so the parent can remove the row. */
   onDeleted?: () => void;
+  /** Fired after a successful moderation patch (pin/unpin, highlight,
+   *  audience, disclosure…). Surfaces that hold posts in CLIENT state — the
+   *  feed's FeedTabs list — must use this to update their copy: patch() calls
+   *  router.refresh(), which only re-runs server components and leaves those
+   *  lists untouched. Server-rendered surfaces can ignore it. */
+  onChanged?: (action: string) => void;
 }
 
 export function PostActionsMenu(props: PostActionsMenuProps) {
@@ -51,16 +217,27 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
   const [submenu, setSubmenu] = useState<
     null | "replyAudience" | "disclosure"
   >(null);
+  /** Trigger wrapper — both the anchor the portaled panel is positioned
+   *  against and the "inside" half of the outside-click test. */
   const ref = useRef<HTMLDivElement>(null);
+  /** The portaled panel itself. Only ONE of the three panels (main menu,
+   *  reply-audience, disclosure) is mounted at a time — they are mutually
+   *  exclusive on `submenu` — so a single ref covers all of them.
+   *  It is REQUIRED, not optional: once the panel is portaled to
+   *  document.body it is no longer inside `ref`, so a mousedown landing on a
+   *  menu item would read as "outside", close the menu, and the button would
+   *  unmount before the click ever reached it. */
+  const menuRef = useRef<HTMLDivElement>(null);
 
   // Close on outside click.
   useEffect(() => {
     if (!open) return;
     function onClick(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-        setSubmenu(null);
-      }
+      const target = e.target as Node;
+      if (ref.current?.contains(target)) return;
+      if (menuRef.current?.contains(target)) return;
+      setOpen(false);
+      setSubmenu(null);
     }
     document.addEventListener("mousedown", onClick);
     return () => document.removeEventListener("mousedown", onClick);
@@ -68,6 +245,32 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
 
   const ageMs = Date.now() - new Date(props.createdAt).getTime();
   const editAvailable = isAuthor && ageMs < EDIT_WINDOW_MS;
+  /** Gate for the two items that navigate to a /posts/[id]/… page keyed on a
+   *  real Post row (see the prop's doc comment). Default true = unchanged. */
+  const analyticsAvailable = props.analyticsAvailable ?? true;
+
+  // Locally-tracked moderation state. null = "no local change yet, trust the
+  // prop"; anything else = this menu changed it during this session.
+  //
+  // EVERY field the menu can mutate needs an entry here, not just pin/highlight:
+  // on a client-state feed the props never refresh, so reading the current
+  // value straight off props left the submenus checking the OLD choice and —
+  // worse — made the promotional label uncloseable, because its payload is
+  // computed as the negation of the prop and so re-sent `true` forever.
+  const [pinnedLocal, setPinnedLocal] = useState<boolean | null>(null);
+  const [highlightedLocal, setHighlightedLocal] = useState<boolean | null>(null);
+  const [replyAudienceLocal, setReplyAudienceLocal] =
+    useState<ReplyAudience | null>(null);
+  const [disclosureLocal, setDisclosureLocal] =
+    useState<ContentDisclosure | null>(null);
+  const [promotionalLocal, setPromotionalLocal] = useState<boolean | null>(null);
+  const isPinned = pinnedLocal ?? Boolean(props.pinnedAt);
+  const isHighlighted = highlightedLocal ?? Boolean(props.highlightedAt);
+  const replyAudience =
+    replyAudienceLocal ?? props.replyAudience ?? "PUBLIC";
+  const contentDisclosure =
+    disclosureLocal ?? props.contentDisclosure ?? "NONE";
+  const isPromotional = promotionalLocal ?? Boolean(props.promotionalLabel);
 
   async function patch(payload: Record<string, unknown>) {
     const res = await fetch(`/api/posts/${props.postId}`, {
@@ -82,6 +285,31 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
     }
     setOpen(false);
     setSubmenu(null);
+    // Track the change locally so THIS menu's labels are correct immediately.
+    // props.pinnedAt / props.highlightedAt come from the parent's data, which
+    // on a client-state feed never updates — so without this the item still
+    // read "Pin to profile" on an already-pinned post, and tapping it fired
+    // the wrong action.
+    const act = typeof payload.action === "string" ? payload.action : "";
+    if (act === "pin") setPinnedLocal(true);
+    if (act === "unpin") setPinnedLocal(false);
+    if (act === "highlight") setHighlightedLocal(true);
+    if (act === "unhighlight") setHighlightedLocal(false);
+    // The setter actions carry the new value in the payload — the server
+    // persists it verbatim, so mirroring it is exact.
+    if (act === "replyAudience" && typeof payload.replyAudience === "string")
+      setReplyAudienceLocal(payload.replyAudience as ReplyAudience);
+    if (
+      act === "contentDisclosure" &&
+      typeof payload.contentDisclosure === "string"
+    )
+      setDisclosureLocal(payload.contentDisclosure as ContentDisclosure);
+    if (
+      act === "promotionalLabel" &&
+      typeof payload.promotionalLabel === "boolean"
+    )
+      setPromotionalLocal(payload.promotionalLabel);
+    props.onChanged?.(act);
     router.refresh();
     return true;
   }
@@ -136,7 +364,39 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
       </button>
 
       {open && !submenu && !editing && (
-        <div className="absolute z-50 right-0 bottom-full mb-2 w-64 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 text-sm">
+        <PortalDropdown
+          anchorRef={ref}
+          menuRef={menuRef}
+          ariaLabel="Post actions"
+        >
+          {/* Bookmark — first item: it's the only action here every
+              viewer (not just the author) uses on every post. Keeps the
+              amber active treatment the row's toggle had. */}
+          {props.onToggleBookmark && (
+            <MenuItem
+              icon={
+                props.bookmarked ? (
+                  <BookmarkCheck
+                    size={14}
+                    fill="currentColor"
+                    className="text-amber-400"
+                  />
+                ) : (
+                  <Bookmark size={14} />
+                )
+              }
+              label={props.bookmarked ? "Remove bookmark" : "Bookmark"}
+              hint={
+                props.bookmarkCount && props.bookmarkCount > 0
+                  ? String(props.bookmarkCount)
+                  : undefined
+              }
+              onClick={() => {
+                setOpen(false);
+                props.onToggleBookmark?.();
+              }}
+            />
+          )}
           {isAuthor && editAvailable && (
             <MenuItem
               icon={<Pencil size={14} />}
@@ -153,15 +413,17 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
               onClick={handleDelete}
             />
           )}
-          <MenuItem
-            icon={<BarChart3 size={14} />}
-            label="View analytics"
-            onClick={() => {
-              setOpen(false);
-              router.push(`/posts/${props.postId}/analytics`);
-            }}
-          />
-          {isAuthor && (
+          {analyticsAvailable && (
+            <MenuItem
+              icon={<BarChart3 size={14} />}
+              label="View analytics"
+              onClick={() => {
+                setOpen(false);
+                router.push(`/posts/${props.postId}/analytics`);
+              }}
+            />
+          )}
+          {isAuthor && analyticsAvailable && (
             <MenuItem
               icon={<Users size={14} />}
               label="View interactions"
@@ -174,30 +436,26 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
           {isAuthor && (
             <MenuItem
               icon={<Pin size={14} />}
-              label={props.pinnedAt ? "Unpin from profile" : "Pin to profile"}
+              label={isPinned ? "Unpin from profile" : "Pin to profile"}
               onClick={() =>
-                patch({ action: props.pinnedAt ? "unpin" : "pin" })
+                patch({ action: isPinned ? "unpin" : "pin" })
               }
             />
           )}
-          {isAuthor && (
-            <MenuItem
-              icon={<Pin size={14} />}
-              label="Pin to Live Space"
-              onClick={() => console.log("Pin to Live Space:", props.postId)}
-            />
-          )}
+          {/* "Pin to Live Space" is intentionally absent — the item was a
+              dead-end (console.log, menu stayed open). It returns when the
+              pin-to-live-room flow is wired to a real API. */}
           {isAuthor && (
             <MenuItem
               icon={<Star size={14} />}
               label={
-                props.highlightedAt
+                isHighlighted
                   ? "Remove from highlights"
                   : "Add to highlights"
               }
               onClick={() =>
                 patch({
-                  action: props.highlightedAt ? "unhighlight" : "highlight",
+                  action: isHighlighted ? "unhighlight" : "highlight",
                 })
               }
             />
@@ -206,7 +464,7 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
             <MenuItem
               icon={<MessageSquare size={14} />}
               label="Change who can reply"
-              hint={replyAudienceLabel(props.replyAudience ?? "PUBLIC")}
+              hint={replyAudienceLabel(replyAudience)}
               onClick={() => setSubmenu("replyAudience")}
             />
           )}
@@ -214,11 +472,11 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
             <MenuItem
               icon={<AlertTriangle size={14} />}
               label={
-                props.contentDisclosure && props.contentDisclosure !== "NONE"
+                contentDisclosure !== "NONE"
                   ? "Edit content disclosure"
                   : "Add content disclosure"
               }
-              hint={disclosureLabel(props.contentDisclosure ?? "NONE")}
+              hint={disclosureLabel(contentDisclosure)}
               onClick={() => setSubmenu("disclosure")}
             />
           )}
@@ -226,7 +484,7 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
             <MenuItem
               icon={<DollarSign size={14} />}
               label={
-                props.promotionalLabel
+                isPromotional
                   ? "Remove promotional label"
                   : "Add promotional label"
               }
@@ -234,16 +492,21 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
               onClick={() =>
                 patch({
                   action: "promotionalLabel",
-                  promotionalLabel: !props.promotionalLabel,
+                  promotionalLabel: !isPromotional,
                 })
               }
             />
           )}
-        </div>
+        </PortalDropdown>
       )}
 
       {open && submenu === "replyAudience" && (
-        <SubmenuPanel title="Who can reply" onBack={() => setSubmenu(null)}>
+        <SubmenuPanel
+          anchorRef={ref}
+          menuRef={menuRef}
+          title="Who can reply"
+          onBack={() => setSubmenu(null)}
+        >
           {(
             [
               ["PUBLIC", "Everyone"],
@@ -257,9 +520,7 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
                 <Check
                   size={14}
                   className={
-                    (props.replyAudience ?? "PUBLIC") === value
-                      ? "text-white"
-                      : "text-transparent"
+                    replyAudience === value ? "text-white" : "text-transparent"
                   }
                 />
               }
@@ -274,6 +535,8 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
 
       {open && submenu === "disclosure" && (
         <SubmenuPanel
+          anchorRef={ref}
+          menuRef={menuRef}
           title="Content disclosure"
           onBack={() => setSubmenu(null)}
         >
@@ -291,7 +554,7 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
                 <Check
                   size={14}
                   className={
-                    (props.contentDisclosure ?? "NONE") === value
+                    contentDisclosure === value
                       ? "text-white"
                       : "text-transparent"
                   }
@@ -357,16 +620,20 @@ function MenuItem({
 }
 
 function SubmenuPanel({
+  anchorRef,
+  menuRef,
   title,
   onBack,
   children,
 }: {
+  anchorRef: React.RefObject<HTMLElement | null>;
+  menuRef: React.RefObject<HTMLDivElement | null>;
   title: string;
   onBack: () => void;
   children: React.ReactNode;
 }) {
   return (
-    <div className="absolute z-50 right-0 bottom-full mb-2 w-64 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 text-sm">
+    <PortalDropdown anchorRef={anchorRef} menuRef={menuRef} ariaLabel={title}>
       <div className="flex items-center gap-2 px-3 py-2 border-b border-ink-700">
         <button
           type="button"
@@ -383,7 +650,7 @@ function SubmenuPanel({
         </span>
       </div>
       {children}
-    </div>
+    </PortalDropdown>
   );
 }
 
@@ -401,7 +668,10 @@ function EditModal({
 
   return (
     <div
-      className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+      // z-[210] — the overlay tier this file's PortalDropdown already uses.
+      // z-[100] TIED the mobile bottom nav and lost on DOM order, leaving the
+      // nav live and tappable on top of an open Edit-post dialog.
+      className="fixed inset-0 z-[210] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div

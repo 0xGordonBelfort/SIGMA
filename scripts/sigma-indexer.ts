@@ -71,6 +71,7 @@ import { DEX_PROGRAM_ID, deriveDexPool } from "../src/lib/solana/dexPrograms";
 import { decodeMarketAccount } from "../src/lib/solana/marketDecode";
 import { runAggregateSweep } from "../src/lib/launchpad/aggregateSweep";
 import { runJanitor } from "../src/lib/launchpad/janitor";
+import { presaleDeadlineFrom } from "../src/lib/pump-max";
 
 const prisma = new PrismaClient();
 
@@ -153,6 +154,11 @@ interface TradeEvent {
   tokenDelta: bigint;
   virtualSol: bigint;
   virtualToken: bigint;
+  /** Market.real_sol_reserves AFTER this fill — the absolute on-chain raise,
+   *  and the exact quantity graduate() tests against GRADUATION_SOL_THRESHOLD.
+   *  null ONLY when the emitted struct is shorter than the current TradeEvent
+   *  (an older deployed build); callers fall back to the fee-gross deltas. */
+  realSolReserves: bigint | null;
 }
 
 interface GraduatedEvent {
@@ -178,7 +184,14 @@ function decodeEvent(buf: Buffer): DecodedEvent | null {
   }
   if (eqDisc(buf, EVENT_TRADE)) {
     // mint(32) + trader(32) + is_buy(1) + sol_delta(8) + token_delta(8)
-    // + virtual_sol(8) + virtual_token(8) = 97 bytes after disc
+    // + virtual_sol(8) + virtual_token(8) = 97 bytes after disc, then
+    // real_sol_reserves(8) at offset 105 = 105 bytes after disc in total.
+    //
+    // ⚠️ THE 97-BYTE GUARD IS DELIBERATELY NOT RAISED TO 105. Returning null
+    // is how this decoder says "not our event", so tightening the guard would
+    // make a shorter deployed struct drop EVERY trade, silently and totally.
+    // Reading the tail conditionally degrades to the old fee-gross delta path
+    // instead — see handleTrade.
     if (buf.length < 8 + 97) return null;
     return {
       kind: "trade",
@@ -189,6 +202,7 @@ function decodeEvent(buf: Buffer): DecodedEvent | null {
       tokenDelta: readU64LE(buf, 81),
       virtualSol: readU64LE(buf, 89),
       virtualToken: readU64LE(buf, 97),
+      realSolReserves: buf.length >= 8 + 105 ? readU64LE(buf, 105) : null,
     };
   }
   if (eqDisc(buf, EVENT_GRADUATED)) {
@@ -205,14 +219,65 @@ function decodeEvent(buf: Buffer): DecodedEvent | null {
 
 /** Parse a transaction's log array for Anchor `Program data:` lines,
  *  decode each base64 payload, and route the result through
- *  decodeEvent. Multiple events per tx are possible (a buy that
- *  triggers auto_finalize emits TradeEvent + Graduated). */
-function parseEventsFromLogs(logs: string[]): DecodedEvent[] {
-  const out: DecodedEvent[] = [];
+ *  decodeEvent. Multiple events per tx are possible — e.g. a sniper bundle
+ *  or an atomic buy-then-sell emits two TradeEvents in one transaction,
+ *  which is why TokenTrade is keyed on (txHash, eventIndex).
+ *
+ *  ⚠️ THIS USED TO SAY "a buy that triggers auto_finalize emits TradeEvent +
+ *  Graduated". THERE IS NO auto_finalize — grep programs/ for it. A buy can
+ *  never emit Graduated, because buy() does not read the threshold at all;
+ *  Graduated comes only from the separate graduate() transaction. */
+/**
+ * Every "Program data:" payload emitted while `programId` is the INNERMOST
+ * live frame, in execution order.
+ *
+ * ── WHY THE INVOKE-STACK WALK IS A SECURITY BOUNDARY ──
+ * A transaction's log array is not a record of what OUR program did — it is
+ * the concatenation of every program that ran. `Program data:` lines carry no
+ * attribution of their own, so a parser that simply scans for the prefix will
+ * decode a base64 blob emitted by ANY program in the transaction. Since
+ * `onLogs(SIGMA_PROGRAM_ID, …)` fires for any transaction that merely
+ * MENTIONS our program, an attacker can include one instruction touching us
+ * and another, to a program they control, that emits bytes shaped like our
+ * MarketCreated / Traded / Graduated events. The indexer would then write
+ * those to the database as though the launchpad had emitted them.
+ *
+ * Solana brackets each invocation with "Program <id> invoke [depth]" and a
+ * matching "success"/"failed", so tracking that stack tells us which program
+ * was actually executing when a data line appeared. `emit!` runs inside the
+ * emitting program's own invocation, so the innermost live frame is the
+ * emitter. This is the same walk Anchor's own EventParser performs.
+ *
+ * This lived only in the DEX parser below, which called it a security
+ * boundary while the launchpad parser above it had no attribution at all —
+ * and a docblock that claimed the two performed "the same walk". One
+ * implementation, used by both, is the point.
+ */
+function programDataLinesFor(logs: string[], programId: string): string[] {
+  const out: string[] = [];
+  const stack: string[] = [];
   for (const line of logs) {
-    // Anchor formats events as: "Program data: <base64>"
+    const invoke = /^Program (\w{32,44}) invoke \[\d+\]$/.exec(line);
+    if (invoke) {
+      stack.push(invoke[1]!);
+      continue;
+    }
+    if (/^Program \w{32,44} (?:success$|failed)/.test(line)) {
+      stack.pop();
+      continue;
+    }
     if (!line.startsWith("Program data: ")) continue;
-    const b64 = line.slice("Program data: ".length).trim();
+    // Attribute to the innermost live frame — emit! runs inside the emitting
+    // program's own invocation.
+    if (stack[stack.length - 1] !== programId) continue;
+    out.push(line.slice("Program data: ".length).trim());
+  }
+  return out;
+}
+
+export function parseEventsFromLogs(logs: string[]): DecodedEvent[] {
+  const out: DecodedEvent[] = [];
+  for (const b64 of programDataLinesFor(logs, SIGMA_PROGRAM_ID.toBase58())) {
     try {
       const buf = Buffer.from(b64, "base64");
       const ev = decodeEvent(buf);
@@ -239,13 +304,28 @@ async function handleMarketCreated(
   // the /api/launchpad/metadata write. We don't want to overwrite
   // the off-chain metadata fields (name, ticker, etc), just patch
   // the on-chain ones.
+  // Pre-sale raises get their 10-day deadline stamped at the SAME
+  // instant the raise opens (founder 2026-08-24) — the RAISE ENDS clock
+  // and the (pending) on-chain refund window both count from here.
+  const now = new Date();
+  const presaleEndsAt =
+    ev.launchType === "pump_max" ? presaleDeadlineFrom(now) : null;
   await prisma.tokenLaunch.upsert({
     where: { mint: ev.mint },
     update: {
+      // ── IMMUTABLE ON-CHAIN FACTS ONLY ──
+      // The lifecycle fields (status, liveAt, presaleEndsAt) are deliberately
+      // NOT patched here; they move through the guarded transitions below.
+      // This branch runs on every RE-SEEN MarketCreated, and re-seeing one is
+      // routine: catch-up walks getSignaturesForAddress newest-first and only
+      // reverses within a page, so a create and its later graduate can arrive
+      // in the wrong order, and noteUnhandled() pulls the cursor back below
+      // old slots to replay them. Writing status: "LIVE" unconditionally
+      // therefore walked GRADUATED rows BACKWARDS — re-opening a finished
+      // launch, re-stamping its 10-day presale deadline, and flipping pricing
+      // off the AMM pool back onto the frozen curve reserves.
       creatorAddress: ev.creator,
       kind: ev.launchType === "pump_max" ? "PUMP_MAX" : "FAIR_LAUNCH",
-      status: "LIVE",
-      liveAt: new Date(),
       createTxHash: txHash,
     },
     create: {
@@ -253,7 +333,8 @@ async function handleMarketCreated(
       creatorAddress: ev.creator,
       kind: ev.launchType === "pump_max" ? "PUMP_MAX" : "FAIR_LAUNCH",
       status: "LIVE",
-      liveAt: new Date(),
+      liveAt: now,
+      presaleEndsAt,
       createTxHash: txHash,
       // Default metadata when an on-chain create lands without a
       // prior metadata POST (shouldn't happen in our flow, but the
@@ -268,6 +349,41 @@ async function handleMarketCreated(
     },
   });
 
+  // ── PENDING/FAILED -> LIVE, AND ONLY THAT DIRECTION ──
+  // Guarded so a replay cannot regress a GRADUATED row. `liveAt` rides along
+  // inside the same guard, so it records the first flip rather than the most
+  // recent replay.
+  //
+  // ⚠️ FAILED IS INCLUDED, AND IT IS NOT A REGRESSION — IT IS THE RESCUE.
+  // FAILED is not an on-chain fact. The janitor writes it to any row that has
+  // sat PENDING for five minutes (STALE_PENDING_MS), which is a GUESS that the
+  // create never landed. This event is that guess being disproven: the market
+  // exists on chain, the creator paid gas, and trades are already indexing.
+  // When the update branch above stopped patching lifecycle fields, the only
+  // path that could correct such a row went with it — handleTrade rescues only
+  // when the row is ABSENT — so a create confirming late left a real token
+  // permanently FAILED, which every launch surface filters out and no creator
+  // can repair (metadata refuses to re-register a confirmed mint).
+  //
+  // GRADUATED and LIVE are still excluded, which is the property that guard was
+  // added for: those are on-chain facts and a replay must never walk them back.
+  await prisma.tokenLaunch.updateMany({
+    where: { mint: ev.mint, status: { in: ["PENDING", "FAILED"] } },
+    data: { status: "LIVE", liveAt: now },
+  });
+
+  // ── THE RAISE DEADLINE IS STAMPED ONCE ──
+  // Separate statement, guarded on null rather than on status: the clock starts
+  // when the raise opens and must not be pushed out by a re-seen create — that
+  // would silently extend a live raise (and, after graduation, resurrect a
+  // deadline for a launch that no longer has one).
+  if (presaleEndsAt) {
+    await prisma.tokenLaunch.updateMany({
+      where: { mint: ev.mint, presaleEndsAt: null },
+      data: { presaleEndsAt },
+    });
+  }
+
   // Audit-trail back-link on the GrindedMint pool — lets ops verify
   // "this claimed mint was used in this tx".
   await prisma.grindedMint.updateMany({
@@ -276,7 +392,12 @@ async function handleMarketCreated(
   });
 }
 
-async function handleTrade(ev: TradeEvent, txHash: string, slot: number) {
+async function handleTrade(
+  ev: TradeEvent,
+  txHash: string,
+  slot: number,
+  eventIndex: number
+) {
   // Trades from txs we've never seen the mint for — fast-forward
   // the row creation. This is the indexer crash-recovery path.
   const launch = await prisma.tokenLaunch.findUnique({
@@ -302,13 +423,21 @@ async function handleTrade(ev: TradeEvent, txHash: string, slot: number) {
       );
       return;
     }
+    // Crash-recovery bootstrap: the create event was missed, so "now" is
+    // the best liveAt we have — the deadline anchors to it the same way
+    // (only for a still-raising pump_max; a finalized one has no window).
+    const bootNow = new Date();
     await prisma.tokenLaunch.create({
       data: {
         mint: ev.mint,
         creatorAddress: snapshot.creator,
         kind: snapshot.launchType === "pump_max" ? "PUMP_MAX" : "FAIR_LAUNCH",
         status: snapshot.finalized ? "GRADUATED" : "LIVE",
-        liveAt: new Date(),
+        presaleEndsAt:
+          snapshot.launchType === "pump_max" && !snapshot.finalized
+            ? presaleDeadlineFrom(bootNow)
+            : null,
+        liveAt: bootNow,
         name: `Token ${ev.mint.slice(0, 8)}`,
         ticker: "TOKEN",
         tagline: "Bootstrapped from chain",
@@ -331,38 +460,86 @@ async function handleTrade(ev: TradeEvent, txHash: string, slot: number) {
   //   2. update the launch's cached aggregates
   // Both keyed on `mint`, which is unique on TokenLaunch and indexed
   // on TokenTrade.
-  await prisma.$transaction([
-    prisma.tokenTrade.upsert({
-      where: { txHash },
-      create: {
-        mint: ev.mint,
-        traderAddress: ev.trader,
-        side: ev.isBuy ? "BUY" : "SELL",
-        solLamports: ev.solDelta,
-        tokensRaw: ev.tokenDelta,
-        pricePerToken: pricePerToken.toString(),
-        txHash,
-      },
-      // Idempotent — duplicate emits from RPC retries hit the same
-      // primary key and become no-ops.
-      update: {},
-    }),
-    prisma.tokenLaunch.update({
+  //
+  // The aggregates are DELTAS, so they may only be applied when the trade row
+  // is genuinely new — otherwise a duplicate emit (RPC retry, websocket
+  // re-emit, catch-up replay of an already-indexed tx) silently double-counts
+  // raisedLamports / circulatingRaw, which drive the curve-fill bar and
+  // market cap and have no reconciliation path. `createMany({ skipDuplicates })`
+  // is the guard: the unique txHash makes a replay resolve to count 0 with no
+  // throw and no read-then-write race, and we bail before the increment.
+  // Skipping the virtualSol/virtualToken snapshots on that path is correct too
+  // — they're absolute, so the stored pair is either identical or already
+  // advanced by a later trade we'd otherwise regress.
+  await prisma.$transaction(async (tx) => {
+    const inserted = await tx.tokenTrade.createMany({
+      data: [
+        {
+          mint: ev.mint,
+          traderAddress: ev.trader,
+          side: ev.isBuy ? "BUY" : "SELL",
+          solLamports: ev.solDelta,
+          tokensRaw: ev.tokenDelta,
+          pricePerToken: pricePerToken.toString(),
+          txHash,
+          // Position within the transaction — see the schema note. Without it
+          // a second fill in the same tx collided with the first and its
+          // raisedLamports / circulatingRaw deltas were silently dropped.
+          eventIndex,
+        },
+      ],
+      skipDuplicates: true,
+    });
+    if (inserted.count === 0) return;
+    await tx.tokenLaunch.update({
       where: { mint: ev.mint },
       data: {
         virtualSolLamports: ev.virtualSol,
         virtualTokenRaw: ev.virtualToken,
-        raisedLamports: ev.isBuy
-          ? // Buy adds to the raise total; we increment.
-            { increment: ev.solDelta }
-          : // Sell decreases it.
-            { decrement: ev.solDelta },
+        // ── ABSOLUTE FROM CHAIN, NOT A SUM OF EVENT LEGS ──
+        // ⚠️ THE MECHANISM THIS USED TO STATE WAS WRONG IN BOTH HALVES.
+        // It said real_sol_reserves "moves by the fee-NET amount in BOTH
+        // directions" and that the fee "never enters the reserves". Read against
+        // programs/sigma-launchpad/src/lib.rs:
+        //   buy  (:392) real_sol_reserves += sol_for_curve   — fee-NET
+        //        (:414) event sol_amount   = sol_for_curve + fee — fee-GROSS
+        //   sell (:507) real_sol_reserves -= sol_out_gross   — fee-GROSS
+        //        (:522) event sol_amount   = sol_out         — fee-NET
+        // So the reserve moves NET on a buy and GROSS on a sell, the opposite
+        // of the event in each case — and the LP leg does not leave the market
+        // at all, it moves into m.lp_fee_reserve.
+        //
+        // The CONCLUSION was right and is unchanged: on a buy the event
+        // overstates the reserve movement by the fee, on a sell it understates
+        // the withdrawal by the fee, so a running +=/-= of sol_amount drifts
+        // ABOVE chain in both directions. The reasoning under it is now the
+        // reasoning the code actually supports. So a +=/-= of sol_amount drifts on every
+        // fill and runs ABOVE chain by trade_fee_bps of cumulative volume,
+        // growing with churn rather than with the raise. That number is a
+        // graduation bar (board + launchpad/newest divide it by 85 SOL, the
+        // same GRADUATION_SOL_THRESHOLD graduate() tests real_sol_reserves
+        // against), so the drift shows a full curve on a market graduate()
+        // still rejects. The event carries the real figure; use it.
+        //
+        // Only FairLaunch and PresaleWhitelist can reach here: lib.rs buy()
+        // returns inside its PresaleFixed branch after emitting
+        // PresaleContributed, so a fixed-raise presale emits no TradeEvent and
+        // this can never fight aggregateSweep's total_contributed write.
+        //
+        // Fallback keeps the old delta for an event too short to carry the
+        // field — never worse than today.
+        raisedLamports:
+          ev.realSolReserves !== null
+            ? ev.realSolReserves
+            : ev.isBuy
+              ? { increment: ev.solDelta }
+              : { decrement: ev.solDelta },
         circulatingRaw: ev.isBuy
           ? { increment: ev.tokenDelta }
           : { decrement: ev.tokenDelta },
       },
-    }),
-  ]);
+    });
+  });
 }
 
 async function handleGraduated(
@@ -373,7 +550,21 @@ async function handleGraduated(
   console.log(
     `[indexer] Graduated mint=${ev.mint} totalSol=${ev.totalSol} sig=${txHash}`
   );
-  await prisma.tokenLaunch.update({
+  // ── updateMany, NOT update: A MISSING ROW MUST NOT WEDGE THE INDEXER ──
+  // `update` throws P2025 when no row matches, which processTx turns into
+  // handlerFailed -> noteUnhandled(slot) -> the cursor is PULLED BACK below
+  // that slot and cursorCeiling() caps every future advance at floor - 1. The
+  // floor is never cleared, and a replay cannot succeed because the row still
+  // will not exist — so one Graduated event for an unknown mint permanently
+  // stops ALL launchpad indexing, for every token.
+  //
+  // Failure direction, chosen deliberately (checklist G): a missed graduation
+  // flag on ONE mint we never saw created costs that mint's status field; a
+  // wedged cursor costs every other launch's trades, prices and lifecycle
+  // indefinitely. The miss is made LOUD rather than silent so it is
+  // recoverable — this is not a case where swallowing is acceptable, only one
+  // where throwing is worse.
+  const flipped = await prisma.tokenLaunch.updateMany({
     where: { mint: ev.mint },
     data: {
       status: "GRADUATED",
@@ -381,6 +572,14 @@ async function handleGraduated(
       graduateTxHash: txHash,
     },
   });
+  if (flipped.count === 0) {
+    console.error(
+      `[indexer] Graduated for mint=${ev.mint} (sig=${txHash}) matched NO ` +
+        `TokenLaunch row — its MarketCreated was never indexed. The graduation ` +
+        `is NOT recorded for this mint; everything else keeps indexing. Needs ` +
+        `an operator to backfill the row and re-run this signature.`
+    );
+  }
 }
 
 /* ── sigma-dex swap indexing ─────────────────────────────────── */
@@ -431,38 +630,27 @@ export function decodeSwapEvent(buf: Buffer): DexSwapEventDecoded | null {
   };
 }
 
-/** Same "Program data:" walk as parseEventsFromLogs, but routed only
- *  through the SwapEvent discriminator AND scoped to the sigma-dex
- *  program's own invoke frames. The scoping is a security boundary:
- *  without it, ANY program in the tx could `sol_log_data` a fabricated
- *  129-byte payload matching the SwapEvent discriminator and forge
- *  volume/referral-earnings rows. We replay the runtime's invoke stack
- *  from the log lines ("Program X invoke [n]" pushes, "Program X
- *  success/failed" pops — the same walk Anchor's EventParser does) and
- *  only decode data lines emitted while sigma-dex is the active frame.
+/** SwapEvents emitted by sigma-dex itself, in execution order.
+ *
+ *  The invoke-stack scoping is a security boundary — without it ANY
+ *  program in the tx could `sol_log_data` a fabricated 129-byte payload
+ *  matching the SwapEvent discriminator and forge volume/referral-earnings
+ *  rows. That walk now lives in programDataLinesFor(), which this shares
+ *  with parseEventsFromLogs.
+ *
+ *  This docblock used to open "Same walk as parseEventsFromLogs", and that
+ *  was FALSE when it was written: the launchpad parser had no attribution
+ *  at all and decoded every "Program data:" line in the transaction. The
+ *  sentence describing a security boundary was the reason nobody looked.
+ *  It is true now because both call the same function.
+ *
  *  The array ORDER is load-bearing: the i-th SwapEvent pairs with the
  *  i-th `swap` invocation in EXECUTION order (resolveSwapReferrers
  *  enumerates top-level + inner instructions to match), and its
  *  position becomes DexSwap.eventIndex. */
 export function parseSwapEventsFromLogs(logs: string[]): DexSwapEventDecoded[] {
-  const dexId = DEX_PROGRAM_ID.toBase58();
   const out: DexSwapEventDecoded[] = [];
-  const stack: string[] = [];
-  for (const line of logs) {
-    const invoke = /^Program (\w{32,44}) invoke \[\d+\]$/.exec(line);
-    if (invoke) {
-      stack.push(invoke[1]);
-      continue;
-    }
-    if (/^Program \w{32,44} (?:success$|failed)/.test(line)) {
-      stack.pop();
-      continue;
-    }
-    if (!line.startsWith("Program data: ")) continue;
-    // Attribute the data line to the innermost live frame — emit! runs
-    // inside the emitting program's own invocation.
-    if (stack[stack.length - 1] !== dexId) continue;
-    const b64 = line.slice("Program data: ".length).trim();
+  for (const b64 of programDataLinesFor(logs, DEX_PROGRAM_ID.toBase58())) {
     try {
       const buf = Buffer.from(b64, "base64");
       const ev = decodeSwapEvent(buf);
@@ -743,9 +931,21 @@ async function processDexTx(signature: string, slot: number, logs: string[]) {
   // only when every event landed completely: the catch-up skip check is a
   // strict `slot < startSlot`, so an incompletely-handled tx left at or
   // above the cursor gets replayed on the next restart.
-  if (fullyHandled) {
-    lastProcessedDexSlot = Math.max(lastProcessedDexSlot, slot);
-    writeSlotCache(DEX_SLOT_CACHE_PATH, lastProcessedDexSlot);
+  if (!fullyHandled) {
+    // Same floor as the launchpad leg. Without it this gate was decorative:
+    // the next fully-handled tx at a higher slot pushed the cursor past this
+    // one through Math.max, and catch-up's strict `slot < startSlot` then
+    // skipped it forever.
+    noteUnhandled(slot, true);
+  } else {
+    const nextDex = Math.min(
+      Math.max(lastProcessedDexSlot, slot),
+      cursorCeiling(true)
+    );
+    if (nextDex > lastProcessedDexSlot) {
+      lastProcessedDexSlot = nextDex;
+      writeSlotCache(DEX_SLOT_CACHE_PATH, lastProcessedDexSlot);
+    }
   }
 }
 
@@ -794,18 +994,104 @@ async function catchUpDexFromSlot(startSlot: number) {
 /* ── Main loop ───────────────────────────────────────────────── */
 
 let lastProcessedSlot = readSlotCache(SLOT_CACHE_PATH);
+/** True while catchUpFromSlot is walking history.
+ *  Declared beside lastProcessedSlot because it gates writes to it: during a
+ *  catch-up the slot advances in memory but is persisted only once, at the
+ *  end. See catchUpFromSlot for why per-transaction persistence is unsafe. */
+let catchUpInProgress = false;
+
+/**
+ * The LOWEST slot whose work did not fully land, per leg. Null = nothing
+ * outstanding.
+ *
+ * ── WHY A FLOOR AND NOT JUST "DON'T ADVANCE ON FAILURE" ──
+ * Refusing to advance on the failing transaction is not enough, because the
+ * cursor is `Math.max(cursor, slot)`: tx A at slot 100 fails and is skipped,
+ * then tx B at slot 110 succeeds and pushes the cursor to 110 — straight past
+ * 100. The gate looks correct and does nothing, since catch-up's skip test is
+ * a strict `slot < startSlot`.
+ *
+ * This is the hole in my OWN earlier fix to processTx, found when round 2
+ * flagged the identical shape on the DEX leg. Both legs now clamp: the cursor
+ * may never pass the earliest slot still outstanding.
+ *
+ * ── NEITHER FLOOR IS EVER CLEARED, AND THAT IS THE DESIGN ──
+ * Nothing resets these to null; only a process restart does (module reload).
+ * So after a failure at slot S the cursor is pinned at S-1 for the rest of the
+ * run — `Math.min(Math.max(lastProcessedSlot, slot), cursorCeiling(false))` in
+ * processTx can never exceed S-1 again — and the on-disk slot cache with it.
+ * In the normal case that is simply true: catch-up runs ONCE at boot (main)
+ * and the live onLogs feed does not re-deliver S, so the work IS still
+ * outstanding. handleGraduated's docblock states the same rule.
+ *
+ * The one case where the floor over-holds is the slot's work landing later
+ * in-process anyway — a duplicate WS emit, or an RPC retry. Cost: a redundant
+ * replay from S-1 after the next restart (idempotent — handleTrade uses
+ * createMany({ skipDuplicates }), DexSwap upserts) and a slot cache reading
+ * lower than reality. Clearing the floor on a later success would have to
+ * prove EVERY event at that slot landed; getting that wrong reopens
+ * regression #4 in docs/regression-checklist.md — a permanent hole in the
+ * index, which is far worse than a stale cursor. Do not "fix" this.
+ */
+let earliestUnhandledSlot: number | null = null;
+let earliestUnhandledDexSlot: number | null = null;
+
+/**
+ * Record a slot whose events did not fully land, so the cursor stops below it —
+ * and PULL THE CURSOR BACK if it has already gone past.
+ *
+ * The pull-back is not hypothetical. Catch-up walks pages newest-first and only
+ * reverses WITHIN a page, so a lower slot is routinely processed after a higher
+ * one; a failure discovered then sits behind a cursor that has already moved.
+ * Clamping only future advances leaves exactly the hole this exists to close.
+ * (Found by running the sequence rather than reasoning about it: a failure at
+ * 98 arriving after the cursor reached 99 was silently skipped.)
+ *
+ * Moving a cursor backwards is safe here — replay is idempotent (handleTrade
+ * uses createMany({ skipDuplicates }) and gates aggregates on a real insert;
+ * DexSwap upserts on a composite key) — and the alternative is a permanent hole.
+ */
+function noteUnhandled(slot: number, dex: boolean): void {
+  if (dex) {
+    if (earliestUnhandledDexSlot === null || slot < earliestUnhandledDexSlot) {
+      earliestUnhandledDexSlot = slot;
+    }
+    if (lastProcessedDexSlot >= slot) {
+      lastProcessedDexSlot = slot - 1;
+      writeSlotCache(DEX_SLOT_CACHE_PATH, lastProcessedDexSlot);
+    }
+    return;
+  }
+  if (earliestUnhandledSlot === null || slot < earliestUnhandledSlot) {
+    earliestUnhandledSlot = slot;
+  }
+  if (lastProcessedSlot >= slot) {
+    lastProcessedSlot = slot - 1;
+    if (!catchUpInProgress) writeSlotCache(SLOT_CACHE_PATH, lastProcessedSlot);
+  }
+}
+
+/** Highest slot the cursor may take: never at or past anything outstanding. */
+function cursorCeiling(dex: boolean): number {
+  const floor = dex ? earliestUnhandledDexSlot : earliestUnhandledSlot;
+  return floor === null ? Number.MAX_SAFE_INTEGER : floor - 1;
+}
 // DEX leg's own cursor — see DEX_SLOT_CACHE_PATH for why it's separate.
 let lastProcessedDexSlot = readSlotCache(DEX_SLOT_CACHE_PATH);
 
 async function processTx(signature: string, slot: number, logs: string[]) {
   const events = parseEventsFromLogs(logs);
   if (events.length === 0) return;
-  for (const ev of events) {
+  let handlerFailed = false;
+  // Indexed, because handleTrade needs the event's position within the
+  // transaction as part of its dedupe key — see TokenTrade.eventIndex.
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
     try {
       if (ev.kind === "market_created") {
         await handleMarketCreated(ev, signature, slot);
       } else if (ev.kind === "trade") {
-        await handleTrade(ev, signature, slot);
+        await handleTrade(ev, signature, slot, i);
       } else if (ev.kind === "graduated") {
         await handleGraduated(ev, signature, slot);
       }
@@ -813,49 +1099,116 @@ async function processTx(signature: string, slot: number, logs: string[]) {
       console.error(`[indexer] handler failed for ${ev.kind}:`, e);
       // Keep processing other events from this tx — partial success
       // beats a full retry that would re-emit successful writes.
+      handlerFailed = true;
     }
   }
-  lastProcessedSlot = Math.max(lastProcessedSlot, slot);
-  writeSlotCache(SLOT_CACHE_PATH, lastProcessedSlot);
+
+  // ── DO NOT ADVANCE PAST WORK THAT FAILED ──
+  // The cursor used to move and PERSIST unconditionally, immediately after a
+  // catch that swallows handler errors. So a transient failure — the database
+  // briefly unreachable, a constraint conflict — logged a line, advanced the
+  // slot past that transaction, and wrote it to disk. The event was then
+  // unreachable forever: the next catch-up starts after it.
+  //
+  // Re-processing is safe, which is what makes holding the cursor the right
+  // call: handleTrade inserts with `createMany({ skipDuplicates })` and only
+  // moves the launch aggregates when a row actually inserted, and
+  // handleGraduated is an updateMany. A replay writes nothing twice.
+  //
+  // ⚠️ THE TRADE THIS MAKES: an event that fails EVERY time now wedges the
+  // cursor instead of being skipped. That is deliberate — silent loss is not
+  // repairable after the fact and a wedge is. But be exact about how visible
+  // the wedge is, because this comment used to overstate it: status.sh's
+  // cursor-health section runs scripts/ops/cursor-freshness.ts over
+  // ChainCursor rows, and THIS indexer writes no ChainCursor row (its cursor
+  // is the file at SLOT_CACHE_PATH); status.sh's own indexer section is a
+  // bare pgrep. Nothing alarms on a frozen launchpad slot today — the
+  // evidence is the error line below naming the handler and the event kind,
+  // plus a slot cache that stops moving. Wiring a real lag check for this
+  // leg is the follow-up this trade actually assumes. If this stalls, the log line above names the
+  // handler and the event kind.
+  if (handlerFailed) {
+    // Remember the slot, do not merely skip it: a LATER successful tx would
+    // otherwise carry the cursor past this one via Math.max.
+    noteUnhandled(slot, false);
+    console.error(
+      `[indexer] NOT advancing the slot cursor past ${slot} (tx ${signature}) — ` +
+        `a handler failed and the event would otherwise be skipped permanently.`
+    );
+    return;
+  }
+
+  const next = Math.min(Math.max(lastProcessedSlot, slot), cursorCeiling(false));
+  if (next > lastProcessedSlot) {
+    lastProcessedSlot = next;
+    // During catch-up the cursor is persisted ONCE, at the end — see
+    // catchUpFromSlot for why writing it per-transaction is unsafe there.
+    if (!catchUpInProgress) writeSlotCache(SLOT_CACHE_PATH, lastProcessedSlot);
+  }
 }
 
 async function catchUpFromSlot(startSlot: number) {
   console.log(`[indexer] catching up from slot ${startSlot}…`);
-  // `getSignaturesForAddress` walks newest-first; we paginate until
-  // we hit our starting slot.
-  let before: string | undefined = undefined;
-  const programAddress = SIGMA_PROGRAM_ID;
-  let pageCount = 0;
-  while (true) {
-    pageCount++;
-    if (pageCount > 50) {
-      console.warn("[indexer] catch-up walked >50 pages; stopping.");
-      break;
-    }
-    const sigs = await connection.getSignaturesForAddress(
-      programAddress,
-      { before, limit: 1000 },
-      "confirmed"
-    );
-    if (sigs.length === 0) break;
-    let hitStart = false;
-    for (const s of sigs.reverse()) {
-      if (s.slot < startSlot) {
-        hitStart = true;
-        continue;
+  // ── THE CURSOR IS PERSISTED ONCE, AT THE END, NOT PER TRANSACTION ──
+  // getSignaturesForAddress walks NEWEST-FIRST. Each page is reversed so its
+  // own transactions run oldest-first, but page 1 is still the most RECENT
+  // batch — so within seconds of starting, lastProcessedSlot is near chain
+  // head while pages 2..N (the OLDER history this catch-up exists to replay)
+  // have not been touched.
+  //
+  // With the cursor written per transaction, a crash, a restart or an RPC
+  // failure at that point left "caught up to head" on disk while a hole
+  // remained in the middle. The next boot would start after the hole and never
+  // look back, and nothing downstream would report anything wrong.
+  //
+  // Suppressing the write until a clean finish makes an interrupted catch-up
+  // simply repeat itself, which is safe: handleTrade inserts with
+  // createMany({ skipDuplicates }) and only moves aggregates when a row really
+  // inserted, and handleGraduated is an updateMany.
+  catchUpInProgress = true;
+  try {
+    // `getSignaturesForAddress` walks newest-first; we paginate until
+    // we hit our starting slot.
+    let before: string | undefined = undefined;
+    const programAddress = SIGMA_PROGRAM_ID;
+    let pageCount = 0;
+    while (true) {
+      pageCount++;
+      if (pageCount > 50) {
+        console.warn("[indexer] catch-up walked >50 pages; stopping.");
+        break;
       }
-      const tx = await connection.getTransaction(s.signature, {
-        commitment: "confirmed",
-        maxSupportedTransactionVersion: 0,
-      });
-      if (!tx?.meta?.logMessages) continue;
-      await processTx(s.signature, s.slot, tx.meta.logMessages);
+      const sigs = await connection.getSignaturesForAddress(
+        programAddress,
+        { before, limit: 1000 },
+        "confirmed"
+      );
+      if (sigs.length === 0) break;
+      let hitStart = false;
+      for (const s of sigs.reverse()) {
+        if (s.slot < startSlot) {
+          hitStart = true;
+          continue;
+        }
+        const tx = await connection.getTransaction(s.signature, {
+          commitment: "confirmed",
+          maxSupportedTransactionVersion: 0,
+        });
+        if (!tx?.meta?.logMessages) continue;
+        await processTx(s.signature, s.slot, tx.meta.logMessages);
+      }
+      if (hitStart) break;
+      before = sigs[0]?.signature;
+      if (!before) break;
     }
-    if (hitStart) break;
-    before = sigs[0]?.signature;
-    if (!before) break;
+    // Only a clean walk earns the cursor. An exception leaves the on-disk
+    // value untouched, so the next boot replays this range instead of
+    // skipping it.
+    writeSlotCache(SLOT_CACHE_PATH, lastProcessedSlot);
+    console.log("[indexer] catch-up done.");
+  } finally {
+    catchUpInProgress = false;
   }
-  console.log("[indexer] catch-up done.");
 }
 
 async function main() {

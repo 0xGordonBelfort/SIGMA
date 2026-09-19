@@ -13,6 +13,7 @@
 // shared launch right rail.
 
 import { useMemo, useState } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { Mic, Pin as PinIcon, Send, UserPlus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -238,18 +239,26 @@ export function TokenChatHoldersPanel({
 export function TrendingTokensList() {
   const trending = useMemo(
     () =>
-      [...FAKE_SIGMA_LAUNCHES]
+      // Fixture universe — demo seam only (see DexTokenList).
+      !DEMO_MODE
+        ? []
+        : [...FAKE_SIGMA_LAUNCHES]
         .sort((a, b) => b.volumeUsd24h - a.volumeUsd24h)
         .slice(0, 12),
     []
   );
-  const { openQuote, repost, composer } = useTokenQuote();
+  const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
 
   return (
     <div className="h-full overflow-y-auto">
       <div className="flex flex-col gap-1.5 px-3 py-3">
+        {trending.length === 0 && (
+          <p className="px-1 py-8 text-center text-[12px] text-ink-500">
+            No trending tokens yet.
+          </p>
+        )}
         {trending.map((t, i) => {
           const up = t.change24h >= 0;
           return (
@@ -315,6 +324,7 @@ export function TrendingTokensList() {
                 label={`$${t.ticker}`}
                 onRepost={() => repost(t)}
                 onQuote={() => openQuote(t)}
+                onReact={() => openReact(t)}
               />
               <ItemActionsMenu
                 label={`$${t.ticker}`}

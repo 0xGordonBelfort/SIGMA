@@ -1,6 +1,16 @@
+// ⚠️ DEAD CODE — NOT MOUNTED ANYWHERE (verified 2026-08-29: every reference in
+// the repo is a comment — src/components/nav/AccountSwitcherFooter.tsx and
+// src/lib/wallet/connectWallet.ts; there is no import and no JSX mount). The
+// live external-wallet surface is the ⋯ menu inside AccountSwitcherFooter,
+// which drives lib/wallet/connectWallet.ts.
+// If this file is ever revived: the STORAGE_KEY literal below is a DUPLICATE
+// of WALLET_STORAGE_KEY in lib/wallet/connectWallet.ts, not an import of it —
+// import that constant instead so the two cannot drift.
+
 "use client";
 
-// Wallet connect entry point shown next to the app logo on every screen.
+// Wallet connect entry point — the pill that used to sit next to the app logo
+// (see the DEAD CODE banner above; nothing renders it today).
 // Supports Phantom (Solana) and MetaMask (Ethereum). When the viewer hasn't
 // connected yet, shows a pill labeled "Connect Wallet". When connected, shows
 // the shortened address and clicking again offers a quick disconnect.

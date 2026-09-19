@@ -2,12 +2,16 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/auth";
+import { getCurrentUser, requireUser } from "@/lib/auth";
 import { fanoutGoLive } from "@/lib/notifications";
-import { onStreamLive } from "@/lib/max/bot-lifecycle";
+import { onStreamLive, onStreamEnded } from "@/lib/max/bot-lifecycle";
 import { startStreamEgress, stopStreamEgress } from "@/lib/streams/egress";
 import { endOtherLiveStreamsForHost } from "@/lib/streams/endStream";
 import { PUBLIC_USER_SELECT } from "@/lib/streams/publicUser";
+import { projectHostPublishPermission } from "@/lib/streams/hostPermissions";
+import { endLiveKitRoom } from "@/lib/livekit";
+import { supabaseAdmin } from "@/lib/supabase/server";
+import { checkStreamAccess } from "@/lib/streams/access";
 
 export async function GET(
   _: Request,
@@ -21,7 +25,25 @@ export async function GET(
     where: { id },
     include: {
       creator: { select: PUBLIC_USER_SELECT },
-      hosts: { include: { user: { select: PUBLIC_USER_SELECT } } },
+      // ⚠️ `select`, NOT `include` — and the difference is a privacy one.
+      // `include` on this relation returns EVERY StreamHost scalar, and this
+      // route is deliberately unauthenticated (viewers hit it before joining).
+      // StreamHost gained `mutedAt` with the moderation work, so an `include`
+      // here would publish "who has been force-muted in this space" to anyone
+      // who can guess a stream id. Moderation state belongs behind the
+      // host-gated GET /api/streams/[id]/moderation, which is where the live
+      // room's roster reads it from.
+      hosts: {
+        select: {
+          id: true,
+          streamId: true,
+          userId: true,
+          slot: true,
+          joinedAt: true,
+          leftAt: true,
+          user: { select: PUBLIC_USER_SELECT },
+        },
+      },
       coHostInvites: {
         where: { status: "PENDING" },
         include: {
@@ -52,7 +74,80 @@ export async function GET(
     },
   });
   if (!stream) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
-  return NextResponse.json({ stream });
+
+  // …and the Stream's OWN scalars need the same treatment: anyone holding the
+  // id can read this route, including for a private / token-gated / subscriber
+  // -only room. `getCurrentUser` returns null rather than throwing, so an
+  // anonymous viewer simply lands in the non-host branch.
+  const viewer = await getCurrentUser();
+  const viewerId = viewer?.id ?? null;
+  const isHost =
+    !!viewerId &&
+    (viewerId === stream.creatorId ||
+      stream.hosts.some((h) => h.userId === viewerId));
+  if (isHost) return NextResponse.json({ stream });
+
+  // Host-private: the Max co-pilot seed prompt, the LiveKit egress handle, and
+  // the super-chat payout override. Never leave the host branch.
+  const {
+    coPilotContext: _coPilotContext,
+    egressId: _egressId,
+    superChatReceiverWallet: _superChatReceiverWallet,
+    ...publicStream
+  } = stream;
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  A GATED ROOM'S CONTENT IS NOT PUBLIC JUST BECAUSE ITS METADATA IS.
+  // ══════════════════════════════════════════════════════════════════════
+  // The redaction above used to be the whole story, under a comment saying
+  // "gate flags, hlsUrl, pinnedState … advertised to viewers by design". That
+  // is right for an UNGATED space and wrong for every other kind: hlsUrl is
+  // the live video, replayUrl is the finished recording, and pinnedState is
+  // the room's pinned layout. Handing those to an anonymous caller makes a
+  // subscriber-only space — a paid product — readable by anyone who fetches a
+  // URL, and does the same for token-gated and request-access rooms.
+  //
+  // src/lib/streams/access.ts states the rule this route was missing:
+  // "Anything else that exposes room-private data has to run them too,
+  // otherwise a viewer who was 403'd out of the join can still reach the
+  // room's contents through the side door." The chat, super-chats and
+  // pinned-state routes all obey it; this one, the widest of them, did not.
+  //
+  // The metadata deliberately STAYS public. The client renders the gate wall
+  // itself from this payload — title, creator, and which gate applies — so
+  // 404ing or 403ing the whole route would replace "subscribe to watch" with
+  // a dead page. Only the content fields are withheld.
+  const access = await checkStreamAccess(id, viewer);
+  const gatedStream = access.ok
+    ? publicStream
+    : {
+        ...publicStream,
+        // The COLUMN is `recordingUrl` (schema.prisma model Stream). An
+        // earlier version of this redaction nulled `replayUrl`, which does not
+        // exist on the row — so it added a null key nobody reads while the
+        // actual finished recording stayed readable. Names checked against the
+        // schema, not guessed from the API's vocabulary.
+        hlsUrl: null,
+        recordingUrl: null,
+        pinnedState: null,
+      };
+  // Pending invites / speak requests are the host's moderation queue. A
+  // non-host sees only their OWN row, which is all the client needs for its
+  // "hand raised" / "invite pending" state.
+  return NextResponse.json({
+    /** False when the caller is outside this room's gate: the content fields
+     *  above are withheld and the client should render its gate wall. */
+    contentGated: !access.ok,
+    stream: {
+      ...gatedStream,
+      coHostInvites: viewerId
+        ? stream.coHostInvites.filter((i) => i.invitedUserId === viewerId)
+        : [],
+      speakRequests: viewerId
+        ? stream.speakRequests.filter((r) => r.userId === viewerId)
+        : [],
+    },
+  });
 }
 
 const PatchSchema = z.object({
@@ -108,9 +203,24 @@ export async function PATCH(
       where: { id },
       data: { status: "ENDED", endedAt: new Date() },
     });
+    // This branch used to flip the row and stop egress, and nothing else — no
+    // "ended" broadcast, so connected clients were never told to leave, and no
+    // onStreamEnded, so the Max bot kept running. Both are what POST
+    // /api/streams/[id]/end has always done; ending a space should not depend
+    // on which of the two endpoints the caller happened to use.
+    supabaseAdmin
+      .channel(`stream:${id}`)
+      .send({ type: "broadcast", event: "ended", payload: {} })
+      .catch(() => {});
+    onStreamEnded(id).catch(() => {});
     // Stop the live HLS egress (and clear hlsUrl). Idempotent + fire-and-forget
-    // — a hung egress stop must not block the host ending the space.
-    stopStreamEgress(id).catch(() => {});
+    // — a hung egress stop must not block the host ending the space. Then close
+    // the LiveKit room so nobody keeps publishing into an ended space; chained
+    // after egress so the EGRESS_COMPLETE webhook still lands (see end/route.ts).
+    stopStreamEgress(id)
+      .catch(() => {})
+      .then(() => endLiveKitRoom(stream.roomName, "streams/patch-end"))
+      .catch(() => {});
     return NextResponse.json({ ok: true });
   }
 
@@ -118,11 +228,30 @@ export async function PATCH(
     if (!body.userId) return NextResponse.json({ error: "userId required" }, { status: 400 });
     if (stream.hosts.length >= 4)
       return NextResponse.json({ error: "MAX_HOSTS_REACHED" }, { status: 400 });
-    const slot = stream.hosts.length;
+    // Already on stage → @@unique([streamId,userId]) would P2002 into an
+    // opaque 500. Answer 409 so the host can tell "already up" from "broke".
+    if (stream.hosts.some((h) => h.userId === body.userId))
+      return NextResponse.json({ error: "ALREADY_HOST" }, { status: 409 });
+    // First EMPTY slot, not hosts.length: removing a middle host leaves a hole
+    // (slots [0,2,3] with length 3), and length would collide with the
+    // existing slot-3 row on @@unique([streamId,slot]). Same scan as the
+    // requests-promote and cohost-accept paths.
+    const taken = new Set(stream.hosts.map((h) => h.slot));
+    let slot = 0;
+    while (slot < 4 && taken.has(slot)) slot += 1;
     await prisma.streamHost.create({
       data: { streamId: id, userId: body.userId, slot },
     });
-    return NextResponse.json({ ok: true });
+    // Grant publish on the running room too — the row alone only changes what
+    // their NEXT token says.
+    const live = await projectHostPublishPermission({
+      streamId: id,
+      roomName: stream.roomName,
+      creatorId: stream.creatorId,
+      userId: body.userId,
+      scope: "streams/addHost",
+    });
+    return NextResponse.json({ ok: true, live });
   }
 
   if (body.action === "removeHost") {
@@ -130,7 +259,20 @@ export async function PATCH(
     await prisma.streamHost.deleteMany({
       where: { streamId: id, userId: body.userId },
     });
-    return NextResponse.json({ ok: true });
+    // Revoke live + cut any track already on air. Unlike DELETE
+    // /hosts/[userId], this branch has no "cannot remove the creator" guard,
+    // so removing the creator's own row is reachable here. That is exactly why
+    // projectHostPublishPermission RE-DERIVES the answer instead of assuming
+    // "row deleted ⇒ silence them": the creator check still passes, so they
+    // keep publishing, matching what a rejoin would give them.
+    const live = await projectHostPublishPermission({
+      streamId: id,
+      roomName: stream.roomName,
+      creatorId: stream.creatorId,
+      userId: body.userId,
+      scope: "streams/removeHost",
+    });
+    return NextResponse.json({ ok: true, live });
   }
 
   if (body.action === "edit") {

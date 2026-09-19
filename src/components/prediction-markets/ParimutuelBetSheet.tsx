@@ -11,23 +11,28 @@
 //   → wallet-signed deposit
 //
 // ── MONEY SAFETY ────────────────────────────────────────────────────────────
-// Presentational. It ASSEMBLES the place_bet deposit intent and shows a "sign
-// in your wallet" state. It does NOT move funds: the real deposit is a
-// wallet-signed `place_bet` to the audited escrow program (verifiable on
-// Solscan), wired via `onPlaced` once the program is deployed. Default = no-op.
+// Presentational. It ASSEMBLES the place_bet deposit intent; it does NOT move
+// funds itself. The real deposit is a wallet-signed `place_bet` to the audited
+// escrow program (verifiable on Solscan), executed by the host's `onPlaced`
+// handler. When `onPlaced` is wired (every production mount) the success state
+// is a REAL receipt — the bet executed, with the tx signature when the handler
+// returns it. Only the default no-op stub keeps the legacy "activates once the
+// escrow program is deployed" copy.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Loader2, ShieldCheck, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
 import {
   computeOdds,
-  formatAmount,
+  DEFAULT_TOTAL_FEE_BPS,
+  formatAmountUsd,
   formatMultiple,
   projectWin,
   tokensToRaw,
-  toTokens,
   type PredictionCurrency,
 } from "@/lib/parimutuel";
 
@@ -40,6 +45,12 @@ export interface PlaceBetIntent {
   stakeRaw: string; // base units, serialized
 }
 
+export interface PlacedBetResult {
+  /** Confirmed on-chain tx signature of the escrow deposit, when available —
+   *  shown in the success receipt with an explorer link. */
+  signature?: string;
+}
+
 export interface ParimutuelBetSheetProps {
   open: boolean;
   onClose: () => void;
@@ -50,17 +61,22 @@ export interface ParimutuelBetSheetProps {
   poolYesRaw?: string | number | null;
   poolNoRaw?: string | number | null;
   totalFeeBps?: number;
-  /** Wallet-sign seam — see MONEY SAFETY. Default no-op resolves instantly. */
-  onPlaced?: (intent: PlaceBetIntent) => Promise<void> | void;
+  /** Wallet-sign seam — see MONEY SAFETY. Default no-op resolves instantly.
+   *  Wired handlers may return the confirmed tx signature so the success
+   *  state can link the on-chain receipt. */
+  onPlaced?: (
+    intent: PlaceBetIntent
+  ) => Promise<PlacedBetResult | void> | PlacedBetResult | void;
 }
 
-const PRESETS: Record<PredictionCurrency, number[]> = {
-  SOL: [0.05, 0.1, 0.5, 1],
-  USDC: [5, 25, 100, 500],
-};
-const BOUNDS: Record<PredictionCurrency, { min: number; max: number; step: number; default: number }> = {
-  SOL: { min: 0.01, max: 100, step: 0.01, default: 0.1 },
-  USDC: { min: 5, max: 10_000, step: 1, default: 25 },
+// USD-FIRST (founder 2026-08-23): the stake is DOLLARS for BOTH
+// currencies — SOL markets size the on-chain leg at the live rate (fail
+// closed while it's down). CURRENCY_MIN keeps the program's own floor.
+const PRESETS_USD = [5, 25, 100, 500];
+const BOUNDS_USD = { min: 1, max: 10_000, step: 1, default: 25 };
+const CURRENCY_MIN: Record<PredictionCurrency, number> = {
+  SOL: 0.01,
+  USDC: 5,
 };
 
 export function ParimutuelBetSheet({
@@ -78,20 +94,29 @@ export function ParimutuelBetSheet({
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
-  const bounds = BOUNDS[currency];
+  const bounds = BOUNDS_USD;
+  // Live rate — sizes a SOL-market stake from the typed dollars.
+  const { price: solUsd } = useSolUsd();
   const [stake, setStake] = useState(bounds.default);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  // Whether the success state reflects a REAL executed on-chain bet (onPlaced
+  // was wired and resolved) vs the unwired no-op stub — and the tx signature
+  // when the handler returned one. Drives which DoneState copy renders.
+  const [placedOnChain, setPlacedOnChain] = useState(false);
+  const [placedSig, setPlacedSig] = useState<string | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Reset on open / when side/currency changes.
   useEffect(() => {
     if (!open) return;
-    setStake(BOUNDS[currency].default);
+    setStake(BOUNDS_USD.default);
     setSubmitting(false);
     setError(null);
     setDone(false);
+    setPlacedOnChain(false);
+    setPlacedSig(null);
     if (closeTimer.current) {
       clearTimeout(closeTimer.current);
       closeTimer.current = null;
@@ -120,7 +145,11 @@ export function ParimutuelBetSheet({
   );
 
   const isYes = side === "YES";
-  const stakeRaw = tokensToRaw(stake, currency);
+  // Dollars → currency tokens → raw. Null while a SOL market has no rate.
+  const stakeTokens =
+    currency === "USDC" ? stake : solUsd != null ? stake / solUsd : null;
+  const stakeRaw =
+    stakeTokens != null ? tokensToRaw(stakeTokens, currency) : 0n;
   const odds = useMemo(
     () => computeOdds(poolYesRaw, poolNoRaw, totalFeeBps ?? undefined),
     [poolYesRaw, poolNoRaw, totalFeeBps]
@@ -155,21 +184,34 @@ export function ParimutuelBetSheet({
 
   async function handlePlace() {
     if (submitting || done) return;
-    if (stake < bounds.min) {
-      setError(`Minimum bet is ${formatAmount(bounds.min, currency)}.`);
+    if (currency === "SOL" && (solUsd == null || stakeTokens == null)) {
+      setError("Live price unavailable — try again in a moment.");
+      return;
+    }
+    if (stake < bounds.min || (stakeTokens ?? 0) < CURRENCY_MIN[currency]) {
+      setError(
+        `Minimum bet is ${formatAmountUsd(CURRENCY_MIN[currency], currency, solUsd)}.`
+      );
       return;
     }
     setSubmitting(true);
     setError(null);
     try {
-      await onPlaced?.({
+      const res = (await onPlaced?.({
         marketId,
         side,
         currency,
         stakeRaw: stakeRaw.toString(),
-      });
+      })) as PlacedBetResult | undefined;
+      setPlacedOnChain(!!onPlaced);
+      setPlacedSig(res?.signature ?? null);
       setDone(true);
-      closeTimer.current = setTimeout(() => onClose(), 2200);
+      // Real on-chain bets keep the receipt up until the user dismisses it —
+      // auto-vanishing a receipt for moved funds invites a duplicate bet.
+      // Only the unwired no-op stub keeps the legacy auto-close.
+      if (!onPlaced) {
+        closeTimer.current = setTimeout(() => onClose(), 2200);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not place bet.");
     } finally {
@@ -226,7 +268,15 @@ export function ParimutuelBetSheet({
         </div>
 
         {done ? (
-          <DoneState side={side} stake={stake} currency={currency} tone={tone} />
+          <DoneState
+            side={side}
+            stake={stake}
+            currency={currency}
+            tone={tone}
+            placed={placedOnChain}
+            signature={placedSig}
+            onClose={onClose}
+          />
         ) : (
           <div className="flex flex-col flex-1 min-h-0">
             <div className="flex-1 overflow-y-auto px-5 py-3 space-y-4">
@@ -236,7 +286,7 @@ export function ParimutuelBetSheet({
                   className="text-[40px] font-extrabold text-white tabular-nums tracking-tight"
                   style={{ textShadow: isYes ? "0 0 20px rgba(16,185,129,0.4)" : "0 0 20px rgba(244,63,94,0.4)" }}
                 >
-                  {formatAmount(stake, currency)}
+                  {`$${stake.toLocaleString()}`}
                 </span>
               </div>
 
@@ -253,14 +303,14 @@ export function ParimutuelBetSheet({
                   className={cn("w-full cursor-pointer disabled:opacity-50", tone.accent)}
                 />
                 <div className="flex items-center justify-between text-[10px] uppercase tracking-[0.16em] font-bold text-ink-500">
-                  <span>{formatAmount(bounds.min, currency)}</span>
-                  <span>{formatAmount(bounds.max, currency)}</span>
+                  <span>{`$${bounds.min.toLocaleString()}`}</span>
+                  <span>{`$${bounds.max.toLocaleString()}`}</span>
                 </div>
               </div>
 
               {/* Presets + input */}
               <div className="flex items-center gap-1.5">
-                {PRESETS[currency].map((v) => {
+                {PRESETS_USD.map((v) => {
                   const on = stake === v;
                   return (
                     <button
@@ -275,7 +325,7 @@ export function ParimutuelBetSheet({
                           : "bg-ink-900/50 border-ink-700/60 text-ink-400 hover:text-ink-200 hover:border-ink-600"
                       )}
                     >
-                      {formatAmount(v, currency)}
+                      {`$${v}`}
                     </button>
                   );
                 })}
@@ -303,14 +353,14 @@ export function ParimutuelBetSheet({
                 <div className="flex items-baseline justify-between">
                   <span className="text-[12px] text-ink-300">You receive</span>
                   <span className={cn("text-[20px] font-extrabold tabular-nums", tone.text)}>
-                    {formatAmount(toTokens(projection.payoutRaw, currency), currency)}
+                    {formatAmountUsd(projection.payoutRaw, currency, solUsd)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-ink-500 pt-1 border-t border-white/5">
                   <span>
-                    Profit {formatAmount(toTokens(projection.profitRaw, currency), currency)}
+                    Profit {formatAmountUsd(projection.profitRaw, currency, solUsd)}
                   </span>
-                  <span>{odds.empty ? "First bet sets the line" : `Pot ${formatAmount(odds.potRaw, currency)}`}</span>
+                  <span>{odds.empty ? "First bet sets the line" : `Pot ${formatAmountUsd(odds.potRaw, currency, solUsd)}`}</span>
                 </div>
               </div>
 
@@ -319,7 +369,16 @@ export function ParimutuelBetSheet({
                 <ShieldCheck size={13} className="text-ink-300 shrink-0" />
                 <span>
                   Your stake is escrowed on-chain. Winners split the pot minus{" "}
-                  {((totalFeeBps ?? 500) / 100).toFixed(0)}% — verifiable on Solscan.
+                  {/* The fallback is the CONSTANT, not a retyped 500 — and the
+                      rate is not rounded. `.toFixed(0)` printed a 250-bps
+                      market as "3%" and a 450-bps one as "5%", so the number
+                      beside "verifiable on Solscan" was not the number the
+                      chain charges. Number() drops trailing zeros without
+                      rounding: 500 -> "5", 130 -> "1.3", 30 -> "0.3".
+                      PARIMUTUEL take rate — not a swap fee. fees.ts has no
+                      prediction tier; do not cross-wire the two models. */}
+                  {String(Number(((totalFeeBps ?? DEFAULT_TOTAL_FEE_BPS) / 100).toFixed(2)))}% —
+                  verifiable on Solscan.
                 </span>
               </div>
 
@@ -348,7 +407,7 @@ export function ParimutuelBetSheet({
                     Preparing…
                   </>
                 ) : (
-                  `Bet ${formatAmount(stake, currency)} on ${side}`
+                  `Bet $${stake.toLocaleString()} on ${side}`
                 )}
               </button>
             </div>
@@ -365,11 +424,19 @@ function DoneState({
   stake,
   currency,
   tone,
+  placed,
+  signature,
+  onClose,
 }: {
   side: Side;
   stake: number;
   currency: PredictionCurrency;
   tone: { text: string };
+  /** True when `onPlaced` was wired and resolved — the bet EXECUTED on-chain
+   *  (funds moved). False only for the unwired no-op stub. */
+  placed: boolean;
+  signature: string | null;
+  onClose: () => void;
 }) {
   return (
     <div className="flex-1 overflow-y-auto px-6 py-8 flex flex-col items-center text-center">
@@ -383,18 +450,60 @@ function DoneState({
       >
         <Check size={28} className={tone.text} />
       </div>
-      <h3 className="text-[18px] font-extrabold text-white">Bet ready</h3>
-      <p className="text-[13px] text-ink-300 mt-1.5 max-w-[320px] leading-relaxed">
-        Sign in your wallet to deposit{" "}
-        <span className="font-semibold text-white">
-          {formatAmount(stake, currency)}
-        </span>{" "}
-        on <span className={cn("font-semibold", tone.text)}>{side}</span> to the
-        market escrow. Your bet PDA and payout are verifiable on Solscan.
-      </p>
-      <div className="mt-4 px-3 py-1.5 rounded-full bg-ink-800/70 border border-ink-700 text-[11px] text-ink-400">
-        On-chain betting activates once the escrow program is deployed.
-      </div>
+      {placed ? (
+        // Real executed bet — receipt copy + tx signature / explorer link
+        // (grammar copied from MobileLiveLayout's trade-sheet success state).
+        <>
+          <h3 className="text-[18px] font-extrabold text-white">Bet placed</h3>
+          <p className="text-[13px] text-ink-300 mt-1.5 max-w-[320px] leading-relaxed">
+            <span className="font-semibold text-white">
+              {`$${stake.toLocaleString()}`}
+            </span>{" "}
+            is escrowed on-chain on{" "}
+            <span className={cn("font-semibold", tone.text)}>{side}</span>. Your
+            bet PDA and payout are verifiable on Solscan.
+          </p>
+          {signature && (
+            <div className="mt-4 w-full max-w-[320px] rounded-xl border border-green-400/50 bg-green-500/15 px-3 py-2 text-left space-y-1">
+              <div className="font-mono text-[10px] text-green-100/90 break-all">
+                tx: {signature.slice(0, 32)}…
+              </div>
+              <a
+                href={`https://explorer.solana.com/tx/${signature}${EXPLORER_CLUSTER_PARAM}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-block text-[11px] underline text-green-300 hover:text-green-200"
+              >
+                View on Solana Explorer
+              </a>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="mt-5 w-full max-w-[320px] h-10 rounded-xl bg-white/10 border border-white/15 text-white text-[12px] font-extrabold tracking-wide hover:bg-white/15 transition"
+          >
+            Done
+          </button>
+        </>
+      ) : (
+        // Unwired no-op stub — nothing moved; keep the legacy pre-deploy copy.
+        <>
+          <h3 className="text-[18px] font-extrabold text-white">Bet ready</h3>
+          <p className="text-[13px] text-ink-300 mt-1.5 max-w-[320px] leading-relaxed">
+            Sign in your wallet to deposit{" "}
+            <span className="font-semibold text-white">
+              {`$${stake.toLocaleString()}`}
+            </span>{" "}
+            on <span className={cn("font-semibold", tone.text)}>{side}</span> to
+            the market escrow. Your bet PDA and payout are verifiable on
+            Solscan.
+          </p>
+          <div className="mt-4 px-3 py-1.5 rounded-full bg-ink-800/70 border border-ink-700 text-[11px] text-ink-400">
+            On-chain betting activates once the escrow program is deployed.
+          </div>
+        </>
+      )}
     </div>
   );
 }

@@ -27,8 +27,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { NoWalletError, TxError } from "@/lib/solana/useSigma";
+import { useTokenTrade } from "@/lib/solana/useTokenTrade";
+import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 // Lazy-load the chart to keep the heavy TradingView lightweight-
 // charts bundle out of the initial modal mount. Trading View mode
@@ -435,12 +440,25 @@ function ModalRightColumnVoiceRail({
  *  metric strip regardless of which chat treatment is active. */
 export function ModalLeftColumn({
   launch,
+  widened = false,
 }: {
   launch: FakeSigmaLaunch;
+  /** The frame's Expand Modal state — 676px instead of 520, so this
+   *  column needs ~156px more viewport before it fits beside the trio. */
+  widened?: boolean;
 }) {
   return (
     <div
-      className="hidden lg:flex relative shrink-0 flex-col"
+      // min-[1250px], not lg: in Voice Chat mode this column joins a
+      // 320+520+320 shrink-0 trio (~1216px min with gaps) — at lg widths
+      // the three clipped both edges. With the widened (676px) frame the
+      // trio needs ~1372px, hence the higher tier. Chat stays reachable
+      // below either tier via the room's own drawer.
+      className={
+        widened
+          ? "hidden min-[1410px]:flex relative shrink-0 flex-col"
+          : "hidden min-[1250px]:flex relative shrink-0 flex-col"
+      }
       style={{ width: 320, height: "min(920px, 96vh)" }}
       aria-label="Live chat"
     >
@@ -684,7 +702,7 @@ const KICK_MESSAGES = [
   "delete this",
   "scam",
   "early early early",
-  "5 SOL in",
+  "$500 in",
   "wen moon",
   "fud is loud, smart money quiet",
   "bonding curve almost full",
@@ -843,6 +861,11 @@ function KickStyleChatBody({
     // Pool includes the room host so they appear in the Fast Chat
     // stream alongside everyone else — picked up by the green
     // treatment via colorForUsername.
+    // The seeded stream puts words in the REAL creator's mouth (the pool
+    // literally includes hostUsername, and KICK_MESSAGES contains "scam",
+    // "+10% in 5 minutes wtf"). That is a demo-only affordance: outside
+    // DEMO_MODE the room starts empty and only real messages appear.
+    if (!DEMO_MODE) return [];
     const pool = [hostUsername, ...KICK_USERNAMES];
     const out: KickMessage[] = [];
     for (let i = 0; i < SEED_COUNT; i++) {
@@ -867,6 +890,9 @@ function KickStyleChatBody({
   // periodically. Per-message color + avatar are pre-computed so
   // the row render stays a pure JSX assembly.
   useEffect(() => {
+    // Same reason as the seed above: this interval invents messages under
+    // real usernames (the host included). Demo seam only.
+    if (!DEMO_MODE) return;
     const pool = [hostUsername, ...KICK_USERNAMES];
     const mintHash = hashUsername(launchMint);
     let i = 0;
@@ -1005,16 +1031,105 @@ function KickStyleChatBody({
  *  progress bar, CTA) is unchanged. */
 function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
   const [amount, setAmount] = useState<string>("");
+  // Real contribution path — the same useTokenTrade stack SimpleSwapPanel
+  // (the sibling swap body in this very bubble) executes through. A presale
+  // contribution is a curve buy with no tokens-out leg (minTokensOut: 0n).
+  const trade = useTokenTrade(launch);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  // Reset whenever the drawer points the body at a different launch so
+  // prior input doesn't bleed forward (mirrors SimpleSwapPanel).
+  useEffect(() => {
+    setAmount("");
+    setError(null);
+    setSuccess(null);
+  }, [launch.mint]);
   const raised = launch.raisedSol ?? 0;
   const goal = launch.graduationSol ?? 1;
   const pct = Math.min(100, (raised / goal) * 100);
+  // USD-first (founder 2026-08-23): the typed contribution is DOLLARS;
+  // the on-chain SOL leg is sized at submit via the live oracle.
+  const { price: solUsd } = useSolUsd();
   const numeric = Number(amount) || 0;
-  const max = 5; // 5 SOL ceiling per contribution — matches presale UX
+  const valid = Number.isFinite(numeric) && numeric > 0;
+
+  async function handleSubmit() {
+    if (!trade.ready) {
+      try {
+        await trade.connect();
+      } catch (e) {
+        setError(
+          e instanceof Error
+            ? `Wallet connect failed: ${e.message}`
+            : "Wallet connect failed."
+        );
+      }
+      return;
+    }
+    if (!valid) return;
+    if (!trade.configured) {
+      setError(
+        `Launchpad not configured (${trade.missingEnvKeys.join(", ")}).`
+      );
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      // Whitelist-Only Bonding Curve gate — the same pre-flight
+      // SimpleSwapPanel runs before curve buys. No-op for non-gated
+      // launches (returns allowed:true).
+      if (!trade.isAmm && trade.walletAddress) {
+        const gate = await checkPresaleWhitelist(
+          launch.mint,
+          trade.walletAddress
+        );
+        if (!gate.allowed) {
+          setError(
+            gate.reason || "This coin's bonding curve is whitelist-only."
+          );
+          return;
+        }
+      }
+      // Dollars → SOL at the LIVE rate; no rate ⇒ no contribution.
+      if (solUsd == null || solUsd <= 0) {
+        setError("Live price unavailable — try again in a moment.");
+        return;
+      }
+      // A PRESALE_FIXED contribution has no tokens-out leg → no slippage
+      // guard (minTokensOut: 0n), same as every sibling presale surface.
+      const result = await trade.buy(numeric / solUsd, getActivePreset().slippagePct, {
+        minTokensOut: 0n,
+      });
+      setSuccess(result.signature);
+      setAmount("");
+    } catch (e) {
+      if (e instanceof NoWalletError) {
+        setError("Wallet not ready. Reconnect and try again.");
+      } else if (e instanceof TxError) {
+        setError(`${e.code}: ${e.message}`);
+      } else {
+        setError(e instanceof Error ? e.message : "Contribution failed.");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const ctaLabel = !trade.ready
+    ? "Connect wallet to trade"
+    : submitting
+      ? "Sending tx…"
+      : "Contribute";
+  const ctaDisabled = trade.ready && (!valid || submitting);
+  const max = 750; // \$750 ceiling per contribution (≈ the old 5 SOL cap)
   const sliderPct = Math.max(0, Math.min(100, (numeric / max) * 100));
   const presets: Array<{ label: string; value: number }> = [
-    { label: "0.1", value: 0.1 },
-    { label: "0.5", value: 0.5 },
-    { label: "1", value: 1 },
+    { label: "$25", value: 25 },
+    { label: "$100", value: 100 },
+    { label: "$250", value: 250 },
     { label: "Max", value: max },
   ];
   const creatorAvatar =
@@ -1074,7 +1189,7 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
             {numeric.toFixed(numeric === Math.floor(numeric) ? 1 : 2)}
           </span>
           <span className="text-[16px] leading-none font-extrabold uppercase tracking-wider text-blue-300">
-            SOL
+            USD
           </span>
         </div>
         <input
@@ -1085,7 +1200,7 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
           max={max}
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
-          aria-label="Contribution amount in SOL"
+          aria-label="Contribution amount in USD"
           className="absolute inset-0 opacity-0 cursor-text"
         />
       </label>
@@ -1116,7 +1231,7 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
           type="range"
           min={0}
           max={max}
-          step={0.01}
+          step={1}
           value={Math.min(max, Math.max(0, numeric))}
           onChange={(e) => setAmount(e.target.value)}
           aria-label="Contribution amount slider"
@@ -1144,7 +1259,12 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
             Raised
           </span>
           <span className="text-blue-300 font-extrabold">
-            {raised.toFixed(2)} / {goal.toFixed(0)} SOL · {pct.toFixed(0)}%
+            {solUsd != null
+              ? `$${Math.round(raised * solUsd).toLocaleString()} / $${Math.round(
+                  goal * solUsd
+                ).toLocaleString()}`
+              : "— / —"}{" "}
+            · {pct.toFixed(0)}%
           </span>
         </div>
         <div className="h-1.5 rounded-full bg-ink-800 overflow-hidden border border-ink-700/70">
@@ -1162,14 +1282,40 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
 
       {/* CTA — blue pill, same size + shape as SimpleSwapPanel's
           Place Trade CTA, just blue. mt-auto pushes it down so the
-          footer row below sits at the bubble's bottom edge. */}
+          footer row below sits at the bubble's bottom edge. Now a REAL
+          contribution: connect → whitelist gate → trade.buy (curve,
+          minTokensOut 0n), with SimpleSwapPanel's CTA state grammar. */}
       <button
         type="button"
-        className="mt-auto w-full h-12 rounded-xl bg-blue-500 hover:bg-blue-400 text-white text-[13px] font-extrabold uppercase tracking-wider transition active:scale-[0.98]"
-        style={{ boxShadow: "0 10px 28px -10px rgba(59,130,246,0.65)" }}
+        onClick={handleSubmit}
+        disabled={ctaDisabled}
+        className={cn(
+          "mt-auto w-full h-12 rounded-xl text-[13px] font-extrabold uppercase tracking-wider transition inline-flex items-center justify-center gap-2",
+          ctaDisabled
+            ? "bg-ink-800 text-ink-500 cursor-not-allowed border border-ink-700"
+            : "bg-blue-500 hover:bg-blue-400 text-white active:scale-[0.98]"
+        )}
+        style={
+          ctaDisabled
+            ? undefined
+            : { boxShadow: "0 10px 28px -10px rgba(59,130,246,0.65)" }
+        }
       >
-        Contribute
+        {!trade.ready && <Wallet size={14} />}
+        {ctaLabel}
       </button>
+
+      {/* Inline status banners — same grammar as SimpleSwapPanel. */}
+      {error && (
+        <div className="rounded-lg border border-rose-400/45 bg-rose-500/10 px-2.5 py-1.5 text-[10px] text-rose-200 font-bold">
+          {error}
+        </div>
+      )}
+      {success && (
+        <div className="rounded-lg border border-green-400/55 bg-green-500/15 px-2.5 py-1.5 text-[10px] text-green-200 font-bold font-mono break-all">
+          tx: {success.slice(0, 24)}…
+        </div>
+      )}
 
       {/* Footer row — token graphic + $TICKER bottom-left, Σ +
           "Sigma" wordmark bottom-right. Same shape, same size,
@@ -1212,5 +1358,28 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
       </div>
     </div>
   );
+}
+
+/** Ask the server whether `wallet` may buy on `mint`'s bonding curve
+ *  (Whitelist-Only Bonding Curve gate). Local mirror of the module-
+ *  private helper in SimpleSwapPanel / TradeViewV2 — fails OPEN on
+ *  any network/parse error so a transient outage never blocks normal
+ *  trading; the on-chain program remains the final arbiter either way. */
+async function checkPresaleWhitelist(
+  mint: string,
+  walletAddr: string
+): Promise<{ allowed: boolean; reason: string }> {
+  try {
+    const res = await fetch(
+      `/api/launchpad/whitelist/check?mint=${encodeURIComponent(
+        mint
+      )}&wallet=${encodeURIComponent(walletAddr)}`
+    );
+    if (!res.ok) return { allowed: true, reason: "" };
+    const body = (await res.json()) as { allowed?: boolean; reason?: string };
+    return { allowed: body.allowed !== false, reason: body.reason ?? "" };
+  } catch {
+    return { allowed: true, reason: "" };
+  }
 }
 

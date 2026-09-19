@@ -30,6 +30,11 @@ import {
   activePresales,
   liveFairLaunches,
 } from "@/components/launchpad/fakeLaunches";
+import {
+  withDemoFairLaunches,
+  withDemoPresales,
+} from "@/lib/launchpad/demoLaunches";
+import { withDemoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
 
 export const metadata = {
   title: "Launchpad · Sigma",
@@ -45,6 +50,10 @@ export default async function LaunchpadPage({
   const sp = await searchParams;
   // Coerce the URL param to our tab union. The Sigma Terminal defaults
   // to the Trending board; recognised tabs deep-link straight in.
+  // ⚠️ Every member of LaunchpadTab that the layout actually renders must be
+  // listed here. "perps" was missing, so the client wrote ?tab=perps via
+  // router.replace and any reload or shared deep-link silently landed the user
+  // back on Trending.
   const TABS: LaunchpadTab[] = [
     "trending",
     "dex",
@@ -52,6 +61,7 @@ export default async function LaunchpadPage({
     "creator",
     "presale",
     "predictions",
+    "perps",
   ];
   const initialTab: LaunchpadTab = TABS.includes(sp?.tab as LaunchpadTab)
     ? (sp!.tab as LaunchpadTab)
@@ -107,6 +117,14 @@ export default async function LaunchpadPage({
     presales = activePresales();
   }
 
+  // DEMO_MODE stand-in for the Creators / Pre-Sales cue grids. The TokenLaunch
+  // table is empty in this environment, so both tabs render "No launches yet."
+  // Each helper is a no-op when its own query returned rows (real data always
+  // wins, per side) and returns [] with the flag off — production keeps the
+  // honest empty state it has today.
+  fairLaunches = withDemoFairLaunches(fairLaunches);
+  presales = withDemoPresales(presales);
+
   // Signed-in viewer — feeds the bottom bar's PnL share card (real avatar,
   // username, wallet, follower/following counts). Degrades gracefully.
   let viewer: TerminalViewer | null = null;
@@ -142,7 +160,7 @@ export default async function LaunchpadPage({
     <LaunchpadPageLayout
       fairLaunches={fairLaunches}
       presales={presales}
-      predictionMarkets={predictionMarkets}
+      predictionMarkets={withDemoPredictionMarkets(predictionMarkets)}
       initialTab={initialTab}
       viewer={viewer}
     />

@@ -31,7 +31,13 @@
 //      handles the deploy race.
 //
 // Quiet skip if:
-//   • NEXT_PUBLIC_APP_URL isn't set (no Next.js side to query)
+//   • NEXT_PUBLIC_APP_URL isn't set (no Next.js side to query). ⚠️ That is the
+//     DEFAULT under launchd: ops/launchd/com.sigma.realtime.plist.template
+//     injects only PATH, and server/.env has no NEXT_PUBLIC_APP_URL — so the
+//     reconcile that exists to survive reboots never runs there, and the skip
+//     is logged at info level as if it were expected. It works under
+//     scripts/ops/run-sidecars.sh only because that supervisor sources the
+//     repo-root .env into every child. Set NEXT_PUBLIC_APP_URL in server/.env.
 //   • INTERNAL_API_KEY / SUPABASE_SERVICE_ROLE_KEY isn't set
 //   • The GET returns 0 streams (normal: no live rooms right now)
 //

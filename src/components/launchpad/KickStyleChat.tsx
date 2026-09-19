@@ -4,6 +4,7 @@
 // live room and the per-token "Live Chat" tab render the IDENTICAL component
 // (small square PFPs, colored @handles, fast-moving messages). Seeded per
 // launch mint, so every token gets its own dedicated, deterministic room.
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   lazy,
   memo,
@@ -15,11 +16,14 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { MessageCircle, Quote, Repeat2 } from "lucide-react";
+import { MessageCircle, PictureInPicture2, Quote, Repeat2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { ItemActionsMenu } from "./ItemActionsMenu";
 import { useShareDM } from "./useShareDM";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
+import { makeReactionSource } from "@/lib/reaction-sources";
 
 // Lazy so the post composer isn't pulled into the chat's initial bundle — it
 // only loads when a user picks "Quote post" on a message.
@@ -30,7 +34,7 @@ const CreatePostModal = lazy(() =>
 );
 
 /** What the per-message ⋯ menu can do. */
-type ChatMsgAction = "dm" | "repost" | "quote";
+type ChatMsgAction = "dm" | "repost" | "quote" | "react";
 
 /* ── Kick-style fast chat ─────────────────────────────────────── */
 
@@ -99,7 +103,7 @@ const KICK_MESSAGES = [
   "delete this",
   "scam",
   "early early early",
-  "5 SOL in",
+  "$500 in",
   "wen moon",
   "fud is loud, smart money quiet",
   "bonding curve almost full",
@@ -236,6 +240,11 @@ const KickStyleRow = memo(function KickStyleRow({
             icon: Quote,
             onClick: () => onAction("quote", message),
           },
+          {
+            label: "React",
+            icon: PictureInPicture2,
+            onClick: () => onAction("react", message),
+          },
         ]}
       />
     </div>
@@ -285,6 +294,11 @@ export function KickStyleChatBody({
     // Pool includes the room host so they appear in the Fast Chat
     // stream alongside everyone else — picked up by the green
     // treatment via colorForUsername.
+    // The seeded stream puts words in the REAL creator's mouth (the pool
+    // literally includes hostUsername, and KICK_MESSAGES contains "scam",
+    // "+10% in 5 minutes wtf"). That is a demo-only affordance: outside
+    // DEMO_MODE the room starts empty and only real messages appear.
+    if (!DEMO_MODE) return [];
     const pool = [hostUsername, ...KICK_USERNAMES];
     const out: KickMessage[] = [];
     for (let i = 0; i < SEED_COUNT; i++) {
@@ -309,6 +323,9 @@ export function KickStyleChatBody({
   // periodically. Per-message color + avatar are pre-computed so
   // the row render stays a pure JSX assembly.
   useEffect(() => {
+    // Same reason as the seed above: this interval invents messages under
+    // real usernames (the host included). Demo seam only.
+    if (!DEMO_MODE) return;
     const pool = [hostUsername, ...KICK_USERNAMES];
     const mintHash = hashUsername(launchMint);
     let i = 0;
@@ -375,11 +392,15 @@ export function KickStyleChatBody({
   }
 
   // ── Per-message ⋯ menu actions ──
-  // DM the sender (pre-targeted), repost the message to the timeline, or
-  // quote-post it to the For You feed — reusing the same DM share modal +
-  // post composer the rest of the launchpad uses.
+  // DM the sender (pre-targeted), repost the message to the timeline,
+  // quote-post it to the For You feed, or react to it in the Clip Studio —
+  // reusing the same DM share modal + post composer + reaction launcher the
+  // rest of the launchpad uses.
   const { shareViaDM, dmModal } = useShareDM();
   const [quoteMsg, setQuoteMsg] = useState<KickMessage | null>(null);
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
 
   // Hold the live handlers in a ref so the dispatcher handed to the (memo'd)
   // rows stays referentially stable — rows then never re-render on a
@@ -410,6 +431,17 @@ export function KickStyleChatBody({
       }).catch(() => {
         /* best-effort — surfaces on the timeline on next load */
       });
+    } else if (type === "react") {
+      // Chat message → reaction source: the line renders as a quote card
+      // under the camera (no media on a fast-chat message).
+      setReactSource(
+        makeReactionSource({
+          id: `chat-react-${m.id}`,
+          title: `@${m.username} in Live Chat`,
+          postText: m.text,
+          author: { username: m.username, avatarUrl: m.avatarUrl },
+        })
+      );
     } else {
       setQuoteMsg(m);
     }
@@ -504,6 +536,13 @@ export function KickStyleChatBody({
           </div>,
           document.body
         )}
+
+      {/* Clip Studio in reaction mode — camera over the quoted chat line.
+          Portals itself to <body>, lazy until the first open. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
     </div>
   );
 }

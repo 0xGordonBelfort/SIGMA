@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { PrivyAppProvider } from "@/lib/privy/PrivyAppProvider";
 import { SigmaWalletBridge } from "@/lib/solana/SigmaWalletBridge";
+import { EmbeddedWalletLinker } from "@/lib/privy/EmbeddedWalletLinker";
 
 export const metadata: Metadata = {
   title: "Sigma — The Social Σxchange",
@@ -11,7 +12,11 @@ export const metadata: Metadata = {
   openGraph: {
     title: "Sigma — The Social Σxchange",
     description: "Trade memes, make live predictions, mine Diamonds. The fastest-growing social DeFi layer on Solana.",
-    images: ["/og.png"],
+    // No `images` entry on purpose: public/og.png has never existed (public/
+    // ships Anchor.jpg, diamonds/ and sigma-logo.svg only), so every shared
+    // link resolved its OpenGraph image to a 404 — and several scrapers cache
+    // that failure. Re-add `images: ["/og.png"]` the moment a real 1200×630
+    // public/og.png lands; until then a card with no image beats a broken one.
   },
 };
 
@@ -45,6 +50,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               Privy SDK isn't installed (the inner useWallets() stub
               returns [] and the bridge stays dormant). */}
           <SigmaWalletBridge />
+          {/* EmbeddedWalletLinker backfills User.embeddedWalletAddress on any
+              page, not just the money surfaces that happen to call
+              useSigmaWallet(). Privy provisions asynchronously, so onboarding
+              often submits before an address exists and the account is created
+              without one; this is what eventually links it. Renders nothing. */}
+          <EmbeddedWalletLinker />
           {children}
         </PrivyAppProvider>
       </body>

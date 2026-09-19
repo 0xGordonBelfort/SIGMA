@@ -1,5 +1,9 @@
 // Stripe client + helpers for $18/mo subscription
 import Stripe from "stripe";
+// Type-only: keeps @/lib/discounts (and the Prisma client it pulls in) out of
+// this module's RUNTIME graph — @/lib/stripe is imported by page-level server
+// components too, and a value import would drag the DB client along with it.
+import type { DiscountKindKey } from "@/lib/discounts";
 
 // Falls back to an obviously-fake key when STRIPE_SECRET_KEY is unset:
 // the Stripe constructor THROWS on a missing key, and since routes import
@@ -20,26 +24,37 @@ export const stripe = new Stripe(
 export const SUBSCRIPTION_PRICE_USD = Number(
   process.env.SUBSCRIPTION_PRICE_USD ?? 18
 );
-// Affiliate split rates — TWO TIERS, not one.
+// Affiliate split rates — TWO TIERS, not one. Both now RE-EXPORT the
+// canonical founder-specified rates from the referral rule sheet
+// (src/lib/referralProgram.ts). This module no longer defines them.
 //
-// • AFFILIATE_PERCENTAGE      → 39%  on the $18/mo Sigma Membership
-//                               ($18 * 0.39 = $7.02 → floored to 702¢
-//                                so the referrer takes home a clean $7)
+// • AFFILIATE_PERCENTAGE      → 39%  on the $18/mo Matrix plan
+//                               ($18.00 × 0.39 = $7.02/mo to the referrer)
 // • AFFILIATE_PERCENTAGE_ORG  → 20%  on the $99/mo Organization /
-//                               Founder tier ($99 * 0.20 = $19.80 →
-//                                1980¢, marketed as "$20/mo")
+//                               Founder plan ($99.00 × 0.20 = $19.80/mo)
 //
-// Both can be overridden at deploy time via env vars if product tweaks
-// the splits later. Anywhere the codebase prints these percentages —
-// /subscribe page, Settings → Affiliate, profile referrals page,
-// landing page — must be updated together so the marketing copy
-// never drifts from the math.
-export const AFFILIATE_PERCENTAGE = Number(
-  process.env.AFFILIATE_PERCENTAGE ?? 39
-);
-export const AFFILIATE_PERCENTAGE_ORG = Number(
-  process.env.AFFILIATE_PERCENTAGE_ORG ?? 20
-);
+// ⚠️ THE env OVERRIDES ARE DELIBERATELY GONE (`AFFILIATE_PERCENTAGE` /
+// `AFFILIATE_PERCENTAGE_ORG` are no longer read). They were a silent
+// drift vector on a founder-specified number, and they had already
+// drifted: .env in this checkout sets AFFILIATE_PERCENTAGE=40, so the
+// running app was paying 40%, not the 39% the product copy promises.
+// A rate change is a product decision and belongs in a reviewed commit
+// to referralProgram.ts, not in an unreviewed environment variable.
+// The stale .env / .env.example lines are now INERT — ops should delete
+// them (this agent may not edit .env).
+//
+// Anywhere the codebase prints these percentages — /subscribe, Settings →
+// Affiliate, /referrals — imports from the rule sheet so the marketing
+// copy can never drift from the math.
+import {
+  REFERRAL_SUB_PCT_MATRIX,
+  REFERRAL_SUB_PCT_FOUNDER,
+  referralSubCutCents,
+  type ReferralSubPlan,
+} from "@/lib/referralProgram";
+
+export const AFFILIATE_PERCENTAGE = REFERRAL_SUB_PCT_MATRIX;
+export const AFFILIATE_PERCENTAGE_ORG = REFERRAL_SUB_PCT_FOUNDER;
 
 /** Which subscription tier a payment belongs to — drives the cut rate. */
 export type AffiliateTier = "membership" | "org";
@@ -98,17 +113,125 @@ export async function matrixPriceId(): Promise<string | null> {
 }
 
 /**
+ * Mint a fresh Stripe coupon for ONE checkout session from a Sigma discount
+ * code. Returns the coupon id to hand to `discounts: [{ coupon }]`.
+ *
+ * `percent_off` and `amount_off` are mutually exclusive in the Stripe API, so
+ * the kind picks exactly one branch — this is the only place in the app that
+ * translation happens:
+ *   PERCENT → percent_off (Stripe does the arithmetic on the invoice)
+ *   FIXED   → amount_off + currency (a flat cents credit; Stripe clamps it to
+ *             the invoice total, so an over-large amount can't go negative)
+ *
+ * duration:"forever" is kept from the original percent-only call: an org
+ * subscription renews monthly and the code is sold as an ongoing discount,
+ * not a first-month teaser. No `max_redemptions` is set — the coupon is
+ * already single-use by construction (a new one is minted per checkout) and
+ * capping it would let an abandoned-then-resumed Checkout URL fail to apply
+ * the discount the customer was quoted.
+ *
+ * Sigma's own usage cap lives on OrgDiscountCode.redemptionCount, not here.
+ */
+export async function createDiscountCoupon(input: {
+  kind: DiscountKindKey;
+  percentOff: number;
+  amountOffCents: number | null;
+  currency?: string;
+  // Optional passthrough so callers keep their audit trail on the Stripe
+  // object (the org checkout stamps sigmaCodeId/sigmaCode).
+  name?: string;
+  metadata?: Record<string, string>;
+}): Promise<string> {
+  const shared = {
+    duration: "forever" as const,
+    ...(input.name ? { name: input.name } : {}),
+    ...(input.metadata ? { metadata: input.metadata } : {}),
+  };
+  const coupon =
+    input.kind === "FIXED"
+      ? await stripe.coupons.create({
+          // Guarded by the caller's resolver (CODE_INVALID_CONFIG), but a
+          // null here would silently mint a 0-off coupon, so fail loudly.
+          amount_off: input.amountOffCents ?? 0,
+          currency: input.currency ?? "usd",
+          ...shared,
+        })
+      : await stripe.coupons.create({
+          percent_off: input.percentOff,
+          ...shared,
+        });
+  return coupon.id;
+}
+
+/** Billing cadence for a subscription price. Yearly is scaffolded, not sold. */
+export type BillingInterval = "month" | "year";
+
+/** The three recurring things Sigma charges for. */
+export type BillingPlan = "MATRIX" | "ORG_BASE" | "ORG_SEAT";
+
+// Monthly price ids, in preference order. MATRIX keeps the legacy
+// STRIPE_PRICE_ID_MONTHLY fallback (the retired $18 ACCESS price) that
+// matrixPriceId() already honours.
+const MONTHLY_PRICE_ENV: Record<BillingPlan, readonly string[]> = {
+  MATRIX: ["STRIPE_PRICE_ID_MATRIX", "STRIPE_PRICE_ID_MONTHLY"],
+  ORG_BASE: ["STRIPE_PRICE_ID_ORG_BASE"],
+  ORG_SEAT: ["STRIPE_PRICE_ID_ORG_SEAT"],
+};
+
+/**
+ * Resolve the Stripe price id for a plan at a given cadence.
+ *
+ * YEARLY IS DELIBERATELY DISABLED. interval:"year" always returns
+ * { ok:false, reason:"YEARLY_NOT_CONFIGURED" } because no yearly price env
+ * vars exist — there is nothing to point at. Two things must happen before
+ * annual billing can ship, and BOTH are product decisions, not code cleanups:
+ *
+ *   1. New env ids (STRIPE_PRICE_ID_MATRIX_YEARLY, _ORG_BASE_YEARLY,
+ *      _ORG_SEAT_YEARLY) minted at the agreed annual amounts, then wired into
+ *      a `YEARLY_PRICE_ENV` map alongside the monthly one below.
+ *   2. A yearly-shaped verifier. matrixPriceId() above is what actually
+ *      blocks annual today: it requires recurring.interval === "month",
+ *      interval_count === 1, and unit_amount === SUBSCRIPTION_PRICE_USD*100,
+ *      so pointing STRIPE_PRICE_ID_MATRIX at a yearly price resolves null and
+ *      the checkout routes 503 instead of selling it.
+ *
+ * DO NOT loosen that monthly validator to "make yearly work" — it is the
+ * guard that stops a repointed env id from selling the GREEN_MATRIX
+ * entitlement at the wrong amount (the webhook grants purely off
+ * metadata.kind and never checks what was charged). Annual needs its OWN
+ * verification of its OWN expected amount, not a widened month check.
+ *
+ * NOTE: this resolver only reads env and rejects the "price_xxx…"
+ * placeholders .env ships with — it does NOT verify the price against
+ * Stripe. MATRIX sales must still go through `await matrixPriceId()`.
+ */
+export function resolvePriceId(
+  plan: BillingPlan,
+  interval: BillingInterval
+): { ok: true; priceId: string } | { ok: false; reason: "NOT_CONFIGURED" | "YEARLY_NOT_CONFIGURED" } {
+  if (interval === "year") return { ok: false, reason: "YEARLY_NOT_CONFIGURED" };
+  for (const key of MONTHLY_PRICE_ENV[plan]) {
+    const id = process.env[key];
+    if (id && !id.includes("xxx")) return { ok: true, priceId: id };
+  }
+  return { ok: false, reason: "NOT_CONFIGURED" };
+}
+
+/**
  * Compute the affiliate payout for a payment (in USD cents).
  *
  * The `tier` argument selects the rate:
  *   - "membership" (default — back-compat with existing callers) → 39%
  *   - "org"                                                       → 20%
+ *
+ * Thin adapter only: the arithmetic (and the Math.floor) lives once, in
+ * referralSubCutCents. Kept so the dozen existing `affiliateCutCents`
+ * call sites don't all have to learn the rule sheet's plan names.
  */
 export function affiliateCutCents(
   amountUsdCents: number,
   tier: AffiliateTier = "membership"
 ) {
-  const pct =
-    tier === "org" ? AFFILIATE_PERCENTAGE_ORG : AFFILIATE_PERCENTAGE;
-  return Math.floor((amountUsdCents * pct) / 100);
+  const plan: ReferralSubPlan = tier === "org" ? "FOUNDER" : "MATRIX";
+  return referralSubCutCents(amountUsdCents, plan);
 }

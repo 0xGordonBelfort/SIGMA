@@ -32,7 +32,17 @@ router.post("/token", requireInternalKey, async (req, res) => {
       roomJoin: true,
       canPublish,
       canSubscribe,
-      canPublishData: true,
+      // ⚠️ MIRRORS canPublish — it must not be an unconditional `true`.
+      //
+      // The Next route ties these two together deliberately (see the comment
+      // at src/app/api/streams/[id]/token/route.ts, "Data packets are a
+      // publisher capability too"): granting listeners the data channel opens
+      // a spoofing surface for whatever in-room feature adopts it first.
+      // NEXT_PUBLIC_REALTIME_SERVER_URL is set, so THIS is the live issuer —
+      // hard-coding true here silently reversed that decision for every token
+      // the app actually mints, and handed the data channel to listeners and
+      // to force-muted speakers whose publish rights were just revoked.
+      canPublishData: canPublish,
     });
 
     const token = await at.toJwt();

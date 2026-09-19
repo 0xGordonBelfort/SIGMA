@@ -33,10 +33,15 @@ export async function POST(
   if (!community) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
 
   // Re-check the gate server-side: only holders may join (requirement #3).
+  // `fresh` skips the 30s TTL cache the read paths use: this call grants a
+  // PERSISTENT membership row, and membership skips the gate entirely from then
+  // on, so it must be decided on a live read rather than an answer that may be
+  // up to half a minute old.
   const access = await checkCommunityAccessForUser({
     userId: user.id,
     gateMint: community.gateMint,
     minHoldRaw: community.minHoldRaw,
+    fresh: true,
   });
   if (!access.allowed) {
     return NextResponse.json({ error: "GATE_NOT_MET" }, { status: 403 });

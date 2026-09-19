@@ -15,14 +15,18 @@
 //     transfer (SOL or USDC) that signs through the SAME window-scoped
 //     SigmaWalletBridge signer the trade paths use. This component
 //     never sees a private key — it only opens the modal.
-// IN-PANEL TABS: the "Dashboard" and "Referrals" buttons no longer
-// navigate away — they switch the panel to compact in-panel views
-// (PanelDashboardTab / PanelReferralsTab, both REAL data). Each tab
-// header keeps a ChevronLeft back affordance plus an "Open full page"
-// link to /dashboard or /referrals for the full experience. The tab
+// IN-PANEL TABS + FULL PAGES (round 31): the primary "Dashboard" and
+// "Referrals" buttons both NAVIGATE — to /dashboard and /referrals —
+// and each keeps a small "Quick view in panel" link underneath that
+// opens the compact in-panel view instead (PanelDashboardTab /
+// PanelReferralsTab, both REAL data). Each tab header keeps a
+// ChevronLeft back affordance plus an "Open full page" link. The tab
 // components mount lazily on first open (never on hover of the wallet
 // view) and stay mounted-but-hidden afterwards so their fetched data
 // is cached for the life of the panel.
+// The Membership tab/button was REMOVED from this panel in round 31 —
+// membership management now lives on the full /dashboard page
+// (PanelMembershipTab is reused there as the Membership section).
 
 import { useRef, useState } from "react";
 import Link from "next/link";
@@ -46,12 +50,24 @@ import { cn } from "@/lib/utils";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
+import {
+  useLedgerBalance,
+  microUsdToDisplay,
+} from "@/lib/ledger/useLedgerBalance";
+import {
+  WalletIdentityHeader,
+  type WalletMe,
+} from "@/components/wallet/WalletIdentityHeader";
 import { PanelDashboardTab } from "@/components/wallet/PanelDashboardTab";
 import { PanelReferralsTab } from "@/components/wallet/PanelReferralsTab";
 
 /** Which in-panel view is showing. "wallet" is the classic panel;
  *  "dashboard" / "referrals" are the compact in-panel tabs. */
 type PanelView = "wallet" | "dashboard" | "referrals";
+
+/** Solana base58 — the same shape the server's isValidSolana() enforces.
+ *  Used to keep an EVM (0x…) address out of the copyable address chip. */
+const SOLANA_ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 function shortAddr(a: string): string {
   if (a.length <= 9) return a;
@@ -76,6 +92,7 @@ export function PortfolioPanel({
   address,
   referralUrl,
   showDashboard = false,
+  me = null,
   accountMenu,
 }: {
   /** Positioning + any extra classes for the floating panel. The caller
@@ -93,6 +110,12 @@ export function PortfolioPanel({
    *  the Sigma Terminal top-right portfolio popover omits it so the
    *  Dashboard shortcut stays scoped to the nav wallet menu. */
   showDashboard?: boolean;
+  /** Viewer identity for the header card. Resolved by the CALLER and
+   *  passed down rather than fetched here: this panel unmounts on close
+   *  and its footer trigger opens on HOVER, so fetching inside would
+   *  refire /api/me — a Supabase auth round-trip plus three queries —
+   *  on every incidental mouse pass. Null renders no header. */
+  me?: WalletMe | null;
   /** Optional account-action controls (Add another account, Connect /
    *  change wallet, Sign out) rendered in a divided section at the very
    *  bottom of the panel. Only the left-nav footer wallet dropdown
@@ -141,16 +164,57 @@ export function PortfolioPanel({
   // The footer passes the resolved address (external > embedded); the Terminal
   // instance passes none, so fall back to the live embedded-wallet address so
   // both mounts show the real address rather than an em dash.
-  const shownAddress = address ?? wallet.address;
+  //
+  // SOLANA ONLY — same rule as the Dashboard tab below. The footer's
+  // `displayedAddress` prefers whatever its own picker connected, which can be
+  // an 0x… MetaMask/Ethereum address, but everything this chip sits beside is
+  // the embedded SOLANA wallet: `solBalance`/`usdValue` come from
+  // useSigmaWallet, and Deposit / Withdraw act on that wallet. A tester
+  // copying an Ethereum address out of a panel headed "Your balance" and
+  // sending SOL to it loses the funds unrecoverably, and nothing on screen
+  // said which chain it was. So a non-Solana address never reaches the chip.
+  const shownAddress =
+    address && SOLANA_ADDRESS_RE.test(address) ? address : wallet.address;
+  // ── THE USD LEG COMES FROM THE LEDGER ──
+  // `wallet.usdcBalance` is an on-chain read through solanaConfig.ts, which is
+  // network-aware and DEFAULTS TO DEVNET while the USD ledger is MAINNET. It
+  // reports 0 for a user holding real money. A unified USD balance is not one
+  // chain's token balance — read the ledger. SOL stays a wallet read; SOL is
+  // not a ledger asset.
+  //
+  // NOTE this is a DISPLAY/withdraw surface. BadgesModal and
+  // CreatorSubscribeModal deliberately keep the on-chain read, because they
+  // SPEND on-chain USDC directly via createTransferInstruction — gating those
+  // on a ledger figure would offer purchases the chain cannot fund.
+  const ledger = useLedgerBalance();
+  // ── A FAILED OR UNAUTHENTICATED READ IS NOT A ZERO BALANCE ──
+  // This collapsed loaded-empty, still-loading and failed-or-401 into one
+  // confident 0 — and that 0 then GATED a money action. The file read neither
+  // ledger.loading nor ledger.error anywhere.
+  //
+  // A user with $4,000 in the ledger and 0 devnet SOL (solBalance is 0, not
+  // null, by design) whose /api/ledger/balance 500s — or whose session cookie
+  // has gone stale, which returns null with error === null — saw "$0.00" under
+  // "Available" and a DISABLED Withdraw reading "Nothing to withdraw yet —
+  // fund your wallet first." A false zero and a false explanation, and
+  // wallet.ready is TRUE in the stale-session case so the honest "Sign in to
+  // withdraw" branch never showed either.
+  const ledgerUsd = ledger.balance
+    ? microUsdToDisplay(ledger.balance.available)
+    : null;
+  // Only a LOADED, non-erroring read may be treated as authoritative zero.
+  const balanceKnown = !ledger.loading && !ledger.error && ledger.balance != null;
+
   const solBalance = wallet.solBalance;
+  // USD-first: the hero figure is dollars. Withheld ("—") until BOTH the
+  // balance and the live rate exist — never valued at a guessed price.
   const usdValue =
-    solBalance != null
-      ? solBalance * (solUsd ?? 0) + (wallet.usdcBalance ?? 0)
+    // Ledger USD (multichain) + SOL priced at the LIVE rate only —
+    // `solUsd ?? 0` would value real SOL at $0 while the oracle is
+    // down, so the whole figure is withheld until the rate exists.
+    solBalance != null && solUsd != null && ledgerUsd != null
+      ? solBalance * solUsd + ledgerUsd
       : null;
-  const solLabel =
-    solBalance == null
-      ? "—"
-      : `${solBalance.toLocaleString(undefined, { maximumFractionDigits: 4 })} SOL`;
   const usdLabel =
     usdValue == null
       ? "—"
@@ -180,10 +244,34 @@ export function PortfolioPanel({
       role="dialog"
       aria-label="Portfolio"
       className={cn(
-        "z-[120] w-[320px] rounded-2xl border border-ink-700 bg-ink-800 p-4 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]",
+        // overflow-hidden is REQUIRED once the identity header is present:
+        // its banner is full-bleed (-mx-4 -mt-4) and would otherwise square
+        // off the panel's rounded-2xl top corners.
+        "z-[120] w-[320px] overflow-hidden rounded-2xl border border-ink-700 bg-ink-800 p-4 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]",
         className
       )}
     >
+      {/* Identity first — whose wallet this is, before what is in it. Same
+          card the top-bar dropdown heads with, now shared rather than
+          duplicated.
+
+          Rendered OUTSIDE walletViewRef on purpose: that ref's offsetHeight
+          is snapshotted into `tabMinHeight` and applied to the Dashboard /
+          Referrals tab wrappers, so a ~150px header inside it would inflate
+          every tab's min-height. An identity card should also persist across
+          tab views rather than vanish when you switch. */}
+      {me && (
+        <WalletIdentityHeader
+          me={me}
+          // The panel sits on ink-800, not the top bar's #151815, so the
+          // avatar ring and the banner scrim have to blend into THIS surface.
+          surface="#242429"
+          bannerBg="#1c1c20"
+          handleClassName="text-blue-400"
+          mutedClassName="text-ink-400"
+        />
+      )}
+
       {/* ── WALLET VIEW ─────────────────────────────────────────────
           The classic panel content, untouched. Hidden (not unmounted)
           while a tab view shows so its local state — hide-balance,
@@ -224,10 +312,10 @@ export function PortfolioPanel({
         </div>
       </div>
       <div className="mt-1 text-[30px] font-black leading-none text-white tabular-nums">
-        {hidden ? "••••" : solLabel}
+        {hidden ? "••••" : usdLabel}
       </div>
       <div className="mt-1.5 text-[12px] text-ink-400">
-        {hidden ? "••••" : usdLabel} <span className="text-ink-500">Available</span>
+        <span className="text-ink-500">Available</span>
       </div>
 
       {/* Bubble eyeline row — wallet address (left) on the SAME
@@ -293,18 +381,26 @@ export function PortfolioPanel({
         <PortfolioAction
           icon={<ArrowUpRight size={16} />}
           title="Withdraw"
-          sub="SOL / USDC"
+          sub="USD or SOL"
           onClick={() => setWithdrawOpen(true)}
+          // Disable only on a KNOWN-empty balance. An unreadable one must not
+          // block the one action that could move the money it failed to read.
           disabled={
             !wallet.ready ||
-            ((wallet.solBalance ?? 0) <= 0 && (wallet.usdcBalance ?? 0) <= 0)
+            (balanceKnown &&
+              (wallet.solBalance ?? 0) <= 0 &&
+              (ledgerUsd ?? 0) <= 0)
           }
           hint={
             !wallet.ready
               ? "Sign in to withdraw."
-              : (wallet.solBalance ?? 0) <= 0 && (wallet.usdcBalance ?? 0) <= 0
-                ? "Nothing to withdraw yet — fund your wallet first."
-                : undefined
+              : ledger.error
+                ? "Balance unavailable — try again."
+                : balanceKnown &&
+                    (wallet.solBalance ?? 0) <= 0 &&
+                    (ledgerUsd ?? 0) <= 0
+                  ? "Nothing to withdraw yet — fund your wallet first."
+                  : undefined
           }
         />
         <PortfolioAction
@@ -322,39 +418,41 @@ export function PortfolioPanel({
         />
       </div>
 
-      {/* Dashboard — opens the in-panel Creator Dashboard tab (created
-          tokens + LP positions, each shareable to the timeline). Same
-          secondary (ghost) treatment as before so the green Referrals
-          button stays the primary action; the translucent-white fill
-          keeps it legible on the charcoal panel regardless of the
-          surface tone. Footer-only (gated on `showDashboard`) — the
-          Terminal top-right popover omits it. */}
+      {/* Dashboard — NAVIGATES to the full /dashboard Creator Dashboard
+          (round 31, matching the Referrals button's navigate-first
+          pattern); the compact in-panel view survives behind the small
+          "quick view" link below. Same secondary (ghost) treatment so
+          the green Referrals button stays the primary action. Footer-
+          only (gated on `showDashboard`) — the Terminal top-right
+          popover omits it. */}
       {showDashboard && (
-        <button
-          type="button"
-          onClick={() => openTab("dashboard")}
-          aria-label="Dashboard"
-          className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.05] border border-ink-700 hover:bg-white/[0.09] hover:border-green-400/40 text-white font-bold text-[14px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px"
-        >
-          <LayoutDashboard size={18} strokeWidth={2.25} />
-          <span>Dashboard</span>
-        </button>
+        <>
+          <Link
+            href="/dashboard"
+            aria-label="Dashboard"
+            className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.05] border border-ink-700 hover:bg-white/[0.09] hover:border-green-400/40 text-white font-bold text-[14px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px"
+          >
+            <LayoutDashboard size={18} strokeWidth={2.25} />
+            <span>Dashboard</span>
+          </Link>
+        </>
       )}
 
-      {/* Referrals CTA — pinned at the bottom of the dropdown; opens
-          the in-panel Referrals tab (totals, link, referred list).
-          Matches the left-nav "+ Create" button's proportions + brand
-          treatment (full width, h-11, rounded-xl, solid green, black
-          extrabold label, green glow + hover lift). */}
-      <button
-        type="button"
-        onClick={() => openTab("referrals")}
+      {/* Referrals CTA — pinned at the bottom of the dropdown; NAVIGATES
+          to the dedicated /referrals screen (recurring badge earnings,
+          token referrals, claim). The in-panel tab survives behind the
+          small "quick view" link below as a compact summary. Matches
+          the left-nav "+ Create" button's proportions + brand treatment
+          (full width, h-11, rounded-xl, solid green, black extrabold
+          label, green glow + hover lift). */}
+      <Link
+        href="/referrals"
         aria-label="Referrals"
         className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black font-extrabold text-[15px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px shadow-[0_10px_28px_-12px_rgba(74,222,128,0.7)]"
       >
         <Gift size={18} strokeWidth={2.75} />
         <span>Referrals</span>
-      </button>
+      </Link>
 
       {/* Account actions — only rendered when the caller supplies them
           (the left-nav footer wallet dropdown). Divided off from the

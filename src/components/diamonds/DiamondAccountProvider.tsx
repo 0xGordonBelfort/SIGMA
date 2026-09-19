@@ -75,9 +75,10 @@ type DiamondAccount = {
   /** The balance + states a buy of THIS bundle will use (see DiamondSpend). */
   spendFor: (bundle: DiamondBundleVM) => DiamondSpend;
   /** Settle a purchase. On-chain (real SOL + cNFT transfer) when the market is live
-   *  and the bundle is a real cNFT; otherwise the demo debit. Rejects on an on-chain
-   *  failure so the caller/modal can surface it. No-op if already owned or (when the
-   *  balance is known) unaffordable. */
+   *  and the bundle is a real cNFT; otherwise the demo debit. RESOLVING MEANS THE
+   *  PIECE IS OWNED — every other outcome rejects (already owned, unaffordable when
+   *  the balance is known, or an on-chain failure) so the caller/modal surfaces it
+   *  instead of showing a purchase that never happened. */
   buy: (bundle: DiamondBundleVM) => Promise<void>;
 };
 
@@ -148,21 +149,27 @@ export function DiamondAccountProvider({
 
   // Poll for the connected wallet address. The bridge publishes it imperatively
   // (no event to subscribe to), so a light poll picks up connect/disconnect.
+  // Hidden-tab ticks are skipped (house poller rule) — the first tick after
+  // refocus catches any reconnect that happened while backgrounded.
   useEffect(() => {
     if (!onchainLive) return;
-    const tick = () => setWalletAddr(readWalletAddress());
-    tick();
-    const id = setInterval(tick, 2000);
+    setWalletAddr(readWalletAddress());
+    const id = setInterval(() => {
+      if (!document.hidden) setWalletAddr(readWalletAddress());
+    }, 2000);
     return () => clearInterval(id);
   }, [onchainLive]);
 
   // Whenever the connected wallet changes, fetch its balance; keep it fresh on a
-  // slow interval so externally-funded SOL shows up without a reload.
+  // slow interval so externally-funded SOL shows up without a reload. Hidden-tab
+  // ticks skip the RPC round-trip entirely.
   useEffect(() => {
     if (!onchainLive) return;
     void refreshBalance();
     if (!walletAddr) return;
-    const id = setInterval(() => void refreshBalance(), 30000);
+    const id = setInterval(() => {
+      if (!document.hidden) void refreshBalance();
+    }, 30000);
     return () => clearInterval(id);
   }, [onchainLive, walletAddr, refreshBalance]);
 
@@ -195,7 +202,13 @@ export function DiamondAccountProvider({
 
   const buy = useCallback(
     async (bundle: DiamondBundleVM) => {
-      if (owned.has(bundle.id)) return;
+      // Every guard below THROWS rather than returning: the buy surfaces treat a
+      // resolved promise as "purchased" and flip to the success state, so a silent
+      // no-op here would report a purchase that moved no SOL and granted nothing.
+      // Consumers all gate their confirm button on spendFor()/isOwned(), so these
+      // are unreachable in practice — they exist so a new consumer that forgets the
+      // gate fails loudly instead of lying to the buyer.
+      if (owned.has(bundle.id)) throw new Error("This collectible is already in your collection.");
 
       // On-chain settlement: real SOL 90/10 split + cNFT transferV2, only when the
       // market is live AND this is a real cNFT bundle. We block on affordability only
@@ -205,7 +218,8 @@ export function DiamondAccountProvider({
       // then re-read from chain.
       if (onchainLive && isLikelyAssetPubkey(bundle.id)) {
         if (!DIAMONDS_TREASURY) throw new Error("Diamonds treasury is not configured");
-        if (realBalance !== null && realBalance < bundle.priceSol + FEE_HEADROOM_SOL) return;
+        if (realBalance !== null && realBalance < bundle.priceSol + FEE_HEADROOM_SOL)
+          throw new Error("Not enough funds to cover this purchase and the network fee.");
         const { seller, cnft, transferArgs } = await fetchBuyArgs(bundle.id);
         await settlement.buyDiamond({
           assetId: new PublicKey(bundle.id),
@@ -221,7 +235,7 @@ export function DiamondAccountProvider({
       }
 
       // Demo path — local debit + mark owned (gated on the play-money balance).
-      if (demoBalance < bundle.priceSol) return;
+      if (demoBalance < bundle.priceSol) throw new Error("Not enough funds to cover this purchase.");
       setDemoBalance((s) => s - bundle.priceSol);
       setOwned((prev) => new Set(prev).add(bundle.id));
     },

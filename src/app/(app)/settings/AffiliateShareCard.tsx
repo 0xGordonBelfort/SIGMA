@@ -8,21 +8,33 @@
 //   the post before sending it through to the regular /api/posts endpoint.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, Loader2, Send, X } from "lucide-react";
+import { Check, Copy, Loader2, Lock, Send, X } from "lucide-react";
+import {
+  REFERRAL_SUB_PCT_MATRIX,
+  REFERRAL_SUB_PCT_FOUNDER,
+  REFERRAL_UNLOCK_LABEL,
+  REFERRAL_DURATION_LABEL,
+  referralSubCutAtListLabel,
+} from "@/lib/referralProgram";
 
 interface AffiliateShareCardProps {
-  /** Plain referral code, e.g. "ABCD12". */
-  referralCode: string;
-  /** Full signup URL with ?ref=… already baked in. */
-  referralUrl: string;
+  /** Plain referral code, e.g. "ABCD12". Null when the program is locked. */
+  referralCode: string | null;
+  /** Full signup URL with ?ref=… already baked in. Null when locked. */
+  referralUrl: string | null;
   /** Lifetime earnings in cents. Used for the optional earnings line. */
   lifetimeEarningsCents: number;
+  /** Server-resolved: does this user hold Matrix or a Delta seat? When
+   *  false the code + share CTA are withheld — the server would refuse to
+   *  pay on this code, so the UI must not offer it. */
+  programAccess: boolean;
 }
 
 export function AffiliateShareCard({
   referralCode,
   referralUrl,
   lifetimeEarningsCents,
+  programAccess,
 }: AffiliateShareCardProps) {
   const [copied, setCopied] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
@@ -45,6 +57,7 @@ export function AffiliateShareCard({
   );
 
   async function copyCode() {
+    if (!referralCode) return;
     try {
       await navigator.clipboard.writeText(referralCode);
       setCopied(true);
@@ -56,42 +69,63 @@ export function AffiliateShareCard({
 
   return (
     <div>
+      {/* The rates said "lifetime", which the shipped gate contradicts — a
+          referrer who drops Matrix and their Delta seat earns $0 on the very
+          next renewal. Duration now comes from REFERRAL_DURATION_LABEL (one
+          exported string, shared with /settings, /subscribe and /referrals). */}
       <p className="text-sm text-ink-300 mb-2">
         Share your referral code. You earn{" "}
-        <strong className="text-white">39% lifetime</strong> on every Sigma
-        Membership and{" "}
-        <strong className="text-white">20% lifetime</strong> on every
-        Organization subscription you bring in.
+        <strong className="text-white">{REFERRAL_SUB_PCT_MATRIX}%</strong> on
+        every Sigma Membership and{" "}
+        <strong className="text-white">{REFERRAL_SUB_PCT_FOUNDER}%</strong> on
+        every Organization subscription you bring in, {REFERRAL_DURATION_LABEL}.
       </p>
-      {/* Concrete dollar amounts — same wording as the disclaimer on
-          /subscribe so users see consistent numbers everywhere they
-          encounter the affiliate program. Source of truth for the
-          percentages: AFFILIATE_PERCENTAGE / AFFILIATE_PERCENTAGE_ORG
-          in src/lib/stripe.ts. */}
+      {/* Concrete dollar amounts, DERIVED from the percentages rather than
+          typed — the old copy quoted a flat "$7/mo" and "$20/mo" from the
+          superseded flat-fee model. Source of truth for both the rates and
+          these figures: src/lib/referralProgram.ts. */}
       <p className="text-[12px] text-ink-400 mb-3 leading-relaxed">
         Referrers earn{" "}
-        <span className="font-bold text-white">$7/mo</span> from Sigma
-        Membership and{" "}
-        <span className="font-bold text-white">$20/mo</span> from
-        Organization subscriptions.
+        <span className="font-bold text-white">
+          {referralSubCutAtListLabel("MATRIX")}/mo
+        </span>{" "}
+        from Sigma Membership and{" "}
+        <span className="font-bold text-white">
+          {referralSubCutAtListLabel("FOUNDER")}/mo
+        </span>{" "}
+        from Organization subscriptions.
       </p>
 
-      {/* Referral code + copy icon */}
-      <div className="flex items-center gap-2 flex-wrap">
-        <code className="bg-ink-800 border border-ink-600 px-3 h-10 inline-flex items-center rounded-xl text-sm font-mono">
-          {referralCode}
-        </code>
-        <button
-          type="button"
-          onClick={copyCode}
-          aria-label="Copy referral code"
-          title={copied ? "Copied!" : "Copy referral code"}
-          className="h-10 w-10 inline-flex items-center justify-center rounded-xl border border-ink-600 bg-ink-800 text-ink-200 hover:border-white hover:text-white transition"
-        >
-          {copied ? <Check size={15} /> : <Copy size={15} />}
-        </button>
-        <span className="text-xs text-ink-400 truncate">{referralUrl}</span>
-      </div>
+      {programAccess && referralCode && referralUrl ? (
+        <>
+          {/* Referral code + copy icon */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <code className="bg-ink-800 border border-ink-600 px-3 h-10 inline-flex items-center rounded-xl text-sm font-mono">
+              {referralCode}
+            </code>
+            <button
+              type="button"
+              onClick={copyCode}
+              aria-label="Copy referral code"
+              title={copied ? "Copied!" : "Copy referral code"}
+              className="h-10 w-10 inline-flex items-center justify-center rounded-xl border border-ink-600 bg-ink-800 text-ink-200 hover:border-white hover:text-white transition"
+            >
+              {copied ? <Check size={15} /> : <Copy size={15} />}
+            </button>
+            <span className="text-xs text-ink-400 truncate">{referralUrl}</span>
+          </div>
+        </>
+      ) : (
+        /* Locked — the server withholds the code, so there is no control to
+           press. An explanation, not a disabled button. */
+        <div className="flex items-start gap-2.5 rounded-xl border border-ink-600 bg-ink-800/60 px-3 py-2.5">
+          <Lock size={14} className="mt-0.5 shrink-0 text-ink-400" />
+          <p className="text-[12px] text-ink-300 leading-relaxed">
+            Your referral code is locked. {REFERRAL_UNLOCK_LABEL}. Anything
+            you have already earned stays yours and is still claimable.
+          </p>
+        </div>
+      )}
 
       <div className="mt-4 text-sm text-ink-300">
         Lifetime earnings:{" "}
@@ -100,17 +134,19 @@ export function AffiliateShareCard({
         </strong>
       </div>
 
-      {/* Share to Timeline CTA */}
-      <div className="mt-4">
-        <button
-          type="button"
-          onClick={() => setComposerOpen(true)}
-          className="inline-flex items-center gap-2 px-4 h-10 rounded-xl border border-white text-white text-sm font-bold hover:bg-white hover:text-black transition"
-        >
-          <Send size={14} />
-          Share to Timeline
-        </button>
-      </div>
+      {/* Share to Timeline CTA — only when there is a link worth sharing. */}
+      {programAccess && referralUrl && (
+        <div className="mt-4">
+          <button
+            type="button"
+            onClick={() => setComposerOpen(true)}
+            className="inline-flex items-center gap-2 px-4 h-10 rounded-xl border border-white text-white text-sm font-bold hover:bg-white hover:text-black transition"
+          >
+            <Send size={14} />
+            Share to Timeline
+          </button>
+        </div>
+      )}
 
       {composerOpen && (
         <ShareComposer
@@ -209,13 +245,18 @@ function ShareComposer({
   }
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center px-4">
+    // z-[200]: below the z-[100] mobile BottomMobileNav this dialog was
+    // painted over — and the nav stayed tappable — at 375px.
+    <div className="fixed inset-0 z-[200] flex items-center justify-center px-4">
       <div
         className="absolute inset-0 bg-black/70 backdrop-blur-sm"
         onClick={onClose}
       />
-      <div className="relative w-full max-w-xl rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-ink-700">
+      {/* Height-capped flex column (house modal recipe): the live preview
+          grows one line per newline and the textarea is user-resizable, so
+          without a cap the footer buttons walk off short viewports. */}
+      <div className="relative w-full max-w-xl rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl flex flex-col max-h-[min(85vh,calc(100dvh-2rem))] overflow-hidden">
+        <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-ink-700">
           <h3 className="text-base font-bold">Share to Timeline</h3>
           <button
             type="button"
@@ -227,7 +268,7 @@ function ShareComposer({
           </button>
         </div>
 
-        <div className="px-5 py-4 space-y-3">
+        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3">
           <textarea
             ref={textareaRef}
             value={body}
@@ -266,10 +307,16 @@ function ShareComposer({
             {previewBody}
           </div>
 
-          {error && (
-            <div className="text-xs text-red-400">{error}</div>
-          )}
+        </div>
 
+        {/* Pinned footer — OUTSIDE the scroll body, so Cancel/Post never
+            leave the screen no matter how tall the preview grows. The error
+            lives HERE too: the button that produces it is always visible,
+            so its feedback must be. */}
+        <div className="shrink-0 border-t border-ink-700 px-5 py-3">
+          {error && (
+            <div className="mb-2 text-xs text-red-400">{error}</div>
+          )}
           <div className="flex items-center justify-between gap-2">
             <span
               className={

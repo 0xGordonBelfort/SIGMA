@@ -58,6 +58,45 @@ export interface UploadOptions {
   maxBytes?: number;
   /** Allowed MIME prefix (e.g. "image/" or "video/"). Empty/undefined to allow any. */
   mimeStartsWith?: string;
+  /**
+   * Opt in to storing SVG. Default false = REJECT.
+   *
+   * `mimeStartsWith: "image/"` matches "image/svg+xml", so without this gate
+   * every image route accepts SVG — and an SVG in a public bucket is not an
+   * image, it is a document: navigating to the bucket URL renders it with
+   * script execution and network access, same-origin with the bucket host.
+   *
+   * Only a caller that has already run the markup through sanitizeSvg() (see
+   * /api/upload/overlay) may set this. Passing true means "these bytes are
+   * sanitized"; it is not a request for the helper to sanitize them.
+   */
+  allowSvg?: boolean;
+}
+
+/**
+ * True when the bytes are SVG/XML markup rather than a raster image.
+ *
+ * `file.type` and `file.name` are both supplied by the client, so a declared
+ * type is a claim, not a fact — POSTing SVG bytes labelled "image/png" would
+ * otherwise sail through a declared-type check. No raster format begins with
+ * '<', which makes the leading-byte test precise: it cannot false-positive on
+ * a real PNG/JPEG/WebP/GIF.
+ */
+function looksLikeSvgMarkup(bytes: Buffer): boolean {
+  const head = bytes
+    .subarray(0, 2048)
+    .toString("utf8")
+    .replace(/^\ufeff/, "")
+    .trimStart()
+    .toLowerCase();
+  if (!head.startsWith("<")) return false;
+  return (
+    head.startsWith("<svg") ||
+    ((head.startsWith("<?xml") ||
+      head.startsWith("<!doctype") ||
+      head.startsWith("<!--")) &&
+      head.includes("<svg"))
+  );
 }
 
 export async function uploadFileToS3(
@@ -92,9 +131,36 @@ export async function uploadFileToS3(
     });
   }
 
-  const ext = (file.name.split(".").pop() || "bin").toLowerCase().slice(0, 5);
-  const key = `${opts.prefix.replace(/\/$/, "")}/${Date.now()}.${ext}`;
   const bytes = Buffer.from(await file.arrayBuffer());
+
+  // SVG gate. Checked against the BYTES as well as the declared type/filename,
+  // because both of those are client-supplied. Fail closed: a route that has
+  // not opted in never stores markup, whatever it was labelled as.
+  const declaredType = (file.type || "").split(";")[0].trim().toLowerCase();
+  const isSvg =
+    declaredType === "image/svg+xml" ||
+    /\.svgz?$/i.test(file.name) ||
+    // SVGZ: gzipped markup. We cannot inspect what we cannot read, and
+    // inflating attacker-controlled bytes invites a zip bomb, so it is
+    // rejected rather than sniffed.
+    (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) ||
+    looksLikeSvgMarkup(bytes);
+
+  if (isSvg && !opts.allowSvg) {
+    throw new S3UploadError({
+      status: 400,
+      message:
+        "SVG uploads are not accepted here. Upload a PNG, JPEG or WebP instead.",
+      code: "SVG_REJECTED",
+    });
+  }
+
+  // Pin the stored extension for SVG instead of trusting file.name, so an
+  // opted-in caller cannot land sanitized markup under a misleading key.
+  const ext = isSvg
+    ? "svg"
+    : (file.name.split(".").pop() || "bin").toLowerCase().slice(0, 5);
+  const key = `${opts.prefix.replace(/\/$/, "")}/${Date.now()}.${ext}`;
 
   try {
     await s3.send(

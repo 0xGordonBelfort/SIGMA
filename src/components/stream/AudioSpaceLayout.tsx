@@ -549,6 +549,64 @@ export function AudioSpaceLayout({
     initialPinnedState.overlayPresale
   );
 
+  /**
+   * Re-read the host-authored layout from the gated route.
+   *
+   * The layout channel is default-public, so its payload cannot be trusted —
+   * see the receivers below. This pulls what the host actually PERSISTED
+   * through PUT /pinned-state (which 403s a non-host), so a forged broadcast
+   * can at most trigger a redundant fetch of correct state.
+   *
+   * Failure is a no-op on purpose: the room keeps whatever it last had rather
+   * than blanking the bar because one refetch missed.
+   */
+  const refetchPinnedState = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/streams/${streamId}/pinned-state`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const { pinnedState } = (await res.json()) as {
+        pinnedState?: {
+          pinnedTickers?: FakePumpFunToken[];
+          pinnedTickerAddresses?: string[];
+          overlayTicker?: FakePumpFunToken | null;
+          tradeToken?: FakePumpFunToken | null;
+          pinnedCollections?: MagicEdenCollection[];
+          overlayCollection?: MagicEdenCollection | null;
+          pinnedPresales?: unknown[];
+          overlayPresale?: unknown;
+          pinnedMaxResponses?: PinnedMaxResponse[];
+          overlayMaxResponse?: PinnedMaxResponse | null;
+        };
+      };
+      if (!pinnedState) return;
+      if (Array.isArray(pinnedState.pinnedTickers))
+        setPinnedTickers(pinnedState.pinnedTickers);
+      if (Array.isArray(pinnedState.pinnedTickerAddresses))
+        setPinnedTickerAddresses(new Set(pinnedState.pinnedTickerAddresses));
+      setOverlayTicker(pinnedState.overlayTicker ?? null);
+      setTradeToken(pinnedState.tradeToken ?? null);
+      if (Array.isArray(pinnedState.pinnedCollections))
+        setPinnedCollections(pinnedState.pinnedCollections);
+      setOverlayCollection(pinnedState.overlayCollection ?? null);
+      if (Array.isArray(pinnedState.pinnedPresales))
+        setPinnedPresales(pinnedState.pinnedPresales as any[]);
+      setOverlayPresale(pinnedState.overlayPresale ?? null);
+      // ⚠️ THESE TWO WERE LEFT OUT OF THE FIRST PASS ON A WRONG PREMISE.
+      // That commit justified leaving their handlers casting the raw payload
+      // with "not persisted, nothing to re-read" — false: both are fields of
+      // PinnedStateSnapshot and both are decoded by parsePinnedState, so they
+      // were re-readable all along. I checked the other two (view_mode,
+      // video_grid) and generalised to these without checking them.
+      if (Array.isArray(pinnedState.pinnedMaxResponses))
+        setPinnedMaxResponses(pinnedState.pinnedMaxResponses);
+      setOverlayMaxResponse(pinnedState.overlayMaxResponse ?? null);
+    } catch {
+      /* keep the current layout rather than blanking it on a failed read */
+    }
+  }, [streamId]);
+
   // ── Pinned PredictionMarkets ────────────────────────────────────
   // Mirrors `pinnedPresales`: a flat array of full market objects
   // so the PinnedPredictionOverlay can render image / question /
@@ -707,9 +765,34 @@ export function AudioSpaceLayout({
   useEffect(() => {
     const ch = supabase
       .channel(`stream:${streamId}`)
+      // ── TREAT `ended` AS A HINT, NOT AN INSTRUCTION ──
+      // This tore down the LiveKit session and navigated away on ANY broadcast
+      // of the event, with no payload check and no re-read. Every legitimate
+      // emitter is service-role, but the channel is public and stream ids are
+      // handed out ungated — GET /api/streams needs no session and returns up
+      // to 50 LIVE rows. So anyone with the bundled anon key could send
+      // {event:"ended"} on stream:<id> and disconnect every viewer while the
+      // host was still publishing, repeatedly, until a paid subscriber-only
+      // room was unusable.
+      //
+      // Confirming against the gated REST route costs one round trip on a
+      // once-per-room event, and a forged event then costs the attacker one
+      // redundant fetch instead of the room.
       .on("broadcast", { event: "ended" }, () => {
-        room?.disconnect();
-        router.push("/streams");
+        void (async () => {
+          try {
+            const res = await fetch(`/api/streams/${streamId}`, {
+              cache: "no-store",
+            });
+            if (!res.ok) return; // could not confirm -> do not act
+            const data = (await res.json()) as { stream?: { status?: string } };
+            if (data?.stream?.status !== "ENDED") return;
+          } catch {
+            return; // an unreachable API is not evidence the room ended
+          }
+          room?.disconnect();
+          router.push("/streams");
+        })();
       })
       .subscribe();
     return () => {
@@ -1013,98 +1096,65 @@ export function AudioSpaceLayout({
       })
       // TRADE token sync — the host's pick is rebroadcast so every
       // viewer's chart loads the same address.
-      .on("broadcast", { event: "trade_token" }, (payload) => {
-        const t = (payload.payload as any)?.token as FakePumpFunToken | null;
-        setTradeToken(t ?? null);
-      })
-      // Pinned ticker bar — the host's pin/unpin actions broadcast
-      // the full token list so every viewer's bar reflects the same
-      // entries in the same order. We rebroadcast the full list (not
-      // a delta) because the bar is small (cap ~12 tokens in
-      // practice) and the simpler payload removes a class of
-      // out-of-order races.
-      .on("broadcast", { event: "pinned_tickers" }, (payload) => {
-        const tokens = (payload.payload as any)?.tokens as
-          | FakePumpFunToken[]
-          | undefined;
-        if (Array.isArray(tokens)) setPinnedTickers(tokens);
-      })
-      // Pinned ticker addresses (the actually-pinned subset). Sets
-      // don't survive JSON, so the wire format is `string[]`; we
-      // rehydrate to a Set on receipt so the consuming code (which
-      // does O(1) `.has()` lookups) doesn't change.
-      .on("broadcast", { event: "pinned_ticker_addresses" }, (payload) => {
-        const addresses = (payload.payload as any)?.addresses as
-          | string[]
-          | undefined;
-        if (Array.isArray(addresses)) {
-          setPinnedTickerAddresses(new Set(addresses));
-        }
-      })
-      // In-video ticker overlay — host's Overlay/Clear actions land
-      // here so every viewer's video pane shows (or hides) the same
-      // translucent ticker + chart layered over the feed.
-      .on("broadcast", { event: "overlay_ticker" }, (payload) => {
-        const token = (payload.payload as any)?.token as
-          | FakePumpFunToken
-          | null
-          | undefined;
-        setOverlayTicker(token ?? null);
-      })
-      // Pinned NFT collection bar — same shape as pinned_tickers
-      // (full-list rebroadcast on each host action). Defensive
-      // Array.isArray check matches the rest of the layout channel.
-      .on("broadcast", { event: "pinned_collections" }, (payload) => {
-        const collections = (payload.payload as any)?.collections as
-          | MagicEdenCollection[]
-          | undefined;
-        if (Array.isArray(collections)) setPinnedCollections(collections);
-      })
-      // In-video collection overlay — same shape as overlay_ticker.
-      .on("broadcast", { event: "overlay_collection" }, (payload) => {
-        const collection = (payload.payload as any)?.collection as
-          | MagicEdenCollection
-          | null
-          | undefined;
-        setOverlayCollection(collection ?? null);
-      })
-      // Pinned Presale / Prediction cards — same shape as
-      // pinned_collections (full-list rebroadcast). Loose-typed
-      // until the real card shape ships; defensive Array.isArray
-      // check keeps non-array payloads out of state.
-      .on("broadcast", { event: "pinned_presales" }, (payload) => {
-        const presales = (payload.payload as any)?.presales as
-          | any[]
-          | undefined;
-        if (Array.isArray(presales)) setPinnedPresales(presales);
-      })
-      // In-video presale overlay — same shape as overlay_collection.
-      .on("broadcast", { event: "overlay_presale" }, (payload) => {
-        const presale = (payload.payload as any)?.presale as
-          | any
-          | null
-          | undefined;
-        setOverlayPresale(presale ?? null);
-      })
+      // ══════════════════════════════════════════════════════════════════
+      //  HOST-AUTHORED LAYOUT: SIGNAL ONLY, THEN RE-READ
+      // ══════════════════════════════════════════════════════════════════
+      // Every handler below used to APPLY the sender's payload after nothing
+      // but an Array.isArray shape check. The durable half of this state is
+      // gated (PUT /pinned-state 403s a non-host) but the live half was not,
+      // and the render is unconditional — only the SETTERS were role-gated.
+      //
+      // So a listener could send `overlay_ticker` with their own mint on
+      // stream:<id>:layout and every viewer's video pane showed it as the
+      // host's pick; `trade_token` did the same to the TRADE chart. The host
+      // had no control that stopped it and no indication of who sent it.
+      //
+      // These now re-read GET /api/streams/[id]/pinned-state, which is
+      // checkStreamAccess-gated and returns what the host actually persisted.
+      // A forged broadcast costs the attacker one redundant refetch of
+      // host-authored state. Same pattern this component already uses for
+      // host_added / request_created (`() => refetch()`).
+      //
+      // view_mode and video_grid keep applying their payload: they are not
+      // persisted anywhere, so there is nothing to re-read, and flipping a
+      // layout toggle is a nuisance rather than a way to put an attacker's
+      // token in front of a room. Closing those needs them persisted too.
+      .on("broadcast", { event: "layout_state" }, () => refetchPinnedState())
+      .on("broadcast", { event: "trade_token" }, () => refetchPinnedState())
+      .on("broadcast", { event: "pinned_tickers" }, () => refetchPinnedState())
+      .on("broadcast", { event: "pinned_ticker_addresses" }, () =>
+        refetchPinnedState()
+      )
+      .on("broadcast", { event: "overlay_ticker" }, () => refetchPinnedState())
+      .on("broadcast", { event: "pinned_collections" }, () =>
+        refetchPinnedState()
+      )
+      .on("broadcast", { event: "overlay_collection" }, () =>
+        refetchPinnedState()
+      )
+      .on("broadcast", { event: "pinned_presales" }, () => refetchPinnedState())
+      .on("broadcast", { event: "overlay_presale" }, () => refetchPinnedState())
       // Pinned Max AI responses — same full-list rebroadcast shape
       // as `pinned_collections` / `pinned_presales`. Each receiver
       // overwrites their local array so all viewers see the same
       // newest-first list.
-      .on("broadcast", { event: "pinned_max_responses" }, (payload) => {
-        const responses = (payload.payload as any)?.responses as
-          | PinnedMaxResponse[]
-          | undefined;
-        if (Array.isArray(responses)) setPinnedMaxResponses(responses);
-      })
-      // Overlaid Max AI response — same shape as overlay_ticker /
-      // overlay_collection. null clears the overlay.
-      .on("broadcast", { event: "overlay_max_response" }, (payload) => {
-        const response = (payload.payload as any)?.response as
-          | PinnedMaxResponse
-          | null
-          | undefined;
-        setOverlayMaxResponse(response ?? null);
-      })
+      // ── MAX AI IMPERSONATION, AND A WRITE-THROUGH INTO PERSISTED STATE ──
+      // These two kept casting the wire payload after the other eight were
+      // converted. A listener could send overlay_max_response on the public
+      // layout channel and every viewer rendered their text inside the
+      // green-bordered Max AI bubble.
+      //
+      // Worse than a transient spoof: a forged pinned_max_responses polluted
+      // the HOST's local array, and the host's next pin does
+      // `[pin, ...pinnedMaxResponsesRef.current]` -> persistPinnedState —
+      // writing the attacker's text into Stream.pinnedState as host-authored
+      // state, then served to every late joiner.
+      .on("broadcast", { event: "pinned_max_responses" }, () =>
+        refetchPinnedState()
+      )
+      .on("broadcast", { event: "overlay_max_response" }, () =>
+        refetchPinnedState()
+      )
       .subscribe();
     return () => {
       supabase.removeChannel(ch);
@@ -1371,9 +1421,10 @@ export function AudioSpaceLayout({
   // Same shape as the presale broadcaster. The full list is shipped
   // on each pin so receivers can overwrite their local array (no
   // diffing required). `setPinnedMaxResponsesAndBroadcast` is the
-  // low-level "set the array to this" function; `pinMaxResponse`
-  // and `unpinMaxResponse` are the higher-level helpers consumers
-  // tend to use.
+  // low-level "set the array to this" function. (This used to point at
+  // `pinMaxResponse` / `unpinMaxResponse` as the higher-level helpers —
+  // neither exists; the real pair is this function and
+  // setOverlayMaxResponseAndBroadcast below.)
   async function setPinnedMaxResponsesAndBroadcast(
     next: PinnedMaxResponse[]
   ) {
@@ -2929,14 +2980,14 @@ export function AudioSpaceLayout({
             {isHost && (
               <div className="grid grid-cols-2 gap-2">
                 <button
-                  onClick={() => alert("You're a host — speak any time.")}
+                  onClick={() => setMicError("You're a host — speak any time.")}
                   className="h-11 rounded-full border border-ink-400 text-white hover:bg-ink-700 transition text-xs font-bold leading-tight inline-flex flex-col items-center justify-center"
                 >
                   <span>Raise</span>
                   <span>hand</span>
                 </button>
                 <button
-                  onClick={() => alert("You're already a speaker.")}
+                  onClick={() => setMicError("You're already a speaker.")}
                   className="h-11 rounded-full border border-ink-400 text-white hover:bg-ink-700 transition text-xs font-bold leading-tight inline-flex flex-col items-center justify-center"
                 >
                   <span>Request</span>

@@ -1,0 +1,248 @@
+// POST /api/affiliates/claim — claim v1: batch every `pending`
+// AffiliatePayout owed to the viewer into ONE on-chain USDC transfer
+// from the referral-payouts hot wallet, then mark the rows paid.
+//
+// ⚠️ DELIBERATELY NOT ENTITLEMENT-GATED. The referral program is gated
+// behind the $18 Matrix subscription / $9 Delta badge (see
+// src/lib/referralProgram.ts), but that gate governs ACCRUAL, not
+// WITHDRAWAL. Per the perk-only lapse rule, a referrer whose subscription
+// lapses keeps every dollar already earned and simply stops earning new
+// ones — the gate lives at payout-WRITE time (resolveGatedPayoutPayee) and
+// at swap-build time (resolveReferrerWallet). Adding a gate here would
+// strand money a lapsed user is genuinely owed, which is not what
+// "perk-only" means. Do not "tighten" this without an explicit founder go.
+//
+// Deliberately NO new tables (schema rule): the batch lives entirely on
+// the AffiliatePayout rows — `status` walks pending → processing → paid,
+// `paidAt` + `externalId` (the tx signature) record the settlement. A
+// future AffiliateClaim table can be backfilled from externalId groups.
+//
+// Flow:
+//   1. Auth + rate limit (3 claims/hour) + payout wallet resolution
+//      (payoutWallet(): embedded Sigma Wallet first, legacy fallback).
+//   2. 503 CLAIMS_NOT_CONFIGURED when REFERRAL_PAYOUTS_SECRET_KEY is
+//      absent (UI shows "claims opening soon"); 503 PAYOUTS_UNDERFUNDED
+//      when the float can't cover the batch (rows stay pending).
+//   3. DB transaction: select pending rows, enforce the $10 minimum,
+//      flip them to `processing` — the flip is the double-send guard: a
+//      concurrent claim's updateMany sees fewer rows than it selected
+//      and aborts with 409 CLAIM_IN_PROGRESS.
+//   4. ONE SPL transfer hot-wallet → claimant ATA (idempotent ATA
+//      create, payer = hot wallet), WithdrawModal's confirm strategy
+//      (fresh blockhash + lastValidBlockHeight raced against a hard
+//      timeout).
+//   5. Outcomes:
+//        confirmed        → rows: paid + paidAt + externalId=sig
+//        provably dead    → rows: back to pending (retry safe) — 502
+//        UNKNOWN          → rows STAY `processing` + loud server log;
+//                           202 { status: "processing", signature }.
+//                           Never auto-retried: the signed transfer may
+//                           still land, and a second send would pay
+//                           twice. RECOVERY (manual, documented in
+//                           docs/referral-payouts.md): check the sig on
+//                           the explorer — landed: mark rows paid with
+//                           it; dead: flip them back to pending.
+import { NextResponse } from "next/server";
+import {
+  Connection,
+  Transaction,
+  PublicKey,
+  TransactionExpiredBlockheightExceededError,
+} from "@solana/web3.js";
+import {
+  createAssociatedTokenAccountIdempotentInstruction,
+  createTransferInstruction,
+  getAssociatedTokenAddressSync,
+} from "@solana/spl-token";
+import { requireUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { payoutWallet } from "@/lib/referralCore";
+import { getReferralPayoutsKeypair } from "@/lib/referralPayouts";
+import { SOLANA_RPC_URL, USDC_MINT } from "@/lib/solanaConfig";
+
+/** Minimum claim — keeps dust batches from wasting network fees. */
+const MIN_CLAIM_CENTS = 10 * 100;
+/** Hard confirmation ceiling (same belt-and-suspenders as WithdrawModal). */
+const CONFIRM_TIMEOUT_MS = 60_000;
+
+export async function POST() {
+  let me;
+  try {
+    me = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const gate = rateLimit(`affiliate-claim:${me.id}`, {
+    max: 3,
+    windowMs: 60 * 60 * 1000,
+  });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
+  // Destination — embedded Sigma Wallet first, legacy external fallback.
+  const destination = payoutWallet({
+    id: me.id,
+    embeddedWalletAddress: me.embeddedWalletAddress ?? null,
+    walletAddress: me.walletAddress ?? null,
+  });
+  if (!destination) {
+    return NextResponse.json({ error: "NO_PAYOUT_WALLET" }, { status: 400 });
+  }
+
+  const hot = getReferralPayoutsKeypair();
+  if (!hot) {
+    return NextResponse.json(
+      { error: "CLAIMS_NOT_CONFIGURED" },
+      { status: 503 }
+    );
+  }
+
+  // ── Batch + double-send guard: pending → processing, atomically ──
+  let ids: string[] = [];
+  let totalCents = 0;
+  try {
+    await prisma.$transaction(async (tx) => {
+      const rows = await tx.affiliatePayout.findMany({
+        where: { payeeId: me.id, status: "pending" },
+        select: { id: true, amountUsdCents: true },
+      });
+      ids = rows.map((r) => r.id);
+      totalCents = rows.reduce((s, r) => s + r.amountUsdCents, 0);
+      if (totalCents < MIN_CLAIM_CENTS) {
+        throw new Error("MINIMUM_NOT_MET");
+      }
+      const flipped = await tx.affiliatePayout.updateMany({
+        where: { id: { in: ids }, status: "pending" },
+        data: { status: "processing" },
+      });
+      if (flipped.count !== ids.length) {
+        // Another claim raced us — abort; their flip owns these rows.
+        throw new Error("CLAIM_IN_PROGRESS");
+      }
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "";
+    if (msg === "MINIMUM_NOT_MET") {
+      return NextResponse.json(
+        {
+          error: "MINIMUM_NOT_MET",
+          pendingCents: totalCents,
+          minimumCents: MIN_CLAIM_CENTS,
+        },
+        { status: 400 }
+      );
+    }
+    if (msg === "CLAIM_IN_PROGRESS") {
+      return NextResponse.json({ error: "CLAIM_IN_PROGRESS" }, { status: 409 });
+    }
+    throw e;
+  }
+
+  const revertToPending = () =>
+    prisma.affiliatePayout
+      .updateMany({
+        where: { id: { in: ids }, status: "processing" },
+        data: { status: "pending" },
+      })
+      .catch(() => {});
+
+  const connection = new Connection(SOLANA_RPC_URL, "confirmed");
+  const destPk = new PublicKey(destination);
+  const hotAta = getAssociatedTokenAddressSync(USDC_MINT, hot.publicKey);
+  const destAta = getAssociatedTokenAddressSync(USDC_MINT, destPk);
+  // USDC has 6 decimals; amounts are stored in cents → ×10^4.
+  const amountAtomic = BigInt(totalCents) * 10_000n;
+
+  // Float check — fail closed BEFORE broadcasting (rows revert).
+  try {
+    const bal = await connection.getTokenAccountBalance(hotAta, "confirmed");
+    if (BigInt(bal.value.amount) < amountAtomic) {
+      await revertToPending();
+      console.error(
+        `[affiliates/claim] payouts wallet underfunded: need ${amountAtomic}, have ${bal.value.amount}`
+      );
+      return NextResponse.json(
+        { error: "PAYOUTS_UNDERFUNDED" },
+        { status: 503 }
+      );
+    }
+  } catch {
+    await revertToPending();
+    return NextResponse.json({ error: "PAYOUTS_UNDERFUNDED" }, { status: 503 });
+  }
+
+  let sig: string | null = null;
+  try {
+    const tx = new Transaction();
+    // Idempotent ATA create for the claimant (payer = hot wallet) — a
+    // fresh Sigma Wallet with no USDC yet Just Works.
+    tx.add(
+      createAssociatedTokenAccountIdempotentInstruction(
+        hot.publicKey,
+        destAta,
+        destPk,
+        USDC_MINT
+      )
+    );
+    tx.add(
+      createTransferInstruction(hotAta, destAta, hot.publicKey, amountAtomic)
+    );
+
+    const blockhash = await connection.getLatestBlockhash("confirmed");
+    tx.feePayer = hot.publicKey;
+    tx.recentBlockhash = blockhash.blockhash;
+    tx.sign(hot);
+
+    sig = await connection.sendRawTransaction(tx.serialize(), {
+      preflightCommitment: "confirmed",
+    });
+
+    const conf = await Promise.race([
+      connection.confirmTransaction(
+        {
+          signature: sig,
+          blockhash: blockhash.blockhash,
+          lastValidBlockHeight: blockhash.lastValidBlockHeight,
+        },
+        "confirmed"
+      ),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("CONFIRM_TIMEOUT")), CONFIRM_TIMEOUT_MS)
+      ),
+    ]);
+    if (conf.value.err) {
+      // Landed AND failed — funds didn't move; rows can retry.
+      await revertToPending();
+      return NextResponse.json({ error: "CLAIM_SEND_FAILED" }, { status: 502 });
+    }
+
+    await prisma.affiliatePayout.updateMany({
+      where: { id: { in: ids }, status: "processing" },
+      data: { status: "paid", paidAt: new Date(), externalId: sig },
+    });
+    return NextResponse.json({
+      ok: true,
+      signature: sig,
+      claimedCents: totalCents,
+      payouts: ids.length,
+      destination,
+    });
+  } catch (e) {
+    if (!sig || e instanceof TransactionExpiredBlockheightExceededError) {
+      // Pre-broadcast failure, or provably-dead tx — retry is safe.
+      await revertToPending();
+      return NextResponse.json({ error: "CLAIM_SEND_FAILED" }, { status: 502 });
+    }
+    // UNKNOWN outcome — the signed transfer may still land. Rows stay
+    // `processing` (excluded from future claims) for MANUAL review;
+    // never auto-retry, a second send would pay twice.
+    console.error(
+      `[affiliates/claim] UNKNOWN OUTCOME — payouts ${ids.join(",")} left processing; verify sig ${sig} on the explorer (recovery: docs/referral-payouts.md)`
+    );
+    return NextResponse.json(
+      { status: "processing", signature: sig },
+      { status: 202 }
+    );
+  }
+}

@@ -3,7 +3,8 @@
 // DiamondBundleCard — one rare-collectible listing (Gold / Blue / Green) in the
 // Diamond Marketplace grid.
 //
-// 16:9 media, translucent green-black surface, translate-only hover lift, square Avatar
+// SQUARE cue-card media (the locked AuctionCard / Creator Token shape), translucent
+// green-black surface, translate-only hover lift, square Avatar
 // footer. The media now shows the tier's reveal clip (IO-gated TierMediaVideo, object-cover
 // solid); the framed gem that gently floats over a backdrop of blurred gems is the
 // off-screen / reduced-motion / failed fallback. The content + palette are driven by
@@ -16,9 +17,13 @@ import { Check, Gem } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { DiamondActionsMenu, SHARE_MENU_ITEMS } from "./DiamondActionsMenu";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { formatSol } from "@/lib/diamonds/format";
+import { makeReactionSource } from "@/lib/reaction-sources";
 import { TIERS, serialTag, type TierMeta } from "@/lib/diamonds/tiers";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 // Gate the per-card clip to the viewport (rootMargin pre-arms ~200px before scroll-in) so
 // off-screen cards never decode — the grid can hold many listings but only three tiny clips
@@ -42,8 +47,10 @@ function useInView<T extends Element>() {
 // The listing's tier reveal clip, filling the card media (object-cover, solid). It plays
 // only while near the viewport; off-screen, blocked, or under reduced motion it shows the
 // framed floating gem (the original card look). Mirrors the play().catch fallback used by
-// the Vault/hero clips.
-function TierMediaVideo({ tier }: { tier: TierMeta }) {
+// the Vault/hero clips. Exported so the Collections landing's Diamonds rail card
+// (TrendingDiamondCard) fills its square with the SAME real tier media, IO-gated — the
+// marquee's off-screen cards stay paused instead of decoding all at once.
+export function TierMediaVideo({ tier }: { tier: TierMeta }) {
   const { ref: ioRef, inView } = useInView<HTMLDivElement>();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [failed, setFailed] = useState(false);
@@ -77,18 +84,31 @@ function TierMediaVideo({ tier }: { tier: TierMeta }) {
 
   return (
     <div ref={ioRef} className="absolute inset-0">
-      {/* framed gem behind the clip — shown until it decodes, while paused off-screen,
-          under reduced motion, or on failure */}
-      <div className="absolute inset-0 flex items-center justify-center">
-        <div
-          className="grid h-[82px] w-[82px] place-items-center rounded-2xl bg-white/[0.03]"
-          style={{ border: `1px solid rgba(${tier.rgb},0.25)`, boxShadow: `inset 0 0 20px rgba(${tier.rgb},0.12)` }}
+      {/* REAL diamond art behind the clip — the actual tier still (a frame
+          of the same mp4), so a card whose clip hasn't decoded, is paused
+          off-screen, runs under reduced motion, or failed playback shows
+          the REAL diamond instead of a glyph (founder 2026-08-09: "actual
+          diamond images instead of placeholders"). The glowing Gem remains
+          only as the last resort if the still itself can't load. */}
+      <div className="absolute inset-0 grid place-items-center">
+        <span
+          className={reducedMotion ? undefined : "animate-diamond-float"}
+          style={{ color: `rgb(${tier.rgb})`, filter: `drop-shadow(0 0 28px rgba(${tier.glowRgb},0.5))` }}
         >
-          <span className={reducedMotion ? undefined : "animate-diamond-float"} style={{ color: `rgb(${tier.rgb})` }}>
-            <Gem size={64} />
-          </span>
-        </div>
+          <Gem size={96} />
+        </span>
       </div>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={tier.poster}
+        alt=""
+        aria-hidden
+        draggable={false}
+        onError={(e) => {
+          (e.currentTarget as HTMLImageElement).style.display = "none";
+        }}
+        className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+      />
       {mountVideo && (
         <video
           ref={videoRef}
@@ -97,6 +117,7 @@ function TierMediaVideo({ tier }: { tier: TierMeta }) {
           loop
           playsInline
           preload="auto"
+          poster={tier.poster}
           aria-hidden
           onError={() => setFailed(true)}
           className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${showVideo ? "opacity-100" : "opacity-0"}`}
@@ -120,9 +141,19 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
   /** Buy CTA handler. Real settlement is wired later; the modal debits SOL locally. */
   onBuy?: (bundle: DiamondBundleVM) => void;
 }) {
+  // USD-first: figures at the live rate; withheld when down.
+  const { price: bcSolUsd } = useSolUsd();
+  const askLabel =
+    bcSolUsd != null ? `$${(bundle.priceSol * bcSolUsd).toFixed(2)}` : "—";
   const { seller, tier } = bundle;
   const t = TIERS[tier];
   const ac = (a: number) => `rgba(${t.rgb},${a})`;
+  // Clip Studio in reaction mode over this listing (share menu → React).
+  // The tier's animated NFT clip plays as the base when it loads; the
+  // share line is the quote-card fallback.
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
 
   return (
     <div className="group min-w-0 transition-transform duration-200 ease-out hover:-translate-y-1.5">
@@ -130,7 +161,7 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
       <div className="relative">
         {/* ── Media (16:9) — tier-toned surface, floating tier gem ── */}
         <div
-          className="relative aspect-video w-full overflow-hidden rounded-xl border border-ink-700"
+          className="relative aspect-square w-full overflow-hidden rounded-xl border border-ink-700"
           style={{ background: t.cardBg }}
         >
           {/* blurred tier-gem backdrop — the hero's treatment, more + smaller gems */}
@@ -194,14 +225,39 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
           {/* share menu — sits above the stretched card link (z-10) so it's clickable, and
               its trigger stopPropagation()s so it never fires the listing navigation. */}
           <div className="relative z-10 shrink-0">
-            <DiamondActionsMenu items={SHARE_MENU_ITEMS} />
+            <DiamondActionsMenu
+              items={SHARE_MENU_ITEMS}
+              share={{
+                title: `${t.label} ${serialTag(bundle.serial)}`,
+                subtitle: `${askLabel} ask · @${seller.username}`,
+                avatarUrl: seller.avatarUrl,
+                emoji: "💎",
+                message: `${t.label} ${serialTag(bundle.serial)} · ${askLabel} ask`,
+                path: `/diamonds/${bundle.id}`,
+              }}
+              onReact={() =>
+                setReactSource(
+                  makeReactionSource({
+                    id: bundle.id,
+                    title: `${t.label} ${serialTag(bundle.serial)}`,
+                    videoUrl: `${t.video}.mp4`,
+                    postText: `${t.label} ${serialTag(bundle.serial)} · ${askLabel} ask`,
+                    author: {
+                      username: seller.username,
+                      displayName: seller.displayName,
+                      avatarUrl: seller.avatarUrl,
+                    },
+                  })
+                )
+              }
+            />
           </div>
         </div>
 
         {/* Stretched link over media + seller → listing detail. */}
         <Link
           href={`/diamonds/${bundle.id}`}
-          aria-label={`${t.label} ${serialTag(bundle.serial)} from @${seller.username} for ${formatSol(bundle.priceSol)} SOL`}
+          aria-label={`${t.label} ${serialTag(bundle.serial)} from @${seller.username}${bcSolUsd != null ? ` for ${askLabel}` : ""}`}
           className="absolute inset-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
         />
       </div>
@@ -211,9 +267,8 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
         <div className="leading-tight">
           <div className="flex items-baseline gap-1">
             <span className="text-[15px] font-extrabold tabular-nums text-white">
-              {formatSol(bundle.priceSol)}
+              {askLabel}
             </span>
-            <span className="text-[11px] font-bold text-ink-400">SOL</span>
           </div>
           <div className="mt-0.5 text-[10px] font-semibold tabular-nums" style={{ color: ac(0.9) }}>
             {t.label} · {serialTag(bundle.serial)}
@@ -233,7 +288,7 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
           <button
             type="button"
             onClick={() => onBuy?.(bundle)}
-            aria-label={`Buy ${t.label} for ${formatSol(bundle.priceSol)} SOL`}
+            aria-label={`Buy ${t.label}${bcSolUsd != null ? ` for ${askLabel}` : ""}`}
             className="group/buy relative inline-flex h-9 min-w-[92px] shrink-0 items-center justify-center overflow-hidden rounded-lg px-3.5 text-[13px] font-bold transition active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             style={{ color: ac(1), background: ac(0.15), boxShadow: `inset 0 0 0 1px ${ac(0.3)}` }}
           >
@@ -255,6 +310,13 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
           </button>
         )}
       </div>
+
+      {/* Clip Studio in reaction mode — share menu → React. Lazy until
+          the first open, so the grid's many cards pay no cost. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
     </div>
   );
 });

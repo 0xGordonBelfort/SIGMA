@@ -3,11 +3,14 @@
 // plus the LiveKit identity of that host so the card can swap its
 // camera-preview subscription when ownership changes mid-stream.
 //
-// Cheap to call — no DB writes, just a single LiveKit listParticipants
-// round-trip plus a tiny Stream lookup. Cards poll this every ~15s.
+// Cheap to call — no DB writes, just a tiny Stream lookup plus a cached
+// LiveKit participant read. Cards poll this every ~15s, so every LIVE card
+// on every viewer's screen lands here; listParticipantsCached (12s TTL +
+// in-flight dedupe) collapses that fan-out to ~one LiveKit round-trip per
+// room per TTL. Do not swap it back for a raw listLiveKitParticipants call.
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { listLiveKitParticipants } from "@/lib/livekit";
+import { listParticipantsCached } from "@/lib/streams/liveParticipantsCache";
 
 export async function GET(
   _: Request,
@@ -36,7 +39,7 @@ export async function GET(
     });
   }
 
-  const participants = await listLiveKitParticipants(stream.roomName);
+  const participants = await listParticipantsCached(stream.roomName);
   const hostIds = new Set(stream.hosts.map((h) => h.userId));
   const hostParticipants = participants.filter(
     (p) => p.userId && hostIds.has(p.userId)

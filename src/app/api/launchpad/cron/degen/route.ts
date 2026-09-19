@@ -19,19 +19,12 @@
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getCurrentUser } from "@/lib/auth";
-import { isAdminUser } from "@/lib/admin";
+import { isCronAuthorized } from "@/lib/cronAuth";
 import { degenSeams, degenWindowMs, planDegenAction } from "@/lib/launchpad/degen";
 
-async function isCronAuthorized(req: Request): Promise<boolean> {
-  const authHeader = (req.headers.get("authorization") ?? "").toLowerCase();
-  const tokens = [process.env.SIGMA_INTERNAL_TOKEN, process.env.CRON_SECRET]
-    .filter((t): t is string => !!t)
-    .map((t) => `bearer ${t.toLowerCase()}`);
-  if (tokens.includes(authHeader)) return true;
-  const me = await getCurrentUser();
-  return !!me && isAdminUser(me);
-}
+export const dynamic = "force-dynamic";
+// isCronAuthorized uses node:crypto (timingSafeEqual) — Node runtime, never edge.
+export const runtime = "nodejs";
 
 async function runDegen() {
   const now = Date.now();

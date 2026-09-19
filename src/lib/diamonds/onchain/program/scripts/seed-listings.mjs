@@ -16,7 +16,7 @@ import { join } from "node:path";
 
 const RPC = process.env.SOLANA_RPC_URL;
 const N = Number(process.argv[2] || 3);
-const PROGRAM_ID = new PublicKey("6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT");
+const PROGRAM_ID = new PublicKey("7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J");
 const COLL = "AAceUBrayQMx4TiVUBQNyrHfgXvMcJusJ3UYt5PZNqWd";
 const LIST_DISC = Uint8Array.from([52, 1, 83, 183, 31, 146, 160, 231]);
 // Bubblegum v2 stack (list_diamond now does the delegateV2 CPI itself).
@@ -26,7 +26,7 @@ const MPL_COMPRESSION = new PublicKey("mcmt6YrQEMKw8Mw43FmpRLmf7BqRnFMKmAcbxE3xk
 const PRICES = [15_000_000, 30_000_000, 45_000_000, 22_000_000, 60_000_000];
 
 const kp = (p) => Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(p, "utf8"))));
-const treasuryKp = kp("/Users/maxgains/Documents/Claude/Projects/sigma app 1/.secrets/diamonds-treasury-devnet.json");
+const treasuryKp = kp(process.env.DIAMONDS_KEYPAIR ?? join(homedir(), ".sigma-keys/diamonds-treasury-devnet.json"));
 const deployKp = kp(join(homedir(), ".config/solana/id.json"));
 const conn = new Connection(RPC, "confirmed");
 const deriveListing = (a) => PublicKey.findProgramAddressSync([Buffer.from("listing"), a.toBuffer()], PROGRAM_ID)[0];

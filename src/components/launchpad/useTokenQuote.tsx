@@ -6,6 +6,8 @@
 //   • openQuote(launch) → opens CreatePostModal pre-set to quote the
 //     token, so posting creates a real token Q-card on the timeline.
 //   • repost(launch)    → fires an immediate empty-comment Q-card.
+//   • openReact(launch) → opens the Clip Studio in reaction mode over
+//     the token (camera green-screen/PiP over its banner/art).
 //
 // The composer is portaled to <body> inside a high-z layer so it sits
 // ABOVE the launch detail modal (z-[200] + paint containment), which
@@ -13,7 +15,11 @@
 
 import { lazy, Suspense, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
+import { makeReactionSource } from "@/lib/reaction-sources";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import { flashItemToast } from "./standardItemActions";
 
 // Lazy so the post composer isn't pulled into the initial bundle of
 // pages that render these lists (notably the Creator Tokens rail via
@@ -26,6 +32,9 @@ const CreatePostModal = lazy(() =>
 
 export function useTokenQuote() {
   const [quoteLaunch, setQuoteLaunch] = useState<FakeSigmaLaunch | null>(null);
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
@@ -33,9 +42,37 @@ export function useTokenQuote() {
     setQuoteLaunch(launch);
   }
 
-  async function repost(launch: FakeSigmaLaunch) {
+  // Token → reaction source: banner/art as the static base (falls back to
+  // the tagline as a quote card), state-held so the reference stays stable
+  // while the studio is open.
+  function openReact(launch: FakeSigmaLaunch) {
+    setReactSource(
+      makeReactionSource({
+        id: launch.mint,
+        title: `$${launch.ticker} — ${launch.name}`,
+        thumbnailUrl: launch.bannerUrl ?? launch.imageUrl ?? launch.logoUrl,
+        postText: launch.tagline ?? launch.name,
+        author: { username: launch.creator },
+      })
+    );
+  }
+
+  /** @returns true ONLY when the post was actually created.
+   *
+   *  It used to return void, which was fine while every caller just fired it
+   *  and let the toast do the talking. The dock's engagement bar has a
+   *  PERSISTENT state — the ⇄ turns green and its tooltip reads "Reposted $X
+   *  to your timeline" — and with no return value it flipped that state on
+   *  failure too: a signed-out user got the honest "Sign in to repost." toast
+   *  AND a green button claiming the repost had happened. Returning the
+   *  outcome is what lets a caller with persistent state stay honest; callers
+   *  that only wanted the toast can keep ignoring it. */
+  async function repost(launch: FakeSigmaLaunch): Promise<boolean> {
+    // This used to ignore BOTH the response status and any thrown error, so a
+    // 401 (signed out) or a 5xx produced no post and NO feedback — the user
+    // saw the menu close and believed they had reposted. Confirm or explain.
     try {
-      await fetch("/api/posts", {
+      const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -44,14 +81,26 @@ export function useTokenQuote() {
           quotedLaunchMint: launch.mint,
         }),
       });
+      if (!res.ok) {
+        flashItemToast(
+          res.status === 401
+            ? "Sign in to repost."
+            : "Couldn't repost — try again."
+        );
+        return false;
+      }
+      flashItemToast(`Reposted $${launch.ticker}`);
+      return true;
     } catch {
-      /* best-effort — the Q-card surfaces on the timeline on next load */
+      flashItemToast("Couldn't repost — check your connection.");
     }
+    return false;
   }
 
-  const composer =
-    mounted && quoteLaunch
-      ? createPortal(
+  const composer = mounted ? (
+    <>
+      {quoteLaunch &&
+        createPortal(
           <div className="fixed inset-0 z-[220]">
             <Suspense fallback={null}>
               <CreatePostModal
@@ -62,8 +111,15 @@ export function useTokenQuote() {
             </Suspense>
           </div>,
           document.body
-        )
-      : null;
+        )}
+      {/* Clip Studio in reaction mode — portals itself to <body>, lazy
+          until the first open. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
+    </>
+  ) : null;
 
-  return { openQuote, repost, composer };
+  return { openQuote, repost, openReact, composer };
 }

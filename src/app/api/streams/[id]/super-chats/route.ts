@@ -13,8 +13,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/auth";
+import { requireUser, getCurrentUser } from "@/lib/auth";
+import { checkStreamAccess } from "@/lib/streams/access";
 import { stripe } from "@/lib/stripe";
+import { payoutWallet } from "@/lib/referralCore";
 import {
   SUPER_CHAT_MIN_USD,
   SUPER_CHAT_MAX_USD,
@@ -54,11 +56,38 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+
+  // ── SAME ROOM GATE AS THE CHAT TRANSCRIPT ──
+  // This listed a gated room's PAID super chats to anyone who knew the stream
+  // id, while GET /api/streams/[id]/chat 401/403s the same caller. Stream ids
+  // are weak secrets: GET /api/streams lists LIVE rooms ungated. checkStream
+  // Access is the module whose header says every surface exposing room-private
+  // data must run these gates, "otherwise a viewer who was 403'd out of the
+  // join can still reach the room's contents through the side door".
+  const viewer = await getCurrentUser().catch(() => null);
+  const access = await checkStreamAccess(id, viewer);
+  if (!access.ok) return NextResponse.json(access.body, { status: access.status });
+
+  // ── EXPLICIT SELECT ──
+  // `include` shipped every scalar, so a listing carried creatorAmountCents,
+  // platformAmountCents, creatorWallet, txHash and stripePaymentId — the fee
+  // split and payment identifiers — to anyone who could read the room. The
+  // sidebar never used them: SuperChatsPanel's own `interface SuperChat`
+  // already declares exactly the subset below, so nothing renders differently.
   const superChats = await prisma.superChat.findMany({
     where: { streamId: id, status: "PAID" },
     orderBy: { paidAt: "desc" },
     take: 50,
-    include: {
+    select: {
+      id: true,
+      amountUsd: true,
+      message: true,
+      paidAt: true,
+      // Declared by SuperChatsPanel's own interface. Neither it nor paidAt is
+      // rendered today, but both are non-sensitive and keeping them means the
+      // response still satisfies the shape the client declares — a narrowing
+      // that silently drops a declared field is how a runtime undefined ships.
+      createdAt: true,
       sender: { select: { id: true, username: true, avatarUrl: true } },
     },
   });
@@ -87,7 +116,11 @@ export async function POST(
 
   const stream = await prisma.stream.findUnique({
     where: { id: streamId },
-    include: { creator: { select: { walletAddress: true } } },
+    include: {
+      creator: {
+        select: { id: true, embeddedWalletAddress: true, walletAddress: true },
+      },
+    },
   });
   if (!stream) {
     return NextResponse.json({ error: "STREAM_NOT_FOUND" }, { status: 404 });
@@ -99,19 +132,48 @@ export async function POST(
       { status: 403 }
     );
   }
+  // A tip only means something while the space is running. On a SCHEDULED or
+  // ENDED stream there is no live room for it to surface in, yet the CARD path
+  // below would still open a real Stripe Checkout against it — refuse before
+  // any row is written or any payment is initiated. (The confirm route is
+  // deliberately NOT gated this way: a USDC tip signed while live must still be
+  // confirmable after the host ends the space.)
+  if (stream.status !== "LIVE") {
+    return NextResponse.json({ error: "STREAM_NOT_LIVE" }, { status: 409 });
+  }
 
   // Resolve the CREATOR-side destination wallet for USDC super chats.
   //   1. Per-stream override (e.g. host promoting a charity)
-  //   2. Creator's saved personal wallet
-  //   3. Platform treasury fallback (so payments can still complete)
+  //   2. Creator's payout wallet — embedded Sigma Wallet first, legacy
+  //      external fallback (payoutWallet, the house rule; same order as
+  //      referral + creator-subs payouts)
+  //   3. Platform treasury fallback ONLY when the creator has no wallet at
+  //      all (so payments can still complete)
+  // NOTE: the confirm route re-derives this identically — keep in lockstep.
   const creatorWallet =
     (stream as any).superChatReceiverWallet ||
-    stream.creator?.walletAddress ||
+    (stream.creator ? payoutWallet(stream.creator) : null) ||
     process.env.SOLANA_TREASURY_ADDRESS ||
     null;
   // Platform-side destination is always the treasury.
   const platformWallet = process.env.SOLANA_TREASURY_ADDRESS ?? null;
   const charityWallet = (stream as any).charityWalletAddress ?? null;
+
+  // Destination check moved UP (was ~line 248, i.e. AFTER superChat.create).
+  // A stream with no configured receiver wallet had a PENDING SuperChat row
+  // written first and then 500'd, orphaning a row that could never resolve —
+  // it just sat in the sender's history as a tip that never happened.
+  // Nothing is persisted until we know where the money would go.
+  {
+    const dest =
+      body.recipient === "CHARITY" ? charityWallet : creatorWallet;
+    if (!dest || (body.recipient === "HOST" && !platformWallet)) {
+      return NextResponse.json(
+        { error: "NO_RECEIVER_WALLET_CONFIGURED" },
+        { status: 500 }
+      );
+    }
+  }
 
   // Reject CHARITY tips when the stream has no charity wallet configured —
   // a UI-side guard already hides the toggle, but defense in depth.
@@ -166,6 +228,48 @@ export async function POST(
   // Stripe / on-chain receipts.
   const recordedAmountUsd = Math.round(grossCents / 100);
 
+  // ══════════════════════════════════════════════════════════════════════
+  //  ⛔ THE CARD RAIL TAKES MONEY AND FULFILS NOTHING. KILL-SWITCHED.
+  // ══════════════════════════════════════════════════════════════════════
+  // This route's header promises "the Stripe webhook flips status to PAID and
+  // broadcasts". No such branch exists. processStripeEvent handles exactly
+  // checkout.session.completed / invoice.paid / customer.subscription.
+  // {deleted,updated}, and its completed-session case reads
+  // `session.subscription` and does `if (!subId) break` BEFORE it ever looks at
+  // metadata.kind. A Checkout session created here is mode: "payment", so
+  // subscription is null and the handler returns immediately.
+  // `metadata.kind === "super_chat"` is written by this file and read by
+  // nothing.
+  //
+  // So an honest payer is charged up to $5,000 (or $5,750 on the mobile markup
+  // path) and the row stays PENDING forever: no paidAt, no Payment, no pinned
+  // broadcast, no creator accrual, no in-app refund. They are returned to
+  // `?sc=ok`, which nothing reads.
+  //
+  // The sibling merch rail has this EXACT shape and is already kill-switched
+  // behind MERCH_CHECKOUT_ENABLED, citing the same `if (!subId) break`. Super
+  // Chats shipped the same hole without the switch — and its USDC rail works,
+  // which is what made the gap easy to miss.
+  //
+  // Refused BEFORE the SuperChat row is created, deliberately: a gate placed
+  // after the insert would need to delete the row to avoid leaving a phantom
+  // PENDING tip in the creator's studio, and nothing in this pass deletes
+  // records. Writing the missing webhook branch is a real feature (fulfilment,
+  // idempotency against Stripe retries, refunds), not an audit fix — set
+  // SUPER_CHAT_CARD_ENABLED=1 only once processStripeEvent actually flips these
+  // rows to PAID. The USDC rail is unaffected and stays open.
+  if (body.method === "CARD" && process.env.SUPER_CHAT_CARD_ENABLED !== "1") {
+    return NextResponse.json(
+      {
+        error: "CARD_CHECKOUT_DISABLED",
+        detail:
+          "Card tips are temporarily unavailable. Nothing has been charged — " +
+          "use the USDC option instead.",
+      },
+      { status: 503 }
+    );
+  }
+
   const superChat = await prisma.superChat.create({
     data: {
       streamId,
@@ -176,6 +280,11 @@ export async function POST(
       message: body.message,
       method: body.method,
       status: "PENDING",
+      // Record the creator-side destination this tip is quoted AGAINST, so
+      // confirm verifies the transfer landed where the viewer was told to
+      // send it — not wherever the wallet resolves to minutes later.
+      // USDC only; the card path has no on-chain destination.
+      creatorWallet: body.method === "USDC" ? creatorWallet : null,
     },
   });
 
@@ -229,6 +338,9 @@ export async function POST(
   // payload path.
   const usdcDestination =
     body.recipient === "CHARITY" ? charityWallet! : creatorWallet;
+  // Backstop only — the same condition is checked before the row is created
+  // (see above). Retained so a future refactor that moves the create earlier
+  // still can't hand the client a null destination.
   if (!usdcDestination || (body.recipient === "HOST" && !platformWallet)) {
     return NextResponse.json(
       { error: "NO_RECEIVER_WALLET_CONFIGURED" },

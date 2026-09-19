@@ -17,7 +17,7 @@ import { join } from "node:path";
 
 const RPC = process.env.SOLANA_RPC_URL;
 if (!RPC) throw new Error("set SOLANA_RPC_URL");
-const PROGRAM_ID = new PublicKey("6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT");
+const PROGRAM_ID = new PublicKey("7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J");
 const COLL = "AAceUBrayQMx4TiVUBQNyrHfgXvMcJusJ3UYt5PZNqWd";
 const BUBBLEGUM = new PublicKey("BGUMAp9Gq7iTEuizy4pqaxsTyUCBK68MDfK752saRPUY");
 const MCMT = new PublicKey("mcmt6YrQEMKw8Mw43FmpRLmf7BqRnFMKmAcbxE3xkAW");
@@ -28,8 +28,8 @@ const D_LIST = Uint8Array.from([52, 1, 83, 183, 31, 146, 160, 231]);
 const D_CANCEL = Uint8Array.from([41, 183, 50, 232, 230, 233, 157, 70]);
 
 const kp = (p) => Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(p, "utf8"))));
-const authKp = kp(join(homedir(), ".config/solana/id.json")); // config authority (Hmvhvx)
-const otherKp = kp("/Users/maxgains/Documents/Claude/Projects/sigma app 1/.secrets/diamonds-treasury-devnet.json"); // 5CQDpe — owns diamonds; used as 2nd-authority + non-authority
+const authKp = kp(join(homedir(), ".config/solana/id.json")); // config authority (2hBKiR6R since the 2026-09-13 key migration)
+const otherKp = kp(process.env.DIAMONDS_KEYPAIR ?? join(homedir(), ".sigma-keys/diamonds-treasury-devnet.json")); // 3ZjdGtXA — owns diamonds; used as 2nd-authority + non-authority
 const conn = new Connection(RPC, "confirmed");
 const [CONFIG] = PublicKey.findProgramAddressSync([Buffer.from("config")], PROGRAM_ID);
 const deriveListing = (a) => PublicKey.findProgramAddressSync([Buffer.from("listing"), a.toBuffer()], PROGRAM_ID)[0];

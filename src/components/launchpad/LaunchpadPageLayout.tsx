@@ -12,14 +12,14 @@
 //     navigates (?token=<mint>) to the full-page Padre-style
 //     TokenTradingView, which replaces the board while the left nav stays
 //     put; clicking its Fast Buy button does a quick buy instead.
-//   • Sigma Creator → the EXISTING CreatorTokenCard ("Q-card") grid of
-//     live fair launches, with the shared right rail. Untouched.
-//   • Sigma Pre-Sale → the EXISTING presale Q-card grid, with the shared
-//     right rail. Untouched.
+//   • Sigma Creator → the LOCKED cue-card grid (CreatorTokenCueCard,
+//     components/cuecards) of live fair launches, with the shared right
+//     rail. Click behavior unchanged (opens TokenTradingView).
+//   • Sigma Pre-Sale → the LOCKED pre-sale cue-card grid
+//     (PreSaleCueCard), with the shared right rail.
 //
-// STRICT: the Q-cards, presale cards, live modals and token detail views
-// are NOT modified here. The dense board + its card are a separate
-// surface layered on top.
+// STRICT: the live modals and token detail views are NOT modified here.
+// The dense board + its card are a separate surface layered on top.
 
 import {
   Suspense,
@@ -30,26 +30,47 @@ import {
   useRef,
   useState,
 } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { createPortal } from "react-dom";
+import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
+  AlarmClock,
+  Bot,
   Check,
   ChevronDown,
+  Coins,
   Flame,
   Gauge,
   Layers,
   LayoutGrid,
   List,
+  EllipsisVertical,
+  Loader2,
+  Radio,
   Repeat,
-  Search,
   SlidersHorizontal,
+  Sparkles,
+  Star,
+  Target,
   TrendingUp,
   Users,
-  Wallet,
-  X,
 } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
+import {
+  DOCK_MIN_WIDTH_PX,
+  useDockUx,
+  useWideDesktop,
+} from "@/components/dock/DockUxContext";
+import { TakeoverModalShell } from "@/components/dock/useDockOrModal";
+import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
+import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useTerminalMode } from "@/components/nav/TerminalModeContext";
-import { SigmaCubeWatermark } from "@/components/launchpad/SigmaCubeWatermark";
+import {
+  buildGlobalDemoSpaces,
+  buildLiveSpaces,
+} from "@/components/launchpad/liveSpaces";
+import { LiveSpacesDrawer } from "@/components/launchpad/LiveSpacesDrawer";
+import { useLiveRooms } from "@/components/launchpad/useLiveRooms";
 import { cn } from "@/lib/utils";
 // LaunchCreateInline is only rendered in create mode (?create=…), yet it
 // statically pulls in the whole Solana stack (launchPipeline → @solana/web3.js
@@ -59,8 +80,7 @@ import { cn } from "@/lib/utils";
 const LaunchCreateInline = lazy(() =>
   import("./LaunchCreateInline").then((m) => ({ default: m.LaunchCreateInline }))
 );
-import { CreatorTokenCard } from "./CreatorTokenCard";
-import { SharedLaunchRightRail } from "./SharedLaunchRightRail";
+import { TerminalQCardGrid } from "@/components/cuecards/TerminalQCardGrid";
 import { TerminalBoard } from "./TerminalBoard";
 import { DexScreener } from "./DexScreener";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -76,18 +96,40 @@ import {
   type SortDir,
 } from "./LiquiditySection";
 import {
-  TrendingCueRail,
   TRENDING_CATEGORIES,
   type TrendingCategory,
 } from "./TrendingCueRail";
-import { DexBoostRail } from "./DexBoostRail";
+import { TerminalRailAlternator } from "./TerminalRailAlternator";
+import { TopRailCategoryDropdown } from "./TopRailCategoryDropdown";
+import { useTrendingCategory } from "@/lib/launchpad/useTrendingCategory";
+import {
+  SigmaTopBar,
+  type TopBarWatchlist,
+  type TopBarWatchlistToken,
+} from "@/components/chrome/SigmaTopBar";
+import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import {
+  useTopBarSlots,
+  type TopBarSlots,
+} from "@/components/chrome/TopBarContext";
+import { TradeViewV2Preview } from "./tradeViewV2/TradeViewV2Preview";
+// The TerminalEntry → Tv2TokenData mapper used to be DEFINED here (see the
+// note in ./entryToTv2Token for why it moved). It is re-exported below so
+// every existing `import { entryToTv2Token } from ".../LaunchpadPageLayout"`
+// keeps resolving unchanged — the move must be invisible to callers.
+import { entryToTv2Token } from "./entryToTv2Token";
+import { useDexRows } from "./useDexRows";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
-import { PortfolioPanel } from "./PortfolioPanel";
 import {
   getTerminalEntryByMint,
   terminalEntryFromLaunch,
 } from "./terminalData";
-import type { TerminalEntry, TerminalTab } from "./terminalData";
+import type {
+  TerminalBucket,
+  TerminalEntry,
+  TerminalTab,
+} from "./terminalData";
+import { isLiveTerminal } from "@/lib/terminal/source";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import {
@@ -96,10 +138,13 @@ import {
 } from "./CreateCalloutComposer";
 import { PriorityFeeModal } from "./PriorityFeeModal";
 import { PurchaseDexBoostsModal } from "./PurchaseDexBoostsModal";
-import { PublicKey } from "@solana/web3.js";
-import { useSigma } from "@/lib/solana/useSigma";
+import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
+import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
+import { useSigmaDex } from "@/lib/solana/useSigmaDex";
 import { applySlippage } from "@/lib/solana/marketDecode";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { readSolUsdSync } from "@/lib/launchpad/useSolUsd";
+import { flashItemToast } from "./standardItemActions";
 
 // Padre-style full-page trading view — replaces the board (keeping the
 // left nav) when a board card or trending cue card is opened. URL-driven
@@ -129,9 +174,30 @@ export type LaunchpadTab =
   | "multidex"
   | "creator"
   | "presale"
-  | "predictions";
+  | "predictions"
+  | "perps";
 
 const BOARD_TABS: readonly LaunchpadTab[] = ["trending", "dex", "multidex"];
+
+/** Every tab the ?tab= URL→state resync effect will honor — the same
+ *  allowlist the server page applies to initialTab. */
+const RESYNCABLE_TABS: readonly LaunchpadTab[] = [
+  "trending",
+  "dex",
+  "multidex",
+  "creator",
+  "presale",
+  "predictions",
+  "perps",
+];
+
+/** BACK-COMPAT RE-EXPORT. `entryToTv2Token` now lives in its own module
+ *  (./entryToTv2Token) so callers outside the Terminal — the For You feed's
+ *  Creators grid, which docks the semi-expanded trade ticket — can use the
+ *  mapper without pulling this ~1900-line page (and its Solana graph) into
+ *  their bundle. Existing importers of this path are untouched by the move;
+ *  new ones should import the module directly. */
+export { entryToTv2Token };
 
 function isBoardTab(t: LaunchpadTab): t is "trending" | "dex" | "multidex" {
   return BOARD_TABS.includes(t);
@@ -148,6 +214,22 @@ interface LaunchpadPageLayoutProps {
   initialTab?: LaunchpadTab;
   /** Signed-in viewer — used by the bottom bar's PnL share card. */
   viewer?: TerminalViewer | null;
+  /** REVIEW-ONLY injection seam: forwarded to TerminalBoard so the
+   *  /trenches-preview route can feed the board a deterministic dataset.
+   *  Omitted (every real caller) → the board's env-selected mock/live
+   *  feed exactly as before. */
+  boardColumnsOverride?: Record<TerminalBucket, TerminalEntry[]>;
+  /** REVIEW-ONLY: render the fabricated DexScreener on the DEX tab even
+   *  outside DEMO_MODE, so /trenches-preview can review the screener
+   *  design. Omitted (every real caller) → the honest "coming online"
+   *  placeholder exactly as before. */
+  forceDexScreener?: boolean;
+  /** REVIEW-ONLY (round 19): simulate a live feed on the cue-card grids —
+   *  every ~8–15s a synthesized mock item slides into slot 1 of the
+   *  ACTIVE tab's grid (Creators / Pre-Sales / Predictions) while the
+   *  last item drops, exercising the pump.fun conveyor FLIP end-to-end.
+   *  Omitted (every real caller) → no simulation. */
+  simulateLiveInserts?: boolean;
 }
 
 export function LaunchpadPageLayout({
@@ -156,8 +238,14 @@ export function LaunchpadPageLayout({
   predictionMarkets = [],
   initialTab = "trending",
   viewer = null,
+  boardColumnsOverride,
+  forceDexScreener = false,
+  simulateLiveInserts = false,
 }: LaunchpadPageLayoutProps) {
   const router = useRouter();
+  // Own route path (/launchpad in production) — used for tab/token URL
+  // updates so dev review mounts of this layout stay on their own route.
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   // "Trending" is no longer a tab — its carousel is pinned permanently
   // above the board. A legacy ?tab=trending deep-link lands on DEX.
@@ -165,11 +253,138 @@ export function LaunchpadPageLayout({
     initialTab === "trending" ? "dex" : initialTab
   );
   const [searchQuery, setSearchQuery] = useState("");
-  // Which signal the top "what's hot" carousel surfaces. Driven by the
-  // dropdown next to the search bar (board tabs only); the bottom Top
-  // Communities rail is unaffected.
-  const [topRailCategory, setTopRailCategory] =
-    useState<TrendingCategory>("trending");
+  // ── ?tab= URL→STATE RESYNC ──
+  // activeTab is seeded ONCE from the server's initialTab, so a
+  // CLIENT-side push to this same route with a new ?tab= (the
+  // /prediction-markets → tab=predictions redirect landing while the
+  // Terminal is already mounted, a dock module's tab=dex&v2= push, the
+  // watchlist drawer) used to leave the page on the old tab while the
+  // URL claimed the new one — the same bug class the ?create= effect
+  // below already solves for its own param. One-way URL→state:
+  // handleTabChange writes state→URL and this no-ops on the echo.
+  const urlTabParam = searchParams.get("tab");
+  useEffect(() => {
+    if (!urlTabParam) return;
+    const next = (
+      urlTabParam === "trending" ? "dex" : urlTabParam
+    ) as LaunchpadTab;
+    if (!RESYNCABLE_TABS.includes(next)) return;
+    setActiveTab((cur) => {
+      if (cur === next) return cur;
+      // Mirror handleTabChange's reset — a genuinely new tab starts
+      // with a clean search, same as a clicked switch.
+      setSearchQuery("");
+      return next;
+    });
+    // activeTab deliberately NOT a dep: resync fires on URL change only,
+    // never re-asserts the URL over a fresher user click.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlTabParam]);
+  // Which signal the top "what's hot" carousel surfaces. Round 32 (item
+  // 7): the state moved into the app-wide trending-category store — the
+  // shell bar's DEFAULT dropdown (every non-registering page) writes the
+  // same store, so a pick made anywhere lands here already applied. The
+  // Terminal keeps registering its OWN dropdown (predictions picks switch
+  // the in-page tab instead of navigating), but reads/writes shared state.
+  const [topRailCategory, setTopRailCategory] = useTrendingCategory();
+  // Creators-tab filter bar (round 18) — "all" = the unfiltered grid
+  // (first-load default; Watchlist is NOT the default).
+  const [creatorsFilter, setCreatorsFilter] = useState<CreatorsFilter>("all");
+
+  // ── Round 19: PREVIEW-ONLY simulated live feed ─────────────────────
+  // While the active tab is Creators / Pre-Sales / Predictions, a
+  // synthesized mock item is prepended every 8–15s (rotating over the
+  // real rows as templates); the merged lists below cap at the original
+  // length so every insert drops the last item (exit path exercised).
+  // Inserts flow through the normal search + filter pipeline, so an
+  // active Creators filter applies to them like any other row.
+  const [simFair, setSimFair] = useState<FakeSigmaLaunch[]>([]);
+  const [simPresale, setSimPresale] = useState<FakeSigmaLaunch[]>([]);
+  const [simMarkets, setSimMarkets] = useState<LivePredictionCardData[]>([]);
+  const simCounter = useRef(0);
+  useEffect(() => {
+    if (!simulateLiveInserts) return;
+    const kind =
+      activeTab === "creator"
+        ? "fair"
+        : activeTab === "presale"
+          ? "presale"
+          : activeTab === "predictions"
+            ? "markets"
+            : null;
+    if (!kind) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        const n = simCounter.current++;
+        if (kind === "fair" && fairLaunches.length > 0) {
+          setSimFair((p) =>
+            [
+              synthesizeSimLaunch(fairLaunches[n % fairLaunches.length], n),
+              ...p,
+            ].slice(0, 8)
+          );
+        } else if (kind === "presale" && presales.length > 0) {
+          setSimPresale((p) =>
+            [synthesizeSimLaunch(presales[n % presales.length], n), ...p].slice(
+              0,
+              8
+            )
+          );
+        } else if (kind === "markets") {
+          const base = predictionMarkets.find((m) =>
+            m.outcomes.some((o) => o.label.toLowerCase() === "yes")
+          );
+          if (base) {
+            setSimMarkets((p) =>
+              [synthesizeSimMarket(base, n), ...p].slice(0, 8)
+            );
+          }
+        }
+        tick();
+      }, 8000 + Math.random() * 7000);
+    };
+    tick();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [simulateLiveInserts, activeTab, fairLaunches, presales, predictionMarkets]);
+
+  const liveFair = useMemo(
+    () =>
+      simFair.length
+        ? [...simFair, ...fairLaunches].slice(0, fairLaunches.length)
+        : fairLaunches,
+    [simFair, fairLaunches]
+  );
+  const livePresales = useMemo(
+    () =>
+      simPresale.length
+        ? [...simPresale, ...presales].slice(0, presales.length)
+        : presales,
+    [simPresale, presales]
+  );
+  const liveMarkets = useMemo(
+    () =>
+      simMarkets.length
+        ? [...simMarkets, ...predictionMarkets].slice(
+            0,
+            predictionMarkets.length
+          )
+        : predictionMarkets,
+    [simMarkets, predictionMarkets]
+  );
+
+  // Round 19: the header ⭐ dropdown resolver also gets the page's OWN
+  // launch pool (real Prisma-backed creators + presales aren't in the
+  // fixture/screener universes, so their stars wouldn't list otherwise).
+  const watchlistLaunchPool = useMemo(
+    () => [...liveFair, ...livePresales],
+    [liveFair, livePresales]
+  );
   const [createOpen, setCreateOpen] = useState(false);
   // Trigger for the Sigma Predictions suggest-market drawer, flipped
   // on when the universal left-nav Create menu routes here with
@@ -197,20 +412,117 @@ export function LaunchpadPageLayout({
     [tokenMint, entryCache]
   );
 
+  // ── TradeView V2 (round 15) — the DEX tab's click destination ────
+  // ?v2=<mint> renders the NEW expanded trade view (imported from
+  // origin/main's tradeViewV2 set) in place of the board, same URL-driven
+  // pattern as ?token=. Only the DEX screener routes here; every other
+  // surface keeps the classic ?token= TokenTradingView flow.
+  const v2Mint = searchParams.get("v2");
+  // The screener's 50-token universe for cold ?v2= deep-links (clicks
+  // always cache; this mirrors the Watchlist drawer's resolver).
+  const { rows: dexRows } = useDexRows();
+  const dexEntryByMint = useMemo(() => {
+    const m = new Map<string, TerminalEntry>();
+    for (const r of dexRows) {
+      m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, r.bucket));
+    }
+    return m;
+  }, [dexRows]);
+  const v2Entry = useMemo(
+    () =>
+      v2Mint
+        ? (entryCache[v2Mint] ??
+          getTerminalEntryByMint(v2Mint) ??
+          dexEntryByMint.get(v2Mint) ??
+          null)
+        : null,
+    [v2Mint, entryCache, dexEntryByMint]
+  );
+
+  // Cold deep-link resolver — ?token=<mint> OR ?v2=<mint> arriving from
+  // ANOTHER page (feed Q-cards, shared links, refreshes) has an empty
+  // entryCache, and getTerminalEntryByMint only knows the DEV fixture
+  // pool, so a REAL TokenLaunch mint would previously fall through
+  // silently — ?token= to the board, ?v2= to the $Bread demo fixture
+  // (a stale share link rendered a fully-populated fake token). Resolve
+  // it against /api/launchpad/[mint] (Prisma-backed, serializeForCard
+  // shape) and map through terminalEntryFromLaunch — the SAME adapter
+  // the trending carousel already uses for real presale rows, and
+  // exactly what a board-card click would have cached. Distinguishes
+  // loading / not-found / error so the user always sees an honest state.
+  const [deepLinkStatus, setDeepLinkStatus] = useState<
+    "loading" | "notFound" | "error" | null
+  >(null);
+  // The one unresolved deep-link mint (?token= takes precedence; the two
+  // params never ride the same URL). null when everything resolves locally.
+  const pendingDeepLinkMint =
+    tokenMint && !entryCache[tokenMint] && !getTerminalEntryByMint(tokenMint)
+      ? tokenMint
+      : v2Mint && !v2Entry
+        ? v2Mint
+        : null;
+  useEffect(() => {
+    // Already resolvable (cached click or fixture mint) — nothing to do.
+    if (!pendingDeepLinkMint) {
+      setDeepLinkStatus(null);
+      return;
+    }
+    const mint = pendingDeepLinkMint;
+    let cancelled = false;
+    setDeepLinkStatus("loading");
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/launchpad/${encodeURIComponent(mint)}`,
+          { cache: "no-store" }
+        );
+        if (res.status === 404) {
+          if (!cancelled) setDeepLinkStatus("notFound");
+          return;
+        }
+        if (!res.ok) throw new Error(`launch lookup ${res.status}`);
+        const body = (await res.json()) as { launch?: FakeSigmaLaunch };
+        if (cancelled) return;
+        if (!body.launch) {
+          setDeepLinkStatus("notFound");
+          return;
+        }
+        const launch = body.launch;
+        // Bucket from lifecycle phase — mirrors the board's grouping.
+        const bucket =
+          launch.phase === "graduated"
+            ? "graduated"
+            : launch.phase === "live"
+              ? "mid"
+              : "new";
+        setEntryCache((prev) => ({
+          ...prev,
+          [launch.mint]: terminalEntryFromLaunch(launch, bucket),
+        }));
+        setDeepLinkStatus(null);
+      } catch {
+        if (!cancelled) setDeepLinkStatus("error");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingDeepLinkMint]);
+
   // NOTE: the "Sigma Predictions" tab no longer keeps any local state
   // here. It renders the full <PredictionMarketsPageLayout /> (the exact
   // standalone-page component), which owns its own selected-market /
   // expanded-modal / category / map / right-rail state internally.
 
-  // Per-tab selection for the Q-card tabs (Creator / Pre-Sale) — drives
-  // the shared right rail. Board tabs don't use this.
+  // Per-tab selection for the Q-card tabs (Creator / Pre-Sale). Round 35
+  // (item 4): selection now drives the DOCK's semi-expanded ticket view
+  // (the r29 right rail it used to feed is gone from these tabs), so it
+  // starts EMPTY — the dock shows the module stack until the first card
+  // click populates it.
   const [selectedByTab, setSelectedByTab] = useState<{
     creator: string | null;
     presale: string | null;
-  }>(() => ({
-    creator: fairLaunches[0]?.mint ?? null,
-    presale: presales[0]?.mint ?? null,
-  }));
+  }>({ creator: null, presale: null });
 
   const onBoardTab = isBoardTab(activeTab);
   const isPresaleTab = activeTab === "presale";
@@ -272,9 +584,12 @@ export function LaunchpadPageLayout({
       if (next === activeTab) return;
       setActiveTab(next);
       setSearchQuery("");
-      router.replace(`/launchpad?tab=${next}`, { scroll: false });
+      // Current pathname (== /launchpad on the real page) rather than a
+      // hardcoded route, so the dev review mounts (/trenches-preview)
+      // keep tab state in-place instead of bouncing to the auth gate.
+      router.replace(`${pathname}?tab=${next}`, { scroll: false });
     },
-    [activeTab, router]
+    [activeTab, router, pathname]
   );
 
   // Pre-sale tokens projected into board-entry shape so the trending
@@ -297,6 +612,11 @@ export function LaunchpadPageLayout({
       sublabel: `$${l.ticker}`,
       imageUrl: l.imageUrl,
       emoji: l.emoji,
+      // The cap the composer shows the call being made at — the SAME
+      // launch.marketCapUsd the board rows already render (0 when the
+      // indexer has none, which the composer reports as "no market cap
+      // on record" rather than "$0").
+      marketCapUsd: l.marketCapUsd,
     }));
     const markets: CalloutSubject[] = predictionMarkets.map((m) => ({
       kind: "MARKET",
@@ -308,51 +628,185 @@ export function LaunchpadPageLayout({
     return [...tokens, ...markets];
   }, [fairLaunches, presales, predictionMarkets]);
 
-  // Open the full-page trading view for a card. Cache the entry for an
-  // instant first paint, then push the mint into the URL (push — not
-  // replace — so browser-back returns to the board).
-  const openToken = useCallback(
+  // Open the expanded trading view for a card.
+  //
+  // /trade-view-v2/[mint] is the official expanded view, but it is MINT-KEYED
+  // and server-resolved: it can only render tokens that exist as TokenLaunch
+  // rows. Several surfaces here are fixture-backed and have no row —
+  // DexBoostRail's `<ticker>sigmadex` mints, and the whole terminal board when
+  // NEXT_PUBLIC_TERMINAL_DATA_SOURCE is "mock" (explicit dev opt-in — the
+  // default is "live"). Sending those to
+  // the route would be a guaranteed 404, so they keep the in-page ?token= view.
+  const openTokenInPage = useCallback(
     (entry: TerminalEntry) => {
       setEntryCache((prev) => ({ ...prev, [entry.launch.mint]: entry }));
-      router.push(`/launchpad?tab=${activeTab}&token=${entry.launch.mint}`, {
+      router.push(`${pathname}?tab=${activeTab}&token=${entry.launch.mint}`, {
         scroll: false,
       });
     },
-    [activeTab, router]
+    [activeTab, router, pathname]
+  );
+
+  // DEX-screener click → the NEW TradeView V2 (round 15). Same cache +
+  // URL-param recipe as openToken, different param so browser back pops
+  // straight to the screener.
+  const openTokenV2 = useCallback(
+    (entry: TerminalEntry) => {
+      setEntryCache((prev) => ({ ...prev, [entry.launch.mint]: entry }));
+      router.push(`${pathname}?tab=${activeTab}&v2=${entry.launch.mint}`, {
+        scroll: false,
+      });
+    },
+    [activeTab, router, pathname]
+  );
+
+  // Round 17: mint-only V2 open — the header's Watchlist dropdown rows only
+  // carry mints. No cache write needed: the v2Entry resolver chain (fixture
+  // pool → screener universe) already covers every starrable token.
+  const openV2ByMint = useCallback(
+    (mint: string) => {
+      router.push(`${pathname}?tab=${activeTab}&v2=${mint}`, { scroll: false });
+    },
+    [activeTab, router, pathname]
+  );
+
+  // Round 28 (user): the V2 trade view is the DEFAULT token destination
+  // EVERYWHERE — board rows included, not just the carousel/screener.
+  // Mock/fixture entries open the IN-PAGE ?v2= view (the v2Entry resolver
+  // + entry cache cover them; the mint-keyed route would 404); live DB
+  // entries go to the real /trade-view-v2/[mint] route (main's path).
+  // The classic in-page ?token= TokenTradingView remains reachable ONLY
+  // via openTokenInPage (cold ?token= deep-links) — no surface routes
+  // there by default anymore. FLAGGED: presale cards now land on V2 too
+  // (matching main's cue-grid judgment); V2 shows the raise/bonding state
+  // but has no contribute ticket — the presale contribute flow needs a
+  // V2-side surface as follow-up.
+  const openToken = useCallback(
+    (entry: TerminalEntry) => {
+      if (!isLiveTerminal) return openTokenV2(entry);
+      router.push(`/trade-view-v2/${encodeURIComponent(entry.launch.mint)}`);
+    },
+    [openTokenV2, router]
   );
 
   // Back to the board — drops the ?token param.
   const closeToken = useCallback(() => {
-    router.push(`/launchpad?tab=${activeTab}`, { scroll: false });
-  }, [activeTab, router]);
+    router.push(`${pathname}?tab=${activeTab}`, { scroll: false });
+  }, [activeTab, router, pathname]);
 
   // ── Fast Buy ───────────────────────────────────────────────────
-  // Real on-chain buy ONLY when the program env is configured AND the
+  // Real on-chain buy ONLY when the venue's env is configured AND the
   // entry is a real DB-backed launch (mock-dataset entries have no
-  // market). Otherwise keep the demo console stub so pre-deploy
-  // behaviour is unchanged. The slippage guard reaches the chain as
-  // min_tokens_out: the curve quote scaled by the ACTIVE trade
-  // preset's tolerance (tradePresets store).
+  // market). Otherwise the demo stub says so via the house toast. The
+  // venue is picked by phase, exactly as useTokenTrade picks it: a
+  // graduated token lives on the AMM pool, everything else on the
+  // bonding curve. That routing is not cosmetic — the curve program
+  // requires `status == Active && !finalized`, so a graduated mint sent
+  // to the curve quotes off frozen reserves and then always fails
+  // on-chain with NotActive. The slippage guard reaches the chain as
+  // min_tokens_out: the curve quote scaled by the ACTIVE trade preset's
+  // tolerance (tradePresets store); the AMM derives its own min-out
+  // from the same slippagePct.
   const sigma = useSigma();
+  const dex = useSigmaDex();
+  // Mints with a wallet buy already in flight. Fast Buy is fire-and-
+  // forget and the board's zap pill has no pending/disabled state, so
+  // without this latch a double-tap submits two real purchases. A ref,
+  // not state: it gates submission only, and re-rendering the board on
+  // every tap would churn the row list mid-click.
+  const fastBuyInFlight = useRef<Set<string>>(new Set());
   const handleFastBuy = useCallback(
-    (entry: TerminalEntry, solAmount: number) => {
+    (entry: TerminalEntry, usdAmount: number) => {
       const isMockEntry = getTerminalEntryByMint(entry.launch.mint) !== null;
-      if (!sigma.configured || isMockEntry || !(solAmount > 0)) {
-        // Quick buy — stubbed for mock mints (no server buy path).
-        // eslint-disable-next-line no-console
-        console.info("[Sigma Terminal] Fast buy:", entry.launch.ticker);
+      const isAmm = entry.launch.phase === "graduated";
+      const venue = isAmm ? dex : sigma;
+      if (!venue.configured || isMockEntry || !(usdAmount > 0)) {
+        // Quick buy — stubbed for mock mints (no server buy path). Honest
+        // on-screen feedback via the house bottom-center toast (the same
+        // flashItemToast the board rows use for unwired ⋮ actions).
+        flashItemToast(
+          `Fast Buy $${entry.launch.ticker} — demo board, trading not live yet`
+        );
         return;
       }
+      // USD-first (founder 2026-08-23): the column amount is DOLLARS —
+      // sizing the on-chain buy needs the LIVE rate. No rate ⇒ no trade.
+      const rate = readSolUsdSync();
+      if (rate == null) {
+        flashItemToast("Live price unavailable — try again in a moment.");
+        return;
+      }
+      const solAmount = usdAmount / rate;
+      if (fastBuyInFlight.current.has(entry.launch.mint)) {
+        flashItemToast(
+          `Fast Buy $${entry.launch.ticker} — purchase already in progress`
+        );
+        return;
+      }
+      fastBuyInFlight.current.add(entry.launch.mint);
       void (async () => {
+        // Same wallet gate as the DEX screener's quick-buy row (DexScreener
+        // onBuy): not connected → open the connect flow, don't fire a
+        // buy that is guaranteed to throw NoWalletError.
+        if (!venue.ready) {
+          // The click is consumed by the connect flow — no buy happens on
+          // this tap. Previously that was SILENT: the user pressed Fast Buy,
+          // approved a wallet connection, and nothing was purchased with no
+          // explanation. Deliberately NOT auto-firing the buy after connect:
+          // that would move real money on a tap the user made before the
+          // wallet existed. Tell them, and let them confirm.
+          await venue.connect();
+          flashItemToast(
+            `Wallet connected — tap Buy again to purchase $${entry.launch.ticker}`
+          );
+          return;
+        }
+        flashItemToast(`Buying $${usdAmount} of $${entry.launch.ticker}…`);
+        // Chain gate, said out loud. This parse WAS the gate: an 0x address
+        // threw here — after the "Buying $X of $TICKER…" toast had already
+        // fired — and surfaced as "Fast Buy failed — Non-base58 character".
+        const blocked = solanaTradeBlock(entry.launch.mint, entry.launch.ticker);
+        if (blocked) {
+          flashItemToast(blocked.message);
+          return;
+        }
         const mint = new PublicKey(entry.launch.mint);
-        const quote = await sigma.quoteBuy(mint, solAmount);
-        const minTokensOut = applySlippage(quote, getActivePreset().slippagePct);
-        await sigma.buy(mint, solAmount, { minTokensOut });
-      })().catch((err) => {
-        console.error("[Sigma Terminal] Fast buy failed:", err);
-      });
+        const slippagePct = getActivePreset().slippagePct;
+        if (isAmm) {
+          await dex.swap(
+            mint,
+            BigInt(Math.round(solAmount * LAMPORTS_PER_SOL)),
+            true,
+            { slippagePct }
+          );
+        } else {
+          const quote = await sigma.quoteBuy(mint, solAmount);
+          const minTokensOut = applySlippage(quote, slippagePct);
+          await sigma.buy(mint, solAmount, { minTokensOut });
+        }
+        flashItemToast(
+          `Buy confirmed — $${usdAmount} of $${entry.launch.ticker}`
+        );
+      })()
+        .catch((err) => {
+          console.error("[Sigma Terminal] Fast buy failed:", err);
+          // Failure copy mirrors the V2 trade panel's error branching
+          // (NoWalletError / TxError / Error) — surfaced as the house toast.
+          flashItemToast(
+            err instanceof NoWalletError
+              ? "Fast Buy failed — wallet not ready. Reconnect and try again."
+              : err instanceof TxError
+                ? `Fast Buy failed — ${err.code}: ${err.message}`
+                : err instanceof Error && err.message
+                  ? `Fast Buy failed — ${err.message}`
+                  : "Fast Buy failed — trade failed."
+          );
+        })
+        .finally(() => {
+          fastBuyInFlight.current.delete(entry.launch.mint);
+        });
     },
-    [sigma]
+    [sigma, dex]
   );
 
   // ── Universal Create menu deep-links ───────────────────────────
@@ -389,7 +843,11 @@ export function LaunchpadPageLayout({
   /* ── Right rail (Q-card tabs only) + full-width board ──────────── */
   const { setRightRail, setWideMode } = useRightRailOverride();
 
-  const railSource = isPresaleTab ? presales : fairLaunches;
+  // Round 35 fix: resolve selections against the LIVE lists (props + the
+  // round-19 sim inserts) — the SAME pool the cue grid renders. Against
+  // the raw props, clicking a sim-inserted card resolved to null and the
+  // dock semi-view never populated.
+  const railSource = isPresaleTab ? livePresales : liveFair;
   const railKey = isPresaleTab ? "presale" : "creator";
   const selectedMint = isPresaleTab
     ? selectedByTab.presale
@@ -398,71 +856,377 @@ export function LaunchpadPageLayout({
     () => railSource.find((l) => l.mint === selectedMint) ?? null,
     [railSource, selectedMint]
   );
-  const clearSelection = useCallback(() => {
-    setSelectedByTab((prev) => ({ ...prev, [railKey]: null }));
-  }, [railKey]);
-
-  const launchRailContent = useMemo(
-    () => (
-      <div className="hidden xl:flex shrink-0 w-[432px] sticky top-0 h-screen p-4 pl-2">
-        <SharedLaunchRightRail
-          selectedLaunch={selectedLaunch}
-          onClearSelection={clearSelection}
-          context={isPresaleTab ? "presale" : "launchpad"}
-        />
-      </div>
-    ),
-    [selectedLaunch, isPresaleTab, clearSelection]
-  );
-
-  const railContent = launchRailContent;
-
-  // Layout per tab:
-  //   • Board tabs + the full-page token view → edge-to-edge (wide), no
-  //     right rail (the parent owns it = null).
-  //   • Q-card tabs (Creator / Pre-Sale) → wide + the shared launch rail.
-  //   • Predictions tab → the embedded PredictionMarketsPageLayout runs
-  //     edge-to-edge (wideMode true) so the cue-card grid can fan out
-  //     to 4 columns in the middle. It OWNS its own right rail via the
-  //     override context, so the parent must NOT touch the rail here
-  //     (early-return without a cleanup so the child's registration
-  //     survives this effect).
-  //   • Create mode owns its own rail.
+  // Round 35 (item 4): the r29 slide-out right rail is GONE from the
+  // Creators/Pre-Sales/Predictions tabs — the DOCK COLUMN replaces it.
+  // Every Terminal surface now runs wide with no override rail (create
+  // mode still owns its own).
   useEffect(() => {
     if (createOpen) return;
-    // The Liquidity view spans the full column and must NEVER have the Q-card
-    // / Predictions right rail beside it. It can be opened from ANY tab — the
-    // token-view "Add Liquidity" deep-link lands here with `activeTab` still
-    // on whichever tab the token was opened from (often Creators / Pre-Sales,
-    // a non-board tab). So force wide + no-rail whenever liquidity is open,
-    // regardless of `activeTab`. Without this, a non-board `activeTab` mounts
-    // the 432px rail under the liquidity view and squeezes the shared header
-    // (overlapping search, mis-sized tabs).
-    if (isPredictionsTab && !tokenMint && !liquidityOpen) {
-      setWideMode(true);
-      return;
-    }
-    if (onBoardTab || tokenMint || liquidityOpen) {
-      setWideMode(true);
-      setRightRail(null);
-    } else {
-      setWideMode(true);
-      setRightRail(railContent);
-    }
+    setWideMode(true);
+    setRightRail(null);
     return () => {
       setRightRail(null);
       setWideMode(false);
     };
+  }, [createOpen, setRightRail, setWideMode]);
+
+  /* ── Round 35 (item 4): the DOCK on the cue tabs ─────────────────
+     The three cue tabs mount the Docking Station column on /launchpad
+     via the pageDock registration; clicking a cue card populates it
+     with the SEMI-EXPANDED in-dock ticket (DockTokenSemiView here;
+     the Predictions embed registers its own market variant). The full
+     V2 view is now the semi-view's ⤢ Expand — two clicks, not one. */
+  const {
+    setPageDock,
+    setDockOverride,
+    setDockExtended: setDockExtendedUx,
+    setHiddenDockModules,
+  } = useDockUx();
+  // The dock column only mounts at >=1200px (DOCK_MIN_WIDTH_PX) — below that a cue-card click
+  // must fall back to the V2 trade view instead of populating a column
+  // that isn't there (useDockOrModal's principle: never do nothing).
+  const wideDesktop = useWideDesktop();
+  // Predictions' in-embed MarketViewV2 takeover (child state) — the OPEN
+  // MARKET is reported up (round 36: not just a boolean) so the dock bows
+  // out beside the full market page AND the Live Spaces drawer can scope
+  // itself to that market's spaces.
+  const [predictionsV2Market, setPredictionsV2Market] =
+    useState<LivePredictionCardData | null>(null);
+  const predictionsV2Open = predictionsV2Market != null;
+  const isCueDockTab =
+    activeTab === "creator" || activeTab === "presale" || isPredictionsTab;
+  // Full-frame takeovers (?v2= / ?token= / liquidity / create) drop the
+  // dock with the rest of the Terminal chrome.
+  const fullTakeover = Boolean(
+    v2Mint || tokenMint || liquidityOpen || createOpen
+  );
+  useEffect(() => {
+    setPageDock(isCueDockTab && !fullTakeover && !predictionsV2Open);
+    return () => setPageDock(false);
+  }, [setPageDock, isCueDockTab, fullTakeover, predictionsV2Open]);
+  // Founder 2026-08-24 (rule of thumb): the dock never mirrors the tab
+  // the user is already on — the same content twice, side by side,
+  // reads as a glitch. Predictions tab hides the Predictions module,
+  // Creators hides Creator Tokens ("tokens"), Pre-Sales hides
+  // Pre-Sales ("presales"). Render-time suppression only (the saved
+  // stack is untouched); any other tab restores the module.
+  useEffect(() => {
+    setHiddenDockModules(
+      isPredictionsTab
+        ? ["predictions"]
+        : activeTab === "creator"
+          ? ["tokens"]
+          : activeTab === "presale"
+            ? ["presales"]
+            : []
+    );
+    return () => setHiddenDockModules([]);
+  }, [setHiddenDockModules, isPredictionsTab, activeTab]);
+
+  // Round 35 (item 4): Spaces from the top-right Live Spaces drawer dock
+  // the v2 live room (the id convention LiveSpaceCard uses — streamId
+  // when real, a handle-derived id for mock rooms so the preview room
+  // still opens).
+  const { openRoom } = useLiveRoom();
+  const openLiveRoomFromDrawer = useCallback(
+    (room: { streamId: string | null; handle: string; displayName?: string | null; avatarUrl?: string | null; listeners?: number }) => {
+      openRoom(room.streamId ?? `space-${room.handle}`, {
+        surface: "dock",
+        meta: {
+          title: `@${room.handle}'s space`,
+          hostName: room.displayName ?? room.handle,
+          hostUsername: room.handle,
+          hostAvatarUrl: room.avatarUrl ?? null,
+          listenerCount: room.listeners,
+        },
+      });
+    },
+    [openRoom]
+  );
+
+  // ── SUB-1200 SEMI TICKET, IN A MODAL ──
+  // Founder 2026-08-24: the semi-expanded ticket is THE experience on
+  // ALL desktop widths — no dock column below the dock gate used to mean the
+  // cue-tab click fell through to the full in-page V2 trade view. It
+  // now mounts the SAME DockTokenSemiView in TakeoverModalShell (the
+  // useOpenTokenSemi fallback: shell clamps to 90dvh/560px, the ticket
+  // sizes itself inside — the 13-inch behavior).
+  const [semiModalLaunch, setSemiModalLaunch] =
+    useState<FakeSigmaLaunch | null>(null);
+
+  // The token/presale semi-view rides the Q-tab selection (empty until
+  // the first card click; selecting another card swaps the content).
+  const semiLaunch =
+    (activeTab === "creator" || activeTab === "presale") && !fullTakeover
+      ? selectedLaunch
+      : null;
+  useEffect(() => {
+    if (!semiLaunch) {
+      setDockOverride(null);
+      return;
+    }
+    const entry = terminalEntryFromLaunch(semiLaunch);
+    setDockOverride(
+      // The redesigned layout is full-bleed: escape the dock shell's px-3
+      // the same way the seamless DockTakeoverFrame does. Pre-sales flipped
+      // to the redesign 2026-08-24, so they escape too.
+      <div className="h-full min-h-0 -mx-3">
+        <DockTokenSemiView
+          token={entryToTv2Token(entry)}
+          presale={isPresaleTab}
+        onExpand={() => openTokenV2(entry)}
+        // ✕ clears the tab's SELECTION rather than the dock override
+        // directly: the override is derived from `semiLaunch` by the effect
+        // above, so clearing it here would be undone on the next render.
+        // Deselecting is also what returns the dock to its module stack.
+          onClose={() =>
+            setSelectedByTab((prev) => ({ ...prev, [railKey]: null }))
+          }
+        />
+      </div>
+    );
+    return () => setDockOverride(null);
+  }, [semiLaunch, isPresaleTab, openTokenV2, setDockOverride, railKey]);
+
+  /* ── Q-card grid (Creator / Pre-Sale) ──────────────────────────── */
+  // liveFair/livePresales = the props plus any round-19 sim inserts
+  // (identical to the props whenever the sim seam is off).
+  const qCards = isPresaleTab ? livePresales : liveFair;
+  const q = searchQuery.trim().toLowerCase();
+  const searchedQ = q
+    ? qCards.filter(
+        (l) =>
+          l.ticker.toLowerCase().includes(q) ||
+          l.name.toLowerCase().includes(q) ||
+          l.mint.toLowerCase().includes(q)
+      )
+    : qCards;
+
+  // ── Creators filter bar (round 18) — the second centered nav under
+  // the carousel on the CREATORS tab only. Contract features derive
+  // deterministically per mint via the SAME terminalEntryFromLaunch
+  // hashing the board uses (bigRed / goldenHour / tokenizedAgent), so
+  // a token reads identically here and on the board. Watchlist reads
+  // the REAL useLocalFavorites store.
+  const creatorFeatures = useMemo(() => {
+    const m = new Map<
+      string,
+      { bigRed: boolean; goldenHour: boolean; tokenizedAgent: boolean }
+    >();
+    for (const l of liveFair) {
+      const f = terminalEntryFromLaunch(l).features;
+      m.set(l.mint, {
+        bigRed: f.bigRed,
+        goldenHour: f.goldenHour,
+        tokenizedAgent: f.tokenizedAgent,
+      });
+    }
+    return m;
+  }, [liveFair]);
+  const creatorFavorites = useLocalFavorites();
+  const visibleQ = useMemo(() => {
+    if (isPresaleTab || creatorsFilter === "all") return searchedQ;
+    const feat = (mint: string) => creatorFeatures.get(mint);
+    switch (creatorsFilter) {
+      case "watchlist":
+        return searchedQ.filter((l) => creatorFavorites.has(l.mint));
+      case "newpairs":
+        // Newest launches first (pump.fun "New Pairs" order).
+        return [...searchedQ].sort(
+          (a, b) =>
+            new Date(b.launchedAt).getTime() - new Date(a.launchedAt).getTime()
+        );
+      case "gainers":
+        return searchedQ
+          .filter((l) => (l.change24h ?? 0) > 0)
+          .sort((a, b) => (b.change24h ?? 0) - (a.change24h ?? 0));
+      case "bigred":
+        return searchedQ.filter((l) => feat(l.mint)?.bigRed);
+      case "golden":
+        return searchedQ.filter((l) => feat(l.mint)?.goldenHour);
+      case "agent":
+        return searchedQ.filter((l) => feat(l.mint)?.tokenizedAgent);
+      case "live":
+        return searchedQ.filter((l) => Boolean(l.isLive));
+      default:
+        return searchedQ;
+    }
   }, [
-    createOpen,
-    onBoardTab,
-    tokenMint,
-    isPredictionsTab,
-    liquidityOpen,
-    railContent,
-    setRightRail,
-    setWideMode,
+    searchedQ,
+    isPresaleTab,
+    creatorsFilter,
+    creatorFeatures,
+    creatorFavorites,
   ]);
+
+  /* ── Round 24: PLATFORM TOP BAR ─────────────────────────────────
+     The shell (AppShell / PreviewShell) owns the ONE SigmaTopBar; the
+     Terminal REGISTERS its wiring here (single search, ⭐ resolver incl.
+     this page's launches, Trending dropdown, gold Σ boost, the REAL
+     Live Spaces stack, prefilled Go Live). Full-frame takeovers (?v2= /
+     ?token= / create mode) register hidden — those views bring their
+     own chrome. The old in-page TerminalKitTopBar mount is GONE. ── */
+  const topBarSearchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        topBarSearchRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const [boostsOpen, setBoostsOpen] = useState(false);
+  const watchLaunchByMint = useMemo(() => {
+    const m = new Map<string, FakeSigmaLaunch>();
+    for (const l of watchlistLaunchPool) m.set(l.mint, l);
+    return m;
+  }, [watchlistLaunchPool]);
+  const watchlistTokens = useMemo<TopBarWatchlistToken[]>(
+    () =>
+      [...creatorFavorites.mints]
+        .map((mint): TopBarWatchlistToken | null => {
+          const e =
+            getTerminalEntryByMint(mint) ?? dexEntryByMint.get(mint) ?? null;
+          if (e) {
+            return {
+              mint: e.launch.mint,
+              ticker: e.launch.ticker,
+              name: e.launch.name,
+              imageUrl: e.launch.imageUrl ?? null,
+              emoji: e.launch.emoji,
+              marketCapUsd: e.launch.marketCapUsd,
+              change24h: e.launch.change24h,
+            };
+          }
+          const l = watchLaunchByMint.get(mint);
+          return l
+            ? {
+                mint: l.mint,
+                ticker: l.ticker,
+                name: l.name,
+                imageUrl: l.imageUrl ?? null,
+                emoji: l.emoji,
+                marketCapUsd: l.marketCapUsd,
+                change24h: l.change24h ?? 0,
+              }
+            : null;
+        })
+        .filter((t): t is TopBarWatchlistToken => t !== null),
+    [creatorFavorites.mints, dexEntryByMint, watchLaunchByMint]
+  );
+  const removeFavorite = creatorFavorites.toggle;
+  const topBarWatchlist = useMemo<TopBarWatchlist>(
+    () => ({
+      tokens: watchlistTokens,
+      onOpenToken: openV2ByMint,
+      onRemove: (mint: string) => void removeFavorite(mint),
+    }),
+    [watchlistTokens, openV2ByMint, removeFavorite]
+  );
+  // Live Spaces — the real stack (the old TerminalKitTopBar composition):
+  // useLiveRooms + buildLiveSpaces anchored on the page's top launch.
+  const anchorLaunch = fairLaunches[0] ?? presales[0] ?? null;
+  const liveRooms = useLiveRooms(anchorLaunch?.mint, anchorLaunch?.creator);
+  // Round 36 (item 4): the header drawer's DEFAULT listing is GLOBAL —
+  // all live spaces across the Terminal's launch pool (demo-labeled
+  // aggregation until a global live-rooms endpoint exists). The
+  // per-token scoped listing applies ONLY inside an expanded trading
+  // view: TradeViewV2 mounts its own scoped drawer, and the predictions
+  // embed's MarketViewV2 scopes THIS drawer via predictionsV2Market.
+  const globalSpaceRooms = useMemo(
+    () => buildGlobalDemoSpaces([...liveFair, ...livePresales]),
+    [liveFair, livePresales]
+  );
+  const marketSpaces = useMemo(
+    () =>
+      predictionsV2Market
+        ? buildLiveSpaces({
+            mint: `market-${predictionsV2Market.id}`,
+            creator:
+              predictionsV2Market.category?.toLowerCase() || "predictions",
+            imageUrl: predictionsV2Market.imageUrl,
+          })
+        : null,
+    [predictionsV2Market]
+  );
+  const liveSpaces = useMemo(
+    () => (anchorLaunch ? buildLiveSpaces(anchorLaunch, liveRooms) : null),
+    [anchorLaunch, liveRooms]
+  );
+  const [spacesOpen, setSpacesOpen] = useState(false);
+  const liveSpacesBtnRef = useRef<HTMLButtonElement>(null);
+  const startLiveSpace = useCallback(() => {
+    if (!anchorLaunch) {
+      router.push("/streams/new");
+      return;
+    }
+    const params = new URLSearchParams({
+      tagMint: anchorLaunch.mint,
+      tagHandle: anchorLaunch.creator,
+      tagTicker: anchorLaunch.ticker,
+    });
+    router.push(`/streams/new?${params.toString()}`);
+  }, [anchorLaunch, router]);
+  const trendingSlotNode = useMemo(
+    () => (
+      <TopRailCategoryDropdown
+        value={topRailCategory}
+        onChange={(c) => {
+          // Predictions isn't a token-carousel signal — jump to the tab.
+          if (c === "predictions") {
+            handleTabChange("predictions");
+            return;
+          }
+          setTopRailCategory(c);
+        }}
+      />
+    ),
+    [topRailCategory, handleTabChange]
+  );
+  const hideShellBar = Boolean(createOpen || v2Mint || tokenMint);
+  const topBarSlots = useMemo<TopBarSlots>(
+    () =>
+      hideShellBar
+        ? { hidden: true }
+        : {
+            search: liquidityOpen ? poolQuery : searchQuery,
+            onSearchChange: liquidityOpen ? setPoolQuery : setSearchQuery,
+            searchInputRef: topBarSearchRef,
+            watchlist: topBarWatchlist,
+            trendingSlot: trendingSlotNode,
+            onBoost: () => setBoostsOpen(true),
+            ...(liveSpaces
+              ? {
+                  // Round 36: the badge counts what the drawer will list —
+                  // the GLOBAL total by default, the scoped market's
+                  // spaces while MarketViewV2 is open.
+                  liveSpacesCount: marketSpaces
+                    ? marketSpaces.totalListeners
+                    : globalSpaceRooms.reduce((s, r) => s + r.listeners, 0),
+                  onLiveSpaces: () => setSpacesOpen((v) => !v),
+                  liveSpacesButtonRef: liveSpacesBtnRef,
+                }
+              : {}),
+            onGoLive: startLiveSpace,
+          },
+    [
+      hideShellBar,
+      liquidityOpen,
+      poolQuery,
+      searchQuery,
+      setPoolQuery,
+      setSearchQuery,
+      topBarWatchlist,
+      trendingSlotNode,
+      liveSpaces,
+      marketSpaces,
+      globalSpaceRooms,
+      startLiveSpace,
+    ]
+  );
+  useTopBarSlots(topBarSlots);
 
   /* ── Create mode ───────────────────────────────────────────────── */
   if (createOpen) {
@@ -477,6 +1241,94 @@ export function LaunchpadPageLayout({
           }}
         />
       </Suspense>
+    );
+  }
+
+  /* ── TradeView V2 (round 15) — ?v2=<mint> full-page early return ── */
+  // The NEW expanded trade view (origin/main's tradeViewV2 set, verbatim
+  // except its wired back square). It brings its own SigmaTopBar chrome
+  // (the two-tone palette now comes from the SHELL mount — round 27), so
+  // it replaces the whole Terminal frame like the classic token view
+  // does; browser back (or its back square) pops the
+  // param and lands back on the DEX screener. Unresolvable mints go
+  // through the shared cold deep-link gate below (loading / not-found /
+  // error) — the $Bread fixture is reserved for the /trade-view-v2
+  // design route and never impersonates a linked token here.
+  if (v2Mint) {
+    if (!v2Entry) {
+      // Same states + grammar as the ?token= gate below.
+      return (
+        <div className="flex flex-col items-center justify-center gap-3 py-32 px-6 text-center">
+          {deepLinkStatus === "notFound" || deepLinkStatus === "error" ? (
+            <>
+              <div className="text-white text-base font-extrabold">
+                {deepLinkStatus === "notFound"
+                  ? "Token not found"
+                  : "Couldn't load this token"}
+              </div>
+              <div className="text-ink-400 text-sm max-w-sm break-all">
+                {deepLinkStatus === "notFound"
+                  ? `No Sigma launch exists for ${v2Mint}. It may have been removed.`
+                  : "Something went wrong fetching the launch — try again shortly."}
+              </div>
+              <button
+                type="button"
+                onClick={closeToken}
+                className="mt-2 h-10 px-5 rounded-xl bg-ink-800 border border-ink-600 text-white text-sm font-bold hover:bg-ink-700 transition"
+              >
+                Back to the board
+              </button>
+            </>
+          ) : (
+            <>
+              <Loader2 size={22} className="animate-spin text-ink-400" />
+              <div className="text-ink-400 text-sm">Loading token…</div>
+            </>
+          )}
+        </div>
+      );
+    }
+    return (
+      <Suspense fallback={null}>
+        <TradeViewV2Preview token={entryToTv2Token(v2Entry)} />
+      </Suspense>
+    );
+  }
+
+  /* ── Cold deep-link states (?token set, entry not resolved yet) ── */
+  // Rendered while the by-mint fetch is in flight, or when the mint
+  // genuinely doesn't exist. Without this gate a real-launch deep link
+  // silently fell through to the board.
+  if (tokenMint && !activeTokenEntry) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-3 py-32 px-6 text-center">
+        {deepLinkStatus === "notFound" || deepLinkStatus === "error" ? (
+          <>
+            <div className="text-white text-base font-extrabold">
+              {deepLinkStatus === "notFound"
+                ? "Token not found"
+                : "Couldn't load this token"}
+            </div>
+            <div className="text-ink-400 text-sm max-w-sm break-all">
+              {deepLinkStatus === "notFound"
+                ? `No Sigma launch exists for ${tokenMint}. It may have been removed.`
+                : "Something went wrong fetching the launch — try again shortly."}
+            </div>
+            <button
+              type="button"
+              onClick={closeToken}
+              className="mt-2 h-10 px-5 rounded-xl bg-ink-800 border border-ink-600 text-white text-sm font-bold hover:bg-ink-700 transition"
+            >
+              Back to the board
+            </button>
+          </>
+        ) : (
+          <>
+            <Loader2 size={22} className="animate-spin text-ink-400" />
+            <div className="text-ink-400 text-sm">Loading token…</div>
+          </>
+        )}
+      </div>
     );
   }
 
@@ -505,22 +1357,11 @@ export function LaunchpadPageLayout({
     );
   }
 
-  /* ── Q-card grid (Creator / Pre-Sale) ──────────────────────────── */
-  const qCards = isPresaleTab ? presales : fairLaunches;
-  const q = searchQuery.trim().toLowerCase();
-  const visibleQ = q
-    ? qCards.filter(
-        (l) =>
-          l.ticker.toLowerCase().includes(q) ||
-          l.name.toLowerCase().includes(q) ||
-          l.mint.toLowerCase().includes(q)
-      )
-    : qCards;
 
-  // Pool Filter + Search, rendered on the far right of the shared top-nav row
-  // in Swap mode. Built here (state lives here) and handed to TerminalHeader as
-  // a node — Filter first, then Search. Filter is hidden on the Swap tab (no
-  // pool list to filter there); Search stays visible on every tab.
+  // Pool controls (layout toggle · Filter · priority fee), rendered inside the
+  // centered top-nav group in Swap mode. Built here (state lives here) and
+  // handed to TerminalHeader as a node. The cluster's search field was removed
+  // in round 10 — the SigmaTopBar's single input binds poolQuery in Swap mode.
   const liquidityControls = (
     <>
       {/* List / Grid layout toggle — pool-list tabs only. */}
@@ -586,40 +1427,20 @@ export function LaunchpadPageLayout({
       >
         <Gauge size={16} />
       </button>
-      {/* Search flexes to fill the rest of the cluster (it shortens to make room
-          for the priority-fee button), stretching LEFT since the cluster is
-          pinned right by ml-auto. */}
-      <div className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg bg-ink-800 border border-ink-700 px-3 transition-colors focus-within:border-green-400/55">
-        <Search size={14} className="shrink-0 text-ink-500" />
-        <input
-          type="search"
-          value={poolQuery}
-          onChange={(e) => setPoolQuery(e.target.value)}
-          placeholder={liquidityTab === "swap" ? "Search tokens..." : "Search pools..."}
-          aria-label="Search"
-          className="min-w-0 flex-1 bg-transparent text-[13px] text-white placeholder:text-ink-500 focus:outline-none"
-        />
-      </div>
+      {/* Round 10: the cluster's search field is GONE — in Swap mode the
+          SigmaTopBar's single search input binds poolQuery instead (see
+          the header props below). */}
     </>
   );
 
   const header = (
+    // Round 24: the search / trending / Σ / ⭐ / Live-Spaces wiring rides
+    // the SHELL bar via useTopBarSlots (registered above) — this header
+    // is the centered nav row only.
     <TerminalHeader
       activeTab={activeTab}
       onTabChange={handleTabChange}
-      searchQuery={searchQuery}
-      onSearchChange={setSearchQuery}
       isPredictionsTab={isPredictionsTab}
-      topRailCategory={topRailCategory}
-      onTopRailCategoryChange={(c) => {
-        // Predictions isn't a token-carousel signal — jump to the Predictions
-        // tab (its proper rich view) instead of re-theming the rail.
-        if (c === "predictions") {
-          handleTabChange("predictions");
-          return;
-        }
-        setTopRailCategory(c);
-      }}
       onOpenSwap={() => openLiquidity("swap")}
       liquidityMode={liquidityOpen}
       liquidityTab={liquidityTab}
@@ -642,14 +1463,75 @@ export function LaunchpadPageLayout({
         open={priorityFeeOpen}
         onClose={() => setPriorityFeeOpen(false)}
       />
+      {/* Round 24: the gold-Σ purchase modal + the REAL LiveSpacesDrawer now
+          hang off the SHELL bar's slots (registered above) — mounted here so
+          they live inside the Terminal tree, anchored to the shell bar's
+          buttons via the slot refs. */}
+      <PurchaseDexBoostsModal
+        open={boostsOpen}
+        onClose={() => setBoostsOpen(false)}
+      />
+      {anchorLaunch && liveSpaces && (
+        <LiveSpacesDrawer
+          open={spacesOpen}
+          onClose={() => setSpacesOpen(false)}
+          // Round 36 (item 4): GLOBAL by default — all live spaces w/ the
+          // new search bar. Scoped ONLY while an expanded trading view is
+          // up: the predictions embed's MarketViewV2 scopes this drawer
+          // to that market's spaces (the ?v2= token view brings its own
+          // scoped drawer inside TradeViewV2's chrome).
+          ticker={
+            predictionsV2Market
+              ? predictionsV2Market.displayNumber ?? "MARKET"
+              : anchorLaunch.ticker
+          }
+          spaces={marketSpaces ?? liveSpaces}
+          globalRooms={predictionsV2Market ? undefined : globalSpaceRooms}
+          anchorRef={liveSpacesBtnRef}
+          // Round 35 (item 4): a Space click POPULATES THE FULL DOCK with
+          // that room — the v2 live room's existing docked-takeover
+          // semantics (LiveRoomHost overlays the dock column; the module
+          // stack hides behind it; the controller falls back to the
+          // modal surface when no dock column is visible, e.g. board
+          // tabs or sub-1200px). Was: router.push to the legacy
+          // /streams/<id> page.
+          onJoin={(room) => {
+            setSpacesOpen(false);
+            openLiveRoomFromDrawer(room);
+          }}
+          onCreate={() => {
+            setSpacesOpen(false);
+            startLiveSpace();
+          }}
+        />
+      )}
       {liquidityOpen ? (
         // Liquidity = Swap mode. It now shares the SAME Sigma Terminal top nav
         // (the header just turns blue and swaps its tabs for the liquidity
         // sub-tabs), then renders the section CHROMELESS below it — no second
         // header / tab bar. The left nav (AppShell) stays put; the DEX tab
         // returns to the board.
-        <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+        // MOBILE (applies to all four of these shells + the matching skeleton
+        // in launchpad/loading.tsx): the BASE height is dvh, not vh. These are
+        // full-height shells whose last child is the only scroller, and on
+        // mobile 100vh is the LARGE viewport — the bottom of that scroller sat
+        // permanently under the browser chrome. The lg: values stay vh.
+        <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
           {header}
+          {/* Round 12: the alternating carousel is UNIVERSAL — it mounts
+              below the nav on every tab, Swap included (above the swap
+              panel/chart content). Round 31 (user): that includes the All
+              Pools + My Positions liquidity sub-tabs again — r29's "hide
+              it there" read the instruction wrong (the "larger bubbles"
+              it asked to remove were the TVL/Volume pills, not this rail),
+              so the universal rule is restored. */}
+          {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
+              flow the DEX screener uses) — was the classic ?token= view. */}
+          <TerminalRailAlternator
+            onOpen={openTokenV2}
+            category={topRailCategory}
+            presaleEntries={presaleEntries}
+          />
           <div className="min-h-0 flex-1">
             <LiquiditySection
               chromeless
@@ -670,17 +1552,24 @@ export function LaunchpadPageLayout({
           </div>
         </div>
       ) : onBoardTab ? (
-        // Board tabs fill the viewport as a fixed-height flex column so the
-        // page never parallax-scrolls: header + pinned trending carousel
-        // stay put while the three board columns scroll internally.
-        <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+        // Board tabs flow at natural height and the PAGE scrolls (user
+        // review 2026-07-17): columns grow to their full content instead
+        // of clipping behind an internal scroll. The Terminal header stays
+        // sticky at the top; the rails scroll away with the page; pb-16
+        // keeps the last row clear of the fixed bottom utility bar.
+        <div className="flex flex-col pb-16">
           {header}
-          <TrendingCueRail
-            onOpen={openToken}
+          {/* ONE alternating rail slot (round-6 review): Trending and Dex
+              Boost take turns on the same line — each runs one full marquee
+              rotation, then the slot crossfades to the other. The dropdown
+              still re-themes/re-ranks the Trending turns. */}
+          {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
+              flow the DEX screener uses) — was the classic ?token= view. */}
+          <TerminalRailAlternator
+            onOpen={openTokenV2}
             category={topRailCategory}
             presaleEntries={presaleEntries}
           />
-          <DexBoostRail onOpen={openToken} />
           {activeTab === "dex" ? (
             // Redesigned DEX tab: second nav bar + full-width screener table.
             // The top search bar is context-aware: on the DEX tab its query
@@ -690,10 +1579,17 @@ export function LaunchpadPageLayout({
             // no-op Instant Buy). Outside demo mode — the real beta — show an
             // honest placeholder until the screener is wired to live on-chain
             // data rather than impersonating tokens that aren't on the platform.
-            DEMO_MODE ? (
+            // Round 29 (user, investor demos): the fabricated screener ALSO
+            // renders for logged-in browsing on a dev build running the mock
+            // terminal data source. Prod posture unchanged (DEMO_MODE only).
+            DEMO_MODE ||
+            forceDexScreener ||
+            (process.env.NODE_ENV === "development" && !isLiveTerminal) ? (
               <DexScreener
                 searchQuery={searchQuery}
-                onOpen={openToken}
+                // Round 15: DEX-tab clicks land on the NEW TradeView V2
+                // (?v2= flow) — every other surface keeps ?token=.
+                onOpen={openTokenV2}
                 onOpenLiquidity={() => openLiquidity("all")}
                 onAddLiquidity={(mint) => {
                   // Same deep-link the token-view Add Liquidity uses: opens the
@@ -718,12 +1614,13 @@ export function LaunchpadPageLayout({
               </div>
             )
           ) : (
-            <div className="min-h-0 flex-1 pt-2">
+            <div className="pt-2">
               <TerminalBoard
                 tab={activeTab as TerminalTab}
                 searchQuery={searchQuery}
                 onOpen={openToken}
                 onFastBuy={handleFastBuy}
+                columnsOverride={boardColumnsOverride}
               />
             </div>
           )}
@@ -748,86 +1645,174 @@ export function LaunchpadPageLayout({
         // not the viewport, so the two never fight. `-mx-4 px-4` lets
         // the child's `-mx-4` sticky bar bleed edge-to-edge inside the
         // scroll container without triggering a horizontal scrollbar.
-        <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+        <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
           {header}
-          {/* Top Communities stays visible on Predictions (Trending Now is
-              hidden here — it's board-tab-only). */}
-          <DexBoostRail onOpen={openToken} />
+          {/* Round 12: the UNIVERSAL alternating carousel replaces the old
+              standalone Dex Boost rail — every tab gets the identical
+              Trending⇄Boost cycle (the header is non-sticky on this tab;
+              the alternator still sits right below it). */}
+          {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
+              flow the DEX screener uses) — was the classic ?token= view. */}
+          <TerminalRailAlternator
+            onOpen={openTokenV2}
+            category={topRailCategory}
+            presaleEntries={presaleEntries}
+          />
           <div className="min-h-0 flex-1 -mx-4 px-4 overflow-y-auto">
             <Suspense fallback={null}>
               <PredictionMarketsPageLayout
-                markets={predictionMarkets}
+                markets={liveMarkets}
                 autoSuggest={suggestPrediction}
                 onSuggestConsumed={() => setSuggestPrediction(false)}
                 wide
+                // Deep-link IN: the /prediction-markets redirect forwards
+                // ?market=<id> here — the embed opens that market's dock
+                // semi (or in-page V2 below the dock breakpoint) once.
+                autoOpenMarketId={searchParams.get("market")}
+                // Round 35/36: the embed reports the OPEN MarketViewV2
+                // market so the dock bows out beside it and the Live
+                // Spaces drawer scopes to it.
+                onV2MarketChange={setPredictionsV2Market}
               />
             </Suspense>
+          </div>
+        </div>
+      ) : activeTab === "perps" ? (
+        // Perps (round 16) — perpetual futures. Universal chrome (header +
+        // alternating carousel) over a clean placeholder in the DEX tab's
+        // empty-state idiom. Content direction TBD by the user.
+        <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+          {header}
+          {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
+              flow the DEX screener uses) — was the classic ?token= view. */}
+          <TerminalRailAlternator
+            onOpen={openTokenV2}
+            category={topRailCategory}
+            presaleEntries={presaleEntries}
+          />
+          <div className="min-h-0 flex-1 flex items-center justify-center p-10 text-center">
+            <div className="max-w-sm">
+              <div className="text-sm font-semibold text-ink-200 mb-1">
+                Perps — perpetual futures coming soon
+              </div>
+              <div className="text-xs text-ink-400">
+                Long and short your favorite Sigma tokens with leverage.
+                Browse launches on the other Terminal tabs meanwhile.
+              </div>
+            </div>
           </div>
         </div>
       ) : (
         // Fixed-height flex column so the Terminal header + Top
         // Communities carousel stay pinned while ONLY the Q-card grid
         // scrolls beneath them — matching the board tabs' behaviour.
-        <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+        <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
           {header}
-          {/* Top Communities stays visible on Sigma Creators / Pre-Sale
-              (Trending Now is hidden here — it's board-tab-only). */}
-          <DexBoostRail onOpen={openToken} />
+          {/* Round 12: the UNIVERSAL alternating carousel replaces the old
+              standalone Dex Boost rail on Creators / Pre-Sales — the same
+              Trending⇄Boost cycle as every other tab. */}
+          {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
+              flow the DEX screener uses) — was the classic ?token= view. */}
+          <TerminalRailAlternator
+            onOpen={openTokenV2}
+            category={topRailCategory}
+            presaleEntries={presaleEntries}
+          />
+          {/* Round 18 — Creators-only second nav: centered filter bar
+              directly BELOW the carousel, ABOVE the cue cards, in the
+              DEX screener's sub-tab strip idiom. */}
+          {!isPresaleTab && (
+            <CreatorsFilterBar
+              value={creatorsFilter}
+              onChange={setCreatorsFilter}
+            />
+          )}
           <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="py-3 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
             {visibleQ.length === 0 ? (
-              <div className="col-span-full py-16 text-center text-sm text-ink-400">
+              <div className="py-16 text-center text-sm text-ink-400">
                 {searchQuery
                   ? `No ${isPresaleTab ? "presales" : "launches"} match "${searchQuery}".`
-                  : isPresaleTab
-                    ? "No active presales. Be the first to start one."
-                    : "No launches yet. Be the first to launch one."}
+                  : !isPresaleTab && creatorsFilter !== "all"
+                    ? creatorsFilter === "watchlist"
+                      ? "Nothing starred yet — tap the ☆ on a token to add it."
+                      : "Nothing matches this filter right now."
+                    : isPresaleTab
+                      ? "No active presales. Be the first to start one."
+                      : "No launches yet. Be the first to launch one."}
               </div>
             ) : (
-              visibleQ.map((l) => {
-              const isSelected = l.mint === selectedMint;
-              // New rule: clicking a Q-card opens the large expanded token
-              // view (TokenTradingView) — the same destination as the board
-              // rows — never the live room directly. (It also keeps the
-              // right-rail selection in sync for the rail's own preview.)
-              const openLaunch = () => {
-                setSelectedByTab((prev) => ({ ...prev, [railKey]: l.mint }));
-                openToken(terminalEntryFromLaunch(l));
-              };
-              return (
-                <div
-                  key={l.mint}
-                  role="button"
-                  tabIndex={0}
-                  onClick={openLaunch}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      openLaunch();
-                    }
-                  }}
-                  className={cn(
-                    // Borderless, Pump.fun-style card that blends seamlessly
-                    // with the page at rest (no surface, no outline). On hover
-                    // the whole card — image + every metric below it — lifts
-                    // dramatically while a soft surface + deep shadow fade in
-                    // for a premium feel. Selection keeps that raised surface
-                    // persistently instead of using a border.
-                    "w-full block rounded-2xl overflow-hidden transition-all duration-200 ease-out active:scale-[0.99] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70",
-                    isSelected
-                      ? "-translate-y-1.5 bg-ink-800 shadow-[0_22px_44px_-18px_rgba(0,0,0,0.72)]"
-                      : "hover:-translate-y-1.5 hover:bg-ink-800 hover:shadow-[0_22px_44px_-18px_rgba(0,0,0,0.72)]"
-                  )}
-                >
-                  <CreatorTokenCard launch={l} dense />
-                </div>
-              );
-            })
-          )}
-          </div>
+              // The LOCKED cue-card grid (V15 grammar) — replaces the old
+              // dense CreatorTokenCard map. Right-rail selection stays in
+              // sync for the rail's own preview. Round 28 (user): EVERY
+              // cue card — creators AND presales — lands on the V2 trade
+              // view via openToken (in-page ?v2= on mock, the real
+              // /trade-view-v2/[mint] route on live — main's own cue-grid
+              // judgment). See the openToken comment for the flagged
+              // presale-contribute follow-up.
+              <TerminalQCardGrid
+                launches={visibleQ}
+                isPresale={isPresaleTab}
+                selectedMint={selectedMint}
+                // Round 35 (item 4): a card click no longer navigates to
+                // the full V2 — it selects the card AND extends/populates
+                // the DOCK with the semi-expanded ticket (the override
+                // effect above renders it from this selection). The full
+                // view is the semi-view's ⤢ Expand.
+                onOpenLaunch={(l) => {
+                  // Founder 2026-08-24: the semi ticket on EVERY desktop
+                  // width. No dock column below 1200px → the SAME ticket
+                  // mounts in the TakeoverModalShell instead (never the
+                  // full V2 — that stays the ticket's own ⤢ Expand).
+                  // matchMedia read synchronously: useWideDesktop() seeds
+                  // false and settles post-mount, so the hook value would
+                  // misroute a first-paint click on a wide screen.
+                  const dockable =
+                    typeof window !== "undefined" &&
+                    window.matchMedia(`(min-width: ${DOCK_MIN_WIDTH_PX}px)`).matches;
+                  if (!dockable) {
+                    setSemiModalLaunch(l);
+                    return;
+                  }
+                  setSemiModalLaunch(null);
+                  setSelectedByTab((prev) => ({ ...prev, [railKey]: l.mint }));
+                  setDockExtendedUx(true);
+                }}
+              />
+            )}
           </div>
         </div>
       )}
+
+      {/* Sub-1200 semi ticket — the SAME DockTokenSemiView the dock
+          override mounts, in the token flow's TakeoverModalShell
+          (founder 2026-08-24: the semi is the experience on all desktop
+          widths). ⤢ Expand remains the one road to the full V2. */}
+      {semiModalLaunch &&
+        (() => {
+          const entry = terminalEntryFromLaunch(semiModalLaunch);
+          const modalPresale =
+            isPresaleTab || semiModalLaunch.phase === "presale";
+          return (
+            <TakeoverModalShell
+              icon={<Coins size={14} />}
+              title={modalPresale ? "Pre-sale" : "Creator token"}
+              ariaLabel={
+                modalPresale ? "Pre-sale ticket" : "Creator token ticket"
+              }
+              onClose={() => setSemiModalLaunch(null)}
+            >
+              <DockTokenSemiView
+                token={entryToTv2Token(entry)}
+                presale={modalPresale}
+                onClose={() => setSemiModalLaunch(null)}
+                onExpand={() => {
+                  setSemiModalLaunch(null);
+                  openTokenV2(entry);
+                }}
+              />
+            </TakeoverModalShell>
+          );
+        })()}
 
       {/* Thin bottom utility bar — `fixed`, so it sits in the empty 24px
           (pb-6) gap BENEATH the board and never reduces the Q-card scroll
@@ -841,14 +1826,12 @@ export function LaunchpadPageLayout({
  * The per-page Create button was removed; creation now lives in the
  * single universal "Create" menu in the left navigation sidebar. */
 
+/** Square icon button — the trade-page top-bar chrome (same recipe as
+ *  CommunitiesTopBar, sized to this bar's 44px controls). */
 function TerminalHeader({
   activeTab,
   onTabChange,
-  searchQuery,
-  onSearchChange,
   isPredictionsTab,
-  topRailCategory,
-  onTopRailCategoryChange,
   onOpenSwap,
   liquidityMode,
   liquidityTab,
@@ -858,405 +1841,431 @@ function TerminalHeader({
 }: {
   activeTab: LaunchpadTab;
   onTabChange: (next: LaunchpadTab) => void;
-  searchQuery: string;
-  onSearchChange: (q: string) => void;
   isPredictionsTab: boolean;
-  /** Current top-carousel signal + its setter. The dropdown that drives
-   *  these renders only on the board tabs (where Trending Now shows). */
-  topRailCategory: TrendingCategory;
-  onTopRailCategoryChange: (c: TrendingCategory) => void;
   /** Opens the Liquidity section defaulted to the Swap interface. */
   onOpenSwap: () => void;
-  /** Liquidity (Swap) mode: the header turns blue and swaps its main tabs for
-   *  the liquidity sub-tabs (Swap / My Positions / Concentrated / Standard). */
+  /** Liquidity (Swap) mode: the header swaps its main tabs for the
+   *  liquidity sub-tabs (Swap / My Positions / Concentrated / Standard). */
   liquidityMode: boolean;
   liquidityTab: LiquidityTab;
   onLiquidityTabChange: (t: LiquidityTab) => void;
   /** Leave Swap mode and return to the board (the DEX tab). */
   onExitLiquidity: () => void;
-  /** Filter + Search controls, rendered on the far right of the nav row in
-   *  Swap mode (parent owns the state). */
+  /** Filter + Search controls, rendered on the far right of the tabs row
+   *  in Swap mode (parent owns the state). */
   liquidityControls?: React.ReactNode;
 }) {
-  const [boostsOpen, setBoostsOpen] = useState(false);
+  // Round 24: Row 1 (the SigmaTopBar kit) moved to the SHELL — the layout
+  // registers its wiring via useTopBarSlots and this header keeps ONLY the
+  // centered nav row (+ Swap sub-tabs/controls). The old in-header bar,
+  // ⭐ watchlist memos, ⌘K handler and boost-modal mount all live at the
+  // layout level now.
+  //
+  // Round 36 (item 2, user): the row-2 TVL/Volume pills are GONE — the
+  // r31 viewport/rail gates predate the dock column (round 35), which
+  // mounts on the cue tabs and overlapped the pair. The figures remain
+  // on the All Pools / My Positions stat strip (their original home).
   return (
     <div
       className={cn(
-        "-mx-4 px-4 pt-2 pb-2 bg-ink-900",
+        "-mx-4 px-4 pt-2 pb-0.5 bg-ink-900",
         // On the Predictions tab the embedded experience has its OWN
-        // sticky chrome (category tabs + search), so keep this header
-        // non-sticky to avoid two headers fighting for top-0. Every
-        // other tab keeps the sticky Terminal header.
-        //
-        // z-40 keeps the header (and the category dropdown menu it hosts)
-        // stacked ABOVE the trending carousels below it (z-30 / z-20) —
-        // otherwise the open dropdown would be occluded by the cue cards.
-        isPredictionsTab ? "relative z-40" : "sticky top-0 z-40"
+        // sticky chrome, so keep this header non-sticky there. z-40 keeps
+        // the row (and its dropdowns) above the carousels (z-30 / z-20).
+        // Round 32 (amendment): the shell bar is FIXED (60px, z-50) on
+        // desktop, so this row pins directly beneath it instead of
+        // sliding underneath.
+        isPredictionsTab ? "relative z-40" : "sticky top-0 lg:top-[60px] z-40"
       )}
     >
-      {/* Single horizontal row — everything sits on the SAME eyeline as
-          "TERMINAL": wordmark (left) → tabs (center) → search (right).
-          The row never wraps and the search keeps a fixed width + fixed
-          position, so the top bar reads identically on every tab and the
-          search bar doesn't shift when switching sections. The shortened
-          tab labels keep all three blocks comfortably on one line. */}
-      <div className="flex items-center">
-        {/* Wordmark — the live-modal rotating 3D Sigma cube acts as the
-            logo, sized so its box matches the combined height of the
-            stacked "SIGMA / TERMINAL" text (two 22px lines at 1.05
-            leading ≈ 46px → cube scale ≈ 0.85). It sits immediately to
-            the left of the text. Both lines share the same font +
-            tracking and are left-aligned, so the "T" of TERMINAL sits
-            directly under the "S" of SIGMA. The "E" in TERMINAL is
-            swapped for the green Sigma Σ glyph. */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          {/* SIGMA TERMINAL logo — the cube + Σ glyph stay Sigma green on every
-              page (including Swap). */}
-          <SigmaCubeWatermark scale={0.85} className="shrink-0" />
-          <div className="leading-none">
-            <span className="block text-[22px] font-black text-white tracking-[0.22em] leading-[1.05]">
-              SIGMA
-            </span>
-            <span className="block text-[22px] font-black text-white tracking-[0.22em] leading-[1.05]">
-              T
-              <span className="text-green-400">
-                Σ
-              </span>
-              RMINAL
-            </span>
+
+      {/* ── Row 2 — one cohesive CENTERED group on EVERY tab (user,
+          2026-07-17): nav tabs · search pill · Trending-Now dropdown +
+          gold Σ boost. Swap swaps in its own elements (liquidity
+          sub-tabs + controls) but the remaining group stays centered
+          the same way. mt-9 (round-6 review): ~30px more breathing room
+          under Row 1 — the sticky header block simply grows taller. ── */}
+      <div className="relative mt-1 flex items-center justify-center gap-2.5">
+        {/* Round 36 (item 2): the r27 TVL + Volume corner pills are GONE
+            from this row on every tab (they collided with the round-35
+            dock column on the cue tabs; the r31 gates predate it). The
+            figures live on in the All Pools / My Positions stat strip. */}
+        {/* Overflow guard (2026-08-06): the tab tray is ~759px wide but the
+            reading column is only ~569px once the round-35 dock column takes
+            its 544px — so at ≤~1670px the `shrink-0` tray spilled ~95px past
+            BOTH edges of this centered row. Nothing clipped it, and this
+            header is z-40 while the dock <aside> is z-index:auto, so the
+            spill PAINTED OVER the left sidebar and the dock's cards.
+            The scroller shrink-wraps: it stays 759px (centered by the parent)
+            whenever the column can hold it, and clips to the column with a
+            horizontal scroll when it can't. min-w-0 is what lets a flex item
+            shrink below its content width at all. The tray keeps `shrink-0`
+            so the pills never squash — they scroll instead.
+            Deliberately wraps ONLY the tablist, not the whole row: Swap mode's
+            `liquidityControls` sit beside it with their own popovers, and
+            overflow-x:auto forces overflow-y to auto, which would clip them. */}
+        <div className="flex min-w-0 overflow-x-auto no-scrollbar [scrollbar-width:none]">
+          <div
+            role="tablist"
+            aria-label="Sigma Terminal sections"
+            className="inline-flex p-1 rounded-xl bg-ink-800 border border-ink-700 gap-1 shrink-0"
+          >
+            {liquidityMode ? (
+              // Swap mode — the nav adapts: keep DEX (returns to the board) +
+              // Swap, then replace the rest with the liquidity sub-tabs.
+              <>
+                <TabButton
+                  label="DEX"
+                  icon={<Layers size={13} />}
+                  active={false}
+                  onClick={onExitLiquidity}
+                />
+                <span
+                  className="mx-1 self-center h-4 w-px bg-ink-600"
+                  aria-hidden
+                />
+                {LIQUIDITY_NAV_TABS.map((t) => (
+                  <TabButton
+                    key={t.key}
+                    label={t.label}
+                    icon={t.icon}
+                    active={liquidityTab === t.key}
+                    onClick={() => onLiquidityTabChange(t.key)}
+                  />
+                ))}
+              </>
+            ) : (
+              <>
+                <TabButton
+                  label="DEX"
+                  icon={<Layers size={13} />}
+                  active={activeTab === "dex"}
+                  onClick={() => onTabChange("dex")}
+                />
+                <TabButton
+                  label="Swap"
+                  icon={<Repeat size={13} />}
+                  active={false}
+                  onClick={onOpenSwap}
+                />
+                <TabButton
+                  // Round 25 rename: the ⚡ tab reads "Quick Trade" (was
+                  // "Trenches" — that name moved to the LeftSidebar's
+                  // Terminal entry). UI label ONLY: the tab key/URL param
+                  // stays `multidex` and /trenches-preview keeps its route.
+                  label="Quick Trade"
+                  icon={
+                    <span className="text-[12px] leading-none" aria-hidden>
+                      ⚡
+                    </span>
+                  }
+                  active={activeTab === "multidex"}
+                  onClick={() => onTabChange("multidex")}
+                />
+                <span
+                  className="mx-1 self-center h-4 w-px bg-ink-600"
+                  aria-hidden
+                />
+                <TabButton
+                  label="Creators"
+                  icon={<Users size={13} />}
+                  active={activeTab === "creator"}
+                  onClick={() => onTabChange("creator")}
+                />
+                <TabButton
+                  label="Pre-Sales"
+                  icon={<Flame size={13} />}
+                  active={activeTab === "presale"}
+                  onClick={() => onTabChange("presale")}
+                />
+                <TabButton
+                  label="Predictions"
+                  icon={<TrendingUp size={13} />}
+                  active={activeTab === "predictions"}
+                  onClick={() => onTabChange("predictions")}
+                />
+                {/* Perps (round 16) — perpetual futures. Placeholder surface
+                    for now; content direction TBD by the user. */}
+                <TabButton
+                  label="Perps"
+                  icon={<Gauge size={13} />}
+                  active={activeTab === "perps"}
+                  onClick={() => onTabChange("perps")}
+                />
+              </>
+            )}
           </div>
         </div>
 
-        {/* Tabs — center group. Comfortable gap after the wordmark
-            (ml-8). Nudged down a few px (translate-y) so the pill row
-            sits centered on the lower "TERMINAL" line rather than the
-            full two-line wordmark's mid-point (which read slightly
-            high against TERMINAL). */}
-        <div
-          role="tablist"
-          aria-label="Sigma Terminal sections"
-          className="inline-flex p-1 ml-3 translate-y-[12px] rounded-xl bg-ink-800 border border-ink-700 gap-1 shrink-0"
-        >
-          {liquidityMode ? (
-            // Swap mode — the nav adapts: keep DEX (returns to the board) +
-            // Swap, then replace the rest with the liquidity sub-tabs. Green
-            // like the rest of the app.
-            <>
-              <TabButton
-                label="DEX"
-                icon={<Layers size={13} />}
-                active={false}
-                onClick={onExitLiquidity}
-              />
-              <span
-                className="mx-1 self-center h-4 w-px bg-ink-600"
-                aria-hidden
-              />
-              {LIQUIDITY_NAV_TABS.map((t) => (
-                <TabButton
-                  key={t.key}
-                  label={t.label}
-                  icon={t.icon}
-                  active={liquidityTab === t.key}
-                  onClick={() => onLiquidityTabChange(t.key)}
-                />
-              ))}
-            </>
-          ) : (
-            <>
-              <TabButton
-                label="DEX"
-                icon={<Layers size={13} />}
-                active={activeTab === "dex"}
-                onClick={() => onTabChange("dex")}
-              />
-              <TabButton
-                label="Swap"
-                icon={<Repeat size={13} />}
-                active={false}
-                onClick={onOpenSwap}
-              />
-              <TabButton
-                label="Trenches"
-                icon={
-                  <span className="text-[12px] leading-none" aria-hidden>
-                    ⚡
-                  </span>
-                }
-                active={activeTab === "multidex"}
-                onClick={() => onTabChange("multidex")}
-              />
-              <span
-                className="mx-1 self-center h-4 w-px bg-ink-600"
-                aria-hidden
-              />
-              <TabButton
-                label="Creators"
-                icon={<Users size={13} />}
-                active={activeTab === "creator"}
-                onClick={() => onTabChange("creator")}
-              />
-              <TabButton
-                label="Pre-Sales"
-                icon={<Flame size={13} />}
-                active={activeTab === "presale"}
-                onClick={() => onTabChange("presale")}
-              />
-              <TabButton
-                label="Predictions"
-                icon={<TrendingUp size={13} />}
-                active={activeTab === "predictions"}
-                onClick={() => onTabChange("predictions")}
-              />
-            </>
-          )}
-        </div>
-
-        {/* Swap mode: Filter + Search pushed to the far right of the nav row,
-            on the same eyeline as the tabs (translate-y matches the tab pill
-            row). The TVL / Volume bubbles render just below this, in the
-            section body. */}
+        {/* Swap mode: the remaining non-search controls (layout toggle ·
+            Filter · priority fee) sit inside the centered group, right of
+            the liquidity sub-tabs (parent owns the state). Natural width —
+            the old fixed w-[572px] existed for the removed search field. */}
         {liquidityMode && (
-          // Width matches the TVL + 24h Volume bubbles below (2 × 280px + 12px
-          // gap = 572px) so the Filter + Search cluster lines up with them.
-          <div className="ml-auto flex w-[572px] shrink-0 items-center gap-2 translate-y-[12px]">
+          <div className="flex shrink-0 items-center gap-2">
             {liquidityControls}
           </div>
         )}
 
-        {/* Search — sits just to the right of the tabs (small ml-3 gap)
-            on the same eyeline. Its LEFT edge stays pinned next to the
-            tabs. On the board tabs (DEX / Quick Trade) it FLEXES to fill
-            whatever space is left between the tabs and the trailing
-            control cluster (Trending dropdown → Filter → Portfolio),
-            capped so it never gets absurdly wide; on the Q-card / Predictions
-            tabs (which carry the wider right panel and no trailing cluster)
-            it keeps a fixed 312px. `transition-all` animates the change.
-            Hidden in Swap mode — the liquidity view owns its own pool search. */}
-        {!liquidityMode && (
-        <div
-          className={cn(
-            "ml-2 translate-y-[12px] flex items-center gap-2 px-2.5 h-[42px] rounded-lg bg-ink-800 border border-ink-700 focus-within:border-green-400/55 transition-all duration-200 ease-out",
-            isBoardTab(activeTab)
-              ? "flex-1 min-w-[64px] max-w-[360px]"
-              : // Creators / Pre-Sales / Predictions carry the 432px right
-                // panel, which narrows the main column. Stay flexible (NOT a
-                // fixed shrink-0 width) so the search reflows within the
-                // narrowed column instead of overflowing under that panel —
-                // mirroring how the trending carousels make room for the rail.
-                "flex-1 min-w-[120px] max-w-[312px]"
-          )}
-        >
-          <Search size={13} className="text-ink-500 shrink-0" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder={
-              activeTab === "dex"
-                ? "Search DEX tokens..."
-                : "Search name, ticker, @creator..."
-            }
-            className="flex-1 min-w-0 bg-transparent text-[12px] text-white placeholder:text-ink-500 focus:outline-none"
-            aria-label="Search tokens"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => onSearchChange("")}
-              aria-label="Clear search"
-              className="shrink-0 text-ink-500 hover:text-white transition"
-            >
-              <X size={12} />
-            </button>
-          )}
-        </div>
-        )}
+        {/* Round 10 (user decision, reversing round 9's dual-search): the
+            row-2 search pills are GONE — the SigmaTopBar's search is the
+            page's single search field. ⌘K now focuses the kit input
+            (searchRef is threaded up into the bar). */}
 
-        {/* Trailing control cluster — tab-aware. It only appears on the
-            board tabs (alongside the Trending carousel) and tailors which
-            controls show per tab:
-              • DEX          → Trending → Filter → Portfolio → Liquidity
-              • Quick Trade  → Trending → Portfolio  (no Filter / Liquidity)
-              • Creators / Pre-Sales / Predictions → nothing (cluster hidden)
-            The flexible search bar absorbs the freed space so the buttons
-            appear / disappear cleanly when switching tabs. Hidden in Swap
-            mode (the liquidity view has no board controls). */}
-        {!liquidityMode && isBoardTab(activeTab) && (
-          <>
-            <TopRailCategoryDropdown
-              value={topRailCategory}
-              onChange={onTopRailCategoryChange}
-            />
-            {/* The DEX Filter moved into the DexScreener second nav (where it's
-                actually wired to filter the table). */}
-            <TerminalPortfolioDropdown />
-            {/* Dex Boost — glowing-gold Sigma-E, to the RIGHT of the wallet.
-                Opens the Purchase Dex Boosts modal. The badge's own ring is the
-                only border (the button itself is borderless — no double ring). */}
-            <button
-              type="button"
-              onClick={() => setBoostsOpen(true)}
-              aria-label="Purchase Dex Boosts"
-              title="Purchase Dex Boosts"
-              className="ml-1.5 inline-flex h-[42px] w-[42px] shrink-0 translate-y-[12px] items-center justify-center rounded-lg transition-transform hover:scale-105 active:scale-95"
-            >
-              <SigmaBadge
-                gold
-                size={40}
-                title="Purchase Dex Boosts"
-                className="shadow-[0_0_16px_-1px_rgba(250,204,21,0.75)]"
-              />
-            </button>
-            <PurchaseDexBoostsModal
-              open={boostsOpen}
-              onClose={() => setBoostsOpen(false)}
-            />
-          </>
-        )}
+        {/* Round 15: the Trending dropdown + gold Σ moved UP into the kit
+            bar — row 2 is now just the centered tabs (plus Swap's sub-tab
+            + filter cluster in liquidity mode). */}
       </div>
     </div>
   );
 }
 
+/* ── Round-19 sim-feed synthesizers (preview seam only) ──────────
+ * Clone a real row into a clearly-fresh variant: new unique key, new
+ * name/ticker generation, launchedAt = now (so New Pairs ranks it
+ * first), randomized 24h move. Deterministic enough for review, unique
+ * enough for React keys + the favorites store. */
 
-/* ── Top-rail category dropdown ──────────────────────────────────
- * The "Trending ▾" button next to the search bar. Opening it lists every
- * TRENDING_CATEGORIES signal — including "Trending Now" (blue world / multi-
- * DEX, blue label) and "Trending Sigma" (clean Σ badge) — alongside Top
- * Gainers, Top Volume, Golden Hour, etc. Picking one re-themes + re-ranks
- * the top carousel only. Closes on outside-click or Escape. */
-function TopRailCategoryDropdown({
+function synthesizeSimLaunch(base: FakeSigmaLaunch, n: number): FakeSigmaLaunch {
+  const gen = (n % 8) + 2;
+  return {
+    ...base,
+    mint: `sim${n}${base.mint}`.slice(0, 44),
+    ticker: `${base.ticker.slice(0, 7)}${gen}`,
+    name: `${base.name} ${gen}.0`,
+    launchedAt: new Date().toISOString(),
+    change24h: Math.round((Math.random() * 260 - 40) * 10) / 10,
+    // Round 22: every 4th sim insert is LIVE so the preview exercises the
+    // creator card's LIVE-pill corner logic + the Live filter.
+    isLive: n % 4 === 2,
+  };
+}
+
+function synthesizeSimMarket(
+  base: LivePredictionCardData,
+  n: number
+): LivePredictionCardData {
+  const yes = Math.round((0.35 + Math.random() * 0.3) * 100) / 100;
+  return {
+    ...base,
+    id: `sim-mkt-${n}`,
+    slug: `sim-${n}-${base.slug}`,
+    // Founder 2026-08-24: titles stay the clean binary question — no
+    // "[LIVE n]" marker. The sim's unique id/slug still distinguish
+    // synthesized inserts for anyone debugging.
+    question: base.question,
+    outcomes: base.outcomes.map((o) => ({
+      ...o,
+      id: `sim-o-${n}-${o.id}`,
+      currentPrice: (o.label.toLowerCase() === "yes" ? yes : 1 - yes).toFixed(2),
+    })),
+    chartSeries: [],
+    topTraders: [],
+    recentActivity: [],
+  };
+}
+
+/* ── Creators filter bar (round 18) ──────────────────────────────
+ * The Creators tab's SECOND centered nav — directly below the carousel,
+ * above the cue-card grid. Visual recipe = the DEX screener's sub-tab
+ * strip (rounded-xl ink plate + the green active pill buttons), adapted
+ * rather than re-invented. "All" is the default (= the unfiltered
+ * grid); "More" is a placeholder dropdown (no extra filters exist yet). */
+
+type CreatorsFilter =
+  | "all"
+  | "watchlist"
+  | "newpairs"
+  | "gainers"
+  | "bigred"
+  | "golden"
+  | "agent"
+  | "live"
+  | "more";
+
+const CREATORS_FILTERS: {
+  key: Exclude<CreatorsFilter, "more" | "all">;
+  label: string;
+  icon: React.ReactNode;
+}[] = [
+  { key: "watchlist", label: "Watchlist", icon: <Star size={13} /> },
+  { key: "newpairs", label: "New Pairs", icon: <Sparkles size={13} /> },
+  { key: "gainers", label: "Top Gainers", icon: <TrendingUp size={13} /> },
+  { key: "bigred", label: "Big Red", icon: <Target size={13} /> },
+  { key: "golden", label: "Golden Hour", icon: <AlarmClock size={13} /> },
+  { key: "agent", label: "Agent Tokens", icon: <Bot size={13} /> },
+  { key: "live", label: "Live", icon: <Radio size={13} /> },
+];
+
+/** Screener-strip button — the exact DexScreener sub-tab recipe
+ *  (green active pill, uppercase 11px, raise on hover). */
+function CreatorsFilterButton({
+  label,
+  icon,
+  active,
+  onClick,
+}: {
+  label: string;
+  icon: React.ReactNode;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      className={cn(
+        "px-3 h-8 rounded-lg text-[11px] uppercase font-extrabold tracking-wider inline-flex items-center gap-1.5 transition-all duration-200 ease-out active:scale-[0.96]",
+        active
+          ? "bg-green-500 text-black -translate-y-[3px] scale-[1.04]"
+          : "text-ink-300 hover:-translate-y-0.5 hover:text-white hover:bg-green-500/10"
+      )}
+    >
+      {icon}
+      {label}
+    </button>
+  );
+}
+
+function CreatorsFilterBar({
   value,
   onChange,
 }: {
-  value: TrendingCategory;
-  onChange: (c: TrendingCategory) => void;
+  value: CreatorsFilter;
+  onChange: (f: CreatorsFilter) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const current =
-    TRENDING_CATEGORIES.find((c) => c.id === value) ?? TRENDING_CATEGORIES[0];
-
+  // "More" — placeholder dropdown (flagged non-functional: no further
+  // filters exist yet; it never changes the grid).
+  const [moreOpen, setMoreOpen] = useState(false);
+  // Portal anchoring for that dropdown — see the panel's own comment below.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+  const [morePos, setMorePos] = useState<{ top: number; right: number } | null>(
+    null
+  );
   useEffect(() => {
-    if (!open) return;
-    const onDocClick = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+    if (!moreOpen) return;
+    const place = () => {
+      const r = moreRef.current?.getBoundingClientRect();
+      // clientWidth, NOT innerWidth: a `right` offset on a fixed box resolves
+      // against the initial containing block, which excludes a classic
+      // scrollbar. innerWidth includes it, and the panel lands that many px
+      // (6 here) left of the trigger it is supposed to be flush with.
+      if (r)
+        setMorePos({
+          top: r.bottom + 8,
+          right: document.documentElement.clientWidth - r.right,
+        });
     };
+    place();
+    // Viewport-anchored, so close (don't chase) whenever the anchor moves —
+    // including a horizontal scroll of the strip the trigger lives in.
+    const close = () => setMoreOpen(false);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") setMoreOpen(false);
     };
-    document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, { capture: true, passive: true });
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("mousedown", onDocClick);
-      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, { capture: true });
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
     };
-  }, [open]);
-
-  const CurrentIcon = current.icon;
-  // The two "Trending" signals carry a colored label (blue / green); the rest
-  // keep the neutral label + accent icon tile, exactly as before.
-  const tintCurrent = current.id === "trending" || current.id === "sigma";
-
+  }, [moreOpen]);
   return (
-    <div ref={wrapRef} className="relative ml-1.5 translate-y-[12px] shrink-0">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        className={cn(
-          "flex items-center gap-1.5 px-3 h-[42px] rounded-lg bg-ink-800 border text-[12px] font-bold transition-all duration-200 ease-out",
-          open
-            ? cn(current.accent.border, current.accent.text)
-            : cn(
-                "border-ink-700 hover:border-ink-600",
-                tintCurrent ? current.accent.text : "text-ink-200 hover:text-white"
-              )
-        )}
-      >
-        {current.id === "sigma" ? (
-          <SigmaBadge size={20} title={current.label} />
-        ) : (
-          <span
-            className={cn(
-              "inline-flex h-5 w-5 items-center justify-center rounded-md border",
-              current.accent.border,
-              current.accent.bg,
-              current.accent.text
-            )}
-          >
-            <CurrentIcon size={12} />
-          </span>
-        )}
-        <span className="whitespace-nowrap">{current.label}</span>
-        <ChevronDown
-          size={14}
-          className={cn(
-            "text-ink-400 transition-transform duration-200",
-            open && "rotate-180"
-          )}
-        />
-      </button>
-
-      {open && (
+    // Same overflow guard as the Terminal tab tray above — this chip row is
+    // ~809px against the same ~569px column, so it spilled ~120px past BOTH
+    // sides and (at z-30, over a z-index:auto dock <aside>) painted over the
+    // left sidebar and the Docking Station's cards. The scroller shrink-wraps:
+    // centered and untouched wherever the column can hold all nine chips,
+    // clipped + horizontally scrollable where it can't.
+    <div className="relative z-30 mt-1 mb-2 flex shrink-0 justify-center">
+      <div className="flex min-w-0 overflow-x-auto no-scrollbar [scrollbar-width:none]">
         <div
-          role="menu"
-          className="absolute right-0 top-[calc(100%+6px)] z-50 w-56 overflow-hidden rounded-xl border border-ink-700 bg-ink-800 p-1 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]"
+          role="tablist"
+          aria-label="Creator token filters"
+          // shrink-0 (same as the Terminal tab tray): as a flex item of the
+          // scroller this tray defaults to shrink:1 + min-width:auto, so it
+          // squeezed to MIN-CONTENT rather than scrolling — which broke
+          // "New Pairs" / "Top Gainers" / "Golden Hour" / "Agent Tokens" onto
+          // two lines inside their h-8 pills. Natural width + scroll instead.
+          className="inline-flex shrink-0 gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1"
+          data-testid="creators-filter-bar"
         >
-          {TRENDING_CATEGORIES.map((c) => {
-            const Icon = c.icon;
-            const selected = c.id === value;
-            const tint = c.id === "trending" || c.id === "sigma";
-            return (
-              <button
-                key={c.id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={selected}
-                onClick={() => {
-                  onChange(c.id);
-                  setOpen(false);
-                }}
-                className={cn(
-                  "flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left text-[12.5px] font-semibold transition-colors",
-                  selected ? "bg-white/[0.06]" : "hover:bg-white/[0.04]"
-                )}
-              >
-                {c.id === "sigma" ? (
-                  <SigmaBadge size={22} title={c.label} />
-                ) : (
-                  <span
-                    className={cn(
-                      "inline-flex h-6 w-6 items-center justify-center rounded-md border",
-                      c.accent.border,
-                      c.accent.bg,
-                      c.accent.text
-                    )}
-                  >
-                    <Icon size={13} />
-                  </span>
-                )}
-                <span
-                  className={cn(
-                    "flex-1",
-                    tint ? c.accent.text : selected ? "text-white" : "text-ink-200"
-                  )}
-                >
-                  {c.label}
-                </span>
-                {selected && <Check size={14} className={c.accent.text} />}
-              </button>
-            );
-          })}
+          <CreatorsFilterButton
+            label="All"
+            icon={<LayoutGrid size={13} />}
+            active={value === "all"}
+            onClick={() => onChange("all")}
+          />
+          {CREATORS_FILTERS.map((f) => (
+            <CreatorsFilterButton
+              key={f.key}
+              label={f.label}
+              icon={f.icon}
+              active={value === f.key}
+              onClick={() => onChange(f.key)}
+            />
+          ))}
+          <div className="relative" ref={moreRef}>
+            <CreatorsFilterButton
+              label="More"
+              // Round 22: vertical dots (was horizontal).
+              icon={<EllipsisVertical size={13} />}
+              active={moreOpen}
+              onClick={() => setMoreOpen((o) => !o)}
+            />
+          </div>
         </div>
-      )}
+      </div>
+      {/* The panel PORTALS to <body> (fixed, z-[210] — ItemActionsMenu's
+          recipe) instead of sitting absolute inside the row. It has to: the
+          overflow guard above makes the strip a scroll container, and
+          overflow-x:auto forces overflow-y to auto, so an in-flow popover
+          hanging 8px BELOW a 42px-tall strip would be clipped to nothing.
+          z-[210] clears the shell bar (z-50) and this row (z-30); the z-[209]
+          click-away sheet sits directly under it. */}
+      {mounted &&
+        moreOpen &&
+        morePos &&
+        createPortal(
+          <>
+            <button
+              type="button"
+              aria-hidden
+              tabIndex={-1}
+              onClick={() => setMoreOpen(false)}
+              className="fixed inset-0 z-[209] cursor-default"
+            />
+            <div
+              className="fixed z-[210] w-[210px] rounded-xl border border-ink-600 bg-ink-800 p-3 shadow-2xl"
+              style={{ top: morePos.top, right: morePos.right }}
+            >
+              <div className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">
+                More filters
+              </div>
+              <p className="mt-1.5 text-[11.5px] leading-snug text-ink-400">
+                Additional filters land here as the screener grows —
+                nothing extra yet.
+              </p>
+            </div>
+          </>,
+          document.body
+        )}
     </div>
   );
 }
+
+/* ── Top-rail category dropdown ──────────────────────────────────
+ * Round 32 (item 7): the component moved to its own module
+ * (./TopRailCategoryDropdown) so the SHELL's default trending slot can
+ * import it without pulling this whole layout in. Re-exported here so
+ * existing imports keep working. */
+export { TopRailCategoryDropdown } from "./TopRailCategoryDropdown";
 
 /* ── Filter dropdown ─────────────────────────────────────────────
  * A "Filter" button + popover with Mcap and 24h Volume dual-handle
@@ -1342,7 +2351,7 @@ function TerminalFilterDropdown() {
   };
 
   return (
-    <div ref={wrapRef} className="relative ml-1.5 translate-y-[12px] shrink-0">
+    <div ref={wrapRef} className="relative shrink-0">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -1577,63 +2586,11 @@ function DualRangeSlider({
   );
 }
 
-/* ── Portfolio dropdown ──────────────────────────────────────────
- * Wallet button + the shared <PortfolioPanel> popover (balance, address,
- * quick actions). The same panel is reused by the left-nav bottom wallet
- * trigger so both surfaces stay identical. */
-function TerminalPortfolioDropdown() {
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDocClick = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDocClick);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  return (
-    <div ref={wrapRef} className="relative ml-1.5 translate-y-[12px] shrink-0">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label="Portfolio"
-        className={cn(
-          "flex items-center gap-1.5 px-3 h-[42px] rounded-lg border text-[12px] font-bold transition-all duration-200 ease-out",
-          open
-            ? "bg-ink-800 border-green-400/55 text-white"
-            : "bg-ink-800 border-ink-700 text-ink-200 hover:border-ink-600 hover:text-white"
-        )}
-      >
-        <Wallet size={15} className="text-green-400" />
-        <ChevronDown
-          size={14}
-          className={cn(
-            "text-ink-400 transition-transform duration-200",
-            open && "rotate-180"
-          )}
-        />
-      </button>
-
-      {open && (
-        <PortfolioPanel className="absolute right-0 top-[calc(100%+6px)]" />
-      )}
-    </div>
-  );
-}
+/* NOTE (round 9): the old TerminalPortfolioDropdown (SOL-balance pill →
+ * shared PortfolioPanel) was REMOVED with the SigmaTopBar adoption — the
+ * kit's wallet $ pill shows its own mock panel, so PortfolioPanel is no
+ * longer reachable from this page (still reachable from the left-nav
+ * wallet trigger elsewhere in the app). */
 
 function TabButton({
   label,

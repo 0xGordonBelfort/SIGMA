@@ -20,7 +20,7 @@
 //   • DEFAULT — when no launch is pinned, renders DefaultContent
 //     (Fair Launch vs Sigma Presale comparison plate + HowItWorks).
 //
-// LaunchDetailModal opens from the Expand button + the mini-chart
+// The Expand button now routes to /trade-view-v2/[mint]; the mini-chart
 // click. Same chrome the LaunchCreateModal + ExpandedMarketModal
 // use (DesktopLiveRoomModal pattern). Shows a bigger chart +
 // roomier action panel + chat in a centered modal frame.
@@ -30,15 +30,18 @@
 // as the active tab's own content. DETAIL is fully data-driven.
 
 import { useState, lazy, Suspense } from "react";
+import { useRouter } from "next/navigation";
 import { ChevronDown, Coins, Flame, Maximize2, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TokenChatHoldersPanel } from "./TokenChatHoldersPanel";
 import { SimpleSwapPanel } from "./SimpleSwapPanel";
 import { TIMEFRAME_TABS } from "./LaunchMiniChart";
 import { bondingCurvePct } from "./CreatorTokenCard";
+import { PresaleProgressRing } from "./PresaleProgressRing";
 import { TRADE_FEE_LABEL } from "@/lib/launchpad/fees";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 // Code-split the two heaviest pieces of the rail out of the Creator
 // Tokens page's INITIAL bundle so the page (and this right rail) paint
@@ -49,9 +52,6 @@ import type { FakeSigmaLaunch } from "./fakeLaunches";
 //   • LaunchCandleChart — the TradingView candle+volume render
 //     (lightweight-charts). Streams in behind a skeleton so the rail's
 //     token info / swap / chat show first.
-const LaunchDetailModal = lazy(() =>
-  import("./LaunchDetailModal").then((m) => ({ default: m.LaunchDetailModal }))
-);
 const LaunchCandleChart = lazy(() =>
   import("./LaunchCandleChart").then((m) => ({ default: m.LaunchCandleChart }))
 );
@@ -71,11 +71,11 @@ export function SharedLaunchRightRail({
   onClearSelection,
   context = "launchpad",
 }: SharedLaunchRightRailProps) {
-  // Expand-modal state — owned here so the rail's Maximize2 button
-  // can pop the LaunchDetailModal over the page chrome. Modal
-  // shows a bigger version of everything (chart + action panel +
-  // chat) in the canonical DesktopLiveRoomModal frame.
-  const [detailOpen, setDetailOpen] = useState(false);
+  const router = useRouter();
+  // The Maximize2 chip used to pop LaunchDetailModal over the page chrome.
+  // It now opens the official expanded view at /trade-view-v2/[mint];
+  // `selectedLaunch` is a serializeForCard'd TokenLaunch row, so the mint
+  // always resolves server-side.
   // Single chart timeframe, cycled via the compact pill overlaid on the
   // chart (replaces the old row of 1m/5m/…/1w tabs).
   const [railRange, setRailRange] = useState<ChartRange>("24h");
@@ -94,7 +94,11 @@ export function SharedLaunchRightRail({
             <PinnedLaunchSection
               launch={selectedLaunch}
               onClearSelection={onClearSelection}
-              onExpand={() => setDetailOpen(true)}
+              onExpand={() =>
+                router.push(
+                  `/trade-view-v2/${encodeURIComponent(selectedLaunch.mint)}`
+                )
+              }
             />
           </div>
           {/* CHART REGION — reorganized for a cleaner top:
@@ -167,15 +171,6 @@ export function SharedLaunchRightRail({
             ExpandedMarketModal use. */}
         {/* Mounted only when opened so the heavy modal chunk isn't in
             the page's initial bundle (loads on first expand). */}
-        {detailOpen && (
-          <Suspense fallback={null}>
-            <LaunchDetailModal
-              open
-              onClose={() => setDetailOpen(false)}
-              launch={selectedLaunch}
-            />
-          </Suspense>
-        )}
       </>
     );
   }
@@ -197,7 +192,7 @@ function PinnedLaunchSection({
 }: {
   launch: FakeSigmaLaunch;
   onClearSelection: () => void;
-  /** Opens the LaunchDetailModal. Rendered as a Maximize2 chip
+  /** Opens the expanded trade view at /trade-view-v2/[mint]. Rendered as a Maximize2 chip
    *  next to the Unpin button — same affordance shape the
    *  predictions right rail uses (just exposed top-level here
    *  rather than buried in an actions dropdown). */
@@ -241,7 +236,7 @@ function PinnedLaunchSection({
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          {/* Expand — opens the LaunchDetailModal with a bigger
+          {/* Expand — navigates to the expanded trade view with a bigger
               chart + action panel + chat. Same Maximize2 icon
               the predictions right rail uses for its expand
               affordance, just promoted to top-level here so it's
@@ -330,7 +325,7 @@ function LiveFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
           className="text-[16px] font-extrabold tabular-nums text-white leading-none"
           style={{ textShadow: "0 0 10px rgba(74,222,128,0.35)" }}
         >
-          ${formatCompact(athToMcap(launch, ath))}
+          {ath === null ? "—" : `$${formatCompact(athToMcap(launch, ath))}`}
         </span>
         <span className="text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
           ATH
@@ -350,22 +345,41 @@ export function BondingCurveRow({ launch }: { launch: FakeSigmaLaunch }) {
       <span className="shrink-0 text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
         Bonding curve
       </span>
-      <div className="h-1.5 flex-1 rounded-full bg-ink-800 overflow-hidden border border-ink-700/70">
+      {/* ⚠️ AN UNMEASURABLE CURVE USED TO PAINT A FULL GREEN BAR.
+          `width: `${pct}%`` with pct === null produces the string "null%", an
+          invalid CSS length. React drops the assignment silently, so the inner
+          div kept `width: auto` — and as a block child of an `h-1.5 flex-1`
+          track that is 100% of it. The result was a completely filled, glowing
+          bonding bar sitting next to the label "—". Not "0% and calling it
+          progress", which the gate comment warns about: the opposite, a curve
+          reading as fully graduated precisely when nothing could be measured.
+          The label beside it (line below) already handled the null; the bar
+          never did, and the gate greps only the label.
+          Unknown now renders as a dashed, unfilled track — distinguishable
+          from 0% and from 100% — and a known value is clamped into 0..100,
+          which the bar never did either. */}
+      <div
+        className={`h-1.5 flex-1 rounded-full bg-ink-800 overflow-hidden border ${
+          pct == null ? "border-dashed border-ink-600/70" : "border-ink-700/70"
+        }`}
+      >
+        {pct != null && (
         <div
           className="h-full rounded-full transition-all duration-500"
           style={{
-            width: `${pct}%`,
+            width: `${Math.max(0, Math.min(100, pct))}%`,
             background:
               "linear-gradient(90deg, rgba(34,197,94,0.9), rgba(134,239,172,0.7))",
             boxShadow: "0 0 6px rgba(74,222,128,0.45)",
           }}
         />
+        )}
       </div>
       <span
         className="shrink-0 text-[10px] font-extrabold tabular-nums text-green-300 leading-none"
         style={{ textShadow: "0 0 5px rgba(74,222,128,0.55)" }}
       >
-        {pct >= 100 ? "100%" : `${Math.round(pct)}%`}
+        {pct == null ? "—" : pct >= 100 ? "100%" : `${Math.round(pct)}%`}
       </span>
     </div>
   );
@@ -375,8 +389,13 @@ export function BondingCurveRow({ launch }: { launch: FakeSigmaLaunch }) {
  *  meta on the left; the current-price ÷ ATH progress bar on the right. */
 export function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
   const ath = resolveAth(launch);
+  // Unmeasured — no ATH on record, or no price to compare — renders "—" on a
+  // dashed track, the shape BondingCurveRow above uses for an unmeasurable
+  // curve. Never a number.
   const athPct =
-    ath > 0 ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100)) : 0;
+    ath !== null && ath > 0 && launch.priceUsd > 0
+      ? Math.min(100, Math.max(0, (launch.priceUsd / ath) * 100))
+      : null;
   return (
     <div className="flex items-center gap-2">
       {/* LEFT — holders · age */}
@@ -390,11 +409,15 @@ export function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
       <span className="ml-auto shrink-0 text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
         ATH
       </span>
-      <div className="w-[88px] h-1.5 rounded-full bg-ink-800 overflow-hidden border border-ink-700/70 shrink-0">
+      <div
+        className={`w-[88px] h-1.5 rounded-full bg-ink-800 overflow-hidden border shrink-0 ${
+          athPct === null ? "border-dashed border-ink-600/70" : "border-ink-700/70"
+        }`}
+      >
         <div
           className="h-full rounded-full transition-all duration-500"
           style={{
-            width: `${athPct}%`,
+            width: `${athPct ?? 0}%`,
             background:
               "linear-gradient(90deg, rgba(74,222,128,0.9), rgba(74,222,128,0.55))",
             boxShadow: "0 0 6px rgba(74,222,128,0.55)",
@@ -405,7 +428,7 @@ export function AthBar({ launch }: { launch: FakeSigmaLaunch }) {
         className="shrink-0 text-[10px] font-extrabold tabular-nums text-green-300 leading-none"
         style={{ textShadow: "0 0 5px rgba(74,222,128,0.55)" }}
       >
-        {athPct.toFixed(0)}%
+        {athPct === null ? "—" : `${athPct.toFixed(0)}%`}
       </span>
     </div>
   );
@@ -479,6 +502,8 @@ function ChangeChip({
  *  + meta row. Right side: graduation percent + thin blue progress
  *  bar (matches the cue card / Create button blue accent). */
 function PresaleFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
+  // USD-first: the raise is stated in dollars at the live rate.
+  const { price: solUsd } = useSolUsd();
   const raised = launch.raisedSol ?? 0;
   const target = launch.graduationSol;
   const pct = Math.min(100, Math.max(0, (raised / target) * 100));
@@ -491,10 +516,12 @@ function PresaleFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
               className="text-[26px] font-extrabold tabular-nums text-white leading-none"
               style={{ textShadow: "0 0 14px rgba(59,130,246,0.35)" }}
             >
-              {raised.toFixed(0)}
+              {solUsd != null
+                ? `$${Math.round(raised * solUsd).toLocaleString()}`
+                : "—"}
             </span>
             <span className="text-[10px] uppercase font-extrabold tracking-wider text-blue-300">
-              SOL raised
+              raised
             </span>
           </div>
           <div className="mt-1.5 flex items-center gap-1.5 text-[11px] tabular-nums">
@@ -531,70 +558,40 @@ function PresaleFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
 /** Small circular presale-progress ring used by the right
  *  rail's PresaleFinancialBlock. White center percentage so the
  *  number pops against the rail's dark plate; blue arc tracks
- *  the rest of the presale color story. */
+ *  the rest of the presale color story.
+ *
+ *  The ring MOVED to ./PresaleProgressRing — it was a verbatim
+ *  copy of LaunchDetailModal's and a third surface (the Docking
+ *  Station's semi-expanded pre-sale view) needed it. This thin
+ *  wrapper stays so the rail's own call site reads unchanged, and
+ *  it passes the four values the rail differed on (80 / 7 / 6px
+ *  arc glow / 20px centre type with a 10px @0.55 shadow) so the
+ *  rail paints exactly what it painted before. */
 function PresaleRingRail({ pct, target }: { pct: number; target: number }) {
-  const size = 80;
-  const strokeWidth = 7;
-  const r = (size - strokeWidth) / 2;
-  const circumference = 2 * Math.PI * r;
-  const dashOffset = circumference * (1 - pct / 100);
   return (
-    <div className="shrink-0 flex flex-col items-center gap-1">
-      <div
-        className="relative"
-        style={{ width: size, height: size }}
-        aria-label={`Presale curve ${pct.toFixed(0)}% filled`}
-      >
-        <svg
-          viewBox={`0 0 ${size} ${size}`}
-          className="absolute inset-0 -rotate-90"
-        >
-          {/* Track */}
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke="rgb(26,26,32)"
-            strokeWidth={strokeWidth}
-          />
-          {/* Progress arc */}
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke="rgb(59,130,246)"
-            strokeWidth={strokeWidth}
-            strokeLinecap="round"
-            strokeDasharray={circumference}
-            strokeDashoffset={dashOffset}
-            style={{
-              transition: "stroke-dashoffset 500ms ease-out",
-              filter: "drop-shadow(0 0 6px rgba(59,130,246,0.55))",
-            }}
-          />
-        </svg>
-        <div className="absolute inset-0 flex items-center justify-center">
-          <span
-            className="text-[20px] font-extrabold tabular-nums text-white leading-none"
-            style={{ textShadow: "0 0 10px rgba(59,130,246,0.55)" }}
-          >
-            {pct.toFixed(0)}%
-          </span>
-        </div>
-      </div>
-      <span className="text-[9px] uppercase font-extrabold tracking-wider text-ink-500 tabular-nums">
-        of {target} SOL
-      </span>
-    </div>
+    <PresaleProgressRing
+      pct={pct}
+      target={target}
+      size={80}
+      strokeWidth={7}
+      glowBlur={6}
+      valueSize={20}
+      valueGlowBlur={10}
+      valueGlowAlpha={0.55}
+    />
   );
 }
 
-/** Resolve all-time-high price. Same derivation LaunchCueCard
- *  uses: prefer explicit launch.athUsd; otherwise derive from
- *  priceUsd + change24h so the chip never renders blank. */
-function resolveAth(launch: FakeSigmaLaunch): number {
+/** Resolve all-time-high price, or null when nobody measured one.
+ *
+ *  ⚠️ NULL IS NOT "DERIVE ONE". serializeForCard stamps `athUsd: null` on every
+ *  REAL row precisely so honest surfaces HIDE the readout. This read null like
+ *  the fixtures' undefined and fell through to `priceUsd * 1.05`, painting a
+ *  95% ATH bar — the same figure for every live token, since 1/1.05 is a
+ *  constant — and "0%", an all-time low, for a token never priced. Only an
+ *  UNDEFINED athUsd (legacy fixtures) is still derived. */
+function resolveAth(launch: FakeSigmaLaunch): number | null {
+  if (launch.athUsd === null) return null;
   if (launch.athUsd && launch.athUsd > 0) return launch.athUsd;
   if (launch.priceUsd <= 0) return 0;
   if (launch.change24h >= 0) return launch.priceUsd * 1.05;
@@ -643,8 +640,8 @@ function DefaultContent({ context }: { context: SharedLaunchRailContext }) {
         <ComparisonCard
           icon={<Flame size={14} className="text-green-300" />}
           title="Sigma Presale"
-          chips={["3 SOL creation fee", "1000 SOL graduation", "10 / 21 / 69 split"]}
-          blurb="Project-grade raise. Curve fills at 1000 SOL → 10% platform, 21% creator, 69% locked LP."
+          chips={["No creation fee", "Fixed graduation target", "10 / 21 / 69 split"]}
+          blurb="Project-grade raise. Curve fills at its graduation target → 10% platform, 21% creator, 69% locked LP."
         />
       </div>
       <HowItWorks />

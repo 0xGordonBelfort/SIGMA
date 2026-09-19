@@ -2,10 +2,17 @@
 //
 //   1. Claim a pre-grinded sigma-suffix mint from /api/mint/grinded
 //   2. Upload the token graphic to S3 via /api/launchpad/upload
-//   3. POST metadata to /api/launchpad/metadata (creates a PENDING
-//      TokenLaunch row keyed by mint)
-//   4. Call useSigma.createFairLaunch(mint, firstBuySol) to sign +
+//   3. Call useSigma.createFairLaunch(mint, firstBuySol) to sign +
 //      send the on-chain create tx
+//   4. POST metadata to /api/launchpad/metadata WITH that signature,
+//      which the route verifies on chain and writes the row LIVE
+//
+// CHAIN-FIRST (founder 2026-08-30). Steps 3 and 4 used to run the other way
+// round, and that ordering was the defect: a closed wallet prompt left a
+// PENDING TokenLaunch and a Community row with no mint on chain, publicly
+// listed by /api/launchpad/live, with no compensating delete anywhere.
+// Now the only way to lose is a token on chain with no DB row — which the
+// indexer's MarketCreated handler already writes, so it self-heals.
 //
 // We split this out of the form component so:
 //   • the form only knows about "give me a function to call on
@@ -22,8 +29,10 @@
 import { Keypair } from "@solana/web3.js";
 import type { UseSigmaApi } from "./useSigma";
 import { TxError } from "./useSigma";
+import { buildWhitelistRoot, toHex } from "@/lib/launchpad/merkleWhitelist";
 
 export type LaunchPipelineStep =
+  | "building-whitelist"
   | "claiming-mint"
   | "uploading-image"
   | "uploading-banner"
@@ -54,7 +63,7 @@ export interface LaunchPipelineInput {
   firstBuySol: number;
   /** Discriminator — fair launches go through this same pipeline,
    *  Sigma Presales go through the PUMP_MAX branch (no first buy,
-   *  3 SOL creation fee). PUMP_MAX is the on-chain enum value
+   *  no creation fee — create_launch charges nothing). PUMP_MAX is the enum value
    *  preserved across the frontend rebrand. */
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
   /** Creator opted into Degen Mode. Persisted on the metadata row so
@@ -73,6 +82,28 @@ export interface LaunchPipelineInput {
    *  features.whitelistBondingCurve is true (Presale/PUMP_MAX only).
    *  Persisted so the buy gate + auto-graduate cron can read it. */
   whitelist?: WhitelistConfig;
+  /** Tokenized Agent persona — present only when
+   *  features.tokenizedAgent is true. Persisted on the metadata row at
+   *  creation; launch metadata is frozen once the row leaves PENDING,
+   *  so this write is the persona's only chance to survive. */
+  agent?: AgentPersonaConfig;
+  /** Community-chat gate: minimum hold to enter, in RAW base units (the
+   *  launch's 6 decimals) as a decimal STRING — JSON can't carry BigInt.
+   *  Undefined = open to any holder (schema default 0). */
+  communityMinHoldRaw?: string;
+  /** Launch timer in hours (0–24). >0 → the server stamps launchOpensAt
+   *  and Sigma surfaces refuse buys until it passes (app-layer policy —
+   *  the program has no time logic). 0/undefined = opens immediately. */
+  launchTimerHours?: number;
+}
+
+export interface AgentPersonaConfig {
+  name: string;
+  personality: string;
+  /** Freeform skills / instructions text (typed or .md upload). */
+  skills: string;
+  /** Share of agent revenue routed to buyback+burn, 0..100. */
+  revenueSharePct: number;
 }
 
 export interface LaunchFeatureFlags {
@@ -102,6 +133,9 @@ export interface BigRedConfig {
 }
 
 export interface LaunchPipelineResult {
+  /** Non-null when the on-chain create SUCCEEDED but the metadata POST did
+   *  not. The launch exists; its details will be filled in by the indexer. */
+  metadataFailed?: string | null;
   mint: string;
   signature: string;
   imageUrl: string | null;
@@ -173,43 +207,53 @@ export async function runFairLaunchPipeline(
     bannerMediaType = up.mediaType;
   }
 
-  // ── Step 3: metadata write ────────────────────────────────
-  onStep?.("writing-metadata");
-  await postMetadata({
-    mint: mintPubkey.toBase58(),
-    kind: input.kind,
-    name: input.name,
-    ticker: input.ticker,
-    tagline: input.tagline,
-    description: input.description,
-    imageUrl,
-    imageMediaType,
-    bannerUrl,
-    bannerMediaType,
-    twitterUrl: input.socials.twitter,
-    telegramUrl: input.socials.telegram,
-    websiteUrl: input.socials.website,
-    degenMode: input.degenMode,
-    features: input.features,
-    bigRed: input.bigRed,
-    whitelist: input.whitelist,
-  });
-
-  // ── Step 4: sign + send on-chain create ───────────────────
+  // ── Step 3: sign + send on-chain create ───────────────────
   // The FULL mint Keypair goes through (not just the pubkey): the
   // program's create_launch initializes the mint account, so the mint
   // must PARTIAL-SIGN the transaction (same as the e2e script's
-  // `.signers([mintKp])`). useSigma maps the kind to the on-chain
-  // LaunchMode byte (FAIR_LAUNCH → FairLaunch, PUMP_MAX →
-  // PresaleFixed) with a zeroed whitelist_root — wiring a real merkle
-  // root for PresaleWhitelist launches is a follow-up.
+  // `.signers([mintKp])`).
+  //
+  // LaunchMode mapping: FAIR_LAUNCH → FairLaunch. PUMP_MAX → PresaleWhitelist
+  // when the creator supplied an allowlist, otherwise PresaleFixed. The
+  // whitelist branch was a documented "follow-up" for months on the false
+  // premise that the program had no allowlist check; it has had one all along
+  // (lib.rs:255-262), so the root is now built and passed for real.
+  let whitelistRoot: Uint8Array | null = null;
+  // Persisted alongside the launch so the proof endpoint rebuilds the EXACT
+  // leaf set that went into the on-chain root, which is immutable.
+  let whitelistWallets: { handle: string; wallet: string }[] = [];
+  if (input.kind === "PUMP_MAX" && input.whitelist?.handles?.length) {
+    onStep?.("building-whitelist");
+    const resolved = await resolveWhitelistWallets(input.whitelist.handles);
+    // Refuse rather than silently shrink the allowlist. Signing a root that
+    // omits people the creator listed is invisible until those buyers are
+    // rejected on chain, and the root cannot be changed afterwards —
+    // create_launch writes whitelist_root once and no instruction updates it.
+    if (resolved.unresolved.length > 0) {
+      throw new PipelineError({
+        step: "building-whitelist",
+        code: "WHITELIST_UNRESOLVED",
+        message:
+          `Couldn't find a wallet for: ${resolved.unresolved
+            .map((u) => "@" + u.handle)
+            .join(", ")}. Remove them or ask them to connect a wallet — the ` +
+          `allowlist is fixed at creation and can't be edited later.`,
+      });
+    }
+    whitelistRoot = await buildWhitelistRoot(resolved.wallets.map((w) => w.wallet));
+    whitelistWallets = resolved.wallets;
+  }
+
   onStep?.("signing-tx");
-  let result;
+  // Typed rather than inferred: postMetadataOnce below closes over it, and an
+  // implicit `any` from a `let` with no initialiser breaks that closure's
+  // inference (TS7034).
+  let result: { signature: string; mint: string };
   try {
     if (input.kind === "FAIR_LAUNCH") {
       result = await sigma.createFairLaunch(mintKeypair, input.firstBuySol);
     } else {
-      result = await sigma.createPumpMax(mintKeypair);
+      result = await sigma.createPumpMax(mintKeypair, whitelistRoot);
     }
   } catch (e) {
     if (e instanceof TxError) {
@@ -227,12 +271,117 @@ export async function runFairLaunchPipeline(
     });
   }
 
+  // ── Step 4: metadata write, AFTER the chain confirmed ─────
+  // CHAIN-FIRST (founder 2026-08-30). This POST used to run BEFORE the
+  // signature, which meant a closed wallet prompt left a PENDING TokenLaunch
+  // and a Community row with no mint on chain — publicly listed, with no
+  // compensating delete anywhere in src/, forever.
+  //
+  // The signature rides along so the route can VERIFY the launch on chain and
+  // write the row straight to LIVE. Templates: /api/predictions/escrow/markets
+  // re-reads the Market PDA before persisting, and /api/dex/boosts reads the
+  // payment off chain and prices it server-side.
+  //
+  // The failure direction is better but NOT self-healing, and the earlier
+  // version of this comment overstated it. scripts/sigma-indexer.ts does write
+  // a row from MarketCreated — but a PLACEHOLDER one (name "Token xxxxxxxx",
+  // ticker "TOKEN", no createdById, no whitelist entries, whitelistBondingCurve
+  // left false) and that script is a hand-run sidecar in none of vercel.json's
+  // crons. So a lost metadata POST loses the name, art, links AND — for a
+  // whitelist presale — the leaf set every buyer's proof is built from.
+  // Hence the retry below, and hence the banner says to contact support rather
+  // than claiming the details arrive on their own.
+  //
+  // RETRIED, following the in-repo template (src/lib/escrow/mirrorBet.ts:74-105,
+  // which retries 3× with backoff after ITS on-chain leg lands). The stakes are
+  // higher here than a missing display row: for a WHITELIST presale the
+  // LaunchWhitelistEntry rows are written by this POST, and
+  // /api/launchpad/whitelist/proof builds every buyer's proof from them. Lose
+  // this write and the market has a whitelist_root on chain that nobody can
+  // produce a proof against — an unbuyable launch, not merely an unlabelled one.
+  let metadataFailed: string | null = null;
+  const META_ATTEMPTS = 3;
+  const META_BACKOFF_MS = 1200;
+  for (let attempt = 0; attempt < META_ATTEMPTS; attempt++) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, META_BACKOFF_MS * attempt));
+    }
+    try {
+      onStep?.("writing-metadata");
+      await postMetadataOnce();
+      metadataFailed = null;
+      break;
+    } catch (e) {
+      metadataFailed =
+        e instanceof PipelineError ? e.message : (e as Error).message;
+      // Stop early only on rejections that a retry cannot change. This used to
+      // test `code.startsWith("HTTP_4")`, which never matched: postMetadata
+      // sets code to `body?.error ?? HTTP_${status}` and every 4xx this route
+      // emits carries a semantic error string, so the HTTP_ form only appears
+      // for a non-JSON body. The break was dead and every deterministic
+      // rejection burned all three attempts.
+      //
+      // Listed explicitly rather than by status class.
+      //
+      // CREATE_TX_UNVERIFIED IS terminal now. It was excluded on the grounds
+      // that the commonest cause was the node not seeing the signature yet —
+      // but that case is no longer reported as a rejection at all: the
+      // verifier returns RPC_ERROR:NOT_VISIBLE_YET and the route takes its
+      // soft 200/PENDING path. Every remaining producer is deterministic
+      // (BAD_MINT, TX_FAILED, MINT_DID_NOT_SIGN, PROGRAM_NOT_INVOKED,
+      // WRONG_SIGNER, …), so retrying only burns backoff and rate-limit slots.
+      const TERMINAL = new Set([
+        "UNAUTHORIZED",
+        "BAD_JSON",
+        "VALIDATION_FAILED",
+        "LAUNCH_LIVE",
+        "MINT_CLAIMED_BY_OTHER",
+        "MINT_NOT_CLAIMED",
+        "CREATE_TX_UNVERIFIED",
+      ]);
+      if (e instanceof PipelineError && TERMINAL.has(e.code)) break;
+    }
+  }
+
+  async function postMetadataOnce() {
+    await postMetadata({
+      mint: mintPubkey.toBase58(),
+      kind: input.kind,
+      name: input.name,
+      ticker: input.ticker,
+      tagline: input.tagline,
+      description: input.description,
+      imageUrl,
+      imageMediaType,
+      bannerUrl,
+      bannerMediaType,
+      twitterUrl: input.socials.twitter,
+      telegramUrl: input.socials.telegram,
+      websiteUrl: input.socials.website,
+      degenMode: input.degenMode,
+      features: input.features,
+      bigRed: input.bigRed,
+      whitelist: input.whitelist,
+      agent: input.agent,
+      communityMinHoldRaw: input.communityMinHoldRaw,
+      launchTimerHours: input.launchTimerHours,
+      createTxSig: result.signature,
+      whitelistWallets,
+      whitelistRoot: whitelistRoot ? toHex(whitelistRoot) : null,
+    });
+  }
+  // A surviving failure is deliberately NOT rethrown: the coin is on chain and
+  // the user's money has moved. Throwing would report a failed launch that
+  // actually succeeded, and the retry it invites cannot re-create an `init`ed
+  // mint. It is surfaced as `metadataFailed` instead.
+
   onStep?.("complete");
   return {
     mint: result.mint,
     signature: result.signature,
     imageUrl,
     bannerUrl,
+    metadataFailed,
   };
 }
 
@@ -322,6 +471,14 @@ async function uploadMedia(
 }
 
 interface MetadataPayload {
+  /** The confirmed create_launch signature. Present on the chain-first path;
+   *  the route verifies it on chain and writes the row LIVE instead of
+   *  PENDING. Omitted → the route keeps its original PENDING behaviour. */
+  createTxSig?: string;
+  /** Resolved leaf set for a whitelist presale — frozen with the root. */
+  whitelistWallets?: { handle: string; wallet: string }[];
+  /** Hex of the 32-byte root actually signed into create_launch. */
+  whitelistRoot?: string | null;
   mint: string;
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
   name: string;
@@ -339,15 +496,57 @@ interface MetadataPayload {
   features: LaunchFeatureFlags;
   bigRed?: BigRedConfig;
   whitelist?: WhitelistConfig;
+  agent?: AgentPersonaConfig;
+  communityMinHoldRaw?: string;
+  launchTimerHours?: number;
+}
+
+/** The EXACT wire shape POST /api/launchpad/metadata reads.
+ *
+ *  Every key is REQUIRED here (optionality is expressed with `| undefined`)
+ *  so the body literal below must mention all of them. That is the point:
+ *  three fields were once added to MetadataPayload and to the call site but
+ *  not to the literal, and they were silently dropped — a literal with fewer
+ *  keys than its typed parameter is still assignable, so tsc said nothing.
+ *  With this type annotated on the literal, omitting a field is a build error. */
+interface MetadataWire {
+  mint: string;
+  kind: "FAIR_LAUNCH" | "PUMP_MAX";
+  name: string;
+  ticker: string;
+  tagline: string;
+  description: string | undefined;
+  imageUrl: string | undefined;
+  imageMediaType: LaunchMediaType | undefined;
+  bannerUrl: string | undefined;
+  bannerMediaType: LaunchMediaType | undefined;
+  twitterUrl: string | undefined;
+  telegramUrl: string | undefined;
+  websiteUrl: string | undefined;
+  degenMode: boolean | undefined;
+  tokenizedAgent: boolean | undefined;
+  cashback: boolean | undefined;
+  pairUsdc: boolean | undefined;
+  bigRedButton: boolean | undefined;
+  goldenHour: boolean | undefined;
+  bigRedMode: string | undefined;
+  bigRedTargetMcapUsd: number | undefined;
+  whitelistBondingCurve: boolean | undefined;
+  whitelistHandles: string[] | undefined;
+  customGraduationAt: string | undefined;
+  agentName: string | undefined;
+  agentPersonality: string | undefined;
+  agentSkills: string | undefined;
+  agentRevenueSharePct: number | undefined;
+  communityMinHoldRaw: string | undefined;
+  launchTimerHours: number | undefined;
+  createTxSig: string | undefined;
+  whitelistWallets: { handle: string; wallet: string }[] | undefined;
+  whitelistRoot: string | undefined;
 }
 
 async function postMetadata(payload: MetadataPayload): Promise<void> {
-  let res: Response;
-  try {
-    res = await fetch("/api/launchpad/metadata", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+  const wire: MetadataWire = {
         mint: payload.mint,
         kind: payload.kind,
         name: payload.name,
@@ -372,7 +571,34 @@ async function postMetadata(payload: MetadataPayload): Promise<void> {
         whitelistBondingCurve: payload.features.whitelistBondingCurve,
         whitelistHandles: payload.whitelist?.handles,
         customGraduationAt: payload.whitelist?.customGraduationAt ?? undefined,
-      }),
+        agentName: payload.agent?.name,
+        agentPersonality: payload.agent?.personality,
+        agentSkills: payload.agent?.skills,
+        agentRevenueSharePct: payload.agent?.revenueSharePct,
+        communityMinHoldRaw: payload.communityMinHoldRaw,
+        launchTimerHours: payload.launchTimerHours,
+        // THESE WERE MISSING. MetadataPayload declared createTxSig /
+        // whitelistWallets / whitelistRoot and the call site passed all three,
+        // but this literal enumerates the body field by field and did not
+        // include them — so they were dropped before the fetch and the route
+        // never saw a signature. tsc cannot catch it: a literal with FEWER
+        // keys than the typed parameter is still assignable.
+        //
+        // The effect was that chain-first verification silently did nothing
+        // (chainVerified always false → every row still PENDING) and the
+        // frozen whitelist set was never persisted. Adding a field to the type
+        // and the caller is not enough here; this serializer is the third site.
+    createTxSig: payload.createTxSig,
+    whitelistWallets: payload.whitelistWallets,
+    whitelistRoot: payload.whitelistRoot ?? undefined,
+  };
+
+  let res: Response;
+  try {
+    res = await fetch("/api/launchpad/metadata", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(wire),
     });
   } catch (e) {
     throw new PipelineError({
@@ -396,6 +622,40 @@ async function postMetadata(payload: MetadataPayload): Promise<void> {
 }
 
 /* ── Errors + helpers ────────────────────────────────────────── */
+
+/** @handles → wallets, via the server (a client cannot read other users'
+ *  addresses). Used only on the whitelist presale path. */
+async function resolveWhitelistWallets(handles: string[]): Promise<{
+  wallets: { handle: string; wallet: string }[];
+  unresolved: { handle: string; reason: string }[];
+}> {
+  let res: Response;
+  try {
+    res = await fetch("/api/launchpad/whitelist/resolve", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ handles }),
+    });
+  } catch (e) {
+    throw new PipelineError({
+      step: "building-whitelist",
+      code: "NETWORK",
+      message: `Network error resolving the whitelist: ${(e as Error).message}`,
+    });
+  }
+  if (!res.ok) {
+    const body = await safeJson(res);
+    throw new PipelineError({
+      step: "building-whitelist",
+      code: body?.error ?? `HTTP_${res.status}`,
+      message: "Couldn't resolve the whitelist handles.",
+    });
+  }
+  return (await res.json()) as {
+    wallets: { handle: string; wallet: string }[];
+    unresolved: { handle: string; reason: string }[];
+  };
+}
 
 export class PipelineError extends Error {
   step: LaunchPipelineStep;
@@ -455,6 +715,8 @@ export function describeStep(step: LaunchPipelineStep): string {
       return "Uploading banner…";
     case "writing-metadata":
       return "Saving metadata…";
+    case "building-whitelist":
+      return "Building the allowlist…";
     case "signing-tx":
       return "Sign the on-chain create transaction…";
     case "complete":

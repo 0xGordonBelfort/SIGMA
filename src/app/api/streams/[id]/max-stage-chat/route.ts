@@ -15,7 +15,10 @@
 //      with sender identity (every other stage member's drawer
 //      shows "Alice: …" instead of an anonymous bubble).
 //   3. Broadcast the user message on `stream:{id}:max-stage` so
-//      every stage member's drawer renders it immediately.
+//      every stage member's drawer renders it immediately —
+//      EXCEPT private-mode messages, which go on
+//      `stream:{id}:max-stage:private` (see PRIVATE_CHANNEL for
+//      why, and for what that does and does not protect).
 //   4. Call Max with `sender` context so he addresses the speaker
 //      by name in his reply.
 //   5. Broadcast Max's reply on the same channel.
@@ -50,23 +53,57 @@ const PostSchema = z.object({
    *  badge dictated messages with a small mic glyph. */
   viaSTT: z.boolean().optional(),
   /** True when the sender is in private mode — server broadcasts
-   *  the message to every stage member so they see the back-
-   *  channel chatter (rendered blue), but SKIPS the Max LLM call
-   *  so Max doesn't respond. Lets hosts + cohosts communicate
-   *  privately inside the shared stage chat without summoning
-   *  Max. */
+   *  the message on PRIVATE_CHANNEL (stage surface only, NOT the
+   *  shared topic the audience-facing drawer subscribes to) so
+   *  stage members see the back-channel chatter (rendered blue),
+   *  and SKIPS the Max LLM call so Max doesn't respond. Lets
+   *  hosts + cohosts communicate privately inside the shared stage
+   *  chat without summoning Max. */
   private: z.boolean().optional(),
 });
 
 const CHANNEL = (streamId: string) => `stream:${streamId}:max-stage`;
 
+// Private back-channel topic, deliberately NOT `CHANNEL`.
+//
+// The audience subscribes to CHANNEL. LaunchDetailModal.tsx:1657-1675 mounts
+// the same MaxStageChatDrawer for EVERY signed-in viewer ("Everyone gets this
+// regardless of role for this phase") with streamId = launch.activeStreamId,
+// and streamToLaunch.ts:57 sets that to the REAL Stream.id for any card
+// clicked on /streams. The drawer has no recipient-side filter — it renders
+// `private` messages in blue with a "Private" badge (MaxStageChatDrawer.tsx
+// :2048-2072) — so a host/cohost back-channel message put on CHANNEL showed
+// up, labelled Private, in an ordinary viewer's live-room modal. Only the
+// stage surface (StreamRoom, which mounts the drawer behind the server-derived
+// on-stage flag and passes `stageMember`) subscribes here.
+//
+// THIS IS NOT CONFIDENTIALITY, and nothing downstream should be written as if
+// it were. Both topics are default-PUBLIC Supabase Realtime channels — no
+// .channel() call in this app passes `{ config: { private: true } }`, which
+// would need RLS policies on realtime.messages that do not exist
+// (docs/realtime-channel-privacy.md, blocked on a dashboard step). The anon
+// key ships in every client bundle and GET /api/streams/live serves stream ids
+// with no session, so this topic name is derivable and an eavesdropper who
+// wants the back-channel can still have it. What this split buys is that the
+// product no longer prints private host chatter into the audience's own UI.
+const PRIVATE_CHANNEL = (streamId: string) =>
+  `stream:${streamId}:max-stage:private`;
+
 /* ── Rate limiting + dedupe ──────────────────────────────────────
  * In-memory guard against spam / duplicate rapid-fire messages
  * from stage members. Keyed by `${streamId}:${userId}` so each
  * speaker is limited per room (a host moderating multiple rooms
- * in parallel doesn't trip the same bucket). Resets on cold start
- * — acceptable trade-off for v1; a Redis-backed limiter is the
- * next iteration if abuse becomes a problem.
+ * in parallel doesn't trip the same bucket). Resets on cold start.
+ *
+ * ⚠️ NOT A SPEND CEILING. This route bills Anthropic per call and
+ * the bucket below is per-PROCESS. Sigma ships to Vercel, whose
+ * Node functions scale out to many concurrent instances, each
+ * holding its own copy — so the effective cap is MAX_PER_WINDOW x
+ * instance_count and it loosens under exactly the concurrent load
+ * it is meant to stop. A Redis-backed limiter is not "the next
+ * iteration if abuse becomes a problem"; it is the thing standing
+ * between this route and unmetered third-party spend, blocked on
+ * infrastructure. Tracked as an open risk: findings.ts F214.
  *
  * Two distinct constraints:
  *   • RATE   — at most MAX_PER_WINDOW messages per WINDOW_MS.
@@ -247,7 +284,7 @@ export async function POST(
     private: isPrivate,
   };
   await supabaseAdmin
-    .channel(CHANNEL(streamId))
+    .channel(isPrivate ? PRIVATE_CHANNEL(streamId) : CHANNEL(streamId))
     .send({ type: "broadcast", event: "message", payload: userMsg })
     .catch((err) => {
       console.warn(
@@ -257,10 +294,14 @@ export async function POST(
     });
 
   // Private-mode short-circuit. The user message has already been
-  // broadcast above so every stage member sees the back-channel
-  // chatter (rendered in blue by the drawer). We deliberately
-  // skip the composing indicator + LLM call + reply broadcast —
-  // private mode's whole purpose is to NOT summon Max.
+  // broadcast above on PRIVATE_CHANNEL — which only the stage surface
+  // subscribes to — so stage members still see the back-channel
+  // chatter (rendered in blue by the drawer) and the audience-facing
+  // LaunchDetailModal mount of that same drawer no longer does. We
+  // deliberately skip the composing indicator + LLM call + reply
+  // broadcast — private mode's whole purpose is to NOT summon Max.
+  // Keep this return ABOVE both remaining sends: they use CHANNEL, and
+  // that is the only reason no private content reaches the shared topic.
   if (isPrivate) {
     return NextResponse.json({
       ok: true,
@@ -367,10 +408,12 @@ export async function POST(
   if (!reply) {
     try {
       reply =
-        routeReply(body, {
-          spaceContext: stream.coPilotContext ?? undefined,
-          lore,
-        })?.trim() || null;
+        (
+          await routeReply(body, {
+            spaceContext: stream.coPilotContext ?? undefined,
+            lore,
+          })
+        )?.trim() || null;
     } catch (routerErr) {
       console.error(
         `[max-stage-chat] router fallback FAILED stream=${streamId}:`,

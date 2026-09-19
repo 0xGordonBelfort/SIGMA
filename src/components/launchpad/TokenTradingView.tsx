@@ -49,7 +49,6 @@ import {
   Bell,
   Bot,
   Camera,
-  ChevronDown,
   CircleDollarSign,
   Copy,
   Crosshair,
@@ -76,12 +75,14 @@ import {
 } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { isLiveTerminal, terminalLinks } from "@/lib/terminal/source";
 import { BondingCurveBar, DiamondGlyph as BondDiamondGlyph } from "./BondingCurveBar";
 import { LaunchCandleChart } from "./LaunchCandleChart";
+import { flashItemToast } from "./standardItemActions";
 import { LaunchDetailModal } from "./LaunchDetailModal";
 import {
   CreatorBadges,
@@ -93,6 +94,7 @@ import {
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { RepostEntryMenu } from "./RepostEntryMenu";
+import { useTokenQuote } from "./useTokenQuote";
 import {
   CreateCalloutComposer,
   type CalloutSubject,
@@ -126,9 +128,10 @@ import { useLiveRooms } from "./useLiveRooms";
 import { buildLiveSpaces } from "./liveSpaces";
 import { LiveSpacesDrawer } from "./LiveSpacesDrawer";
 // Canonical revenue model — the single source of truth for every fee tier
-// (1.30% bonding / 1.25% DEX <$15M / 0.30% DEX ≥$15M) and how it splits.
+// (1.30% bonding / 1.30% DEX <$15M / 0.30% DEX ≥$15M) and how it splits.
 import {
   resolveFeeTier,
+  toFeeChain,
   computeTradeFeesForTier,
   computeTradeFeeAmounts,
   feeLabel,
@@ -214,6 +217,45 @@ export function TokenTradingView({
   const { launch } = entry;
   const [bottomTab, setBottomTab] = useState<BottomTab>("trades");
 
+  // ── Chart toolbar actions (audit 2026-08-10: all four buttons were
+  //    drawn dead — no onClick at all). Screenshot + Fullscreen follow
+  //    SwapChartPanel's working recipes; Indicators + settings say
+  //    "coming soon" honestly (house grammar) until the chart grows them.
+  const chartCardRef = useRef<HTMLDivElement>(null);
+  const [chartFullscreen, setChartFullscreen] = useState(false);
+  useEffect(() => {
+    const onChange = () =>
+      setChartFullscreen(document.fullscreenElement === chartCardRef.current);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+  const toggleChartFullscreen = () => {
+    if (document.fullscreenElement) document.exitFullscreen?.();
+    else chartCardRef.current?.requestFullscreen?.();
+  };
+  // SwapChartPanel's screenshot recipe — the largest canvas is the price
+  // pane (lightweight-charts stacks several); export it as a PNG download.
+  const screenshotChart = () => {
+    const root = chartCardRef.current;
+    const canvases = root ? Array.from(root.querySelectorAll("canvas")) : [];
+    if (canvases.length === 0) {
+      flashItemToast("Chart is still rendering — try again in a second");
+      return;
+    }
+    const best = canvases.reduce((a, b) =>
+      a.width * a.height >= b.width * b.height ? a : b
+    );
+    try {
+      const url = best.toDataURL("image/png");
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${launch.ticker}-chart.png`;
+      a.click();
+    } catch {
+      flashItemToast("Couldn't export the chart image");
+    }
+  };
+
   // Chart callouts (PFP bubbles) + the detail popover they open.
   const callouts = useMemo(
     () => generateChartCallouts(launch.mint),
@@ -254,7 +296,7 @@ export function TokenTradingView({
   };
 
   // LIVE → open the existing live experience (LaunchDetailModal, which enters
-  // its live video/voice view automatically for a streaming token).
+  // its live stream view automatically for a streaming token).
   const [liveOpen, setLiveOpen] = useState(false);
 
   /* Derived display values. Several have no first-class field yet — they
@@ -281,7 +323,10 @@ export function TokenTradingView({
 
   return (
     <>
-    <div className="@container flex h-[calc(100vh-5.5rem)] flex-col overflow-hidden rounded-2xl border border-ink-800 bg-ink-900 lg:h-[calc(100vh-2.5rem)]">
+    {/* Base height is dvh, not vh: 100vh is the LARGE mobile viewport, and with
+        `overflow-hidden` on this shell the part that fell under the browser
+        chrome was clipped outright rather than merely scrolled past. lg: stays vh. */}
+    <div className="@container flex h-[calc(100dvh-5.5rem)] flex-col overflow-hidden rounded-2xl border border-ink-800 bg-ink-900 lg:h-[calc(100vh-2.5rem)]">
       <TopBar
         entry={entry}
         supply={supply}
@@ -292,13 +337,25 @@ export function TokenTradingView({
       />
 
       {/* Body — chart + tables on the left, trade rail on the right */}
-      <div className="flex min-h-0 flex-1">
+      {/* MOBILE: the rail is a 280px shrink-0 sibling, so at 375 the chart
+          and data tables were left with ~95px. Stack below md instead.
+          max-md: (not `flex-col md:flex-row`) so the desktop cascade is
+          byte-identical — flex-row is already the default. */}
+      {/* max-md:overflow-y-auto — the shell above is a FIXED height with
+          overflow-hidden, so once the rail stacks under the chart the two
+          together exceed it and the rail's bottom half was simply clipped
+          away. The body becomes the scroller on mobile; unchanged in a row. */}
+      <div className="flex min-h-0 flex-1 max-md:flex-col max-md:overflow-y-auto">
         {/* LEFT: chart (top) + data tables (bottom) */}
-        <div className="@container flex min-w-0 flex-1 flex-col border-r border-ink-800">
+        {/* max-md:flex-none — stacked, `flex-1` resolves its 0% basis against a
+            column with no free space left (the shrink-0 rail takes it all) and
+            this whole column collapsed to 0px, hiding the chart and the data
+            tables outright. flex-none makes it size to its content instead. */}
+        <div className="@container flex min-w-0 flex-1 flex-col border-r border-ink-800 max-md:flex-none">
           <div className="shrink-0 p-2">
             <div className="flex items-center gap-2 px-1 pb-1.5">
               <span className="text-[12px] font-extrabold text-white">
-                {launch.ticker}/SOL
+                {launch.ticker}/USD
               </span>
               <span className="text-[11px] text-ink-500">· Sigma Terminal</span>
               <span
@@ -310,24 +367,54 @@ export function TokenTradingView({
                 {pct(launch.change24h)}
               </span>
 
-              {/* Standard chart toolbar tools (timeframe + indicators + type
-                  + drawing live on the chart itself; these surface the rest). */}
+              {/* Standard chart toolbar tools (timeframe + type live on the
+                  chart itself). Screenshot + Fullscreen are real; the other
+                  two say so honestly until the chart grows them. */}
               <div className="ml-auto flex items-center gap-1">
-                <ChartToolBtn label="Indicators" desc="Add RSI, EMAs & more overlays.">
+                <ChartToolBtn
+                  label="Indicators"
+                  desc="Add RSI, EMAs & more overlays."
+                  onClick={() => flashItemToast("Indicator overlays — coming soon")}
+                >
                   <span className="text-[11px] font-bold italic">f(x)</span>
                 </ChartToolBtn>
-                <ChartToolBtn label="Chart settings" desc="Timeframe, chart type & display options.">
+                <ChartToolBtn
+                  label="Chart settings"
+                  desc="Timeframe & chart type are on the chart; more options soon."
+                  onClick={() =>
+                    flashItemToast(
+                      "Timeframe & chart type live on the chart — more settings coming soon"
+                    )
+                  }
+                >
                   <Settings2 size={13} />
                 </ChartToolBtn>
-                <ChartToolBtn label="Screenshot chart" desc="Capture the current chart view.">
+                <ChartToolBtn
+                  label="Screenshot chart"
+                  desc="Download the current chart as a PNG."
+                  onClick={screenshotChart}
+                >
                   <Camera size={13} />
                 </ChartToolBtn>
-                <ChartToolBtn label="Fullscreen" desc="Expand the chart to fill the screen.">
+                <ChartToolBtn
+                  label={chartFullscreen ? "Exit fullscreen" : "Fullscreen"}
+                  desc="Expand the chart to fill the screen."
+                  onClick={toggleChartFullscreen}
+                >
                   <Maximize2 size={13} />
                 </ChartToolBtn>
               </div>
             </div>
-            <div className="rounded-xl border border-ink-800 bg-ink-800 p-1.5">
+            <div
+              ref={chartCardRef}
+              className={cn(
+                "rounded-xl border border-ink-800 bg-ink-800 p-1.5",
+                // Fullscreened element: keep the card chrome, center the
+                // fixed-height chart in the black letterbox.
+                chartFullscreen &&
+                  "flex h-screen w-screen flex-col justify-center rounded-none"
+              )}
+            >
               <LaunchCandleChart
                 mint={launch.mint}
                 height={520}
@@ -533,6 +620,8 @@ function TopBar({
   // Repost — UI-only for now: one repost (with undo), reflected in the count.
   const [reposted, setReposted] = useState(false);
   const repostCount = 50 + ((seed >>> 9) % 1_950) + (reposted ? 1 : 0);
+  // React — real wiring: opens the Clip Studio in reaction mode over the token.
+  const { openReact, composer: reactComposer } = useTokenQuote();
 
   // Call — quick callout on this token via the standard composer (pre-scoped).
   // `called` flips the Call icon green once a callout is recorded.
@@ -545,6 +634,10 @@ function TopBar({
     sublabel: launch.ticker,
     imageUrl: launch.imageUrl,
     emoji: launch.emoji,
+    // Same launch.marketCapUsd this view already displays — so the composer
+    // names the baseline the call is stamped at, and says so honestly when
+    // the launch has none (0).
+    marketCapUsd: launch.marketCapUsd,
   };
 
   // Feature glyphs — mirror the Quick-Buy Q-cards (same single-teardrop
@@ -608,8 +701,14 @@ function TopBar({
                 ref={liveSpacesBtnRef}
                 type="button"
                 onClick={() => setSpacesOpen((v) => !v)}
-                aria-label={`Live Spaces — ${totalListeners} listening for $${launch.ticker}`}
-                title={`${totalListeners} listening in live spaces for $${launch.ticker}`}
+                // "listeners", matching the drawer this opens (round 39's one
+                // word for everyone in a room) — not the older wording.
+                aria-label={`Live Spaces — ${totalListeners} ${
+                  totalListeners === 1 ? "listener" : "listeners"
+                } for $${launch.ticker}`}
+                title={`${totalListeners} ${
+                  totalListeners === 1 ? "listener" : "listeners"
+                } in live spaces for $${launch.ticker}`}
                 className="relative inline-flex h-full items-center gap-2.5 whitespace-nowrap rounded-2xl bg-ink-800 px-6 py-2 text-[15px] font-bold text-white ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.98]"
               >
                 <Mic size={18} className="shrink-0 text-white" />
@@ -761,7 +860,7 @@ function TopBar({
               progress bubble that fills as it bonds, 10K diamond bursts, and a
               graduation finale at 100%. Once fully bonded the whole green
               treatment is gone and it's the plain stat — exactly as before. */}
-          {entry.bondingPct < 100 && entry.bucket !== "graduated" ? (
+          {entry.bondingPct !== null && entry.bondingPct < 100 && entry.bucket !== "graduated" ? (
             <div className="hidden @[900px]:flex">
               <BondingCurveBar
                 seed={launch.mint}
@@ -773,7 +872,7 @@ function TopBar({
             </div>
           ) : (
             <TopStat label="B. Curve" accent="green" className="hidden @[900px]:flex">
-              {Math.round(entry.bondingPct)}%
+              {entry.bondingPct === null ? "—" : `${Math.round(entry.bondingPct)}%`}
             </TopStat>
           )}
         </div>
@@ -794,6 +893,10 @@ function TopBar({
             <button
               type="button"
               aria-label="Add Liquidity"
+              // Same action as the hover card's CTA below — the icon used
+              // to be click-dead (hover-only reveal), which also left
+              // keyboard users with no path to the liquidity flow.
+              onClick={() => onAddLiquidity?.(launch.mint)}
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg ring-1 ring-inset transition bg-sky-500/15 ring-sky-400/40 text-sky-300 hover:bg-sky-500/25"
             >
               <Droplet size={16} fill="currentColor" strokeWidth={1.5} />
@@ -961,6 +1064,7 @@ function TopBar({
             label={`@${launch.creator}`}
             onRepost={() => setReposted((r) => !r)}
             onQuote={() => setReposted(true)}
+            onReact={() => openReact(launch)}
           />
 
           {/* Creator bubble — far right, full Buy-column width (320px). */}
@@ -992,6 +1096,10 @@ function TopBar({
         onClose={() => setCallOpen(false)}
         subjects={[callSubject]}
       />
+
+      {/* Clip Studio in reaction mode — opened from the repost menu's
+          React action. Lazy: nothing mounts until the first open. */}
+      {reactComposer}
 
       {/* Bonding-curve milestone diamonds flying toward the balance. Portaled
           to <body> so they aren't clipped by the token-view's overflow-hidden
@@ -1293,16 +1401,19 @@ function ChartToolBtn({
   children,
   label,
   desc,
+  onClick,
 }: {
   children: React.ReactNode;
   label: string;
   desc?: string;
+  onClick?: () => void;
 }) {
   return (
     <Tip label={label} desc={desc}>
       <button
         type="button"
         aria-label={label}
+        onClick={onClick}
         className="inline-flex h-7 min-w-7 items-center justify-center rounded-md border border-ink-700 bg-ink-900 px-1.5 text-ink-300 transition hover:border-white/30 hover:text-white"
       >
         {children}
@@ -1576,17 +1687,20 @@ function HoldersTable({ entry }: { entry: TerminalEntry }) {
  *  per-recipient breakdown. Every rate comes from the canonical revenue model
  *  (@/lib/launchpad/fees — the single source of truth), resolved live from the
  *  token's lifecycle stage + market cap:
- *    • Bonding curve            → 1.30% (130 bps)
- *    • DEX · $69K–$15M mcap     → 1.25% (125 bps)
- *    • DEX · $15M+ mcap         → 0.30% ( 30 bps)
+ *    • Bonding curve            → 1.30% (130 bps)   both chains
+ *    • DEX · $69K–$15M mcap     → 1.30% (130 bps)   Solana
+ *    • DEX · $15M+ mcap         → 0.30% ( 30 bps)   SOLANA ONLY — the $15M
+ *      cliff does not exist on Robinhood, whose pool declares a single flat
+ *      SWAP_FEE_BPS and charges 1.30% at every market cap. The panel resolves
+ *      the tier chain-aware a few lines below, so this ladder is the Solana
+ *      ladder plus one flat EVM rate, not three tiers everywhere.
  *  Protocol-fee amounts apply the resolved rate to the token's 24h volume so
  *  the figures are always consistent with the tier the token is actually in. */
 function FeesPanel({ entry }: { entry: TerminalEntry }) {
   const { launch } = entry;
-  // Live SOL/USD from the shared oracle hook; the old hardcoded 152 stays
-  // as the fallback until the first oracle read lands.
+  // Live SOL/USD from the shared oracle hook — used ONLY to price the
+  // network tip row; null withholds that figure (never a guessed rate).
   const { price: liveSolUsd } = useSolUsd();
-  const SOL_USD = liveSolUsd ?? 152;
 
   // Resolve the correct tier from status + market cap, then its canonical
   // split. hasReferrer:false folds the referral share into the House (the
@@ -1594,11 +1708,14 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
   const tier = resolveFeeTier({
     bucket: entry.bucket,
     marketCapUsd: launch.marketCapUsd,
+    // Without this the panel quoted SOLANA's split for a Robinhood token —
+    // creator 0.50% where the contract pays 0.70%, and a $15M cliff the EVM
+    // pool does not have.
+    chain: toFeeChain(launch.chain),
   });
   const breakdown = computeTradeFeesForTier(tier, { hasReferrer: false });
   const volumeUsd = launch.volumeUsd24h;
   const amounts = computeTradeFeeAmounts(volumeUsd, breakdown);
-  const toSol = (usd: number) => usd / SOL_USD;
 
   // Protocol-fee recipients — these three sum to the tier total.
   const rows: Array<{ label: string; note: string; bps: number; usd: number }> = [
@@ -1606,7 +1723,7 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
       label: "Trading Fees",
       note:
         tier.stage === "bonding"
-          ? "Liquidity pool · begins after graduation"
+          ? "Liquidity pool · accrues now, seeds the pool at graduation"
           : "Liquidity pool",
       bps: breakdown.recipients.lp,
       usd: amounts.recipients.lp,
@@ -1646,10 +1763,7 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
         </div>
         <div className="mt-1.5 flex items-baseline gap-2">
           <span className="text-[28px] font-black leading-none tabular-nums text-white">
-            ◎{toSol(amounts.total).toFixed(2)}
-          </span>
-          <span className="text-[13px] font-bold tabular-nums text-ink-400">
-            ≈ ${fmtCompact(amounts.total)}
+            ${fmtCompact(amounts.total)}
           </span>
         </div>
         <div className="mt-1 text-[10.5px] text-ink-500">
@@ -1665,19 +1779,21 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
             label={r.label}
             note={r.note}
             bps={r.bps}
-            sol={toSol(r.usd)}
             usd={r.usd}
           />
         ))}
         {/* Priority / network fee — outside the protocol % tiers. */}
         <FeeBreakdownRow
           label="Priority Fees"
-          note={`Network validator tip · ~◎${NETWORK_FEE_PER_SWAP_SOL.toFixed(
-            5
-          )} per swap`}
+          note={
+            liveSolUsd != null
+              ? `Network validator tip · ~$${(
+                  NETWORK_FEE_PER_SWAP_SOL * liveSolUsd
+                ).toFixed(4)} per swap`
+              : "Network validator tip"
+          }
           chip="NETWORK"
-          sol={prioritySol}
-          usd={prioritySol * SOL_USD}
+          usd={liveSolUsd != null ? prioritySol * liveSolUsd : null}
           muted
         />
       </div>
@@ -1690,14 +1806,15 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
 }
 
 /** A single row in the Fees breakdown — label + optional bps/network chip on
- *  the left, ◎ + $ amount on the right. A zero-bps fee (e.g. the liquidity
- *  fee while still on the bonding curve) renders an em-dash, not a fake 0. */
+ *  the left, ◎ + $ amount on the right. A zero-bps fee renders an em-dash, not
+ *  a fake 0 — e.g. the referral leg at the $15M+ tier, which really is 0. The
+ *  example this used to give, "the liquidity fee while still on the bonding
+ *  curve", can no longer occur: every bonding tier carries lp 20. */
 function FeeBreakdownRow({
   label,
   note,
   bps,
   chip,
-  sol,
   usd,
   muted,
 }: {
@@ -1705,8 +1822,8 @@ function FeeBreakdownRow({
   note: string;
   bps?: number;
   chip?: string;
-  sol: number;
-  usd: number;
+  /** Null = the live rate hasn't answered — the figure is withheld. */
+  usd: number | null;
   muted?: boolean;
 }) {
   const zero = bps === 0;
@@ -1740,10 +1857,7 @@ function FeeBreakdownRow({
             zero ? "text-ink-500" : "text-white"
           )}
         >
-          {zero ? "—" : `◎${sol.toFixed(3)}`}
-        </div>
-        <div className="text-[10.5px] text-ink-500">
-          {zero ? "" : `$${fmtCompact(usd)}`}
+          {zero || usd == null ? "—" : `$${fmtCompact(usd)}`}
         </div>
       </div>
     </div>
@@ -1768,6 +1882,9 @@ function TradeSettingsMenu({
   onEditId: (id: PresetId) => void;
 }) {
   const presetsState = useTradePresets();
+  // Live rate — the priority-fee knob STORES SOL (execution budget) but is
+  // edited in dollars; entry waits ("—") while the rate is down.
+  const { price: solUsd } = useSolUsd();
   const [rpc, setRpc] = useState("");
   const ref = useRef<HTMLDivElement>(null);
   const preset = presetsState.presets[editId];
@@ -1840,20 +1957,32 @@ function TradeSettingsMenu({
             </div>
 
             <PresetField
-              label="Buy amount (SOL)"
-              value={preset.amountSol}
-              onCommit={(v) => updatePreset(editId, { amountSol: v })}
+              label="Buy amount (USD)"
+              value={preset.amountUsd}
+              onCommit={(v) => updatePreset(editId, { amountUsd: v })}
             />
             <PresetField
               label="Slippage (%)"
               value={preset.slippagePct}
               onCommit={(v) => updatePreset(editId, { slippagePct: v })}
             />
-            <PresetField
-              label="Priority fee (SOL)"
-              value={preset.priorityFeeSol}
-              onCommit={(v) => updatePreset(editId, { priorityFeeSol: v })}
-            />
+            {solUsd != null ? (
+              <PresetField
+                key={`fee-${editId}`}
+                label="Priority fee (USD)"
+                value={Number((preset.priorityFeeSol * solUsd).toFixed(2))}
+                onCommit={(v) => updatePreset(editId, { priorityFeeSol: v / solUsd })}
+              />
+            ) : (
+              <div className="mb-2.5">
+                <label className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-ink-500">
+                  Priority fee (USD)
+                </label>
+                <div className="w-full rounded-lg border border-ink-700 bg-ink-950 px-2.5 py-1.5 text-[13px] font-bold tabular-nums text-ink-500">
+                  — live price pending
+                </div>
+              </div>
+            )}
 
             {/* Sniper Mode toggle */}
             <button
@@ -1957,14 +2086,18 @@ function TradeRail({
   // it focused on the preset that was clicked.
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsEditId, setSettingsEditId] = useState<PresetId>(active);
-  const presets = [0.1, 0.2, 0.5, 1];
+  // Quick-amount chips, DOLLARS (USD-first 2026-08-23).
+  const presets = [20, 50, 100, 250];
+  // Live rate — sizes the on-chain SOL leg from the typed dollars and
+  // states the wallet balance / gas figure in USD. Null ⇒ withheld.
+  const { price: solUsd } = useSolUsd();
   // Prefill the amount when the user SWITCHES preset (P1/P2/P3). A ref tracks
   // the previous active id so the initial mount (and React StrictMode's
   // double-invoke) never fills it — the Total box stays empty / "0" on load.
   const prevActiveRef = useRef(active);
   useEffect(() => {
     if (prevActiveRef.current !== active) {
-      setAmount(String(presetsState.presets[active].amountSol));
+      setAmount(String(presetsState.presets[active].amountUsd));
     }
     prevActiveRef.current = active;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1976,6 +2109,18 @@ function TradeRail({
   // historical non-executing ticket (the CTA click is a no-op).
   // Routes curve ↔ AMM by launch.phase — graduated tokens trade on the DEX.
   const trade = useTokenTrade(launch);
+  // Real embedded-wallet SOL balance for the wallet row (null while
+  // loading / signed out) — replaces the old hardcoded "◎12.40".
+  const wallet = useSigmaWallet();
+  // Balance in dollars; withheld ("—") until the oracle answers — never
+  // a guessed rate, never a false zero.
+  const walletUsdLabel =
+    wallet.solBalance == null || solUsd == null
+      ? "—"
+      : `$${(wallet.solBalance * solUsd).toLocaleString(undefined, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
   // Referral payout wallet (?ref= link or signup referrer) — AMM swaps only.
   const referrer = useReferrerWallet();
   const mintPubkey = useMemo(() => {
@@ -1991,10 +2136,15 @@ function TradeRail({
 
   async function handleTrade() {
     if (!executable || !mintPubkey || submitting) return;
-    // The ticket's amount input is SOL-denominated on BOTH sides (the
-    // "SOL" suffix + the quick-amount buttons are SOL figures).
-    const sol = Number(amount);
-    if (!Number.isFinite(sol) || sol <= 0) return;
+    // The ticket's amount is DOLLARS on BOTH sides (USD-first). The
+    // on-chain leg is sized at the LIVE rate — no rate, no trade.
+    const usd = Number(amount);
+    if (!Number.isFinite(usd) || usd <= 0) return;
+    if (solUsd == null) {
+      console.error("[TokenTradingView] live SOL/USD unavailable — trade blocked");
+      return;
+    }
+    const sol = usd / solUsd;
     if (!trade.ready) {
       try {
         await trade.connect();
@@ -2030,7 +2180,11 @@ function TradeRail({
   }
 
   return (
-    <div className="flex w-[280px] shrink-0 flex-col overflow-y-auto bg-ink-900 @[1000px]:w-[300px] @[1300px]:w-[320px]">
+    // max-md:w-full — the body row stacks below md (see the shell above), so
+    // the rail spans the column instead of holding a 280px track that left the
+    // chart ~95px at 375. max-md: rather than `w-full md:w-[280px]` so the
+    // @[1000px]/@[1300px] container tiers keep winning unchanged at >=md.
+    <div className="flex w-[280px] shrink-0 flex-col overflow-y-auto bg-ink-900 max-md:w-full @[1000px]:w-[300px] @[1300px]:w-[320px]">
       {/* Trade profiles + tools */}
       <div className="flex items-center justify-between border-b border-ink-800 px-3 py-2">
         <div className="flex items-center gap-1">
@@ -2040,7 +2194,7 @@ function TradeRail({
               <Tip
                 key={p}
                 label={`Preset ${p}`}
-                desc={`${pr.amountSol} SOL · ${pr.slippagePct}% slippage${
+                desc={`$${pr.amountUsd} · ${pr.slippagePct}% slippage${
                   pr.sniper ? " · Sniper" : ""
                 }`}
               >
@@ -2102,21 +2256,21 @@ function TradeRail({
         />
       </div>
 
-      {/* Wallet — Privy keeps a wallet connected, so this is always populated. */}
-      <button
-        type="button"
+      {/* Wallet — the REAL Privy embedded-wallet SOL balance. A static row
+          now (the old chevron implied a wallet switcher that never
+          existed; there's only the one embedded wallet). */}
+      <div
         title="Connected wallet (Privy)"
-        className="flex items-center justify-between border-b border-ink-800 px-3 py-2.5 text-left transition hover:bg-white/[0.03]"
+        className="flex items-center justify-between border-b border-ink-800 px-3 py-2.5 text-left"
       >
         <span className="flex items-center gap-1.5 text-[12px] font-bold text-ink-200">
           <Wallet size={13} className="text-green-400" />
           Main Wallet
         </span>
         <span className="flex items-center gap-1 text-[12px] font-bold tabular-nums text-white">
-          ◎12.40
-          <ChevronDown size={13} className="text-ink-500" />
+          {walletUsdLabel}
         </span>
-      </button>
+      </div>
 
       {/* Buy / Sell */}
       <div className="space-y-2.5 p-3">
@@ -2161,11 +2315,11 @@ function TradeRail({
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               placeholder="0"
-              aria-label="Amount in SOL"
+              aria-label="Amount in USD"
               className="min-w-0 flex-1 bg-transparent text-right text-[44px] font-black leading-none tracking-tight tabular-nums text-white placeholder:text-ink-600 focus:outline-none"
             />
             <span className="shrink-0 text-[13px] font-extrabold uppercase tracking-wide text-ink-400">
-              SOL
+              USD
             </span>
           </div>
           <span className="pointer-events-none absolute bottom-1.5 left-3 text-[10px] font-bold uppercase tracking-wide text-ink-500">
@@ -2180,7 +2334,7 @@ function TradeRail({
               key={p}
               type="button"
               onClick={() => setAmount(String(p))}
-              title={`Set amount to ${p} SOL`}
+              title={`Set amount to $${p}`}
               className={cn(
                 "h-8 rounded-md border text-[12px] font-bold tabular-nums transition",
                 amount === String(p)
@@ -2240,7 +2394,10 @@ function TradeRail({
             </span>
           ) : (
             <span className="tabular-nums text-ink-300">
-              ◎{activePreset.priorityFeeSol} · {activePreset.slippagePct}% slip
+              {solUsd != null
+                ? `$${(activePreset.priorityFeeSol * solUsd).toFixed(2)}`
+                : "—"}{" "}
+              · {activePreset.slippagePct}% slip
             </span>
           )}
         </div>

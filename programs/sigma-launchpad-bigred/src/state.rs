@@ -72,26 +72,98 @@ pub struct Market {
     /// SOL reserved for the LP at graduation (set in `graduate`, moved into the
     /// DEX pool by `migrate`).
     pub lp_reserved_sol: u64,
+    /// ⚠️ ADDED TO MATCH programs/sigma-launchpad. The fork MUST carry the same
+    /// Market layout as the program it forks: src/lib/solana/marketDecode.ts is
+    /// one decoder shared by both, and NEXT_PUBLIC_LAUNCHPAD_BIGRED only swaps
+    /// which bytecode sits at the launchpad id. A fork whose Market is 8 bytes
+    /// shorter would fail that decoder's length check on every read.
+    ///
+    /// The 0.20% LP leg, accrued across bonding. Not transferred per trade —
+    /// during bonding the curve IS the liquidity — and folded into
+    /// lp_reserved_sol by `graduate`. Tracked apart from real_sol_reserves so
+    /// the graduation trigger keeps meaning "curve principal", not "principal
+    /// plus fees".
+    pub lp_fee_reserve: u64,
     pub vault_bump: u8,
     pub bump: u8,
+    /// Unix seconds of the LAST ACTIVITY on this market — set at creation and
+    /// updated on every buy and sell.
+    ///
+    /// STALENESS, NOT AGE. This was briefly a creation timestamp, which made
+    /// `sweep_stalled_lp_reserve` fire on any market older than the stall
+    /// period REGARDLESS of whether it was still trading — so a healthy
+    /// 91-day-old market would have its accrued LP leg swept to the treasury,
+    /// and again every time it accrued more. The sweep is for launches that
+    /// died, and "died" is measured from the last trade, not from birth.
+    ///
+    /// APPENDED after `bump`: the fork carries the same Market prefix with its
+    /// own fields behind this one, and marketDecode.ts reads by OFFSET.
+    pub last_activity_at: i64,
+    /// The referral + treasury legs, accrued across bonding and NOT paid out.
+    ///
+    /// ── WHY THESE ARE HELD BUT THE CREATOR'S IS NOT ──
+    /// Founder rule: during bonding the creator receives their share in real
+    /// time; everything else is held until graduation and released then. So the
+    /// creator leg is transferred on every trade, while the LP leg
+    /// (lp_fee_reserve) and the protocol leg (this) accumulate in the Market
+    /// PDA. At graduation the LP leg is folded into the pool seed and this one
+    /// is paid to platform_treasury.
+    ///
+    /// Like lp_fee_reserve it is tracked SEPARATELY from real_sol_reserves, so
+    /// held fees can never push a market over the graduation threshold — that
+    /// trigger has to keep meaning "curve principal".
+    ///
+    /// It shares lp_fee_reserve's exit: sweep_stalled_lp_reserve moves BOTH, or
+    /// this would be a second bucket with no path out of a market that never
+    /// graduates.
+    pub protocol_fee_reserve: u64,
 
-    // ── Big Red V2 — automated buyback + liquidity (fork addition) ──
-    /// Creator opted this launch into Big Red. When true, each buy/sell redirects
-    /// the 0.45% creator slice into the ["bigred", mint] vault and the buyback is
-    /// armed. Disabled => byte-identical to the original fee routing.
-    pub big_red_enabled: bool,
+    // ── NO BIG RED FIELDS HERE, DELIBERATELY. ──
+    // They used to be four appended fields, taking Market from 190 bytes to 202.
+    // This fork is designed to deploy AT THE MAIN LAUNCHPAD'S PROGRAM ID, and
+    // Anchor Borsh-deserializes the EXACT struct on every read — no partial
+    // read, no default for a missing trailing field. So a Market allocated at
+    // 198 bytes by the main program could not be read by this one: it failed
+    // AccountDidNotDeserialize and every buy, sell, graduate and migrate on that
+    // market stopped working, permanently, with no way for the account to grow
+    // itself. Markets like that already exist on devnet.
+    //
+    // They live in the sibling BigRedState PDA below. Market's layout is now
+    // BYTE-IDENTICAL between the two programs, so the break is not merely fixed
+    // — it is unrepresentable. It also matches how big_red_vault was already
+    // modelled: a PDA keyed by mint, not a field.
+}
+
+/// Big Red V2 configuration and latch — PDA ["bigred_state", mint].
+///
+/// ⚠️ A SIBLING ACCOUNT, NOT FIELDS ON `Market`. See the note above.
+/// Created by `create_launch` for every launch (Big Red on or off) so that
+/// `buy` and `sell` can REQUIRE it with a seed constraint. If it were optional,
+/// a caller could omit it and change where the creator's fee slice goes — their
+/// buyback vault versus their wallet — which is not a trader's decision to make.
+#[account]
+#[derive(InitSpace)]
+pub struct BigRedState {
+    /// The launch this belongs to. Redundant with the seed, and kept so a
+    /// decoded account is self-describing.
+    pub mint: Pubkey,
+    /// Creator opted this launch into Big Red. When true, each buy/sell
+    /// redirects the creator slice into the ["bigred", mint] vault and the
+    /// buyback is armed. Disabled => byte-identical to the original fee routing.
+    pub enabled: bool,
     /// Slider (bps, 0..=10_000): share of each fire spent on a pure buyback
     /// delivered to the creator as tokens. The complement (10_000 - this) does
     /// buy + two-sided LP, with the LP delivered to the creator.
-    pub big_red_buyback_bps: u16,
+    pub buyback_bps: u16,
     /// AUTO trigger: fire once when the DEX pool's SOL reserves cross this
     /// (on-chain market-cap proxy). 0 = AUTO disabled (manual only).
-    pub big_red_target_sol: u64,
+    pub target_sol: u64,
     /// Terminal one-shot latch for the AUTO trigger — set on the first auto fire
     /// and NEVER reset (configure_big_red cannot clear it). Manual fires don't
     /// touch it; they are freely repeatable, gated by a minimum re-accumulated
     /// pot.
-    pub big_red_auto_fired: bool,
+    pub auto_fired: bool,
+    pub bump: u8,
 }
 
 /// PRESALE_FIXED per-contributor record — PDA

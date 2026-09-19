@@ -82,6 +82,42 @@ function isInCooldown(streamId: string): boolean {
   return Date.now() - last < MAX_REPLY_COOLDOWN_MS;
 }
 
+/**
+ * Per-USER budget, separate from the per-stream cooldown.
+ *
+ * The cooldown is keyed on streamId — correct for its own purpose (Max must
+ * not spam one room) and useless as a spend control, because streams are free
+ * to create. One account could open 60 rooms and hold 60 independent cooldowns,
+ * multiplying its billable completions by 60 while every individual room looked
+ * perfectly well-behaved.
+ */
+const MAX_USER_WINDOW_MS = 5 * 60_000;
+const MAX_USER_MAX_REPLIES = 20;
+const userReplyTimes = new Map<string, number[]>();
+
+function userOverBudget(userId: string): boolean {
+  const now = Date.now();
+  const recent = (userReplyTimes.get(userId) ?? []).filter(
+    (t) => now - t < MAX_USER_WINDOW_MS
+  );
+  userReplyTimes.set(userId, recent);
+  return recent.length >= MAX_USER_MAX_REPLIES;
+}
+
+function noteUserReply(userId: string): void {
+  const now = Date.now();
+  const recent = (userReplyTimes.get(userId) ?? []).filter(
+    (t) => now - t < MAX_USER_WINDOW_MS
+  );
+  recent.push(now);
+  userReplyTimes.set(userId, recent);
+}
+
+/** Release a reserved slot when the attempt failed — see the reserve call. */
+function releaseSlot(streamId: string): void {
+  lastReplyByStream.delete(streamId);
+}
+
 function markReplied(streamId: string): void {
   lastReplyByStream.set(streamId, Date.now());
 }
@@ -100,6 +136,9 @@ export interface RespondToMaxMentionArgs {
    *  Currently used only for log tagging; future iterations might
    *  thread this into a `repliesTo` column on ChatMessage. */
   userMessageId: string;
+  /** WHO asked. Required for the per-user spend budget — the per-stream
+   *  cooldown cannot see that one account is driving N rooms. */
+  askerUserId: string;
 }
 
 export type RespondResult =
@@ -122,12 +161,12 @@ export type RespondResult =
 export async function respondToMaxMention(
   args: RespondToMaxMentionArgs
 ): Promise<RespondResult> {
-  const { prisma, streamId, userMessageBody, userMessageId } = args;
+  const { prisma, streamId, userMessageBody, userMessageId, askerUserId } = args;
 
   // Wrap the whole flow in a timeout so a stuck LLM call can't pin
   // a serverless function open indefinitely.
   return Promise.race([
-    runOrchestrator(prisma, streamId, userMessageBody, userMessageId),
+    runOrchestrator(prisma, streamId, userMessageBody, userMessageId, askerUserId),
     new Promise<RespondResult>((resolve) =>
       setTimeout(
         () => resolve({ posted: false, reason: "TIMEOUT" }),
@@ -141,7 +180,8 @@ async function runOrchestrator(
   prisma: PrismaClient,
   streamId: string,
   userMessageBody: string,
-  userMessageId: string
+  userMessageId: string,
+  askerUserId: string
 ): Promise<RespondResult> {
   // ── 1. Stream gate ──────────────────────────────────────────────
   const stream = await prisma.stream.findUnique({
@@ -178,6 +218,30 @@ async function runOrchestrator(
     );
     return { posted: false, reason: "COOLDOWN" };
   }
+
+  // ── PER-USER BUDGET ──
+  // The cooldown above is per STREAM, and streams are free to create — so one
+  // account holding 60 rooms held 60 independent cooldowns and multiplied its
+  // billable completions by 60 while every room looked well-behaved.
+  if (userOverBudget(askerUserId)) {
+    console.warn(
+      `[max/respond] user ${askerUserId} over the Max budget ` +
+        `(${MAX_USER_MAX_REPLIES}/${MAX_USER_WINDOW_MS / 60_000}min) — skipping`
+    );
+    return { posted: false, reason: "COOLDOWN" };
+  }
+
+  // ── RESERVE THE SLOT BEFORE THE MODEL CALL, NOT AFTER THE INSERT ──
+  // markReplied() used to run only after the reply was written, so every
+  // request that arrived DURING an in-flight completion passed the cooldown
+  // check and started its own. The guard coalesced nothing; it only spaced out
+  // replies that were already serialised.
+  //
+  // Reserving here keeps the original intent — a transient failure must not tie
+  // up the slot — by RELEASING it on every failure path below, rather than by
+  // leaving the window open.
+  markReplied(streamId);
+  noteUserReply(askerUserId);
 
   // ── 3. Load context window ──────────────────────────────────────
   // Pull the last HISTORY_WINDOW messages, oldest first. Includes
@@ -235,7 +299,7 @@ async function runOrchestrator(
       // No API key — fall back to the keyword router so Max still
       // says SOMETHING (in his voice) instead of going dark. Same
       // degradation path /api/max/chat uses.
-      reply = routeReply(userMessageBody, { spaceContext, lore });
+      reply = await routeReply(userMessageBody, { spaceContext, lore });
     }
   } catch (llmErr) {
     console.error(
@@ -245,12 +309,15 @@ async function runOrchestrator(
     // Try the router as a last-ditch fallback so we don't go silent
     // on a mention. If THAT also fails, give up cleanly.
     try {
-      reply = routeReply(userMessageBody, { spaceContext, lore });
+      reply = await routeReply(userMessageBody, { spaceContext, lore });
     } catch (routerErr) {
       console.error(
         `[max/respond] router fallback also failed stream=${streamId}:`,
         routerErr
       );
+      // Reserved the slot before the model call — hand it back so a
+      // transient failure does not hold Max silent for the cooldown.
+      releaseSlot(streamId);
       return { posted: false, reason: "LLM_ERROR" };
     }
   }
@@ -260,7 +327,10 @@ async function runOrchestrator(
     console.warn(
       `[max/respond] empty reply from LLM stream=${streamId} msg=${userMessageId} — not posting`
     );
-    return { posted: false, reason: "EMPTY_REPLY" };
+    // Reserved the slot before the model call — hand it back so a
+      // transient failure does not hold Max silent for the cooldown.
+      releaseSlot(streamId);
+      return { posted: false, reason: "EMPTY_REPLY" };
   }
 
   // ── 6. Ensure Max's User row exists ─────────────────────────────
@@ -274,7 +344,10 @@ async function runOrchestrator(
       `[max/respond] ensureMaxAIUser failed stream=${streamId}:`,
       bootErr
     );
-    return { posted: false, reason: "INSERT_FAILED" };
+    // Reserved the slot before the model call — hand it back so a
+      // transient failure does not hold Max silent for the cooldown.
+      releaseSlot(streamId);
+      return { posted: false, reason: "INSERT_FAILED" };
   }
 
   // ── 7. Insert Max's reply ───────────────────────────────────────
@@ -308,11 +381,16 @@ async function runOrchestrator(
       `[max/respond] chat insert failed stream=${streamId}:`,
       insertErr
     );
-    return { posted: false, reason: "INSERT_FAILED" };
+    // Reserved the slot before the model call — hand it back so a
+      // transient failure does not hold Max silent for the cooldown.
+      releaseSlot(streamId);
+      return { posted: false, reason: "INSERT_FAILED" };
   }
 
-  // Mark cooldown AFTER the insert — that way a transient failure
-  // doesn't tie up Max's response slot for 5 seconds.
+  // The cooldown slot was RESERVED before the model call (see the gate above),
+  // which is what actually coalesces concurrent arrivals. Re-stamping it here
+  // keeps the 5s window measured from the reply rather than from the request,
+  // which is the behaviour the original comment intended.
   markReplied(streamId);
 
   // ── 8. Broadcast over Supabase Realtime ─────────────────────────
@@ -324,10 +402,12 @@ async function runOrchestrator(
   await supabaseAdmin
     .channel(`chat:${streamId}`)
     .send({
-      type: "broadcast",
-      event: "message",
-      payload: message,
-    })
+        type: "broadcast",
+        event: "message",
+        // SIGNAL ONLY — see the chat POST route. Max's reply is a real row;
+        // receivers re-read it through the gated GET like any other.
+        payload: { messageId: message.id, createdAt: message.createdAt },
+      })
     .catch((broadcastErr) => {
       console.warn(
         `[max/respond] supabase broadcast failed stream=${streamId}:`,

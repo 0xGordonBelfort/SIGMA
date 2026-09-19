@@ -18,8 +18,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 const RPC = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
-const PROGRAM_ID = new PublicKey("6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT");
-const TREASURY = new PublicKey("62A2G4cXpUvoTPaxSyPNnNouMGuR3T7mDVz5tu1uGPEf");
+const PROGRAM_ID = new PublicKey("7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J");
+const TREASURY = new PublicKey("3ZjdGtXAhygDtqgkK21bbbScjV7QRGsEGJifM298ukDa");
 const FEE_BPS = 1000; // 10%
 const INIT_CONFIG_DISC = Uint8Array.from([208, 127, 21, 1, 194, 190, 196, 70]);
 // The program's ProgramData PDA — init now requires it; the program checks that this

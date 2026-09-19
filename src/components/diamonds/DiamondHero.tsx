@@ -13,6 +13,7 @@ import { formatCount } from "@/lib/streams/format";
 import { formatSol } from "@/lib/diamonds/format";
 import { TIER_LIST, type TierMeta } from "@/lib/diamonds/tiers";
 import type { DiamondMarketStats } from "@/lib/diamonds/types";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 const GREEN = "74,222,128";
 
@@ -163,6 +164,8 @@ function TierShowcase() {
 }
 
 export function DiamondHero({ stats }: { stats: DiamondMarketStats }) {
+  // USD-first: figures at the live rate; withheld when down.
+  const { price: heroSolUsd } = useSolUsd();
   return (
     <section className="relative overflow-hidden rounded-3xl border border-ink-800 bg-black">
       {/* ── Green blurred gem backdrop (the original energy) ── */}
@@ -200,17 +203,31 @@ export function DiamondHero({ stats }: { stats: DiamondMarketStats }) {
               Rare collectibles
             </span>
             <h1 className="text-3xl font-extrabold leading-[1.03] text-white drop-shadow-[0_2px_14px_rgba(0,0,0,0.7)] lg:text-5xl">
-              Diamond Marketplace
+              Sigma Diamonds
             </h1>
             <p className="max-w-md text-sm font-medium text-ink-300">
               Reveal rare Gold, Blue &amp; Green diamonds in The Vault — then trade
-              them here, settled in SOL.
+              them here in dollars.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
-            <Stat label="Floor" value={`${formatSol(stats.floorSol)} SOL`} />
-            <Stat label="24h volume" value={`${formatSol(stats.volume24hSol)} SOL`} />
+            <Stat
+              label="Floor"
+              value={
+                heroSolUsd != null
+                  ? `$${(stats.floorSol * heroSolUsd).toFixed(2)}`
+                  : "—"
+              }
+            />
+            <Stat
+              label="24h volume"
+              value={
+                heroSolUsd != null
+                  ? `$${(stats.volume24hSol * heroSolUsd).toFixed(2)}`
+                  : "—"
+              }
+            />
             <Stat label="Listings" value={formatCount(stats.listings)} />
           </div>
         </div>

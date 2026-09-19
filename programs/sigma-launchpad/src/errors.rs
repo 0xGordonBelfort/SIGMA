@@ -40,4 +40,11 @@ pub enum LaunchpadError {
     WrongTokenAccounts,
     #[msg("Math overflow")]
     MathOverflow,
+    // Appended at the END on purpose: anchor derives each code as 6000 +
+    // variant index, so inserting mid-enum would silently renumber every
+    // variant below it.
+    #[msg("Operation would drop a program account below rent-exemption")]
+    BelowRentExempt,
+    #[msg("Market is not stalled yet — the LP reserve can only be swept after the stall period.")]
+    NotStalled,
 }

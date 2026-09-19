@@ -1,10 +1,21 @@
 // POST /api/prediction-markets/bet
 //
+// PAPER TRADING ledger — this route is the play-money AMM for
+// markets WITHOUT an escrowAddress. No funds are debited or paid
+// out; "USDC" amounts are practice balances only. The response
+// carries mode:"PAPER" so clients can't misread a fill as real.
+// Markets WITH an escrowAddress (or engine PARIMUTUEL) settle
+// on-chain through the /api/predictions/escrow/* mirror — this
+// route ENFORCES that with a 409 NOT_A_PAPER_MARKET guard inside
+// the transaction, so paper money can never touch a real market.
+//
 // Records a binary stake against a single outcome and recomputes
 // both outcomes' currentPrice based on the new stake distribution.
-// Single Prisma transaction so the bet row, the per-outcome volume
-// + price updates, and the market's volume + betCount aggregates
-// land atomically (no half-applied bets on a mid-flight DB blip).
+// Single SERIALIZABLE transaction so the bet row, the per-outcome
+// volume + price updates, and the market's volume + betCount
+// aggregates land atomically (no half-applied bets on a mid-flight DB
+// blip) AND concurrent bets on the same market can't lose each other's
+// stake — see serializableTransaction.
 //
 // Pricing model (v1 — stake-ratio AMM with virtual liquidity seed):
 //   new_price[i] = (real_volume[i] + L) / (total_real_volume + N*L)
@@ -28,9 +39,48 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 
 const MIN_STAKE_USDC = 1;
 const MAX_STAKE_USDC = 10_000;
+// Per-user bet cap (mirrors the /api/clips per-author hourly cap
+// pattern — a DB count over the last hour, no extra limiter state).
+// Generous: this is play money, so the cap only bounds runaway
+// loops / scripted spam, not real usage.
+const BET_LIMIT_PER_HOUR = 30;
 const VIRTUAL_LIQUIDITY = 500; // Higher value = smoother price curve on small bets
 const PRICE_MIN = 0.01;
 const PRICE_MAX = 0.99;
+// How many times a bet may be replayed after a serialization conflict.
+const MAX_BET_ATTEMPTS = 3;
+
+/**
+ * Run `fn` as one SERIALIZABLE transaction, replaying it when Postgres
+ * aborts it with a serialization conflict (Prisma P2034).
+ *
+ * The AMM below read-modify-writes each outcome: it reads volumeUsdc,
+ * adds the stake in JS and writes the absolute result back. Prisma's
+ * interactive transactions run at READ COMMITTED unless told otherwise,
+ * so two concurrent bets on the same market both read the same starting
+ * volume and one stake silently vanishes — from the outcome ledger AND
+ * from the price derived off it — while the market-level { increment }
+ * still counts both, drifting market.volumeUsdc away from the sum of its
+ * outcomes permanently. SERIALIZABLE turns that lost update into an
+ * abort instead; the losing bet is legitimate, so replay it against the
+ * committed state rather than 500ing the user.
+ */
+async function serializableTransaction<T>(
+  fn: (tx: Prisma.TransactionClient) => Promise<T>
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await prisma.$transaction(fn, {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+      });
+    } catch (err) {
+      const conflict =
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === "P2034";
+      if (!conflict || attempt >= MAX_BET_ATTEMPTS) throw err;
+    }
+  }
+}
 
 export async function POST(req: Request) {
   let user;
@@ -86,14 +136,57 @@ export async function POST(req: Request) {
     );
   }
 
+  // ── Rate limit gate ──────────────────────────────────────────
+  // Anti-spam: cap paper bets per user per hour. Same shape as the
+  // /api/clips creation cap — count the caller's rows in the last
+  // hour and 429 past the threshold.
+  try {
+    const recentBets = await prisma.predictionBet.count({
+      where: {
+        userId: user.id,
+        createdAt: { gt: new Date(Date.now() - 60 * 60 * 1000) },
+        // Paper rows only — escrow-mirrored bets carry a
+        // depositTxHash and must not burn down the play-money
+        // allowance (real on-chain trading has no paper cap).
+        depositTxHash: null,
+      },
+    });
+    if (recentBets >= BET_LIMIT_PER_HOUR) {
+      return NextResponse.json(
+        {
+          error: "RATE_LIMITED",
+          message: `Paper-bet limit reached (${BET_LIMIT_PER_HOUR}/hour). Try again in a bit.`,
+          retryAfterMinutes: 60,
+        },
+        { status: 429 }
+      );
+    }
+  } catch (err) {
+    console.error(
+      "[prediction-markets/bet] rate-limit count failed:",
+      err instanceof Error ? err.message : err
+    );
+    return NextResponse.json(
+      { error: "INTERNAL", message: "Failed to place bet." },
+      { status: 500 }
+    );
+  }
+
   // ── Atomic bet placement ─────────────────────────────────────
   try {
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await serializableTransaction(async (tx) => {
       const market = await tx.predictionMarket.findUnique({
         where: { id: marketId },
         include: { outcomes: true },
       });
       if (!market) return { kind: "error" as const, code: "MARKET_NOT_FOUND" };
+      // Enforce the header contract: escrow (parimutuel) markets
+      // settle on-chain via /api/predictions/escrow/* and must NEVER
+      // take paper money — a paper bet here would inflate the real
+      // market's volume, overwrite its outcome prices, and render
+      // fake activity on a real-money surface.
+      if (market.escrowAddress !== null || market.engine === "PARIMUTUEL")
+        return { kind: "error" as const, code: "NOT_A_PAPER_MARKET" };
       if (market.status !== "OPEN")
         return { kind: "error" as const, code: "MARKET_CLOSED" };
       if (market.closesAt.getTime() <= Date.now())
@@ -131,10 +224,11 @@ export async function POST(req: Request) {
       const capturedAt = new Date();
 
       // Update every outcome (chosen gets +stake on volume; both get
-      // the recomputed currentPrice). Sequential awaits inside the
-      // transaction so Prisma's interactive-tx serializability still
-      // holds — Promise.all would interleave SQL and break the
-      // transaction's row-locking guarantees on some drivers.
+      // the recomputed currentPrice). Sequential awaits, never
+      // Promise.all: an interactive transaction is a single connection,
+      // so parallel calls interleave statements on it. What actually
+      // makes this read-modify-write safe is the SERIALIZABLE isolation
+      // level — see serializableTransaction.
       const updatedOutcomes = [];
       for (const o of newVolumes) {
         // Stake-ratio AMM with virtual-liquidity seed — picked
@@ -229,6 +323,7 @@ export async function POST(req: Request) {
     if (result.kind === "error") {
       const statusMap: Record<string, number> = {
         MARKET_NOT_FOUND: 404,
+        NOT_A_PAPER_MARKET: 409,
         MARKET_CLOSED: 409,
         MARKET_PAST_CLOSE: 409,
         OUTCOME_NOT_FOUND: 400,
@@ -264,19 +359,30 @@ export async function POST(req: Request) {
       priceAtBet: result.bet.priceAtBet.toString(),
       shares: result.bet.shares.toString(),
     };
-    await supabaseAdmin
-      .channel(`prediction-market:${slug}`)
-      .send({
+    // Hold + remove the channel so the singleton admin client doesn't
+    // leak a RealtimeChannel per bet (the auction bid pattern —
+    // auctions/[id]/bid/route.ts).
+    const ch = supabaseAdmin.channel(`prediction-market:${slug}`);
+    try {
+      await ch.send({
         type: "broadcast",
         event: "bet:created",
         payload,
-      })
-      .catch(() => {});
+      });
+    } catch {
+      /* best-effort — never fails the bet */
+    } finally {
+      void supabaseAdmin.removeChannel(ch);
+    }
 
     // Strip the internal _broadcast field before responding so
     // it never reaches the wire format clients consume.
+    // mode:"PAPER" is explicit so no client can misread this
+    // DB-ledger AMM bet as a real-money fill — markets with an
+    // on-chain escrow settle through /api/predictions/escrow/*
+    // instead and never hit this route.
     const { _broadcast: _ignored, ...publicResult } = result;
-    return NextResponse.json({ ok: true, ...publicResult });
+    return NextResponse.json({ ok: true, mode: "PAPER", ...publicResult });
   } catch (err) {
     console.error(
       "[prediction-markets/bet] tx failed:",

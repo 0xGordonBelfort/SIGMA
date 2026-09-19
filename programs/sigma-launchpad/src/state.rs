@@ -72,8 +72,56 @@ pub struct Market {
     /// SOL reserved for the LP at graduation (set in `graduate`, moved into the
     /// DEX pool by `migrate`).
     pub lp_reserved_sol: u64,
+    /// ⚠️ NEW FIELD — Market's layout GREW. Every existing on-chain Market
+    /// account is sized for the old struct and will fail to deserialize against
+    /// this build. That is acceptable only because this program is devnet-only
+    /// (Anchor.toml:27, and programIds.ts:15-21 records all four programs as
+    /// absent on mainnet); it REQUIRES a fresh deploy plus fresh markets, and it
+    /// must never be shipped as an in-place upgrade over live markets.
+    ///
+    /// The 0.20% LP leg, accrued across bonding. It is NOT transferred out on
+    /// each trade: it simply stays in the Market PDA, because during bonding the
+    /// curve IS the liquidity and there is no pool to pay yet. `graduate` folds
+    /// it into `lp_reserved_sol` and `migrate` moves it into the pool.
+    ///
+    /// Deliberately tracked SEPARATELY from `real_sol_reserves`: the graduation
+    /// trigger must keep meaning "85 SOL of curve principal". Counting LP fees
+    /// toward it would let a market graduate on fee volume rather than on the
+    /// curve being bought out, which is a different product.
+    pub lp_fee_reserve: u64,
     pub vault_bump: u8,
     pub bump: u8,
+    /// Unix seconds of the LAST ACTIVITY on this market — set at creation and
+    /// updated on every buy and sell.
+    ///
+    /// STALENESS, NOT AGE. This was briefly a creation timestamp, which made
+    /// `sweep_stalled_lp_reserve` fire on any market older than the stall
+    /// period REGARDLESS of whether it was still trading — so a healthy
+    /// 91-day-old market would have its accrued LP leg swept to the treasury,
+    /// and again every time it accrued more. The sweep is for launches that
+    /// died, and "died" is measured from the last trade, not from birth.
+    ///
+    /// APPENDED after `bump`: the fork carries the same Market prefix with its
+    /// own fields behind this one, and marketDecode.ts reads by OFFSET.
+    pub last_activity_at: i64,
+    /// The referral + treasury legs, accrued across bonding and NOT paid out.
+    ///
+    /// ── WHY THESE ARE HELD BUT THE CREATOR'S IS NOT ──
+    /// Founder rule: during bonding the creator receives their share in real
+    /// time; everything else is held until graduation and released then. So the
+    /// creator leg is transferred on every trade, while the LP leg
+    /// (lp_fee_reserve) and the protocol leg (this) accumulate in the Market
+    /// PDA. At graduation the LP leg is folded into the pool seed and this one
+    /// is paid to platform_treasury.
+    ///
+    /// Like lp_fee_reserve it is tracked SEPARATELY from real_sol_reserves, so
+    /// held fees can never push a market over the graduation threshold — that
+    /// trigger has to keep meaning "curve principal".
+    ///
+    /// It shares lp_fee_reserve's exit: sweep_stalled_lp_reserve moves BOTH, or
+    /// this would be a second bucket with no path out of a market that never
+    /// graduates.
+    pub protocol_fee_reserve: u64,
 }
 
 /// PRESALE_FIXED per-contributor record — PDA

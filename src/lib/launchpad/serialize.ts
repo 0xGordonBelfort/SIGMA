@@ -10,6 +10,9 @@
 
 import type { TokenLaunch } from "@prisma/client";
 
+import { raisedNativeWhole } from "@/lib/launchpad/bondingProgress";
+import { toFeeChain } from "@/lib/launchpad/fees";
+
 export interface LaunchCardData {
   mint: string;
   ticker: string;
@@ -31,8 +34,24 @@ export interface LaunchCardData {
   change24h: number;
   marketCapUsd: number;
   volumeUsd24h: number;
+  /** Always null for real rows — the indexer has no ATH aggregate yet.
+   *  Explicit null (vs undefined) tells honest card surfaces to HIDE
+   *  the ATH readout rather than derive a placeholder (the undefined
+   *  legacy-fixture path). See FakeSigmaLaunch.athUsd. */
+  athUsd: null;
+  /** Always null for real rows — no diamond-reward pipeline exists for
+   *  launches yet, so the cue card hides its 💎 chip instead of
+   *  rendering the fixture-era hash-seeded number as if it were real. */
+  diamondReward: null;
+  /** Always null for real rows — no per-mint heart aggregate is
+   *  indexed; the cue card hides its ♥ chip and real engagement
+   *  hydrates via MarketEngagementRow's GET /engagement instead. */
+  heartCount: null;
   holders: number;
   raisedSol: number | null;
+  /** The presale/curve target in SOL. ZERO off Solana — Robinhood's
+   *  graduation point is 4.2 ETH and has no SOL expression, and 0 is the
+   *  established "no target" sentinel here (consumers guard `> 0`). */
   graduationSol: number;
   chartSeries: number[];
   launchedAt: string;
@@ -44,7 +63,29 @@ export interface LaunchCardData {
    *  Degen launch / not yet armed. The card shows the Degen badge while
    *  `degen` is true and `now < degenUntil`. */
   degenUntil: string | null;
+  /** Pre-sale raise deadline (liveAt + 10 days, stamped by the indexer)
+   *  as an ISO string. null = fair launch, or a presale row from before
+   *  the policy — readers show NO clock rather than inventing one. */
+  presaleEndsAt: string | null;
+  /** Creator-set launch timer: the ISO instant Sigma surfaces allow buys
+   *  from, or null = trading opened immediately. APP-LAYER policy (the
+   *  program has no time logic — see TokenLaunch.launchOpensAt); the
+   *  pre-buy gate /api/launchpad/whitelist/check refuses before it, and
+   *  cards can render an "Opens in …" countdown from this field. Optional
+   *  (not `| null` alone) so legacy adapters that build this shape by
+   *  hand — fixture/community quoters, not real rows — stay valid;
+   *  readers treat undefined exactly like null (no timer). */
+  launchOpensAt?: string | null;
+  /** The blockchain this token lives on (founder 2026-08-24 — drives
+   *  the DEX rows' chain icon). Stamped SERVER-side; every TokenLaunch
+   *  row is a Solana mint today, so the serializer states "solana" as a
+   *  fact — when Base/BNB/Robinhood listings become real rows, this is
+   *  the ONE field they stamp and every surface follows. */
+  chain: LaunchChain;
 }
+
+/** The rails a listed token can live on. */
+export type LaunchChain = "solana" | "base" | "bnb" | "robinhood";
 
 /** Map a Prisma TokenLaunch row into the same shape FakeSigmaLaunch
  *  uses, so the UI components don't need a separate adapter. */
@@ -74,15 +115,48 @@ export function serializeForCard(row: TokenLaunch): LaunchCardData {
     change24h: row.change24hPct ? Number(row.change24hPct) : 0,
     marketCapUsd: row.marketCapUsd ? Number(row.marketCapUsd) : 0,
     volumeUsd24h: row.volume24hUsd ? Number(row.volume24hUsd) : 0,
+    // No ATH aggregate in the indexer yet — explicit null so cards
+    // hide the readout instead of fabricating a plausible number.
+    athUsd: null,
+    // Same honesty contract for the cue card's engagement chips —
+    // null hides them; the fixture hash-seeds stay fixture-only.
+    diamondReward: null,
+    heartCount: null,
     holders: row.holderCount,
+    // PUMP_MAX is Solana-only (the Robinhood form refuses presale mode), so the
+    // raw column is lamports on this branch. Stated through the helper rather
+    // than a bare /1e9, because that divisor is a factor-of-a-billion error on
+    // the other chain and nothing in a magic number says which one it assumes.
     raisedSol:
-      row.kind === "PUMP_MAX" ? Number(row.raisedLamports) / 1e9 : null,
-    graduationSol: row.kind === "PUMP_MAX" ? 1000 : 116,
+      row.kind === "PUMP_MAX" ? raisedNativeWhole("solana", row.raisedLamports) : null,
+    // MIRRORS programs/sigma-launchpad/src/constants.rs —
+    // GRADUATION_SOL_THRESHOLD (85 SOL) for bonding curves and
+    // PRESALE_FIXED_TARGET_LAMPORTS (1,000 SOL) for the fixed-raise presale.
+    // The fair-launch arm said 116, which /api/terminal/board's header already
+    // called "the stale 116 figure that lingers elsewhere" — and it made
+    // /api/launchpad/newest contradict itself inside ONE payload, since the
+    // bondPct it adds beside this field divides by 85. Do not reintroduce 116.
+    // ⚠️ SOLANA-ONLY, AND NULL ELSEWHERE. The fair-launch arm returned 85 for
+    // EVERY chain, so a Robinhood market was published with Solana's graduation
+    // point as its target — in SOL, against a raise this row reports in wei.
+    // Robinhood's point is 4.2 ETH and is not expressible here; PUMP_MAX is a
+    // Solana-only presale mode, so its 1,000 SOL target is safe.
+    graduationSol:
+      row.kind === "PUMP_MAX" ? 1000 : toFeeChain(row.chain) === "solana" ? 85 : 0,
     chartSeries: [],
     launchedAt: (row.liveAt ?? row.createdAt).toISOString(),
     socials: socialsObject(row),
     degen: row.degenMode,
     degenUntil: row.degenUntil ? row.degenUntil.toISOString() : null,
+    presaleEndsAt: row.presaleEndsAt ? row.presaleEndsAt.toISOString() : null,
+    launchOpensAt: row.launchOpensAt ? row.launchOpensAt.toISOString() : null,
+    // Read from the row, not assumed. This used to hardcode "solana" with the
+    // comment "a fact, not a default" — true only while TokenLaunch could hold
+    // nothing else. A Robinhood launch makes it false, and a hardcoded chain
+    // would have priced it with Solana's fee split and indexed it on the wrong
+    // rail. The column defaults to "solana", so every pre-existing row
+    // serializes exactly as before.
+    chain: (row.chain === "robinhood" ? "robinhood" : "solana") as LaunchChain,
   };
 }
 

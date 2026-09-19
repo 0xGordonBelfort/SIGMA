@@ -7,12 +7,14 @@
 // yet (would need an LP-events indexer); value + share are real.
 import { NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
+import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { getConnection } from "@/lib/solanaConfig";
 import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { DEX_PROGRAM_ID, deriveDexPool } from "@/lib/solana/dexPrograms";
 import { decodePoolAccount } from "@/lib/solana/dexPoolDecode";
 import type { LpPositionVM } from "@/lib/portfolio/types";
+import { resolvePortfolioOwners } from "@/lib/portfolio/owners";
 
 export const runtime = "nodejs";
 
@@ -26,15 +28,14 @@ function tintFor(s: string): string {
 }
 
 export async function GET(req: Request) {
-  const owner = new URL(req.url).searchParams.get("owner");
-  if (!owner) {
-    return NextResponse.json({ error: "MISSING_OWNER" }, { status: 400 });
+  // Subject = the signed-in ACCOUNT. See src/lib/portfolio/owners.ts.
+  const res_ = await resolvePortfolioOwners(req);
+  if (!res_.ok) {
+    return NextResponse.json({ error: res_.error }, { status: res_.status });
   }
-  let ownerPk: PublicKey;
-  try {
-    ownerPk = new PublicKey(owner);
-  } catch {
-    return NextResponse.json({ error: "INVALID_OWNER" }, { status: 400 });
+  const owners = res_.owners;
+  if (owners.length === 0) {
+    return NextResponse.json({ lpPositions: [] });
   }
 
   const launches = await prisma.tokenLaunch.findMany({
@@ -44,7 +45,48 @@ export async function GET(req: Request) {
   if (launches.length === 0) return NextResponse.json({ lpPositions: [] });
 
   const conn = getConnection();
-  const solUsd = await fetchSolUsd().catch(() => 0);
+  // Oracle down = the dollar value is UNKNOWN, not zero. null propagates into
+  // valueUsd below (USD-first law: "—", never a fabricated $0). The position
+  // itself is still real and still listed — sharePct needs no oracle.
+  const solUsd = await fetchSolUsd().catch(() => null);
+
+  // ── ONE TOKEN-ACCOUNT READ PER WALLET, NOT ONE PER (WALLET × POOL) ──
+  // This used to live inside the per-launch loop as
+  // getParsedTokenAccountsByOwner(owner, { mint: lpMint }), so one cheap GET
+  // cost owners × graduatedLaunches SERIAL RPC round-trips and grew linearly
+  // with every graduation. Each wallet's SPL accounts are read once here — the
+  // same call /api/portfolio/holdings makes — and the per-pool lookup below
+  // becomes a Map hit.
+  //
+  // Sound because every LP mint is a CLASSIC SPL Token mint: sigma-dex declares
+  // `token_program: Program<'info, Token>` on both InitPool and ModifyLiquidity
+  // (programs/sigma-dex/src/lib.rs), so no LP account can be sitting under
+  // Token-2022 where this programId filter would miss it.
+  //
+  // Failure direction: an unreadable wallet is skipped and its LP is left out —
+  // exactly what the per-launch try/catch below already did with the same
+  // failure. Turning that into a 502 is a separate decision about the portfolio
+  // loader, not a side effect of a performance fix.
+  const lpByMint = new Map<string, bigint>();
+  for (const owner of owners) {
+    try {
+      const accounts = await conn.getParsedTokenAccountsByOwner(
+        new PublicKey(owner),
+        { programId: TOKEN_PROGRAM_ID }
+      );
+      for (const acc of accounts.value) {
+        const info = acc.account.data.parsed?.info;
+        const mint = info?.mint;
+        const raw = info?.tokenAmount?.amount;
+        if (typeof mint === "string" && typeof raw === "string") {
+          lpByMint.set(mint, (lpByMint.get(mint) ?? 0n) + BigInt(raw));
+        }
+      }
+    } catch {
+      // Unreadable wallet — skipped, same as the per-launch catch below.
+    }
+  }
+
   const lpPositions: LpPositionVM[] = [];
 
   for (const l of launches) {
@@ -56,13 +98,10 @@ export async function GET(req: Request) {
         DEX_PROGRAM_ID
       );
 
-      // Wallet's LP-token balance.
-      const bal = await conn.getParsedTokenAccountsByOwner(ownerPk, { mint: lpMint });
-      let walletLp = 0n;
-      for (const acc of bal.value) {
-        const raw = acc.account.data.parsed?.info?.tokenAmount?.amount;
-        if (typeof raw === "string") walletLp += BigInt(raw);
-      }
+      // Wallet's LP-token balance — a Map hit off the single per-wallet read
+      // above. Still one position per pool, summed across the account's wallets:
+      // two wallets in the same pool is one LP position, not two.
+      const walletLp = lpByMint.get(lpMint.toBase58()) ?? 0n;
       if (walletLp === 0n) continue;
 
       // Pool reserves + total LP supply.
@@ -72,12 +111,17 @@ export async function GET(req: Request) {
       if (!p || p.lpSupply === 0n) continue;
 
       const share = Number(walletLp) / Number(p.lpSupply);
-      const solSideUsd = (Number(p.solReserves) / 1e9) * (solUsd || 0);
+      const solSideUsd =
+        solUsd == null ? null : (Number(p.solReserves) / 1e9) * solUsd;
       lpPositions.push({
         poolId: l.mint,
         ticker: l.ticker,
         colorRgb: tintFor(l.mint),
-        valueUsd: share * solSideUsd * 2, // both legs ≈ equal value in an AMM
+        // Both legs ≈ equal value in an AMM. null when the oracle was down:
+        // the LP balance and pool share are on-chain facts we still publish,
+        // the USD figure is not, and $0 would understate the portfolio
+        // headline while reading like an answer.
+        valueUsd: solSideUsd == null ? null : share * solSideUsd * 2,
         sharePct: share * 100,
         feesEarnedUsd: 0,
         aprPct: 0,
@@ -87,6 +131,8 @@ export async function GET(req: Request) {
     }
   }
 
-  lpPositions.sort((a, b) => b.valueUsd - a.valueUsd);
+  // Unvalued positions sort last. With the oracle down every value is null,
+  // the comparator is a no-op, and rows keep DB order — no NaN ordering.
+  lpPositions.sort((a, b) => (b.valueUsd ?? -1) - (a.valueUsd ?? -1));
   return NextResponse.json({ lpPositions });
 }

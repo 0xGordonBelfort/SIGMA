@@ -2,12 +2,26 @@
 //! the launchpad. See SIGMA_DEX_SPEC.md.
 //!
 //! ⚠️ TEST-ONLY DUPLICATE of `sigma-dex` (crate `sigma-dex-testonly`, lib
-//! `sigma_dex_testonly`). Byte-identical to the audited DEX EXCEPT
-//! `constants::LAUNCHPAD_PROGRAM_ID`, which trusts the bigred fork so Big Red
-//! firing can be exercised on a LOCAL validator. `declare_id` is kept equal to
-//! the real DEX id so it deploys at the address the fork CPIs (reusing the real
-//! DEX deploy keypair on localnet only). The real `programs/sigma-dex` is NEVER
-//! modified or redeployed. Do not ship this crate.
+//! `sigma_dex_testonly`), so Big Red firing can be exercised on a LOCAL
+//! validator. `declare_id` is kept equal to the real DEX id so it deploys at the
+//! address the fork CPIs (reusing the real DEX deploy keypair on localnet only).
+//! The real `programs/sigma-dex` is NEVER modified or redeployed. Do not ship
+//! this crate.
+//!
+//! ⚠️ NOT byte-identical to the audited DEX — it was branched 2026-07-01 and has
+//! not tracked it since. `diff -u programs/sigma-dex/src programs/sigma-dex-testonly/src`
+//! is the authority; as of 2026-08-29 errors/events/math/state match and the
+//! differences are:
+//!   1. `constants::LAUNCHPAD_PROGRAM_ID` — repointed at sigma-launchpad-bigred
+//!      so the fork's `migrate → seed_pool` CPI is accepted here. INTENTIONAL;
+//!      it is the whole reason this crate exists.
+//!   2. `InitializeConfig` — this twin has NO `program_data` upgrade-authority
+//!      constraint. The real DEX gained one after this file was branched. So
+//!      tests/big-red.ts, which calls `initializeConfig` with no `programData`,
+//!      passes BECAUSE of the drift: a green localnet run is NOT coverage of the
+//!      shipped config-init guard. Re-sync this struct before using this crate
+//!      to validate anything about config init.
+//! Keep this list in step with the diff, or delete this twin and regenerate it.
 //!
 //! ── FIRST DRAFT — untested, for devnet. Audit + legal before mainnet. ──
 //! The Pool PDA ["pool", token_mint] holds the SOL reserves as lamports
@@ -32,7 +46,7 @@ use errors::DexError;
 use events::*;
 use state::*;
 
-declare_id!("yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb"); // devnet deploy keypair
+declare_id!("3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"); // devnet deploy keypair
 
 #[program]
 pub mod sigma_dex {
@@ -298,13 +312,16 @@ pub mod sigma_dex {
             DexError::TreasuryNotSet
         );
 
-        let (sol_res, token_res, large_cap, creator_key) = {
+        let (sol_res, token_res, large_cap, graduated, creator_key) = {
             let p = &ctx.accounts.pool;
-            (p.sol_reserves, p.token_reserves, p.large_cap, p.creator)
+            (p.sol_reserves, p.token_reserves, p.large_cap, p.graduated, p.creator)
         };
         require!(sol_res > 0 && token_res > 0, DexError::EmptyPool);
 
-        let split = fee_split(large_cap);
+        // TIER 1 vs TIER 2 is decided by `graduated` — true only when the
+        // launchpad `migrate` CPI seeded this pool. An externally created pool
+        // pays Tier 2 and never reaches the large-cap arm.
+        let split = fee_split(large_cap, graduated);
         // Creator share only for launchpad-seeded pools; the account, when
         // required, must be exactly the recorded creator.
         let has_creator = creator_key != Pubkey::default();
@@ -316,27 +333,38 @@ pub mod sigma_dex {
                 .ok_or(DexError::BadCreatorAccount)?;
             require!(c.key() == creator_key, DexError::BadCreatorAccount);
         }
-        // Referrer is app-supplied (not trustless, accepted). Treat as "no
-        // referrer" (share folds to House) when it is missing, a self-referral,
-        // OR not a System-Program-owned account. The System-owned requirement
-        // prevents aliasing the referrer to the pool PDA (program-owned) or the
-        // pool token vault (token-program-owned), which would otherwise desync
-        // sol_reserves / strand lamports. Folding (rather than erroring) means a
-        // swap never reverts on a bad referrer; legitimate referrer wallets
-        // (Privy embedded or external) are always System-owned.
+        // Referrer is app-supplied (not trustless, accepted). THREE OUTCOMES,
+        // not two — this used to collapse into a single `has_referrer` bool
+        // that sent every unpayable case to House. Under creator-pays the
+        // referral is carved out of the CREATOR's leg, so where it lands when
+        // it cannot be paid is a real economic choice, not a formality:
+        //   • missing account                 → None         → House
+        //   • not System-Program-owned        → None         → House
+        //   • self-referral (r.key == user)   → SelfReferral → the CREATOR
+        // The System-owned requirement prevents aliasing the referrer to the
+        // pool PDA (program-owned) or the pool token vault (token-program-
+        // owned), which would otherwise desync sol_reserves / strand lamports.
+        // Folding (rather than erroring) means a swap never reverts on a bad
+        // referrer; legitimate referrer wallets (Privy embedded or external)
+        // are always System-owned.
         //
-        // ACCEPTED BOUNDARY: a trader can still pass a second wallet THEY control
-        // to recapture their own STANDARD-tier 0.15% referral slice — the chain
-        // cannot distinguish it from a real referrer. Impact is bounded to the
-        // trader's own fee on their own trade (no theft, no third-party harm;
-        // LARGE-tier referral is 0 bps). Making it non-forgeable would require a
-        // server-signed attestation; deferred as a product decision.
-        let has_referrer = match ctx.accounts.referrer.as_ref() {
-            Some(r) => {
-                r.key() != ctx.accounts.user.key()
-                    && *r.to_account_info().owner == system_program::ID
-            }
-            None => false,
+        // ACCEPTED BOUNDARY, AND ITS SHAPE CHANGED WITH THE MODEL. A trader can
+        // still pass a second wallet THEY control to capture the STANDARD-tier
+        // 0.10% referral slice; the chain cannot distinguish it from a real
+        // referrer. What that costs differs by case now:
+        //   • forged (second wallet) — takes the 10 bps that would otherwise
+        //     have folded to House. Sigma bears it, as before.
+        //   • honest (own address)   — folds to the creator, so the trader
+        //     gains nothing at all. There is no longer any reason to pass your
+        //     own address, which is precisely why it is safe to route it there.
+        // LARGE-tier referral is 0 bps, so neither case applies above $15M.
+        // Making the forged case non-forgeable would require a server-signed
+        // attestation; deferred as a product decision.
+        let referrer_kind = match ctx.accounts.referrer.as_ref() {
+            None => Referrer::None,
+            Some(r) if r.key() == ctx.accounts.user.key() => Referrer::SelfReferral,
+            Some(r) if *r.to_account_info().owner != system_program::ID => Referrer::None,
+            Some(_) => Referrer::Payable,
         };
 
         let mint_key = ctx.accounts.token_mint.key();
@@ -351,7 +379,7 @@ pub mod sigma_dex {
 
         let (amount_out, fees) = if sol_to_token {
             // ── BUY: fee skimmed from the input SOL ──
-            let mut fees = compute_fees(amount_in, &split, has_creator, has_referrer)?;
+            let mut fees = compute_fees(amount_in, &split, has_creator, referrer_kind)?;
             fold_sub_rent_fees(&mut fees, creator_lamports, referrer_lamports, rent_min)?;
             let principal = amount_in.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
             let out = math::swap_out(sol_res, token_res, principal, 0)?;
@@ -405,7 +433,7 @@ pub mod sigma_dex {
             let out_gross = math::swap_out(token_res, sol_res, amount_in, 0)?;
             require!(out_gross > 0, DexError::ZeroOutput); // reject 0-output (dust / min_out=0)
             require!(out_gross < sol_res, DexError::SlippageExceeded);
-            let mut fees = compute_fees(out_gross, &split, has_creator, has_referrer)?;
+            let mut fees = compute_fees(out_gross, &split, has_creator, referrer_kind)?;
             fold_sub_rent_fees(&mut fees, creator_lamports, referrer_lamports, rent_min)?;
             let trader_net = out_gross.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
             require!(trader_net >= min_out, DexError::SlippageExceeded);
@@ -571,7 +599,16 @@ pub mod sigma_dex {
     /// deliberately NOT added — it would risk delaying a legitimate correction
     /// when market cap oscillates around the boundary.
     pub fn set_pool_tier(ctx: Context<SetPoolTier>, large_cap: bool) -> Result<()> {
-        let split = fee_split(large_cap);
+        // Read the tier flag BEFORE the mutable borrow below.
+        //
+        // A TIER 2 pool has exactly one rate (0.70%), so flipping `large_cap`
+        // on it would change nothing a trader pays while still emitting
+        // PoolTierChanged and rewriting `fee_bps` — a no-op that looks like it
+        // worked. Refuse it outright so an operator who tiers the wrong pool
+        // gets an error instead of silence.
+        let graduated = ctx.accounts.pool.graduated;
+        require!(graduated, DexError::NotGraduated);
+        let split = fee_split(large_cap, graduated);
         require!(split.total <= MAX_FEE_BPS, DexError::FeeTooHigh);
         let p = &mut ctx.accounts.pool;
         p.large_cap = large_cap;
@@ -660,28 +697,70 @@ fn bps_of(amount: u64, bps: u16) -> Result<u64> {
     .map_err(|_| DexError::MathOverflow.into())
 }
 
+/// Why a referral share may not reach a third-party referrer — and therefore
+/// WHERE it goes instead.
+///
+/// ⚠️ THIS REPLACED A `has_referrer: bool`, AND IT HAD TO. Under creator-pays
+/// the three unpayable cases no longer share a destination: a self-referral
+/// returns the leg to the creator it was carved from, while an absent or
+/// unpayable referrer sends it to House. One boolean cannot carry two
+/// destinations, and collapsing them is what the old code did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Referrer {
+    /// A real, payable third party — the leg is transferred to them.
+    Payable,
+    /// The trader passed their OWN address. The 10 bps was carved out of the
+    /// creator's leg, so handing it back to the creator is a no-op rather than
+    /// a diversion: the trader gains nothing, the creator loses nothing, and
+    /// House is untouched.
+    SelfReferral,
+    /// No referrer account, or one this program will not pay (not
+    /// System-Program-owned — see the aliasing guard in `swap`). There is no
+    /// third party to pay, so the leg goes to House.
+    None,
+}
+
 /// Split `sol_leg * total_bps` across creator / referral / house / lp. Each
 /// recipient share is floored independently; the LP absorbs the rounding
 /// remainder (`lp = total − creator − referral − house`), which is always
 /// ≥ 0 because the three floored shares sum to ≤ the floored total (their bps
-/// sum to `total_bps − lp_bps < total_bps`). Folds an absent creator/referrer
-/// share into the House.
+/// sum to `total_bps − lp_bps < total_bps`).
+///
+/// FOLD DESTINATIONS, and the ORDER MATTERS:
+///   1. `SelfReferral` → the referral returns to `creator`.
+///   2. `None`         → the referral goes to `house`.
+///   3. `!has_creator` → `creator` AND anything folded into it go to `house`.
+/// Step 3 runs last on purpose. A self-referral on a pool with NO creator must
+/// end in House, not be credited to a creator that does not exist — running
+/// step 1 first and letting step 3 sweep the result is what guarantees that.
+/// Step 3 also takes the referral itself when there is no creator: the leg is
+/// carved OUT of the creator's share, so with no creator there is no share for
+/// it to come from.
 fn compute_fees(
     sol_leg: u64,
     split: &FeeSplit,
     has_creator: bool,
-    has_referrer: bool,
+    referrer: Referrer,
 ) -> Result<FeeAmounts> {
     let total = bps_of(sol_leg, split.total)?;
     let mut creator = bps_of(sol_leg, split.creator)?;
     let mut referral = bps_of(sol_leg, split.referral)?;
     let mut house = bps_of(sol_leg, split.house)?;
-    if !has_creator {
-        house = house.checked_add(creator).ok_or(DexError::MathOverflow)?;
-        creator = 0;
+    if referrer == Referrer::SelfReferral {
+        creator = creator.checked_add(referral).ok_or(DexError::MathOverflow)?;
+        referral = 0;
     }
-    if !has_referrer {
+    if referrer == Referrer::None {
         house = house.checked_add(referral).ok_or(DexError::MathOverflow)?;
+        referral = 0;
+    }
+    if !has_creator {
+        house = house
+            .checked_add(creator)
+            .ok_or(DexError::MathOverflow)?
+            .checked_add(referral)
+            .ok_or(DexError::MathOverflow)?;
+        creator = 0;
         referral = 0;
     }
     let non_lp = creator
@@ -706,6 +785,14 @@ fn compute_fees(
 /// unfunded referrer Sigma Wallet on a small trade). House/treasury is a funded
 /// account, so folding there is always safe. Preserves the total non-LP fee
 /// (creator + referral + house unchanged), so the pool/output math is unaffected.
+///
+/// ⚠️ UNDER CREATOR-PAYS THIS IS NO LONGER NEUTRAL BOOKKEEPING. The referral is
+/// carved out of the CREATOR's leg, so folding an unfunded referrer's share to
+/// House moves money from the creator to Sigma — it is not merely relocating
+/// Sigma's own share as it was under the old model. It stays the right call
+/// (the alternative is the whole swap reverting on a fee recipient's balance),
+/// but it is a third fold cause alongside "absent" and "self-referral", and it
+/// is the only one of the three whose destination was never re-decided.
 /// `*_lamports` is the recipient's CURRENT balance (None when the account is
 /// absent — i.e. the share was already 0/folded by compute_fees).
 fn fold_sub_rent_fees(
@@ -932,20 +1019,20 @@ mod tests {
 
     #[test]
     fn standard_full_split() {
-        let s = fee_split(false);
-        let f = compute_fees(1_000_000, &s, true, true).unwrap();
-        assert_eq!(f.total, 12_500); // 1.25%
-        assert_eq!(f.creator, 3_500); // 0.35%
-        assert_eq!(f.referral, 1_500); // 0.15%
-        assert_eq!(f.house, 5_000); // 0.50%
-        assert_eq!(f.lp, 2_500); // 0.25%
+        let s = fee_split(false, true);
+        let f = compute_fees(1_000_000, &s, true, Referrer::Payable).unwrap();
+        assert_eq!(f.total, 13_000); // 1.30%
+        assert_eq!(f.creator, 4_000); // 0.40% — 50 bps less the 10 it funds
+        assert_eq!(f.referral, 1_000); // 0.10% — carved from the creator's leg
+        assert_eq!(f.house, 6_000); // 0.60% — Sigma's leg, whole
+        assert_eq!(f.lp, 2_000); // 0.20%
         check_invariants(&f);
     }
 
     #[test]
     fn large_tier_split() {
-        let s = fee_split(true);
-        let f = compute_fees(1_000_000, &s, true, true).unwrap();
+        let s = fee_split(true, true);
+        let f = compute_fees(1_000_000, &s, true, Referrer::Payable).unwrap();
         assert_eq!(f.total, 3_000); // 0.30%
         assert_eq!(f.creator, 500); // 0.05%
         assert_eq!(f.referral, 0); // 0.00%
@@ -955,78 +1042,160 @@ mod tests {
     }
 
     #[test]
+    fn tier2_split_absolute_values() {
+        // TIER 2 — a pair Sigma did NOT launch. Pinned by ABSOLUTE VALUE, not
+        // merely by sum: `check_invariants` only proves the legs add up to
+        // `total`, so a wrong-but-self-consistent split sails straight through
+        // it. That is precisely how the launchpad's 45/15/70 fiction survived
+        // review for as long as it did. This test is the one that would have
+        // caught it.
+        let s = fee_split(false, false);
+        let f = compute_fees(1_000_000, &s, true, Referrer::Payable).unwrap();
+        assert_eq!(f.total, 7_000); // 0.70%
+        assert_eq!(f.creator, 0); // no creator leg — not our launch
+        assert_eq!(f.referral, 2_000); // 0.20%
+        assert_eq!(f.house, 5_000); // 0.50%
+        assert_eq!(f.lp, 0); // no LP leg — routing, not running the venue
+        check_invariants(&f);
+    }
+
+    #[test]
+    fn tier2_ignores_large_cap() {
+        // `graduated` is tested FIRST in fee_split, so an external pool can
+        // never be re-priced into the large-cap tier. This is what makes
+        // set_pool_tier's outright refusal correct rather than merely tidy:
+        // there is no large-cap arm for a Tier 2 pool to reach.
+        let not_large = fee_split(false, false);
+        let large = fee_split(true, false);
+        assert_eq!(not_large.total, 70);
+        assert_eq!(large.total, 70, "large_cap must not re-price a Tier 2 pool");
+        assert_eq!(large.creator, 0);
+        assert_eq!(large.referral, 20);
+        assert_eq!(large.house, 50);
+        assert_eq!(large.lp, 0);
+    }
+
+    #[test]
     fn fold_creator_into_house() {
-        let s = fee_split(false);
-        let f = compute_fees(1_000_000, &s, false, true).unwrap();
+        let s = fee_split(false, true);
+        let f = compute_fees(1_000_000, &s, false, Referrer::Payable).unwrap();
         assert_eq!(f.creator, 0);
-        assert_eq!(f.house, 8_500); // 5000 + 3500
-        assert_eq!(f.referral, 1_500);
-        assert_eq!(f.lp, 2_500); // LP unchanged by folding
+        // Creator 4_000 AND the referral 1_000 carved from it both land in
+        // House: with no creator there is no leg for the referral to come out
+        // of, so a payable referrer is paid nothing here. 6_000 + 4_000 + 1_000.
+        assert_eq!(f.house, 11_000);
+        assert_eq!(f.referral, 0);
+        assert_eq!(f.lp, 2_000); // LP unchanged by folding
         check_invariants(&f);
     }
 
     #[test]
     fn fold_referral_into_house() {
-        let s = fee_split(false);
-        let f = compute_fees(1_000_000, &s, true, false).unwrap();
+        let s = fee_split(false, true);
+        let f = compute_fees(1_000_000, &s, true, Referrer::None).unwrap();
         assert_eq!(f.referral, 0);
-        assert_eq!(f.house, 6_500); // 5000 + 1500
-        assert_eq!(f.creator, 3_500);
-        assert_eq!(f.lp, 2_500);
+        assert_eq!(f.house, 7_000); // 6000 + 1000 — no third party to pay
+        assert_eq!(f.creator, 4_000); // untouched: the creator still funds it
+        assert_eq!(f.lp, 2_000);
+        check_invariants(&f);
+    }
+
+    #[test]
+    fn self_referral_folds_to_creator() {
+        // The trader passed their OWN address. The 10 bps was carved out of the
+        // creator's leg, so it returns there — NOT to House. That distinction
+        // is the whole reason `Referrer` is an enum: under the old model both
+        // this and "no referrer" went to House, and collapsing them now would
+        // quietly move 10 bps of the creator's money to Sigma on every trade a
+        // trader self-refers. House must be untouched at 6_000.
+        let s = fee_split(false, true);
+        let f = compute_fees(1_000_000, &s, true, Referrer::SelfReferral).unwrap();
+        assert_eq!(f.creator, 5_000); // 4_000 + the 1_000 it funded
+        assert_eq!(f.referral, 0);
+        assert_eq!(f.house, 6_000); // Sigma's leg, whole — no windfall
+        assert_eq!(f.lp, 2_000);
+        check_invariants(&f);
+    }
+
+    #[test]
+    fn self_referral_with_no_creator_goes_to_house() {
+        // The case the FOLD ORDER exists for. Step 1 returns the referral to
+        // the creator's leg (4_000 + 1_000 = 5_000); step 3 then finds there is
+        // no creator and sweeps the whole thing to House (6_000 + 5_000).
+        // Reverse those two steps and this credits 5_000 to a creator account
+        // that does not exist. Derived from its own inputs — it shares the
+        // 11_000 figure with two other tests by three different routes.
+        let s = fee_split(false, true);
+        let f = compute_fees(1_000_000, &s, false, Referrer::SelfReferral).unwrap();
+        assert_eq!(f.creator, 0);
+        assert_eq!(f.referral, 0);
+        assert_eq!(f.house, 11_000); // 6000 + (4000 + 1000)
+        assert_eq!(f.lp, 2_000);
         check_invariants(&f);
     }
 
     // Rent-min for a 0-data System account is ~890_880 lamports; use a round
-    // value above the test fees (1_500 referral / 3_500 creator) as the threshold.
+    // value above the test fees (1_000 referral / 4_000 creator) as the threshold.
     const TEST_RENT_MIN: u64 = 890_880;
 
     #[test]
     fn fold_sub_rent_referral_to_house() {
         // Referrer wallet would be left sub-rent by the credit → referral folds to
         // House; a funded creator is untouched. Total preserved (invariant holds).
-        let s = fee_split(false);
-        let mut f = compute_fees(1_000_000, &s, true, true).unwrap();
+        let s = fee_split(false, true);
+        let mut f = compute_fees(1_000_000, &s, true, Referrer::Payable).unwrap();
         fold_sub_rent_fees(&mut f, Some(1_000_000_000), Some(0), TEST_RENT_MIN).unwrap();
         assert_eq!(f.referral, 0);
-        assert_eq!(f.creator, 3_500); // funded → kept
-        assert_eq!(f.house, 6_500); // 5000 + 1500
-        assert_eq!(f.lp, 2_500); // LP never touched
+        assert_eq!(f.creator, 4_000); // funded → kept
+        assert_eq!(f.house, 7_000); // 6000 + 1000
+        assert_eq!(f.lp, 2_000); // LP never touched
         check_invariants(&f);
     }
 
     #[test]
     fn fold_sub_rent_noop_when_recipients_funded() {
         // Both recipients already rent-exempt → nothing folds.
-        let s = fee_split(false);
-        let mut f = compute_fees(1_000_000, &s, true, true).unwrap();
+        let s = fee_split(false, true);
+        let mut f = compute_fees(1_000_000, &s, true, Referrer::Payable).unwrap();
         fold_sub_rent_fees(&mut f, Some(1_000_000_000), Some(1_000_000_000), TEST_RENT_MIN).unwrap();
-        assert_eq!(f.creator, 3_500);
-        assert_eq!(f.referral, 1_500);
-        assert_eq!(f.house, 5_000);
+        assert_eq!(f.creator, 4_000);
+        assert_eq!(f.referral, 1_000);
+        assert_eq!(f.house, 6_000);
         check_invariants(&f);
     }
 
     #[test]
     fn fold_sub_rent_both_to_house() {
         // Both recipients fresh/0-balance → both fold; pool/output math (total) intact.
-        let s = fee_split(false);
-        let mut f = compute_fees(1_000_000, &s, true, true).unwrap();
+        let s = fee_split(false, true);
+        let mut f = compute_fees(1_000_000, &s, true, Referrer::Payable).unwrap();
         fold_sub_rent_fees(&mut f, Some(0), Some(0), TEST_RENT_MIN).unwrap();
         assert_eq!(f.creator, 0);
         assert_eq!(f.referral, 0);
-        assert_eq!(f.house, 10_000); // 5000 + 3500 + 1500
-        assert_eq!(f.lp, 2_500);
+        // Derived from THIS path's own inputs. Both recipients were payable at
+        // compute_fees time, so nothing folded there: house starts at 6_000.
+        // Then the rent folder runs — unfunded creator first (6_000 + 4_000 =
+        // 10_000), then unfunded referrer onto that (+ 1_000). This is the RENT
+        // path; fold_both_into_house reaches the same 11_000 by a different
+        // route entirely, and the two are deliberately not cross-referenced.
+        assert_eq!(f.house, 11_000);
+        assert_eq!(f.lp, 2_000);
         check_invariants(&f);
     }
 
     #[test]
     fn fold_both_into_house() {
-        let s = fee_split(false);
-        let f = compute_fees(1_000_000, &s, false, false).unwrap();
+        let s = fee_split(false, true);
+        let f = compute_fees(1_000_000, &s, false, Referrer::None).unwrap();
         assert_eq!(f.creator, 0);
         assert_eq!(f.referral, 0);
-        assert_eq!(f.house, 10_000); // 5000 + 3500 + 1500
-        assert_eq!(f.lp, 2_500);
+        // Same 11_000 as the sub-rent case, reached a DIFFERENT way and derived
+        // here from its own inputs: no referrer folds the 1_000 to house first
+        // (6_000 + 1_000 = 7_000), then the absent creator's 4_000 sweeps in.
+        // Order is the reverse of the rent path's. Matching totals by different
+        // routes is exactly where a transcription slip hides a routing bug.
+        assert_eq!(f.house, 11_000); // 6000 + 1000 + 4000
+        assert_eq!(f.lp, 2_000);
         check_invariants(&f);
     }
 
@@ -1036,21 +1205,39 @@ mod tests {
         // remainder so the four shares still sum to `total`.
         for amount in [1u64, 7, 333, 999, 12_345, 1_000_001, 999_999_999] {
             for &large in &[false, true] {
-                for &hc in &[false, true] {
-                    for &hr in &[false, true] {
-                        let s = fee_split(large);
-                        let f = compute_fees(amount, &s, hc, hr).unwrap();
-                        check_invariants(&f);
-                        // total is exactly floor(amount * total_bps / 1e4)
-                        let expect_total =
-                            ((amount as u128) * (s.total as u128) / 10_000) as u64;
-                        assert_eq!(f.total, expect_total, "total for amount={amount}");
-                        // Folds zero the right legs.
-                        if !hc {
-                            assert_eq!(f.creator, 0);
-                        }
-                        if !hr {
-                            assert_eq!(f.referral, 0);
+                // `graduated` is swept as a fourth axis so TIER 2 gets the same
+                // adversarial coverage as Tier 1 across every amount and fold
+                // combination, rather than a single happy-path assertion.
+                for &grad in &[false, true] {
+                    for &hc in &[false, true] {
+                        // ALL THREE referrer states, not two. SelfReferral
+                        // routes to the creator and None to House, so a
+                        // two-value sweep would leave the creator-return path
+                        // entirely unswept across every amount and tier.
+                        for &rk in
+                            &[Referrer::Payable, Referrer::SelfReferral, Referrer::None]
+                        {
+                            let s = fee_split(large, grad);
+                            let f = compute_fees(amount, &s, hc, rk).unwrap();
+                            check_invariants(&f);
+                            // total is exactly floor(amount * total_bps / 1e4)
+                            let expect_total =
+                                ((amount as u128) * (s.total as u128) / 10_000) as u64;
+                            assert_eq!(
+                                f.total, expect_total,
+                                "total for amount={amount} large={large} grad={grad}"
+                            );
+                            // Folds zero the right legs.
+                            if !hc {
+                                assert_eq!(f.creator, 0);
+                                // No creator means no leg for the referral to
+                                // be carved from, so it folds too — whatever
+                                // the referrer state was.
+                                assert_eq!(f.referral, 0);
+                            }
+                            if rk != Referrer::Payable {
+                                assert_eq!(f.referral, 0);
+                            }
                         }
                     }
                 }
@@ -1061,8 +1248,8 @@ mod tests {
     #[test]
     fn dust_amounts_collect_nothing() {
         // Below the smallest collectable unit, all fees floor to zero.
-        let s = fee_split(false);
-        let f = compute_fees(50, &s, true, true).unwrap();
+        let s = fee_split(false, true);
+        let f = compute_fees(50, &s, true, Referrer::Payable).unwrap();
         assert_eq!(f.total, 0);
         check_invariants(&f);
     }
@@ -1082,14 +1269,14 @@ mod tests {
             (999_999_999_999, 123_456_789_012, 49, true),
         ];
         for (sol_res, tok_res, amount, large) in vectors {
-            let split = fee_split(large);
+            let split = fee_split(large, true);
             // BUY: exactly lib.rs:311-313 (creator/referrer don't affect total).
-            let fees_b = compute_fees(amount, &split, true, true).unwrap();
+            let fees_b = compute_fees(amount, &split, true, Referrer::Payable).unwrap();
             let principal = amount - fees_b.total;
             let buy_out = math::swap_out(sol_res, tok_res, principal, 0).unwrap();
             // SELL: exactly lib.rs:355-358.
             let og = math::swap_out(tok_res, sol_res, amount, 0).unwrap();
-            let fees_s = compute_fees(og, &split, true, true).unwrap();
+            let fees_s = compute_fees(og, &split, true, Referrer::Payable).unwrap();
             let sell_net = og - fees_s.total;
             println!(
                 "VEC {} {} {} {} BUY {} SELL {}",

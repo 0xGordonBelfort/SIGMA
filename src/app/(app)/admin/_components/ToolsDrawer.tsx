@@ -26,6 +26,7 @@ import {
   Sparkles,
   Tag,
   TicketPercent,
+  Triangle,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -33,6 +34,7 @@ import { cn } from "@/lib/utils";
 
 import { HandleBlacklistManager } from "../HandleBlacklistManager";
 import { OrgWhitelistManager } from "../OrgWhitelistManager";
+import { PlatformDeltaManager } from "../PlatformDeltaManager";
 import { OrgDiscountCodeManager } from "../OrgDiscountCodeManager";
 import { MerchManager } from "../MerchManager";
 import { UserManager } from "../UserManager";
@@ -69,6 +71,12 @@ const SECTIONS: ToolSection[] = [
     label: "Org Badge Whitelist",
     icon: <Building2 size={13} />,
     render: () => <OrgWhitelistManager />,
+  },
+  {
+    id: "platform-delta",
+    label: "Platform Δ Badges",
+    icon: <Triangle size={13} />,
+    render: () => <PlatformDeltaManager />,
   },
   {
     id: "codes",

@@ -5,10 +5,11 @@
 // Opens above the clip viewer when the user picks "Quote clip"
 // from the repost menu. Layout matches the other compact desktop
 // modals (centered ink-950 sheet, X close, single-line caption
-// input, big primary CTA). Production wiring would POST to
-// /api/posts with `repostedClipId` + `body: caption`; this design
-// surface fakes the roundtrip with a 900ms spinner so the flow
-// feels real.
+// input, big primary CTA). The caller's async `onSubmit` performs
+// the REAL publish (POST /api/posts with `quotedPostId` + `body:
+// caption`); the composer shows the real pending state, closes on
+// resolve, and stays open with an inline error on reject so the
+// caption is never lost (same contract MarketQuoteComposer runs).
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -34,10 +35,12 @@ interface Props {
   /** Clip metadata used to render the inline preview pill so the
    *  user sees what they're quoting. */
   clip: ClipQuoteSource;
-  /** Called with the trimmed caption when the user posts. The
-   *  caller can run any optimistic UI bumps here (e.g. flip
-   *  `reposted` to true). */
-  onSubmit: (caption: string) => void;
+  /** Called with the trimmed caption when the user posts — the
+   *  caller owns the real POST /api/posts roundtrip (and any
+   *  optimistic UI bumps on success, e.g. flipping `reposted` to
+   *  true). The composer closes on resolve and stays open with an
+   *  inline error on reject (the caption is preserved). */
+  onSubmit: (caption: string) => Promise<void>;
 }
 
 const CAPTION_MAX = 280;
@@ -51,6 +54,7 @@ export function ClipQuoteComposer({
   const [mounted, setMounted] = useState(false);
   const [caption, setCaption] = useState("");
   const [posting, setPosting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const captionRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => setMounted(true), []);
@@ -61,6 +65,7 @@ export function ClipQuoteComposer({
     if (!open) return;
     setCaption("");
     setPosting(false);
+    setError(null);
     // Focus the textarea on the next tick so the user can start
     // typing immediately. Safe here (unlike in the comments
     // sheet) because the modal is conditionally mounted on
@@ -77,29 +82,59 @@ export function ClipQuoteComposer({
       if (e.key === "Escape") onClose();
     }
     window.addEventListener("keydown", onKey);
+    // This shell is lg-gated — below the breakpoint the whole modal
+    // (close button included) is hidden while this lock keeps the page
+    // unscrollable. Close on the breakpoint change so a resize/rotate
+    // can't strand the user behind invisible UI (same guard as the clip
+    // reel + viewer modals).
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onBreakpoint = () => {
+      if (!mq.matches) onClose();
+    };
+    mq.addEventListener("change", onBreakpoint);
+    onBreakpoint();
     return () => {
       document.body.style.overflow = prev;
       window.removeEventListener("keydown", onKey);
+      mq.removeEventListener("change", onBreakpoint);
     };
   }, [open, onClose]);
 
   function handlePost() {
     if (posting) return;
     setPosting(true);
+    setError(null);
     const trimmed = caption.trim();
-    // Mock the network roundtrip so the spinner reads as real.
-    window.setTimeout(() => {
-      setPosting(false);
-      onSubmit(trimmed);
-      onClose();
-    }, 900);
+    // Real async submit (the caller POSTs /api/posts): close only on
+    // success; a rejection keeps the composer open with the caption
+    // intact so nothing is lost. (Grammar: MarketQuoteComposer.)
+    onSubmit(trimmed)
+      .then(() => {
+        setPosting(false);
+        onClose();
+      })
+      .catch((e) => {
+        setPosting(false);
+        setError(
+          e instanceof Error && e.message
+            ? e.message
+            : "Couldn't submit — try again."
+        );
+      });
   }
 
   if (!mounted || !open) return null;
 
   return createPortal(
+    // Rendered at EVERY viewport — /clips (this composer's reel host) is
+    // the designated sub-lg surface and its repost menu offers "Quote
+    // clip" there too. An lg-only `hidden` here opened an invisible
+    // modal below 1024px: the open-effect still locked body scroll and
+    // focused the unseeable textarea, with no touch path to dismiss.
+    // The compact max-w-md sheet already fits narrow viewports (px-4
+    // gutter), and the backdrop + X give touch users a close path.
     <div
-      className="fixed inset-0 z-[160] hidden lg:flex items-center justify-center px-4 py-6"
+      className="fixed inset-0 z-[160] flex items-center justify-center px-4 py-6"
       role="dialog"
       aria-modal="true"
       aria-label="Quote clip"
@@ -191,6 +226,13 @@ export function ClipQuoteComposer({
             </div>
           </div>
         </div>
+
+        {/* Inline submit error — same grammar as MarketQuoteComposer. */}
+        {error && (
+          <p className="px-4 pb-1 text-[11px] font-bold text-rose-300">
+            {error}
+          </p>
+        )}
 
         {/* Footer */}
         <div className="flex items-center justify-between px-4 py-3 border-t border-ink-800">

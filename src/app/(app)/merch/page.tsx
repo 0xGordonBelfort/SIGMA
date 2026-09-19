@@ -18,6 +18,13 @@ export default async function MerchPage() {
     orderBy: { createdAt: "desc" },
   });
 
+  // Same flag POST /api/merch/[id]/checkout gates on (it 503s while merch
+  // orders have nowhere to be recorded). Resolved here, server-side, so the
+  // storefront can say "checkout unavailable" up front instead of rendering a
+  // live Buy button that can only ever fail — the env var is not
+  // NEXT_PUBLIC_, so the card cannot read it itself.
+  const checkoutEnabled = process.env.MERCH_CHECKOUT_ENABLED === "1";
+
   return (
     <div className="space-y-6">
       <header>
@@ -54,6 +61,7 @@ export default async function MerchPage() {
           {items.map((item) => (
             <MerchCheckoutCard
               key={item.id}
+              checkoutEnabled={checkoutEnabled}
               item={{
                 id: item.id,
                 name: item.name,

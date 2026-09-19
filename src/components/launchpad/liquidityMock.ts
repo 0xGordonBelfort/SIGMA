@@ -7,6 +7,7 @@
 // models, so Phase 2 can swap mock → real API data with no UI changes.
 
 import { terminalColumns } from "./terminalData";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { lpAprPct, resolveDexTier } from "@/lib/launchpad/fees";
 
 export type LiquidityQuote = "SOL" | "USDC";
@@ -53,16 +54,27 @@ export interface SigmaPool {
   /** Token market cap (USD). Drives the master-model DEX fee tier (and thus
    *  the LP fee share) — see resolveDexTier in src/lib/launchpad/fees.ts. */
   marketCapUsd: number;
-  /** LP's share of every trade, in bps, from the master model (25 under
-   *  $15M MC, 20 above). The single source of truth for LP earnings. */
+  /** LP's share of every trade, in bps, from the master model (20, the same
+   *  at both market-cap tiers). The single source of truth for LP earnings. */
   lpFeeBps: number;
-  /** Total DEX trading fee for this market-cap tier, in bps (125 / 30). */
+  /** Total DEX trading fee for this market-cap tier, in bps (130 / 30). */
   dexFeeBps: number;
 }
 
-/** Synchronous SOL→USD fallback for client-side math (deposit-amount → USD
- *  conversion in the Add Liquidity modal) while the live oracle price from
- *  useSolUsd() hasn't loaded yet — consumers render `price ?? MOCK_SOL_USD`. */
+/** A fixed SOL/USD figure for the DEMO liquidity fixtures below.
+ *
+ *  ⚠️ DO NOT USE THIS AS AN ORACLE FALLBACK. This docblock used to instruct
+ *  "consumers render `price ?? MOCK_SOL_USD`", which is the exact expression
+ *  useSolUsd.ts:11-13 names as the pattern the USD-first rules forbid, and
+ *  usdDisplay.ts states the rule it breaks: oracle down → the figure is
+ *  WITHHELD, never fabricated. Two live modules were giving opposite
+ *  instructions; this is the one that was wrong.
+ *
+ *  When the live price is null the correct behaviour is an em-dash plus a
+ *  disabled action — not a constant that silently reads as a real quote.
+ *  This value exists only so the DEMO_MODE pool fixtures have a plausible
+ *  number; getSigmaPools() returns [] outside DEMO_MODE, so nothing in
+ *  production renders it. */
 export const MOCK_SOL_USD = 152;
 
 export interface SigmaPosition {
@@ -125,6 +137,14 @@ let POOLS: SigmaPool[] | null = null;
 
 export function getSigmaPools(): SigmaPool[] {
   if (POOLS) return POOLS;
+  // Pools are derived from the FIXTURE terminal dataset with seeded TVL /
+  // APR / volume — entirely invented liquidity. Demo seam only: outside demo
+  // the surface shows its honest empty state instead of inviting users to
+  // add liquidity to pools that do not exist.
+  if (!DEMO_MODE) {
+    POOLS = [];
+    return POOLS;
+  }
   const graduated = terminalColumns("dex").graduated;
   POOLS = graduated
     .map((e): SigmaPool => {
@@ -142,7 +162,7 @@ export function getSigmaPools(): SigmaPool[] {
       const feeBps = pickFeeTier(mint, quote);
       // LP economics come from the master revenue model (src/lib/launchpad/
       // fees.ts): the DEX fee tier is set by the token's market cap, and LPs
-      // earn the `lp` slice of every trade (0.25% under $15M, 0.20% above).
+      // earn the `lp` slice of every trade (0.20%, the same at both tiers).
       const dexTier = resolveDexTier(e.launch.marketCapUsd);
       const lpFeeBps = dexTier.split.lp;
       const dexFeeBps = dexTier.totalBps;

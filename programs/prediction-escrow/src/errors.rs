@@ -6,7 +6,11 @@ pub enum EscrowError {
     Paused,
     #[msg("Fee bps exceed the safety cap")]
     FeeTooHigh,
-    #[msg("Duration must be between 5 minutes and 24 hours")]
+    // 7 days = MAX_DURATION_SECS (constants.rs), which is what create_market
+    // actually validates against. The build currently DEPLOYED still enforces
+    // the old 24h bound and carries the old text — see the constants.rs
+    // docblock and DEPLOYED_MAX_DURATION_SEC in src/lib/predictions/duration.ts.
+    #[msg("Duration must be between 5 minutes and 7 days")]
     InvalidDuration,
     #[msg("closes_at must be before resolves_at (minus the resolve buffer)")]
     InvalidWindow,
@@ -50,4 +54,6 @@ pub enum EscrowError {
     MathOverflow,
     #[msg("Market not eligible to close yet")]
     NotCloseable,
+    #[msg("USDC markets cannot be closed until the vault is drained by a vault-aware close instruction")]
+    UsdcVaultWouldStrand,
 }

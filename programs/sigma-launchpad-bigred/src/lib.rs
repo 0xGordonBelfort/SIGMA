@@ -49,7 +49,55 @@ use errors::LaunchpadError;
 use events::*;
 use state::*;
 
-declare_id!("61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW"); // bigred fork — distinct devnet keypair
+declare_id!("Ax1eYH4pVkvv27wVWJd3UWvHZ1Bazd35QoGmrd7UDxYC"); // bigred fork — distinct devnet keypair
+
+/// The trade fee, split into its four legs.
+///
+/// ⚠️ IDENTICAL TO programs/sigma-launchpad. THAT IS THE POINT.
+/// This fork computed its legs as `fee_cut(base, BPS)` — a slice of the trade
+/// NOTIONAL — while the main program computes `fee * BPS / TRADE_FEE_BPS`, a
+/// slice of the FEE. Those are algebraically equal only while
+/// `config.trade_fee_bps == TRADE_FEE_BPS`, which both programs do pin at all
+/// four sites (initialize, update, buy, sell) — but they still round
+/// differently, because one floors once and the other floors twice. Brute
+/// forcing every trade size from 0 to 200,000 lamports: the creator and LP legs
+/// disagree by up to one lamport in about 19% of them, first at 200 lamports,
+/// where main pays the creator 0 and this fork paid 1.
+///
+/// Neither loses money — both derive the last leg as a remainder, so the legs
+/// always sum to the fee — but the fork is deployed AT THE MAIN PROGRAM'S ID,
+/// so flipping NEXT_PUBLIC_LAUNCHPAD_BIGRED changed the dust economics of every
+/// trade. Two formulas for one shared surface is the two-writers shape; there
+/// is one now.
+///
+/// It also deletes a hazard this fork documented at length: taking a slice of
+/// `fee_base` meant the base and the fee had to be kept literally the same
+/// variable, or a curve-exhausting buy would carve the creator's slice out of a
+/// larger base than the fee it came from and `.min(fee)` would hand them the
+/// whole thing. Deriving from `fee` itself makes that unrepresentable.
+pub struct FeeLegs {
+    pub creator: u64,
+    pub referral: u64,
+    pub lp: u64,
+    pub treasury: u64,
+}
+
+fn split_trade_fee(fee: u64) -> Result<FeeLegs> {
+    let leg = |bps: u16| -> u64 {
+        ((fee as u128)
+            .saturating_mul(bps as u128)
+            .saturating_div(TRADE_FEE_BPS as u128)) as u64
+    };
+    let creator = leg(CREATOR_FEE_BPS);
+    let referral = leg(REFERRAL_FEE_BPS);
+    let lp = leg(LP_FEE_BPS);
+    let treasury = fee
+        .checked_sub(creator)
+        .and_then(|v| v.checked_sub(referral))
+        .and_then(|v| v.checked_sub(lp))
+        .ok_or(LaunchpadError::MathOverflow)?;
+    Ok(FeeLegs { creator, referral, lp, treasury })
+}
 
 #[program]
 pub mod sigma_launchpad_bigred {
@@ -66,9 +114,13 @@ pub mod sigma_launchpad_bigred {
             trade_fee_bps <= MAX_FEE_BPS && graduation_fee_bps <= MAX_FEE_BPS,
             LaunchpadError::FeeTooHigh
         );
-        // Big Red redirects the CREATOR_FEE_BPS slice of the trade fee; if the
-        // total fee were below that, the .min(fee) clamp would route 100% to the
-        // creator vault and starve the treasury. Require 0 (no fee) or >= slice.
+        require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
+        // Big Red redirects the creator's leg of the trade fee. Kept as belt and
+        // braces: split_trade_fee makes every leg PROPORTIONAL to `fee`, so a
+        // low total can no longer starve the treasury the way the old
+        // fee_base-derived slice could — and trade_fee_bps is pinned to
+        // TRADE_FEE_BPS one line above regardless. Require 0 (no fee) or at
+        // least the creator slice.
         require!(
             trade_fee_bps == 0 || trade_fee_bps >= CREATOR_FEE_BPS,
             LaunchpadError::FeeBelowCreatorSlice
@@ -114,6 +166,7 @@ pub mod sigma_launchpad_bigred {
             c.trade_fee_bps <= MAX_FEE_BPS && c.graduation_fee_bps <= MAX_FEE_BPS,
             LaunchpadError::FeeTooHigh
         );
+        require!(c.trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         // See initialize_config: keep the total trade fee at or above the Big Red
         // creator slice so the treasury is never starved by the redirect.
         require!(
@@ -189,14 +242,23 @@ pub mod sigma_launchpad_bigred {
         m.finalized = false;
         m.migrated = false;
         m.lp_reserved_sol = 0;
+        m.lp_fee_reserve = 0;
+        m.last_activity_at = Clock::get()?.unix_timestamp;
+        m.protocol_fee_reserve = 0;
         m.vault_bump = ctx.bumps.vault;
         m.bump = ctx.bumps.market;
 
         // Big Red V2 — off until the creator opts in via configure_big_red.
-        m.big_red_enabled = false;
-        m.big_red_buyback_bps = 0;
-        m.big_red_target_sol = 0;
-        m.big_red_auto_fired = false;
+        // The Big Red config lives in its own PDA — see state.rs for why it is
+        // not four fields on Market. Initialised for every launch so buy/sell
+        // can require it.
+        let brs = &mut ctx.accounts.big_red_state;
+        brs.mint = ctx.accounts.mint.key();
+        brs.enabled = false;
+        brs.buyback_bps = 0;
+        brs.target_sol = 0;
+        brs.auto_fired = false;
+        brs.bump = ctx.bumps.big_red_state;
 
         let cfg_mut = &mut ctx.accounts.config;
         cfg_mut.launch_count = cfg_mut.launch_count.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
@@ -221,6 +283,16 @@ pub mod sigma_launchpad_bigred {
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
         let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
+        // The split legs are ABSOLUTE bps against a fee taken at the CONFIG
+        // rate, so the two must be equal or every leg is scaled by
+        // config.trade_fee_bps / TRADE_FEE_BPS.
+        //
+        // ⚠️ THIS SAID "the fork inherited none of them", one line above the
+        // fork's OWN fourth pin. The fork pins it at :117, :169, :290 and here
+        // at :534 — and the module comment at :60 already says "both programs
+        // do pin at all" of them. The sentence described a state of the code
+        // that was fixed before it was written, in the file that fixed it.
+        require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         let mode = ctx.accounts.market.launch_mode;
         {
             let m = &ctx.accounts.market;
@@ -281,16 +353,67 @@ pub mod sigma_launchpad_bigred {
             let m = &ctx.accounts.market;
             (m.virtual_sol, m.virtual_token, m.real_token_reserves)
         };
-        let fee = curve::fee_cut(sol_in, trade_fee_bps)?;
-        let sol_for_curve = sol_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+        // The amount the fee is actually charged ON. Equals sol_in on a normal
+        // buy, and the CLAMPED total on a curve-exhausting one — see below.
+        // Every downstream slice of the fee must use this, not sol_in.
+        let mut fee_base = sol_in;
+        let mut fee = curve::fee_cut(fee_base, trade_fee_bps)?;
+        let mut sol_for_curve = sol_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
         let mut tokens_out = curve::buy_tokens_out(virtual_sol, virtual_token, sol_for_curve)?;
+        // ── CLAMPING THE TOKENS MUST ALSO CLAMP THE CHARGE ──
+        // This fork was branched before the original fixed exactly this, and
+        // the fix never came across: tokens_out was capped at the curve's
+        // remaining supply while the FULL sol_in was still taken — the excess
+        // landing in real_sol_reserves and later swept into the DEX pool as LP
+        // the buyer owns no share of. Silent, unbounded in the buyer's own
+        // sol_in, and reachable on the GRADUATING buy of every launch, because
+        // the curve exhausts deterministically at the graduation threshold.
+        //
+        // NOT gated on launch type, deliberately. An earlier attempt to scope
+        // the equivalent cap to fair launches re-enabled the overcharge for
+        // whitelist launches; the curve branch is the curve branch whatever
+        // opened it. (The PresaleFixed branch above already does the
+        // equivalent with `sol_in.min(remaining)`.)
+        //
+        // So invert the curve for the clamped amount and charge only that.
+        // `.min(sol_in)` is belt-and-braces — the inverse is ceiling-rounded
+        // and could otherwise exceed what the user authorised.
         if tokens_out > curve_tokens_left {
             tokens_out = curve_tokens_left; // never over-sell the curve
+            let needed = curve::sol_in_for_tokens(virtual_sol, virtual_token, tokens_out)?;
+            let charged = curve::gross_up(needed, trade_fee_bps)?.min(sol_in);
+            fee_base = charged;
+            fee = curve::fee_cut(fee_base, trade_fee_bps)?;
+            sol_for_curve = charged.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
         }
         require!(tokens_out > 0, LaunchpadError::InsufficientCurveTokens);
         require!(tokens_out >= min_tokens_out, LaunchpadError::SlippageExceeded);
 
-        // SOL in: curve → market PDA, fee → treasury.
+        // SOL in: (curve principal + LP leg) → market PDA, then the rest of the
+        // fee. The LP leg is accrued here rather than paid out for the same
+        // reason as in the main program — during bonding the curve IS the
+        // liquidity, so there is no pool to pay yet — and `graduate` folds it
+        // into the pool seed.
+        // All three legs are computed BEFORE the transfer, because the market
+        // PDA now receives the held ones too and the amount has to be known up
+        // front. Founder rule: only the creator's leg leaves during bonding.
+        // ONE formula, shared with the main program. See split_trade_fee.
+        // `fee` is already re-based onto the CLAMPED amount on a curve-exhausting
+        // buy, and deriving every leg from it means there is no second base that
+        // could drift away from it.
+        let legs = split_trade_fee(fee)?;
+        let lp_cut = legs.lp;
+        let creator_slice = legs.creator;
+        // Referral is HELD in the treasury until the programme ships, exactly as
+        // in the main program — it is a named leg, not a separate destination.
+        let treasury_cut = legs
+            .referral
+            .checked_add(legs.treasury)
+            .ok_or(LaunchpadError::MathOverflow)?;
+        let to_market = sol_for_curve
+            .checked_add(lp_cut)
+            .and_then(|v| v.checked_add(treasury_cut))
+            .ok_or(LaunchpadError::MathOverflow)?;
         system_program::transfer(
             CpiContext::new(
                 ctx.accounts.system_program.to_account_info(),
@@ -299,50 +422,61 @@ pub mod sigma_launchpad_bigred {
                     to: ctx.accounts.market.to_account_info(),
                 },
             ),
-            sol_for_curve,
+            to_market,
         )?;
         if fee > 0 {
-            // Big Red V2: when enabled, the creator slice (CREATOR_FEE_BPS of the
-            // SAME base as `fee`) is redirected from the treasury into the
-            // launch's ["bigred", mint] vault. `.min(fee)` keeps it a true
-            // remainder so creator_slice + treasury_cut == fee for ANY
-            // trade_fee_bps (never underflows, never double-pays). Disabled =>
-            // creator_slice = 0 => byte-identical to the original (all → treasury).
-            let creator_slice = if ctx.accounts.market.big_red_enabled {
-                curve::fee_cut(sol_in, CREATOR_FEE_BPS)?.min(fee)
-            } else {
-                0
-            };
-            let treasury_cut = fee.checked_sub(creator_slice).ok_or(LaunchpadError::MathOverflow)?;
+            // Big Red V2: when enabled, the creator's OWN leg is redirected into
+            // the launch's ["bigred", mint] vault instead of their wallet. It
+            // never comes out of the treasury's share — a redirect, not an
+            // extra fee. Disabled => the creator is paid directly, exactly as
+            // in the main program.
+            //
+            // ⚠️ THIS COMMENT DESCRIBED CODE THAT NO LONGER EXISTS.
+            // It explained a `.min(fee)` clamp and a slice carved from
+            // `fee_base`, and warned at length that the base had to stay
+            // literally the same variable as the fee. Both were deleted when the
+            // fork adopted the main program's split_trade_fee: every leg is now
+            // derived from `fee` itself, so there is no second base to drift and
+            // no clamp to swallow an overflow. The hazard is unrepresentable
+            // rather than guarded, which is the better outcome — but a comment
+            // still describing the guard sends the next reader looking for it.
             if creator_slice > 0 {
-                let vault = ctx
-                    .accounts
-                    .big_red_vault
-                    .as_ref()
-                    .ok_or(LaunchpadError::BigRedVaultMissing)?;
-                system_program::transfer(
-                    CpiContext::new(
-                        ctx.accounts.system_program.to_account_info(),
-                        system_program::Transfer {
-                            from: ctx.accounts.user.to_account_info(),
-                            to: vault.to_account_info(),
-                        },
-                    ),
-                    creator_slice,
-                )?;
+                // BIG RED IS A REDIRECT, NOT AN EXTRA FEE. Enabled, the
+                // creator's own leg goes into the ["bigred", mint] vault to fund
+                // the buyback; disabled, it goes to the creator's wallet exactly
+                // as in the main program. It never comes out of the treasury's
+                // share, which is what "same mechanics as Solana" has to mean.
+                if ctx.accounts.big_red_state.enabled {
+                    let vault = ctx
+                        .accounts
+                        .big_red_vault
+                        .as_ref()
+                        .ok_or(LaunchpadError::BigRedVaultMissing)?;
+                    system_program::transfer(
+                        CpiContext::new(
+                            ctx.accounts.system_program.to_account_info(),
+                            system_program::Transfer {
+                                from: ctx.accounts.user.to_account_info(),
+                                to: vault.to_account_info(),
+                            },
+                        ),
+                        creator_slice,
+                    )?;
+                } else {
+                    system_program::transfer(
+                        CpiContext::new(
+                            ctx.accounts.system_program.to_account_info(),
+                            system_program::Transfer {
+                                from: ctx.accounts.user.to_account_info(),
+                                to: ctx.accounts.creator.to_account_info(),
+                            },
+                        ),
+                        creator_slice,
+                    )?;
+                }
             }
-            if treasury_cut > 0 {
-                system_program::transfer(
-                    CpiContext::new(
-                        ctx.accounts.system_program.to_account_info(),
-                        system_program::Transfer {
-                            from: ctx.accounts.user.to_account_info(),
-                            to: ctx.accounts.treasury.to_account_info(),
-                        },
-                    ),
-                    treasury_cut,
-                )?;
-            }
+            // treasury_cut is NOT transferred — it rode into the market PDA
+            // above and accrues in protocol_fee_reserve until graduation.
         }
 
         // Tokens out: vault_token → user, signed by the vault PDA.
@@ -366,11 +500,26 @@ pub mod sigma_launchpad_bigred {
         m.virtual_token = m.virtual_token.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
         m.real_sol_reserves = m.real_sol_reserves.checked_add(sol_for_curve).ok_or(LaunchpadError::MathOverflow)?;
         m.real_token_reserves = m.real_token_reserves.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
+        // Tracked apart from real_sol_reserves so the graduation trigger keeps
+        // meaning "curve principal", not "principal plus accumulated fees".
+        m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+        // Every trade resets the stall clock — that is what makes the
+        // sweep measure staleness rather than age.
+        m.last_activity_at = Clock::get()?.unix_timestamp;
+        m.protocol_fee_reserve = m
+            .protocol_fee_reserve
+            .checked_add(treasury_cut)
+            .ok_or(LaunchpadError::MathOverflow)?;
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
             is_buy: true,
-            sol_amount: sol_in,
+            // What was ACTUALLY taken, not what was offered. On a clamped
+            // graduating buy these differ, and the indexer reads this field
+            // straight into raisedLamports/volume.
+            sol_amount: sol_for_curve
+                .checked_add(fee)
+                .ok_or(LaunchpadError::MathOverflow)?,
             token_amount: tokens_out,
             virtual_sol: m.virtual_sol,
             virtual_token: m.virtual_token,
@@ -383,6 +532,11 @@ pub mod sigma_launchpad_bigred {
     pub fn sell(ctx: Context<Sell>, tokens_in: u64, min_sol_out: u64) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
         let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
+        // The split legs are ABSOLUTE bps against a fee taken at the CONFIG
+        // rate, so the two must be equal or every leg is scaled by
+        // config.trade_fee_bps / TRADE_FEE_BPS. The main program pins this at
+        // four sites; the fork inherited none of them.
+        require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Active && !m.finalized, LaunchpadError::NotActive);
@@ -394,14 +548,40 @@ pub mod sigma_launchpad_bigred {
             let m = &ctx.accounts.market;
             (m.virtual_sol, m.virtual_token)
         };
-        let sol_out_gross = curve::sell_sol_out(virtual_sol, virtual_token, tokens_in)?;
+        // ⚠️ CLAMP, DO NOT REVERT — and re-derive the fee on the clamped gross.
+        // buy_tokens_out FLOORS new_vt in the buyer's favour (curve.rs:36-39),
+        // so k = virtual_sol * virtual_token shrinks by (k mod new_vs) on every
+        // buy, while real_sol_reserves is exactly virtual_sol - INIT_VIRTUAL_SOL.
+        // Selling the entire circulating supply returns virtual_token to
+        // INIT_VIRTUAL_TOKEN, so the quote comes out STRICTLY GREATER than
+        // real_sol_reserves — by the accumulated rounding dust the buyer was
+        // given.
+        //
+        // Measured against the real constants (VS0=30e9, VT0=1.073e15, 130 bps):
+        //   after ONE 1 SOL buy   real=987,000,000  sell 100% quotes 987,000,001
+        //   after fifty 1 SOL buys the holder must leave 50 base units behind
+        // — so `require!(sol_out_gross <= real_sol_reserves)` made "sell 100%",
+        // the most common sell there is, impossible for the sole or final
+        // holder, permanently, with an error that named arithmetic and not the
+        // cause. That is a fund trap: a full-balance sell must not revert.
+        //
+        // SigmaBondingCurve.sol:579-585 already clamps for exactly this reason;
+        // the port got it right and the original did not. Clamping pays out
+        // everything the curve actually holds.
+        //
+        // The fee is cut from the CLAMPED gross, and min_sol_out is checked
+        // AFTER, so the legs still sum and the caller's slippage floor is
+        // applied to what they will actually receive.
+        let mut sol_out_gross = curve::sell_sol_out(virtual_sol, virtual_token, tokens_in)?;
+        {
+            let m = &ctx.accounts.market;
+            if sol_out_gross > m.real_sol_reserves {
+                sol_out_gross = m.real_sol_reserves;
+            }
+        }
         let fee = curve::fee_cut(sol_out_gross, trade_fee_bps)?;
         let sol_out = sol_out_gross.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
         require!(sol_out >= min_sol_out, LaunchpadError::SlippageExceeded);
-        {
-            let m = &ctx.accounts.market;
-            require!(sol_out_gross <= m.real_sol_reserves, LaunchpadError::MathOverflow);
-        }
 
         // Tokens in: user → vault_token (signed by user).
         token::transfer(
@@ -418,26 +598,40 @@ pub mod sigma_launchpad_bigred {
 
         // SOL out: market PDA → user, fee → treasury (direct lamport debit).
         debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), sol_out)?;
+        // Mirrors buy() exactly. Leaving sell on the old shape would have made
+        // the two directions charge DIFFERENT splits: buy carving 20 bps for the
+        // LP reserve and paying the creator, sell doing neither and handing the
+        // creator's share to the treasury whenever Big Red was off.
+        // Hoisted out of the `if fee > 0` block: treasury_cut is accrued into
+        // protocol_fee_reserve in the state update below, so it has to outlive
+        // the branch that computes it.
+        // ONE formula, shared with the main program. See split_trade_fee.
+        let legs = split_trade_fee(fee)?;
+        let lp_cut = legs.lp;
+        let creator_slice = legs.creator;
+        let treasury_cut = legs
+            .referral
+            .checked_add(legs.treasury)
+            .ok_or(LaunchpadError::MathOverflow)?;
         if fee > 0 {
-            // Big Red V2: same remainder-safe creator-slice redirect as `buy`,
-            // here on the SELL fee base (sol_out_gross). Disabled => all → treasury.
-            let creator_slice = if ctx.accounts.market.big_red_enabled {
-                curve::fee_cut(sol_out_gross, CREATOR_FEE_BPS)?.min(fee)
-            } else {
-                0
-            };
-            let treasury_cut = fee.checked_sub(creator_slice).ok_or(LaunchpadError::MathOverflow)?;
             if creator_slice > 0 {
-                let vault = ctx
-                    .accounts
-                    .big_red_vault
-                    .as_ref()
-                    .ok_or(LaunchpadError::BigRedVaultMissing)?;
-                debit_market(&ctx.accounts.market, &vault.to_account_info(), creator_slice)?;
+                // Big Red redirects the creator's OWN leg; with it off the
+                // creator is paid directly, as in the main program.
+                if ctx.accounts.big_red_state.enabled {
+                    let vault = ctx
+                        .accounts
+                        .big_red_vault
+                        .as_ref()
+                        .ok_or(LaunchpadError::BigRedVaultMissing)?;
+                    debit_market(&ctx.accounts.market, &vault.to_account_info(), creator_slice)?;
+                } else {
+                    debit_market(&ctx.accounts.market, &ctx.accounts.creator, creator_slice)?;
+                }
             }
-            if treasury_cut > 0 {
-                debit_market(&ctx.accounts.market, &ctx.accounts.treasury, treasury_cut)?;
-            }
+            // Not debited: HELD in protocol_fee_reserve until graduation.
+            // lp_cut is deliberately NOT debited: it stays in the Market PDA as
+            // the pool seed, so the PDA gives up sol_out_gross - lp_cut while
+            // real_sol_reserves drops by the full gross.
         }
 
         let m = &mut ctx.accounts.market;
@@ -445,6 +639,14 @@ pub mod sigma_launchpad_bigred {
         m.virtual_sol = m.virtual_sol.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_sol_reserves = m.real_sol_reserves.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_token_reserves = m.real_token_reserves.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
+        m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+        // Every trade resets the stall clock — that is what makes the
+        // sweep measure staleness rather than age.
+        m.last_activity_at = Clock::get()?.unix_timestamp;
+        m.protocol_fee_reserve = m
+            .protocol_fee_reserve
+            .checked_add(treasury_cut)
+            .ok_or(LaunchpadError::MathOverflow)?;
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -486,9 +688,23 @@ pub mod sigma_launchpad_bigred {
         if grad_fee > 0 {
             debit_market(&ctx.accounts.market, &ctx.accounts.treasury, grad_fee)?;
         }
-        let lp_sol = raised.checked_sub(grad_fee).ok_or(LaunchpadError::MathOverflow)?;
+        // The accrued LP leg joins the pool seed here, exactly as in the main
+        // program. Without this the fork would strand it — the fund-trap shape
+        // this branch has already had to fix once.
+        let accrued_protocol = ctx.accounts.market.protocol_fee_reserve;
+        if accrued_protocol > 0 {
+            debit_market(&ctx.accounts.market, &ctx.accounts.treasury, accrued_protocol)?;
+        }
+        let accrued_lp = ctx.accounts.market.lp_fee_reserve;
+        let lp_sol = raised
+            .checked_sub(grad_fee)
+            .ok_or(LaunchpadError::MathOverflow)?
+            .checked_add(accrued_lp)
+            .ok_or(LaunchpadError::MathOverflow)?;
 
         let m = &mut ctx.accounts.market;
+        m.lp_fee_reserve = 0;
+        m.protocol_fee_reserve = 0;
         m.lp_reserved_sol = lp_sol;
         m.status = MarketStatus::Graduated;
         m.finalized = true;
@@ -603,6 +819,7 @@ pub mod sigma_launchpad_bigred {
         let m = &mut ctx.accounts.market;
         m.migrated = true;
         m.lp_reserved_sol = 0;
+        m.lp_fee_reserve = 0;
         Ok(())
     }
 
@@ -614,6 +831,39 @@ pub mod sigma_launchpad_bigred {
     /// (bps) and the AUTO market-cap-proxy threshold. On first enable it funds
     /// the system-owned vault to its rent floor so it persists as a SOL custody
     /// PDA. NEVER clears the terminal AUTO latch.
+    /// Create the ["bigred_state", mint] PDA for a market that predates it.
+    ///
+    /// ⚠️ WITHOUT THIS, THE IN-PLACE V2 UPGRADE BRICKS EVERY EXISTING MARKET.
+    /// This fork deploys at the SAME program id as sigma-launchpad (the DEX
+    /// hardcodes that id), and buy/sell REQUIRE the BigRedState PDA — correctly,
+    /// because reading its absence as "disabled" is a routing bypass a caller
+    /// could forge by omission (see the comment on CreateLaunch). But only
+    /// `create_launch` can `init` it, so a market created by the program this
+    /// one replaces has none: after the upgrade every buy and sell on it fails
+    /// with AccountNotInitialized, permanently, with no instruction able to fix
+    /// it. Option A moved the Market LAYOUT break out of existence and put this
+    /// one in its place; this is the other half of that migration.
+    ///
+    /// PERMISSIONLESS and it grants nothing. The state it writes is byte-identical
+    /// to what `create_launch` writes — `enabled: false`, every field zero — which
+    /// is "Big Red off", the only truthful state for a market created before the
+    /// feature existed. Turning it ON is `configure_big_red`, which is
+    /// `has_one = creator`. So anyone may unbrick a market and nobody can
+    /// configure one they do not own.
+    ///
+    /// `init` (not `init_if_needed`) on purpose: calling it twice fails harmlessly
+    /// rather than opening a re-initialisation path that could clear a live latch.
+    pub fn init_big_red_state(ctx: Context<InitBigRedState>) -> Result<()> {
+        let brs = &mut ctx.accounts.big_red_state;
+        brs.mint = ctx.accounts.market.mint;
+        brs.enabled = false;
+        brs.buyback_bps = 0;
+        brs.target_sol = 0;
+        brs.auto_fired = false;
+        brs.bump = ctx.bumps.big_red_state;
+        Ok(())
+    }
+
     pub fn configure_big_red(
         ctx: Context<ConfigureBigRed>,
         enabled: bool,
@@ -632,7 +882,7 @@ pub mod sigma_launchpad_bigred {
         // non-zero target_sol so configure can't advertise an AUTO threshold that
         // will never honor (MANUAL stays available regardless).
         require!(
-            !(ctx.accounts.market.big_red_auto_fired && target_sol != 0),
+            !(ctx.accounts.big_red_state.auto_fired && target_sol != 0),
             LaunchpadError::BigRedAutoAlreadyFired
         );
 
@@ -656,10 +906,11 @@ pub mod sigma_launchpad_bigred {
         }
 
         let m = &mut ctx.accounts.market;
-        m.big_red_enabled = enabled;
-        m.big_red_buyback_bps = buyback_bps;
-        m.big_red_target_sol = target_sol;
-        // big_red_auto_fired is intentionally untouched — the AUTO latch is terminal.
+        let brs = &mut ctx.accounts.big_red_state;
+        brs.enabled = enabled;
+        brs.buyback_bps = buyback_bps;
+        brs.target_sol = target_sol;
+        // auto_fired is intentionally untouched — the AUTO latch is terminal.
         emit!(BigRedConfigured {
             mint: m.mint,
             creator: m.creator,
@@ -713,11 +964,13 @@ pub mod sigma_launchpad_bigred {
     pub fn execute_big_red(ctx: Context<ExecuteBigRed>) -> Result<()> {
         let (enabled, buyback_bps, target_sol, auto_fired, creator_key, mint_key) = {
             let m = &ctx.accounts.market;
+            // Config and latch from the sibling PDA; identity from Market.
+            let brs = &ctx.accounts.big_red_state;
             (
-                m.big_red_enabled,
-                m.big_red_buyback_bps,
-                m.big_red_target_sol,
-                m.big_red_auto_fired,
+                brs.enabled,
+                brs.buyback_bps,
+                brs.target_sol,
+                brs.auto_fired,
                 m.creator,
                 m.mint,
             )
@@ -759,10 +1012,28 @@ pub mod sigma_launchpad_bigred {
             // MANUAL — creator/keeper, repeatable, anti-spam floor doubles as the
             // re-arm gate. Also the only path for LARGE-tier pools.
             require!(is_keeper, LaunchpadError::Unauthorized);
-            require!(
-                pot >= MIN_BIGRED_MANUAL_REFIRE_LAMPORTS,
-                LaunchpadError::BigRedUnderfunded
-            );
+            // ⚠️ THE CLAMP WINS, AND THE FLOOR YIELDS TO IT.
+            // `pot` is already clamped to depth_cap = 0.5% of pool depth, and
+            // the anti-spam floor is an ABSOLUTE 0.1 SOL. Those two are jointly
+            // unsatisfiable below 20 SOL of pool depth: 0.5% of anything under
+            // 20 SOL is under 0.1 SOL, so `pot` can never reach the floor no
+            // matter how much the vault holds. Graduation seeds 85 SOL, so a
+            // fresh pool is fine — but a pool that trades down past 20 SOL
+            // leaves the creator's accrued fees behind a feature they paid for,
+            // firable only by reclaiming the vault.
+            //
+            // The clamp is the MEV bound and is not negotiable; the floor is
+            // anti-spam on a path that is creator/keeper-only and self-funded.
+            // So the floor is capped by the clamp, which makes both
+            // simultaneously satisfiable at every depth by construction.
+            //
+            // NOT applied to the AUTO arm above, deliberately: there, failing
+            // closed is the CORRECT failure. An auto-fire that cannot reach its
+            // floor simply does not happen and the one-shot latch stays armed,
+            // which is exactly what the minimum-fill guard exists to protect.
+            // Yielding there would let a thin pool burn the latch on dust.
+            let manual_floor = MIN_BIGRED_MANUAL_REFIRE_LAMPORTS.min(depth_cap);
+            require!(pot >= manual_floor, LaunchpadError::BigRedUnderfunded);
             true
         };
 
@@ -782,7 +1053,8 @@ pub mod sigma_launchpad_bigred {
         // ── LEG A: pure buyback → creator's token ATA ──
         if buyback_sol >= MIN_BUY_LAMPORTS {
             let (sr, tr) = (pool0.sol_reserves, pool0.token_reserves);
-            let quote = big_red::expected_buy_out(buyback_sol, sr, tr, large_cap)?;
+            let quote =
+                big_red::expected_buy_out(buyback_sol, sr, tr, large_cap, pool0.graduated)?;
             let min_out = big_red::floor_with_band(quote)?;
             sigma_dex::cpi::swap(
                 CpiContext::new_with_signer(
@@ -821,7 +1093,8 @@ pub mod sigma_launchpad_bigred {
                 // Refresh reserves after LEG A and quote the lp-buy.
                 let pool1 = read_pool(&ctx.accounts.pool.to_account_info())?;
                 let (sr, tr) = (pool1.sol_reserves, pool1.token_reserves);
-                let quote = big_red::expected_buy_out(lp_buy_sol, sr, tr, large_cap)?;
+                let quote =
+                    big_red::expected_buy_out(lp_buy_sol, sr, tr, large_cap, pool1.graduated)?;
                 let min_out = big_red::floor_with_band(quote)?;
                 sigma_dex::cpi::swap(
                     CpiContext::new_with_signer(
@@ -930,7 +1203,7 @@ pub mod sigma_launchpad_bigred {
         // Latch (AUTO only) + event. Written AFTER the CPIs so any revert rolls
         // the flag back too (no fired-but-undeployed strand).
         if !manual {
-            ctx.accounts.market.big_red_auto_fired = true;
+            ctx.accounts.big_red_state.auto_fired = true;
         }
         emit!(BigRedFired {
             mint: mint_key,
@@ -956,7 +1229,7 @@ pub mod sigma_launchpad_bigred {
     /// no token/LP residue to sweep (e.g. a never-fired launch).
     pub fn reclaim_big_red(ctx: Context<ReclaimBigRed>) -> Result<()> {
         require!(
-            !ctx.accounts.market.big_red_enabled
+            !ctx.accounts.big_red_state.enabled
                 || ctx.accounts.market.status != MarketStatus::Graduated
                 || !ctx.accounts.market.migrated,
             LaunchpadError::BigRedNotReclaimable
@@ -1028,6 +1301,53 @@ pub mod sigma_launchpad_bigred {
         }
         Ok(())
     }
+
+    /// Sweep a stalled market's accrued LP reserve to the platform treasury.
+    ///
+    /// ── WHY THIS EXISTS ──
+    /// `lp_fee_reserve` had exactly one exit — `graduate` — which requires the
+    /// curve to be bought out. Most launches never get there, so without this
+    /// the 0.20% LP leg of every trade on every failed launch is stranded in a
+    /// program-owned PDA that nobody can reach. That is the same fund trap
+    /// already closed on the EVM curve (sweepStalledReserve), and it is a
+    /// standing rule: a bucket whose only exit is a threshold most launches
+    /// never cross is a permanent loss.
+    ///
+    /// ── PERMISSIONLESS, AND TIME-BOXED ──
+    /// Anyone may call it, but only once the market is BOTH un-graduated and
+    /// older than STALL_PERIOD_SECONDS. Authority-only would be a standing
+    /// claim on live markets' funds; the age gate is what stops it being usable
+    /// against a launch that is merely slow.
+    ///
+    /// It cannot touch `real_sol_reserves`, so holders keep their ability to
+    /// sell back to the curve at every point, and it cannot run after
+    /// graduation, where that SOL is already committed to `lp_reserved_sol`.
+    pub fn sweep_stalled_lp_reserve(ctx: Context<SweepStalledLpReserve>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let (last_activity_at, status, amount) = {
+            let m = &ctx.accounts.market;
+            (
+                m.last_activity_at,
+                m.status,
+                m.lp_fee_reserve
+                    .checked_add(m.protocol_fee_reserve)
+                    .ok_or(LaunchpadError::MathOverflow)?,
+            )
+        };
+        require!(status == MarketStatus::Active, LaunchpadError::AlreadyGraduated);
+        require!(
+            now.saturating_sub(last_activity_at) >= STALL_PERIOD_SECONDS,
+            LaunchpadError::NotStalled
+        );
+        require!(amount > 0, LaunchpadError::NothingToClaim);
+
+        debit_market(&ctx.accounts.market, &ctx.accounts.treasury, amount)?;
+        let m = &mut ctx.accounts.market;
+        m.lp_fee_reserve = 0;
+        m.protocol_fee_reserve = 0;
+        emit!(StalledReserveSwept { mint: m.mint, amount });
+        Ok(())
+    }
 }
 
 /* ── Helper: debit curve SOL from the program-owned Market PDA ───────────── */
@@ -1084,6 +1404,28 @@ pub struct InitializeConfig<'info> {
     pub config: Account<'info, Config>,
     #[account(mut)]
     pub payer: Signer<'info>,
+    // ── ONLY THE UPGRADE AUTHORITY MAY CLAIM THIS CONFIG ──
+    // Without this, the config PDA is claimable by whoever calls first after a
+    // fresh deploy: they name themselves `authority` and `platform_treasury`, which is
+    // a total takeover of the fee stream needing no exploit — just being
+    // earlier. The window is small by hand and reliably winnable by a bot
+    // watching for the deploy transaction.
+    //
+    // Binding it to the BPF upgrade authority needs no new secret: whoever can
+    // upgrade the program is already trusted with strictly more power than
+    // this instruction grants. The ProgramData account is bound by its OWN
+    // derivation — the PDA of [program_id] under the BPF upgradeable loader —
+    // so a caller cannot substitute another program's ProgramData on which
+    // THEY are the upgrade authority.
+    //
+    // Three sibling programs already carried this; these two were missed.
+    #[account(
+        seeds = [crate::ID.as_ref()],
+        seeds::program = anchor_lang::solana_program::bpf_loader_upgradeable::ID,
+        bump,
+        constraint = program_data.upgrade_authority_address == Some(payer.key()) @ LaunchpadError::Unauthorized,
+    )]
+    pub program_data: Account<'info, ProgramData>,
     pub system_program: Program<'info, System>,
 }
 
@@ -1130,6 +1472,17 @@ pub struct CreateLaunch<'info> {
     pub vault: UncheckedAccount<'info>,
     #[account(mut)]
     pub creator: Signer<'info>,
+    /// Big Red config + latch for this launch. Created for EVERY launch, Big Red
+    /// on or off, so buy/sell can REQUIRE it rather than read its absence as
+    /// "disabled" — which a caller could then forge by omission.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + BigRedState::INIT_SPACE,
+        seeds = [BIG_RED_STATE_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub big_red_state: Account<'info, BigRedState>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
     pub rent: Sysvar<'info, Rent>,
@@ -1150,11 +1503,33 @@ pub struct Buy<'info> {
     pub user: Signer<'info>,
     #[account(mut)]
     pub user_token: Account<'info, TokenAccount>,
-    /// CHECK: must equal config.platform_treasury (verified in handler? — add
-    /// constraint). Fee recipient.
+    /// CHECK: fee recipient = config.platform_treasury. Enforced by the
+    /// `address =` constraint on the next line, not in the handler.
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
-    /// PRESALE_FIXED only — per-contributor record.
+    /// CHECK: creator fee recipient, pinned to `market.creator`. Present so the
+    /// fork's account ORDINALS match programs/sigma-launchpad exactly — the two
+    /// share one client (buildBuyInstruction), and Anchor matches accounts
+    /// POSITIONALLY, so a fork missing this slot would push every later account
+    /// one position left and fail the `contribution` seed check on every buy.
+    #[account(mut, address = market.creator)]
+    pub creator: AccountInfo<'info>,
+    /// Per-contributor record — WRITTEN by PRESALE_FIXED only, but CREATED on
+    /// every launch mode. `init_if_needed` is an ACCOUNT CONSTRAINT: Anchor runs
+    /// it before the handler and cannot see `launch_mode`, so a FairLaunch /
+    /// PresaleWhitelist buy initialises this PDA too, at the buyer's expense
+    /// (8 + Contribution::INIT_SPACE = 82 bytes ≈ 0.00146 SOL rent), and the
+    /// curve branch never writes it — it is left zeroed (market/user =
+    /// Pubkey::default, amount = 0, bump = 0). Once per (market, buyer), not per
+    /// buy: the PDA is reused after the first. No instruction in this program
+    /// closes a Contribution, so that rent is unrecoverable, and a buyer funded
+    /// for exactly `sol_in` + tx fee fails their FIRST buy on the rent, not on
+    /// anything the error text names. `claim_presale` can never reach one of
+    /// these rows (WrongMode, then `has_one = user` vs a default pubkey).
+    /// The real fix is `Option<Account<'info, Contribution>>`, but that changes
+    /// the IDL and the account ORDINALS `buildBuyInstruction` /
+    /// `bigRedVaultKeys` emit (src/lib/solana/programs.ts), so it is gated on a
+    /// redeploy, not a source edit. Do not read this slot as presale-only.
     #[account(
         init_if_needed,
         payer = user,
@@ -1168,6 +1543,13 @@ pub struct Buy<'info> {
     /// non-Big-Red callers need not pass it (disabled path is unchanged).
     #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
     pub big_red_vault: Option<SystemAccount<'info>>,
+    /// Big Red config + latch — PDA ["bigred_state", mint]. REQUIRED, not
+    /// optional: it decides whether the creator's fee slice goes to their
+    /// buyback vault or their wallet, and that is not a trader's choice to make
+    /// by omitting an account. Created for every launch by create_launch, so it
+    /// always exists.
+    #[account(mut, seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()], bump = big_red_state.bump)]
+    pub big_red_state: Account<'info, BigRedState>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
 }
@@ -1187,10 +1569,20 @@ pub struct Sell<'info> {
     /// CHECK: fee recipient = config.platform_treasury.
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
+    /// CHECK: creator fee recipient, pinned to `market.creator`. See Buy.
+    #[account(mut, address = market.creator)]
+    pub creator: AccountInfo<'info>,
     /// Big Red vault — credited the redirected creator slice when enabled.
     /// Optional; absent on the disabled path.
     #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
     pub big_red_vault: Option<SystemAccount<'info>>,
+    /// Big Red config + latch — PDA ["bigred_state", mint]. REQUIRED, not
+    /// optional: it decides whether the creator's fee slice goes to their
+    /// buyback vault or their wallet, and that is not a trader's choice to make
+    /// by omitting an account. Created for every launch by create_launch, so it
+    /// always exists.
+    #[account(mut, seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()], bump = big_red_state.bump)]
+    pub big_red_state: Account<'info, BigRedState>,
     pub token_program: Program<'info, Token>,
 }
 
@@ -1204,6 +1596,20 @@ pub struct Graduate<'info> {
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
     pub signer: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct SweepStalledLpReserve<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut, seeds = [MARKET_SEED, market.mint.as_ref()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    /// CHECK: pinned to config.platform_treasury, exactly as on buy/sell. The
+    /// caller is anonymous, so an unpinned destination would let them name
+    /// themselves.
+    #[account(mut, address = config.platform_treasury)]
+    pub treasury: AccountInfo<'info>,
+    pub caller: Signer<'info>,
 }
 
 #[derive(Accounts)]
@@ -1258,6 +1664,26 @@ pub struct Migrate<'info> {
 /* ── Big Red V2 accounts ────────────────────────────────────────────────── */
 
 #[derive(Accounts)]
+pub struct InitBigRedState<'info> {
+    /// The market this state belongs to. Read-only: proves the mint is a launch
+    /// of THIS program, so the PDA cannot be created for an arbitrary key.
+    #[account(seeds = [MARKET_SEED, market.mint.as_ref()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    #[account(
+        init,
+        payer = payer,
+        space = 8 + BigRedState::INIT_SPACE,
+        seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()],
+        bump
+    )]
+    pub big_red_state: Account<'info, BigRedState>,
+    /// Anyone. They pay the rent and receive nothing.
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
 pub struct ConfigureBigRed<'info> {
     #[account(
         mut,
@@ -1269,6 +1695,9 @@ pub struct ConfigureBigRed<'info> {
     /// Big Red SOL vault — system-owned, dataless PDA ["bigred", mint].
     #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
     pub big_red_vault: SystemAccount<'info>,
+    /// Big Red config + latch — PDA ["bigred_state", mint].
+    #[account(mut, seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()], bump = big_red_state.bump)]
+    pub big_red_state: Account<'info, BigRedState>,
     #[account(mut)]
     pub creator: Signer<'info>,
     pub system_program: Program<'info, System>,
@@ -1309,6 +1738,9 @@ pub struct ExecuteBigRed<'info> {
     /// Big Red SOL vault — funds + signs the CPIs (system-owned dataless PDA).
     #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
     pub big_red_vault: SystemAccount<'info>,
+    /// Big Red config + latch — PDA ["bigred_state", mint].
+    #[account(mut, seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()], bump = big_red_state.bump)]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
     /// The cranker. Permissionless for AUTO; must be creator/keeper for MANUAL.
     /// Pays rent for any ATA created here so the vault's pot stays intact.
     #[account(mut)]
@@ -1407,6 +1839,9 @@ pub struct ReclaimBigRed<'info> {
     pub mint: Box<Account<'info, Mint>>,
     #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
     pub big_red_vault: SystemAccount<'info>,
+    /// Big Red config + latch — PDA ["bigred_state", mint].
+    #[account(mut, seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()], bump = big_red_state.bump)]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
     #[account(mut)]
     pub creator: Signer<'info>,
 

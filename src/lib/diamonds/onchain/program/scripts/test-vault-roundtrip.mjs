@@ -10,13 +10,16 @@ import { dasApi } from "@metaplex-foundation/digital-asset-standard-api";
 import { getAssetWithProof, transferV2 } from "@metaplex-foundation/mpl-bubblegum";
 import { Keypair } from "@solana/web3.js";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 const RPC = process.env.SOLANA_RPC_URL;
 const TIER = (process.argv[2] || "green").toLowerCase();
 const COST = 500;
 const COLL = "AAceUBrayQMx4TiVUBQNyrHfgXvMcJusJ3UYt5PZNqWd";
-const DISP_PATH = "/Users/maxgains/Documents/Claude/Projects/sigma app 1/.secrets/diamonds-dispenser-devnet.json";
+const DISP_PATH =
+  process.env.DIAMONDS_DISPENSER_SECRET_KEY ?? join(homedir(), ".sigma-keys/diamonds-dispenser-devnet.json");
 
 const prisma = new PrismaClient();
 const dispenser = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(DISP_PATH, "utf8"))));

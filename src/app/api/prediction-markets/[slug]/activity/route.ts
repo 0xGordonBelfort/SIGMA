@@ -11,11 +11,18 @@
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 
 export const dynamic = "force-dynamic";
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
+
+/** Base units → whole tokens (lamports / USDC 1e6) — mirrors
+ *  rawToTokens in predictions/escrow/bets/route.ts. */
+function rawToTokens(raw: bigint, currency: string): number {
+  return Number(raw) / (currency === "USDC" ? 1e6 : 1e9);
+}
 
 interface ActivityRow {
   betId: string;
@@ -67,6 +74,25 @@ export async function GET(
       },
     });
 
+    // Escrow-mirrored bets store TOKEN COUNTS in stakeUsdc (e.g. 0.05
+    // for a 0.05 SOL bet — predictions/escrow/bets fills the non-null
+    // AMM columns with stand-ins), so the $-formatted stake must be
+    // derived from stakeRaw + currency. SOL converts at the live
+    // oracle rate; if the oracle is DOWN the stake is emitted as "—"
+    // (both formatUsdc consumers render non-finite values as "—" —
+    // the trades route's rule: never invent a rate).
+    const needsSolUsd = bets.some(
+      (b) => b.depositTxHash !== null && b.currency === "SOL"
+    );
+    const solUsd = needsSolUsd ? await fetchSolUsd().catch(() => null) : null;
+    const stakeUsdOf = (bet: (typeof bets)[number]): string => {
+      if (bet.depositTxHash === null) return bet.stakeUsdc.toString();
+      if (bet.stakeRaw == null) return "—";
+      const tokens = rawToTokens(bet.stakeRaw, bet.currency ?? "SOL");
+      if (bet.currency === "USDC") return tokens.toString();
+      return solUsd != null ? (tokens * solUsd).toString() : "—";
+    };
+
     const activity: ActivityRow[] = bets.map((b) => ({
       betId: b.id,
       createdAt: b.createdAt.toISOString(),
@@ -78,7 +104,7 @@ export async function GET(
       outcomeId: b.outcome.id,
       outcomeLabel: b.outcome.label,
       side: b.outcome.label.toLowerCase() === "yes" ? "YES" : "NO",
-      stakeUsdc: b.stakeUsdc.toString(),
+      stakeUsdc: stakeUsdOf(b),
       priceAtBet: b.priceAtBet.toString(),
       shares: b.shares.toString(),
     }));

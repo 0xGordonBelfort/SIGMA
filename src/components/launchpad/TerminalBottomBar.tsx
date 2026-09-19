@@ -20,6 +20,7 @@
 // trade, posts to the timeline, or connects a real account).
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { createPortal } from "react-dom";
 import {
   Activity,
@@ -36,9 +37,9 @@ import {
   EyeOff,
   Link2,
   MessageCircle,
-  MoreVertical,
   Music2,
   Newspaper,
+  PictureInPicture2,
   PieChart,
   Plus,
   Quote,
@@ -54,7 +55,6 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useTerminalMode } from "@/components/nav/TerminalModeContext";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { BadgeIcon, type UserBadge } from "@/components/org/BadgeIcon";
 import {
@@ -65,10 +65,21 @@ import {
   type SigmaPool,
 } from "./liquidityMock";
 import { useLiquidityWatchlist } from "./liquidityWatchlist";
+import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import {
+  getTerminalEntryByMint,
+  terminalEntryFromLaunch,
+  type TerminalEntry,
+} from "./terminalData";
+import { useDexRows } from "./useDexRows";
 import { type ShareDMPayload, type ShareDMRecipient } from "./useShareDM";
 import { stashPendingShare } from "@/lib/pendingShare";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { makeReactionSource } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { Avatar } from "@/components/ui/Avatar";
 import { useRouter } from "next/navigation";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 type DrawerKey = "watchlist" | "wallets" | "pnl" | "alerts" | "feed" | "news";
 
@@ -110,8 +121,8 @@ function buildPnlSharePayload(
       },
     };
   }
-  const up = PNL_TOTAL.sol >= 0;
-  const primary = `${up ? "+" : ""}${PNL_TOTAL.sol.toFixed(1)} SOL`;
+  const up = PNL_TOTAL.usd >= 0;
+  const primary = `${up ? "+" : ""}$${Math.abs(PNL_TOTAL.usd).toLocaleString()}`;
   const secondary = `${up ? "+" : ""}${PNL_TOTAL.pct.toFixed(1)}%`;
   return {
     title: "My Sigma PnL",
@@ -157,21 +168,51 @@ export function TerminalBottomBar({
    *  by the Liquidity P&L drawer's "View all positions" CTA. */
   onOpenLiquidity?: (tab?: "positions") => void;
 }) {
+  // Live SOL price for the right-hand market stat — withheld ("—")
+  // while the oracle is down, never the old hardcoded figure.
+  const { price: bottomSolUsd } = useSolUsd();
+  // ── HYDRATION MOUNT GATE (the RelativeTime lesson) ──
+  // The server renders "—" (no oracle server-side), but useSolUsd can
+  // answer SYNCHRONOUSLY on the client's first render from its module
+  // cache — so hydration painted "$100.96" against the server's "—",
+  // React threw the recoverable hydration-mismatch error and regenerated
+  // the tree client-side (a visible repaint + the dev overlay pill).
+  // First client render now matches the server exactly; the price fills
+  // in one effect-tick later.
+  const [statsMounted, setStatsMounted] = useState(false);
+  useEffect(() => setStatsMounted(true), []);
   // Two layers of "open":
   //   • hovered — a transient PREVIEW shown while the cursor is over an icon
   //     (or over the open drawer). Clears shortly after the cursor leaves.
   //   • pinned  — a LOCKED drawer opened by clicking. Stays open until the
   //     user clicks the X, clicks outside, or clicks the same icon again.
   // The visible drawer is `pinned ?? hovered`.
-  // Liquidity mode re-skins the bar's green accents → blue. The status-dot
-  // glow is an inline boxShadow (CSS class overrides can't reach it), so flip
-  // it explicitly here.
-  const { liquidityMode } = useTerminalMode();
-  const statusGlow = liquidityMode ? "74,222,128" : "74,222,128";
+  // (`useTerminalMode`/`statusGlow` are gone with the "Stable · 75 FPS" pair
+  // they lit: the glow was a ternary whose two branches were the same string,
+  // and liquidityMode had no other reader in this file.)
   const [hovered, setHovered] = useState<DrawerKey | null>(null);
   const [pinned, setPinned] = useState<DrawerKey | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const active = pinned ?? hovered;
+
+  // Round 9: the header kit's watchlist square opens this drawer via a
+  // window event — the SigmaTopBar lives in a separate tree, so a tiny
+  // event bridge beats threading state through the whole layout.
+  useEffect(() => {
+    const openWatchlist = () => setPinned("watchlist");
+    window.addEventListener("sigma:open-watchlist", openWatchlist);
+    return () =>
+      window.removeEventListener("sigma:open-watchlist", openWatchlist);
+  }, []);
+
+  // Clip Studio reaction source (PnL drawers' React action). HOISTED here —
+  // the launcher must outlive the drawers: BottomDrawer hard-unmounts its
+  // children on close, and its outside-pointerdown / hover-leave close paths
+  // fire on the first interaction with the full-screen studio. Living at the
+  // bar level, the studio survives the drawer closing beneath it.
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
 
   // PnL card: hide the token ticker so a user can share PnL without revealing
   // which token it came from. Lifted here so the header dropdown (in the
@@ -251,20 +292,25 @@ export function TerminalBottomBar({
     <>
       <div
         data-terminalbar
-        className="hidden lg:flex fixed bottom-0 left-72 right-0 z-30 h-6 items-center justify-between gap-4 border-t border-white/[0.06] bg-ink-900/95 px-2.5 text-[11px] text-ink-400 backdrop-blur-md select-none"
+        // ── LEFT OFFSET FOLLOWS THE RAIL, NOT A LITERAL ────────────────
+        // `left-72` (288px) is only right while LeftSidebar is WIDE. At
+        // ≤1440 it collapses to w-[76px] and stamps `sigma-nav-collapsed`
+        // on itself (LeftSidebar.tsx:378) — AppShell's <main> is a flex
+        // sibling with no fixed padding, so content starts at 76px and a
+        // hard 288px left the bar floating with ~212px of bare page beside
+        // it at the 1440×790 target. The rail is frozen, so we read its
+        // own state class off <body> with :has() instead of duplicating
+        // the breakpoint. Pinning the rail open at ≤1440 drops the class
+        // and the 288px offset comes straight back.
+        className="hidden lg:flex fixed bottom-0 left-72 [body:has(.sigma-nav-collapsed)_&]:left-[76px] right-0 z-30 h-6 items-center justify-between gap-4 border-t border-white/[0.06] bg-ink-900/95 px-2.5 text-[11px] text-ink-400 backdrop-blur-md select-none"
       >
-        {/* LEFT — live status + quick navigation */}
+        {/* LEFT — quick navigation.
+            The "● Stable · 75 FPS" pair that used to open this row is GONE
+            (2026-08-12): both were literal JSX. Nothing sampled a frame time
+            and nothing measured a connection — permanently-visible chrome
+            asserting two metrics the app never took. There is no rAF sampler
+            here to replace them with, so they are deleted rather than faked. */}
         <div className="flex min-w-0 items-center gap-0.5">
-          <span className="inline-flex shrink-0 items-center gap-1.5 pr-1.5">
-            <span
-              className="h-1.5 w-1.5 rounded-full bg-green-400"
-              style={{ boxShadow: `0 0 6px rgba(${statusGlow},0.9)` }}
-            />
-            <span className="font-bold tracking-wide text-green-300">Stable</span>
-            <span className="text-ink-600">·</span>
-            <span className="tabular-nums text-ink-400">75 FPS</span>
-          </span>
-          <span className="mx-1 h-3 w-px shrink-0 bg-white/10" />
           <BarButton icon={<Star size={13} />} label="Watchlist" active={active === "watchlist"} onEnter={() => onIconEnter("watchlist")} onLeave={scheduleClose} onClick={() => onIconClick("watchlist")} />
           <BarButton icon={<Wallet size={13} />} label="Wallets" active={active === "wallets"} onEnter={() => onIconEnter("wallets")} onLeave={scheduleClose} onClick={() => onIconClick("wallets")} />
           <BarButton icon={<BarChart3 size={13} />} label="PnL" active={active === "pnl"} onEnter={() => onIconEnter("pnl")} onLeave={scheduleClose} onClick={() => onIconClick("pnl")} />
@@ -275,11 +321,26 @@ export function TerminalBottomBar({
 
         {/* RIGHT — market stats */}
         <div className="flex shrink-0 items-center gap-3 tabular-nums">
-          <BottomStat label="SOL" value="$171.41" tone="green" />
+          <BottomStat
+            label="SOL"
+            value={
+              statsMounted && bottomSolUsd != null
+                ? `$${bottomSolUsd.toLocaleString(undefined, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}`
+                : "—"
+            }
+            tone="green"
+          />
           <span className="h-3 w-px bg-white/10" />
           <BottomStat label="24h Vol" value="$619.2M" />
-          <span className="h-3 w-px bg-white/10" />
-          <BottomStat label="Gas" value="0.002" />
+          {/* The "Gas 0.002" stat is gone. It was a hardcoded native figure
+              with no unit and no dollar value — a raw SOL amount presented as
+              a headline stat, which the USD rule forbids outright. There is no
+              USD equivalent to put here either: it was never computed from
+              anything, so replacing it with a converted figure would just be
+              inventing a different number. */}
           <span className="hidden h-3 w-px bg-white/10 xl:block" />
           <span className="hidden xl:inline">
             <BottomStat label="TPS" value="1,803" />
@@ -317,7 +378,11 @@ export function TerminalBottomBar({
         <PnlModeToggle tab={pnlTab} onTab={setPnlTab} />
         <div className="min-h-0 flex-1">
           {pnlTab === "tokens" ? (
-            <PnlDrawer viewer={viewer} hideTicker={pnlHideTicker} />
+            <PnlDrawer
+              viewer={viewer}
+              hideTicker={pnlHideTicker}
+              onReact={setReactSource}
+            />
           ) : (
             <LiquidityPnlDrawer
               viewer={viewer}
@@ -325,6 +390,7 @@ export function TerminalBottomBar({
                 closeAll();
                 onOpenLiquidity?.("positions");
               }}
+              onReact={setReactSource}
             />
           )}
         </div>
@@ -338,6 +404,13 @@ export function TerminalBottomBar({
       <BottomDrawer open={active === "news"} icon={<Newspaper size={14} />} title="News" {...drawerProps}>
         <NewsDrawer />
       </BottomDrawer>
+
+      {/* Clip Studio in reaction mode (PnL React) — mounted at the bar
+          level so it survives the drawer's close/unmount cycle. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
     </>
   );
 }
@@ -479,7 +552,9 @@ function BottomDrawer({
         // bottom-left with a cushion off the w-72 (288px) nav. `bottom-6`
         // (= the 24px status bar height) butts it flush against the bar with
         // NO gap; the bottom corners are squared so the join is seamless.
-        "fixed bottom-6 left-[19.5rem] z-[200] flex w-[380px] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-white/10 bg-ink-900/95 shadow-[0_-2px_70px_-12px_rgba(0,0,0,0.92)] backdrop-blur-xl transition-all duration-200 ease-out",
+        // 19.5rem = 288 + a 24px cushion; the collapsed rail is 76px, so the
+        // same cushion there is 100px (6.25rem). Same :has() hook as the bar.
+        "fixed bottom-6 left-[19.5rem] [body:has(.sigma-nav-collapsed)_&]:left-[6.25rem] z-[200] flex w-[380px] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-white/10 bg-ink-900/95 shadow-[0_-2px_70px_-12px_rgba(0,0,0,0.92)] backdrop-blur-xl transition-all duration-200 ease-out",
         heightClass,
         shown ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0"
       )}
@@ -519,45 +594,11 @@ function BottomDrawer({
   );
 }
 
-/* ── Three-dot repost menu (presentational) ──────────────────────────
- * Sits on social-style rows where reposting to the timeline makes sense.
- * Opens UPWARD (panels live near the bottom of the screen). */
-function RepostMenu({ extra }: { extra?: { icon: ReactNode; label: string }[] }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: PointerEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointer);
-    return () => document.removeEventListener("pointerdown", onPointer);
-  }, [open]);
-  return (
-    <span ref={ref} className="relative shrink-0">
-      <button
-        type="button"
-        aria-label="More actions"
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((o) => !o);
-        }}
-        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white"
-      >
-        <MoreVertical size={14} />
-      </button>
-      {open && (
-        <div className="absolute bottom-full right-0 z-10 mb-1 w-44 rounded-lg border border-white/10 bg-ink-800 p-1 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.9)]">
-          <MenuItem icon={<Repeat2 size={13} />} label="Repost to timeline" onClick={() => setOpen(false)} />
-          <MenuItem icon={<Share2 size={13} />} label="Share" onClick={() => setOpen(false)} />
-          {extra?.map((x) => (
-            <MenuItem key={x.label} icon={x.icon} label={x.label} onClick={() => setOpen(false)} />
-          ))}
-        </div>
-      )}
-    </span>
-  );
-}
+/* (The old "RepostMenu" ⋮ — Repost to timeline / Share / Remove / Stop
+ * tracking — was purely presentational: every item only closed the menu.
+ * Destructive-looking no-ops are worse than no menu, so it's removed
+ * until the actions are actually wired. MenuItem below stays — the PnL
+ * drawers' Post/Quote/React menus use it with real handlers.) */
 
 function MenuItem({ icon, label, onClick }: { icon: ReactNode; label: string; onClick: () => void }) {
   return (
@@ -663,7 +704,229 @@ function WatchlistTab({
   );
 }
 
+/** The fields a watchlist row actually renders. Deliberately narrower than
+ *  TerminalEntry: a REAL mint resolves through GET /api/launchpad/[mint],
+ *  which carries none of the board metrics — running it through
+ *  terminalEntryFromLaunch would hash-seed fabricated insider/sniper/holder
+ *  numbers onto a real token just to satisfy the wider type. */
+interface WatchlistToken {
+  mint: string;
+  ticker: string;
+  name: string;
+  emoji: string;
+  marketCapUsd: number;
+  change24h: number;
+}
+
+function toWatchlistToken(launch: TerminalEntry["launch"]): WatchlistToken {
+  return {
+    mint: launch.mint,
+    ticker: launch.ticker,
+    name: launch.name,
+    emoji: launch.emoji,
+    marketCapUsd: launch.marketCapUsd,
+    change24h: launch.change24h,
+  };
+}
+
+/** Same base58 guard /api/launchpad/[mint] applies to its path param —
+ *  checked here so a tampered localStorage entry never costs a request. */
+const WATCHLIST_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+/** Resolved real (DB-backed) mints, module-scoped so reopening the drawer —
+ *  or mounting a second watchlist surface — repaints instantly instead of
+ *  refetching. A cached `null` is a DEFINITIVE miss (400/404): the launch
+ *  does not exist, so we stop asking. Transient failures are left uncached. */
+const REAL_MINT_CACHE = new Map<string, WatchlistToken | null>();
+
+/** How many unknown mints one resolve pass looks up. Favorites are capped at
+ *  500, and a cold drawer would otherwise fire that many requests at once;
+ *  each finished pass caches its results, so the next pass drains the rest. */
+const WATCHLIST_LOOKUPS_PER_PASS = 25;
+
+/** The fields we read off GET /api/launchpad/[mint]. Structural on purpose so
+ *  this client component never imports the Prisma-typed serializer (same
+ *  convention as TokenLinkField). */
+interface ApiWatchlistLaunch {
+  mint?: unknown;
+  ticker?: unknown;
+  name?: unknown;
+  emoji?: unknown;
+  marketCapUsd?: unknown;
+  change24h?: unknown;
+}
+
+function finiteNum(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+
+async function fetchWatchlistToken(mint: string): Promise<WatchlistToken | null> {
+  const cached = REAL_MINT_CACHE.get(mint);
+  if (cached !== undefined) return cached;
+  if (!WATCHLIST_MINT_RE.test(mint)) {
+    REAL_MINT_CACHE.set(mint, null);
+    return null;
+  }
+  try {
+    const res = await fetch(`/api/launchpad/${encodeURIComponent(mint)}`, {
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      // 400/404 are final answers about this mint; a 5xx is not — leaving it
+      // uncached lets the next open retry rather than hiding the token forever.
+      if (res.status === 400 || res.status === 404) REAL_MINT_CACHE.set(mint, null);
+      return null;
+    }
+    const data = (await res.json().catch(() => null)) as
+      | { launch?: ApiWatchlistLaunch }
+      | null;
+    const raw = data?.launch;
+    const resolvedMint = typeof raw?.mint === "string" ? raw.mint : null;
+    if (!raw || !resolvedMint) {
+      REAL_MINT_CACHE.set(mint, null);
+      return null;
+    }
+    const token: WatchlistToken = {
+      mint: resolvedMint,
+      ticker: typeof raw.ticker === "string" ? raw.ticker : resolvedMint.slice(0, 4),
+      name: typeof raw.name === "string" ? raw.name : resolvedMint.slice(0, 4),
+      emoji: typeof raw.emoji === "string" && raw.emoji ? raw.emoji : "🪙",
+      marketCapUsd: finiteNum(raw.marketCapUsd),
+      change24h: finiteNum(raw.change24h),
+    };
+    REAL_MINT_CACHE.set(mint, token);
+    return token;
+  } catch {
+    return null; // network blip — uncached, so the next open retries
+  }
+}
+
+/** Starred tokens — reads the SAME useLocalFavorites store (mint-keyed,
+ *  localStorage `sigma:dex-favorites`) the DEX table's star column, the
+ *  board rows' "Add to Watchlist" and the carousel cards' ★ chip write
+ *  to, so starring anywhere shows up here live.
+ *
+ *  Resolution order is fixtures-then-API: the board pool + DEX screener
+ *  universe answer synchronously, and anything they don't know is a REAL
+ *  TokenLaunch mint (board rows star `launch.mint` straight from the DB), so
+ *  it goes to GET /api/launchpad/[mint]. Do NOT drop back to
+ *  "fixtures or nothing" — that silently vanished every real token a user
+ *  starred, with no error and no empty-state explanation.
+ *
+ *  The old demo rows remain only as the nothing-starred-yet placeholder. */
 function TokensWatchlist() {
+  const favorites = useLocalFavorites();
+  // The DEX screener's universe (the Dex Boost rail's source). Real market
+  // rows now rather than a deterministic 50, so the lookup rebuilds when the
+  // shared store refreshes instead of being built once.
+  const { rows: dexRows } = useDexRows();
+  const dexByMint = useMemo(() => {
+    const m = new Map<string, TerminalEntry>();
+    for (const r of dexRows) {
+      m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, r.bucket));
+    }
+    return m;
+  }, [dexRows]);
+  const [realByMint, setRealByMint] = useState<Map<string, WatchlistToken | null>>(
+    () => new Map(REAL_MINT_CACHE)
+  );
+  const [resolving, setResolving] = useState(false);
+
+  const { tokens: starredTokens, pending } = useMemo(() => {
+    const tokens: WatchlistToken[] = [];
+    const pending: string[] = [];
+    for (const mint of favorites.mints) {
+      const entry = getTerminalEntryByMint(mint) ?? dexByMint.get(mint) ?? null;
+      if (entry) {
+        tokens.push(toWatchlistToken(entry.launch));
+        continue;
+      }
+      const real = realByMint.get(mint);
+      // undefined = never looked up → queue it. null = looked up and the
+      // launch genuinely doesn't exist → nothing to render for it.
+      if (real) tokens.push(real);
+      else if (real === undefined) pending.push(mint);
+    }
+    return { tokens, pending };
+  }, [favorites.mints, dexByMint, realByMint]);
+
+  // Join into a stable key so the effect re-runs on the mint SET, not on the
+  // fresh array identity every render.
+  const pendingKey = pending.slice(0, WATCHLIST_LOOKUPS_PER_PASS).join(",");
+  useEffect(() => {
+    if (!pendingKey) return;
+    let cancelled = false;
+    setResolving(true);
+    void (async () => {
+      const found = new Map<string, WatchlistToken | null>();
+      for (const mint of pendingKey.split(",")) {
+        found.set(mint, await fetchWatchlistToken(mint));
+      }
+      // A cancelled pass still populated REAL_MINT_CACHE above, so a remount
+      // picks the results up without re-requesting.
+      if (cancelled) return;
+      setRealByMint((prev) => {
+        const next = new Map(prev);
+        for (const [mint, token] of found) next.set(mint, token);
+        return next;
+      });
+      setResolving(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingKey]);
+
+  if (starredTokens.length > 0) {
+    return (
+      <div className="space-y-1" data-testid="tokens-watchlist-real">
+        {starredTokens.map((t) => (
+          <div key={t.mint} className="flex items-center gap-2.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2 transition hover:border-white/12 hover:bg-white/[0.05]">
+            <EmojiAvatar emoji={t.emoji} />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1">
+                <span className="truncate text-[13px] font-extrabold text-white">{t.name}</span>
+                <span className="shrink-0 text-[10px] font-bold text-ink-400">${t.ticker}</span>
+              </div>
+              <div className="text-[10px] text-ink-500">MC {fmtCompactUsd(t.marketCapUsd)}</div>
+            </div>
+            <Delta pct={t.change24h} />
+            <button
+              type="button"
+              onClick={() => favorites.toggle(t.mint)}
+              aria-label="Remove from watchlist"
+              title="Remove from watchlist"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-yellow-300 transition hover:bg-white/10"
+            >
+              <Star size={13} fill="currentColor" />
+            </button>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  // Starred mints exist but none has resolved yet — say so rather than
+  // claiming the watchlist is empty while the lookups are still in flight.
+  if (resolving || pending.length > 0) {
+    return (
+      <div className="px-2 py-6 text-center text-[11px] text-ink-500">
+        Loading your watchlist…
+      </div>
+    );
+  }
+
+  // Nothing starred. The hardcoded WATCHLIST below is a mockup fixture —
+  // demo seam only; a real user with an empty watchlist gets told so rather
+  // than shown four tokens they never starred.
+  if (!DEMO_MODE) {
+    return (
+      <div className="px-2 py-6 text-center text-[11px] text-ink-500">
+        Nothing on your watchlist yet — tap ★ on any token to add it.
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-1">
       {WATCHLIST.map((t) => (
@@ -677,7 +940,6 @@ function TokensWatchlist() {
             <div className="text-[10px] text-ink-500">MC {t.mc}</div>
           </div>
           <Delta pct={t.change} />
-          <RepostMenu extra={[{ icon: <Trash2 size={13} />, label: "Remove" }]} />
         </div>
       ))}
     </div>
@@ -771,6 +1033,15 @@ const WALLETS = [
 ];
 
 function WalletsDrawer() {
+  // WALLETS is invented: made-up KOL names, truncated addresses and PnL
+  // figures, presented as tracked smart money. Demo seam only.
+  if (!DEMO_MODE) {
+    return (
+      <div className="px-2 py-6 text-center text-[11px] text-ink-500">
+        Wallet tracking isn&apos;t live yet.
+      </div>
+    );
+  }
   return (
     <div className="space-y-1">
       {WALLETS.map((w) => (
@@ -791,7 +1062,6 @@ function WalletsDrawer() {
             {w.pnl >= 0 ? "+" : ""}
             {w.pnl}
           </span>
-          <RepostMenu extra={[{ icon: <BellRing size={13} />, label: "Stop tracking" }]} />
         </div>
       ))}
     </div>
@@ -801,12 +1071,20 @@ function WalletsDrawer() {
 /* ── PnL ─────────────────────────────────────────────────────────── */
 
 // Per-token + total PnL. Selecting a chip re-prices the share card.
-const PNL_TOTAL = { sol: 34.1, pct: 18.4 };
-const PNL_POSITIONS = [
-  { emoji: "🐿️", ticker: "PNUT", sol: 22.4, pct: 41.2 },
-  { emoji: "💪", ticker: "GIGA", sol: 11.8, pct: 28.0 },
-  { emoji: "😺", ticker: "POPCAT", sol: -4.1, pct: -9.3 },
-];
+// INVENTED figures. These render as the signed-in user's own realised PnL
+// and feed a share card that can be posted / DM'd under their identity, so a
+// user could broadcast a +34.1 SOL result they never made. Demo seam only —
+// outside demo the drawer shows its empty state until a real positions feed
+// is wired.
+// USD-first (founder 2026-08-23): the demo PnL fixture is DOLLARS.
+const PNL_TOTAL = DEMO_MODE ? { usd: 5230, pct: 18.4 } : { usd: 0, pct: 0 };
+const PNL_POSITIONS = !DEMO_MODE
+  ? []
+  : [
+      { emoji: "🐿️", ticker: "PNUT", usd: 3440, pct: 41.2 },
+      { emoji: "💪", ticker: "GIGA", usd: 1810, pct: 28.0 },
+      { emoji: "😺", ticker: "POPCAT", usd: -630, pct: -9.3 },
+    ];
 
 function shortAddr(a: string): string {
   return a.length > 10 ? `${a.slice(0, 4)}…${a.slice(-4)}` : a;
@@ -1074,7 +1352,8 @@ function ShareSheet({
           // rounded-t-2xl) so opening Share never resizes the drawer — only the
           // inner content swaps. The Recent list scrolls within the fixed box.
           // Solid background, NO backdrop-blur (the rest of the screen stays clear).
-          "fixed bottom-6 left-[19.5rem] flex h-[440px] max-h-[80vh] w-[380px] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-white/10 bg-ink-900 shadow-[0_-2px_70px_-12px_rgba(0,0,0,0.92)] transition-all duration-200 ease-out",
+          // Left offset tracks the rail exactly like the drawer above.
+          "fixed bottom-6 left-[19.5rem] [body:has(.sigma-nav-collapsed)_&]:left-[6.25rem] flex h-[440px] max-h-[80vh] w-[380px] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-white/10 bg-ink-900 shadow-[0_-2px_70px_-12px_rgba(0,0,0,0.92)] transition-all duration-200 ease-out",
           shown ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0"
         )}
       >
@@ -1291,9 +1570,13 @@ function PnlHeaderControls({
 function PnlDrawer({
   viewer,
   hideTicker,
+  onReact,
 }: {
   viewer?: TerminalViewer | null;
   hideTicker?: boolean;
+  /** Hands the React subject UP to TerminalBottomBar's launcher — the
+   *  drawer unmounts on close, so the studio can't live down here. */
+  onReact: (source: ReactionSourceClip) => void;
 }) {
   // Presentational. Save / Post are safe stubs (posting to For You would
   // require explicit confirmation + a real pipeline). Profile data is the
@@ -1328,7 +1611,7 @@ function PnlDrawer({
   const badges = viewer?.badges ?? [];
 
   const cur = sel === null ? PNL_TOTAL : PNL_POSITIONS[sel];
-  const up = cur.sol >= 0;
+  const up = cur.usd >= 0;
 
   return (
     <div className="flex h-full flex-col gap-3">
@@ -1390,8 +1673,7 @@ function PnlDrawer({
                 )}
                 style={up ? { textShadow: "0 0 24px rgba(74,222,128,0.5)" } : undefined}
               >
-                {up ? "+" : ""}
-                {cur.sol.toFixed(1)} SOL
+                {up ? "+" : ""}${Math.abs(cur.usd).toLocaleString()}
               </div>
               <div className={cn("mt-1 text-[16px] font-extrabold", up ? "text-green-400" : "text-rose-400")}>
                 {up ? "+" : ""}
@@ -1470,10 +1752,30 @@ function PnlDrawer({
                   setPostMenu(false);
                 }}
               />
+              <MenuItem
+                icon={<PictureInPicture2 size={13} />}
+                label="React"
+                onClick={() => {
+                  setPostMenu(false);
+                  onReact(
+                    makeReactionSource({
+                      id: sel === null ? "terminal-pnl-portfolio" : `terminal-pnl-${PNL_POSITIONS[sel].ticker}`,
+                      title: sel === null ? "My Sigma PnL" : `My $${PNL_POSITIONS[sel].ticker} PnL`,
+                      postText: `My ${sel === null ? "Portfolio" : `$${PNL_POSITIONS[sel].ticker}`} PnL on Sigma 📈 — ${up ? "+" : ""}$${Math.abs(cur.usd).toLocaleString()} (${up ? "+" : ""}${cur.pct.toFixed(1)}%)`,
+                      author: {
+                        username: viewer?.username ?? "you",
+                        displayName: name,
+                        avatarUrl,
+                      },
+                    })
+                  );
+                }}
+              />
             </div>
           )}
         </div>
       </div>
+
     </div>
   );
 }
@@ -1528,7 +1830,7 @@ function OpenPositionsDropdown({
             active={sel === null}
             emoji="📊"
             label="Portfolio (Total)"
-            sol={PNL_TOTAL.sol}
+            usd={PNL_TOTAL.usd}
             pct={PNL_TOTAL.pct}
             onClick={() => {
               onSelect(null);
@@ -1541,7 +1843,7 @@ function OpenPositionsDropdown({
               active={sel === i}
               emoji={p.emoji}
               label={`$${p.ticker}`}
-              sol={p.sol}
+              usd={p.usd}
               pct={p.pct}
               onClick={() => {
                 onSelect(i);
@@ -1562,14 +1864,14 @@ function PositionOption({
   active,
   emoji,
   label,
-  sol,
+  usd,
   pct,
   onClick,
 }: {
   active: boolean;
   emoji: string;
   label: string;
-  sol: number;
+  usd: number;
   pct: number;
   onClick: () => void;
 }) {
@@ -1591,8 +1893,7 @@ function PositionOption({
       <div className="min-w-0 flex-1">
         <div className="truncate text-[12.5px] font-extrabold text-white">{label}</div>
         <div className="text-[10px] tabular-nums text-ink-500">
-          {up ? "+" : ""}
-          {sol.toFixed(1)} SOL
+          {up ? "+" : ""}${Math.abs(usd).toLocaleString()}
         </div>
       </div>
       <span
@@ -1638,9 +1939,13 @@ function ActionButton({
 function LiquidityPnlDrawer({
   viewer,
   onOpenPositions,
+  onReact,
 }: {
   viewer?: TerminalViewer | null;
   onOpenPositions: () => void;
+  /** Hands the React subject UP to TerminalBottomBar's launcher — the
+   *  drawer unmounts on close, so the studio can't live down here. */
+  onReact: (source: ReactionSourceClip) => void;
 }) {
   const [saved, setSaved] = useState(false);
   const [posted, setPosted] = useState<null | "repost" | "quote">(null);
@@ -1955,10 +2260,33 @@ function LiquidityPnlDrawer({
                   setPostMenu(false);
                 }}
               />
+              <MenuItem
+                icon={<PictureInPicture2 size={13} />}
+                label="React"
+                onClick={() => {
+                  setPostMenu(false);
+                  onReact(
+                    makeReactionSource({
+                      id: posSel === null ? "terminal-liquidity-pnl-portfolio" : `terminal-liquidity-pnl-${footerLabel}`,
+                      title: posSel === null ? "My Liquidity PnL" : `My ${footerLabel} PnL`,
+                      postText:
+                        posSel === null
+                          ? `My Liquidity PnL on Sigma 💧 — ${fmtCompactUsd(cardValue)} across ${positions.length} pools (${summary.weightedApr.toFixed(1)}% avg APR)`
+                          : `My ${footerLabel} liquidity on Sigma 💧 — ${fmtCompactUsd(cardValue)} (${posSel.apr.toFixed(1)}% APR)`,
+                      author: {
+                        username: viewer?.username ?? "you",
+                        displayName: name,
+                        avatarUrl,
+                      },
+                    })
+                  );
+                }}
+              />
             </div>
           )}
         </div>
       </div>
+
     </div>
   );
 }
@@ -1991,55 +2319,240 @@ function PnlStat({
 
 /* ── Alerts ──────────────────────────────────────────────────────── */
 
-const ALERTS = [
-  { ticker: "WIF", cond: "≥ $3.50", armed: true },
-  { ticker: "BONK", cond: "≤ $0.000018", armed: true },
-  { ticker: "PNUT", cond: "+25% in 1h", armed: false },
-];
+// localStorage-backed price alerts — the drawer used to render a fixed
+// fixture list ("GIGA crossed $2M…") as if it were the user's own alerts,
+// with a dead "+ New" button. Storage grammar mirrors useLocalFavorites
+// (read/write + in-tab sync event + cross-tab "storage" listener), keyed
+// "sigma:price-alerts". Nothing evaluates these yet — creating one only
+// stores it — so the drawer says so instead of inventing notifications.
+interface PriceAlert {
+  id: string;
+  ticker: string;
+  cond: string;
+  armed: boolean;
+}
+const ALERTS_STORAGE_KEY = "sigma:price-alerts";
+const ALERTS_SYNC_EVENT = "sigma:price-alerts:sync";
+const MAX_ALERTS = 50;
 
-const NOTIFS = [
-  { text: "GIGA crossed $2M market cap", time: "4m" },
-  { text: "Cupsey opened a 12 SOL POPCAT position", time: "18m" },
-  { text: "WAFFLES is 90% to graduation", time: "1h" },
-];
+function readPriceAlerts(): PriceAlert[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(ALERTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    // Defensive: enforce shape + length cap on read so a tampered
+    // localStorage value can't blow up the drawer.
+    return parsed
+      .filter(
+        (x): x is PriceAlert =>
+          !!x &&
+          typeof x === "object" &&
+          typeof (x as PriceAlert).id === "string" &&
+          typeof (x as PriceAlert).ticker === "string" &&
+          typeof (x as PriceAlert).cond === "string" &&
+          typeof (x as PriceAlert).armed === "boolean"
+      )
+      .slice(0, MAX_ALERTS);
+  } catch {
+    return [];
+  }
+}
+
+function writePriceAlerts(alerts: PriceAlert[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      ALERTS_STORAGE_KEY,
+      JSON.stringify(alerts.slice(0, MAX_ALERTS))
+    );
+    // Microtask, not synchronous — same reasoning as useLocalFavorites'
+    // sync event (never setState other mounts mid-click-handler).
+    queueMicrotask(() =>
+      window.dispatchEvent(new CustomEvent(ALERTS_SYNC_EVENT))
+    );
+  } catch {
+    /* quota / private mode — alerts just don't persist */
+  }
+}
+
+function usePriceAlerts() {
+  const [alerts, setAlerts] = useState<PriceAlert[]>(() => readPriceAlerts());
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const refresh = () => setAlerts(readPriceAlerts());
+    window.addEventListener("storage", refresh);
+    window.addEventListener(ALERTS_SYNC_EVENT, refresh);
+    return () => {
+      window.removeEventListener("storage", refresh);
+      window.removeEventListener(ALERTS_SYNC_EVENT, refresh);
+    };
+  }, []);
+  const add = (ticker: string, cond: string) =>
+    setAlerts((prev) => {
+      const next = [
+        {
+          id: `pa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          ticker,
+          cond,
+          armed: true,
+        },
+        ...prev,
+      ].slice(0, MAX_ALERTS);
+      writePriceAlerts(next);
+      return next;
+    });
+  const toggleArmed = (id: string) =>
+    setAlerts((prev) => {
+      const next = prev.map((a) =>
+        a.id === id ? { ...a, armed: !a.armed } : a
+      );
+      writePriceAlerts(next);
+      return next;
+    });
+  const remove = (id: string) =>
+    setAlerts((prev) => {
+      const next = prev.filter((a) => a.id !== id);
+      writePriceAlerts(next);
+      return next;
+    });
+  return { alerts, add, toggleArmed, remove };
+}
 
 function AlertsDrawer() {
+  const { alerts, add, toggleArmed, remove } = usePriceAlerts();
+  const [creating, setCreating] = useState(false);
+  const [ticker, setTicker] = useState("");
+  const [cond, setCond] = useState("");
+
+  const submit = () => {
+    const t = ticker.trim().replace(/^\$/, "").toUpperCase();
+    const c = cond.trim();
+    if (!t || !c) return;
+    add(t, c);
+    setTicker("");
+    setCond("");
+    setCreating(false);
+  };
+
   return (
     <div className="space-y-3">
       <div>
         <div className="mb-1.5 flex items-center justify-between">
           <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">Price alerts</span>
-          <button type="button" className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10.5px] font-bold text-ink-200 transition hover:bg-white/10 hover:text-white">
-            <Plus size={11} /> New
+          <button
+            type="button"
+            onClick={() => setCreating((o) => !o)}
+            aria-expanded={creating}
+            className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10.5px] font-bold text-ink-200 transition hover:bg-white/10 hover:text-white"
+          >
+            {creating ? <X size={11} /> : <Plus size={11} />} {creating ? "Cancel" : "New"}
           </button>
         </div>
-        <div className="space-y-1">
-          {ALERTS.map((a) => (
-            <div key={a.ticker + a.cond} className="flex items-center gap-2.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-green-500/10 text-green-300 ring-1 ring-inset ring-green-400/25">
-                <BellRing size={13} />
-              </span>
-              <div className="min-w-0 flex-1">
-                <span className="text-[12px] font-extrabold text-white">${a.ticker}</span>
-                <div className="text-[10px] text-ink-500">{a.cond}</div>
+        {/* Inline create form — opened by "+ New". */}
+        {creating && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              submit();
+            }}
+            className="mb-1.5 space-y-1.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2"
+          >
+            <div className="flex items-center gap-1.5">
+              <div className="flex h-8 min-w-0 flex-1 items-center rounded-lg bg-white/[0.06] px-2.5 transition-colors focus-within:bg-white/[0.09]">
+                <input
+                  value={ticker}
+                  onChange={(e) => setTicker(e.target.value)}
+                  placeholder="Ticker (e.g. WIF)"
+                  aria-label="Alert ticker"
+                  autoCapitalize="characters"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className="min-w-0 flex-1 bg-transparent text-[12px] font-bold text-white placeholder:text-ink-400 focus:outline-none"
+                />
               </div>
-              <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold", a.armed ? "bg-green-500/15 text-green-300" : "bg-white/[0.06] text-ink-400")}>
-                {a.armed ? "Armed" : "Paused"}
-              </span>
+              <div className="flex h-8 min-w-0 flex-1 items-center rounded-lg bg-white/[0.06] px-2.5 transition-colors focus-within:bg-white/[0.09]">
+                <input
+                  value={cond}
+                  onChange={(e) => setCond(e.target.value)}
+                  placeholder="Condition (e.g. ≥ $3.50)"
+                  aria-label="Alert condition"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className="min-w-0 flex-1 bg-transparent text-[12px] text-white placeholder:text-ink-400 focus:outline-none"
+                />
+              </div>
             </div>
-          ))}
-        </div>
+            <button
+              type="submit"
+              disabled={!ticker.trim() || !cond.trim()}
+              className={cn(
+                "flex h-8 w-full items-center justify-center gap-1.5 rounded-lg text-[11px] font-extrabold uppercase tracking-wider transition",
+                ticker.trim() && cond.trim()
+                  ? "bg-green-500 text-black hover:bg-green-400"
+                  : "cursor-not-allowed bg-ink-800 text-ink-500"
+              )}
+            >
+              <BellRing size={12} /> Add alert
+            </button>
+          </form>
+        )}
+        {alerts.length === 0 ? (
+          !creating && (
+            <div className="rounded-lg border border-dashed border-white/10 px-3 py-8 text-center">
+              <BellRing className="mx-auto mb-2 text-green-400/70" size={20} />
+              <div className="text-[12px] font-bold text-ink-300">No price alerts yet</div>
+              <div className="mt-1 text-[11px] text-ink-500">
+                Tap + New to set an alert on a ticker.
+              </div>
+            </div>
+          )
+        ) : (
+          <div className="space-y-1">
+            {alerts.map((a) => (
+              <div key={a.id} className="flex items-center gap-2.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-green-500/10 text-green-300 ring-1 ring-inset ring-green-400/25">
+                  <BellRing size={13} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <span className="text-[12px] font-extrabold text-white">${a.ticker}</span>
+                  <div className="text-[10px] text-ink-500">{a.cond}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => toggleArmed(a.id)}
+                  aria-pressed={a.armed}
+                  title={a.armed ? "Pause alert" : "Arm alert"}
+                  className={cn("shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold transition", a.armed ? "bg-green-500/15 text-green-300" : "bg-white/[0.06] text-ink-400")}
+                >
+                  {a.armed ? "Armed" : "Paused"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => remove(a.id)}
+                  aria-label={`Delete alert for $${a.ticker}`}
+                  title="Delete alert"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       <div>
         <div className="mb-1.5 text-[9px] font-bold uppercase tracking-wide text-ink-500">Recent</div>
-        <div className="space-y-1">
-          {NOTIFS.map((n) => (
-            <div key={n.text} className="flex items-start gap-2 px-0.5 py-1 text-[11.5px] text-ink-200">
-              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-green-400" />
-              <span className="min-w-0 flex-1 leading-snug">{n.text}</span>
-              <span className="shrink-0 text-[9px] text-ink-500">{n.time}</span>
-            </div>
-          ))}
+        {/* Honest empty state — there's no alert-evaluation engine yet, so
+            nothing can trigger. No invented notifications. */}
+        <div className="rounded-lg border border-dashed border-white/10 px-3 py-6 text-center">
+          <Bell className="mx-auto mb-2 text-ink-500" size={18} />
+          <div className="text-[12px] font-bold text-ink-300">No alert activity yet</div>
+          <div className="mt-1 text-[11px] text-ink-500">
+            Saved alerts don&apos;t fire notifications yet — that engine is
+            still being built.
+          </div>
         </div>
       </div>
     </div>
@@ -2103,6 +2616,17 @@ const NEWS = [
 ];
 
 function NewsDrawer() {
+  // NEWS is invented: fabricated headlines attributed to REAL outlets
+  // (The Block, Cointelegraph, DL News, Decrypt) with invented timestamps.
+  // Putting words in named publications' mouths is the worst shape this
+  // could take, so it is strictly a demo seam.
+  if (!DEMO_MODE) {
+    return (
+      <div className="px-2 py-6 text-center text-[11px] text-ink-500">
+        No news feed connected yet.
+      </div>
+    );
+  }
   return (
     <div className="space-y-1">
       {NEWS.map((n) => (
@@ -2114,7 +2638,6 @@ function NewsDrawer() {
               <span className="text-ink-600">·</span>
               <span className="shrink-0 text-ink-500">{n.time}</span>
             </div>
-            <RepostMenu />
           </div>
           <div className="mt-0.5 text-[12.5px] font-bold leading-snug text-white">{n.title}</div>
         </div>

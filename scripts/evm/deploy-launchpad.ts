@@ -1,0 +1,320 @@
+/**
+ * Deploy SigmaBondingCurve to an EVM chain (Robinhood Chain, 4663 by default).
+ *
+ * ── DRY RUN BY DEFAULT. `--execute` IS REQUIRED TO SPEND ANYTHING. ──
+ * This mirrors scripts/graduation-keeper.ts, which is dry-run unless `--execute`
+ * is passed. A deploy is irreversible and costs real gas on a mainnet L2, so the
+ * default has to be the safe one.
+ *
+ *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487            # dry run
+ *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487 --execute  # deploys
+ *
+ * Required env:
+ *   EVM_DEPLOYER_PRIVATE_KEY   0x-prefixed 32-byte key, funded with ETH on 4663
+ *   NEXT_PUBLIC_PLATFORM_TREASURY_EVM   the treasury address fees route to
+ *
+ * ── WHY --eth-usd IS MANDATORY AND NOT FETCHED ──
+ * The quote scale decides where the curve graduates, in dollars, forever — it is
+ * immutable on the deployed contract. Pulling a price from an oracle inside a
+ * deploy script would make that number depend on whatever the API happened to
+ * return in the second the command ran, with no record of it. Passing it
+ * explicitly means the operator states the assumption, it is echoed back before
+ * anything is signed, and it appears in the deploy log.
+ *
+ * ⚠️ THAT APPLIES TO THE MINIMUM BUY, NOT TO GRADUATION.
+ * The graduation point is NATIVE — 4.2 ETH, mirroring Pons — and does not go
+ * through a price at all. It used to: the operator typed a dollar target and
+ * the wei was derived, which made an immutable on-chain constant depend on a
+ * number typed at a command line, and encoded "match Solana's dollar raise" as
+ * the goal when the goal is "match each chain's reference venue". The USD-first
+ * rule is about what a USER sees, not about deriving a protocol constant.
+ */
+
+import { createPublicClient, createWalletClient, http, formatEther, parseEther } from "viem";
+import { attestedArtifact } from "./attestedArtifact";
+import { privateKeyToAccount } from "viem/accounts";
+import fs from "node:fs";
+import path from "node:path";
+
+import { robinhoodChain } from "../../src/lib/wallets/robinhoodChain";
+import { FEE_TIERS } from "../../src/lib/launchpad/fees";
+
+/* ── THE SPLIT THIS DEPLOY PRINTS IS READ, NEVER TYPED ──
+ * bonding_evm, not dex_evm: this script deploys the BONDING stage, and the two
+ * tiers are conceptually distinct even while their numbers agree. The figures
+ * below are printed in BPS — bare integers, no % sign — which is exactly why
+ * every percentage-shaped gate was blind to them; §8c of
+ * scripts/verify-usd-surfaces.mjs is the axis that now covers this shape.
+ */
+const CURVE_TIER = FEE_TIERS.bonding_evm;
+const SPLIT = CURVE_TIER.split;
+
+/* ── The curve's shape, shared by both chains ── */
+// programs/sigma-launchpad/src/constants.rs:17 and :26. The 85/30 RATIO is the
+// curve's shape and is identical everywhere; the absolute graduation point is
+// per-chain, below.
+const CURVE_VIRTUAL_NUM = 30n;
+const CURVE_GRADUATION_NUM = 85n;
+
+/**
+ * ⚠️ THE ROBINHOOD GRADUATION POINT. 4.2 ETH, NATIVE. FOUNDER-LOCKED.
+ *
+ * This mirrors PONS, the EVM reference venue, exactly as Solana's 85 SOL
+ * mirrors PUMP.FUN. The two numbers differ because the reference venues differ
+ * — not because either was converted into the other.
+ *
+ * ⚠️ IT IS NOT A USD TARGET, AND MUST NOT BECOME ONE AGAIN.
+ * This was derived as `graduationUsd / ethUsd` with a $7,800 default, chosen to
+ * equal 85 SOL in dollars. That is the wrong basis twice over: it makes an
+ * immutable on-chain constant depend on a price typed at the command line, and
+ * it treats "equal dollar raises across chains" as the goal when the goal is
+ * "each chain's own reference implementation". If a later session asks why the
+ * numbers differ, the answer is that those are the reference venues'
+ * graduation points, not that one of them is an error.
+ *
+ * The invariants are identical on both chains and none of them is a number:
+ * no external seed, no creator deposit, no protocol top-up, LP burned,
+ * liquidity locked permanently. Only the graduation point differs.
+ */
+const GRADUATION_TARGET_WEI = 4_200_000_000_000_000_000n; // 4.2 ETH
+/** MIN_BUY_LAMPORTS is 0.001 SOL (programs/sigma-launchpad/src/constants.rs:80) — about $0.09. Expressed in
+ *  USD so it means the same thing on a chain whose unit is worth 27x more. */
+const DEFAULT_MIN_BUY_USD = 0.1;
+
+function arg(name: string): string | undefined {
+  const i = process.argv.indexOf(`--${name}`);
+  return i === -1 ? undefined : process.argv[i + 1];
+}
+const EXECUTE = process.argv.includes("--execute");
+
+function die(msg: string): never {
+  console.error(`\n✗ ${msg}\n`);
+  process.exit(1);
+}
+
+async function main() {
+  const ethUsdRaw = arg("eth-usd");
+  if (!ethUsdRaw) {
+    die(
+      "--eth-usd is required — for the MINIMUM BUY only. The graduation point " +
+        "is native (4.2 ETH, mirroring Pons) and does not depend on it.\n" +
+        "  npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487"
+    );
+  }
+  const ethUsd = Number(ethUsdRaw);
+  if (!Number.isFinite(ethUsd) || ethUsd <= 0) die(`--eth-usd must be a positive number, got "${ethUsdRaw}"`);
+
+  const minBuyUsd = Number(arg("min-buy-usd") ?? DEFAULT_MIN_BUY_USD);
+  const graduationFeeBps = Number(arg("graduation-fee-bps") ?? 0);
+  // Default true: the snipe tax deepens the pool everyone eventually trades
+  // against rather than being extracted to the treasury.
+  const snipeTaxToLp = arg("snipe-tax-to") !== "treasury";
+
+  // ── Derive the quote scale from the NATIVE graduation target ──
+  // The contract computes graduationQuote = initVirtualQuote * 85 / 30, so to
+  // land on 4.2 ETH the scale is the inverse. Done in bigint: a float round-trip
+  // through parseEther is how a 4.2 becomes a 4.1999999999999996.
+  const initVirtualQuote =
+    (GRADUATION_TARGET_WEI * CURVE_VIRTUAL_NUM) / CURVE_GRADUATION_NUM;
+  // 126e18 is not divisible by 85, so the derived scale lands the contract's own
+  // graduation one wei UNDER the target. Stated rather than rounded away.
+  const derivedGraduationWei =
+    (initVirtualQuote * CURVE_GRADUATION_NUM) / CURVE_VIRTUAL_NUM;
+  const minBuyQuote = parseEther((minBuyUsd / ethUsd).toFixed(18));
+
+  const treasury = process.env.NEXT_PUBLIC_PLATFORM_TREASURY_EVM;
+  if (!treasury || !/^0x[0-9a-fA-F]{40}$/.test(treasury)) {
+    die("NEXT_PUBLIC_PLATFORM_TREASURY_EVM must be a 0x address — fees route there and it cannot be defaulted.");
+  }
+
+  // ATTESTED, not merely present on disk. See scripts/evm/attestedArtifact.ts:
+  // a deploy is irreversible and had the weakest artifact guarantee in the
+  // repo — a bare existsSync, while every harness refuses a stale or swapped
+  // one. This compiles from source and refuses on any drift.
+  const artifact = await attestedArtifact("SigmaBondingCurve");
+
+  console.log("\n── Sigma bonding curve · EVM deploy ─────────────────────────");
+  console.log(`  chain              ${robinhoodChain.name} (${robinhoodChain.id})`);
+  console.log(`  rpc                ${robinhoodChain.rpcUrls.default.http[0]}`);
+  console.log(`  treasury           ${treasury}`);
+  console.log(`  ETH reference      $${ethUsd.toLocaleString()}`);
+  console.log(`  graduates at       ${formatEther(derivedGraduationWei)} ETH   (target ${formatEther(GRADUATION_TARGET_WEI)}, mirrors Pons)`);
+  // The ratio is DERIVED rather than allowlisted. Both constants are declared
+  // at the top of this file and are precisely what this line describes, so an
+  // interpolation is shorter than an allowlist entry and maintains itself; an
+  // allowlist entry would have to be re-proven in another file every time
+  // either constant moved, which is the drift this whole pass exists to stop.
+  console.log(
+    `  initVirtualQuote   ${formatEther(initVirtualQuote)} ETH   (${CURVE_GRADUATION_NUM}/${CURVE_VIRTUAL_NUM} curve shape preserved)`
+  );
+  console.log(`  minimum buy        $${minBuyUsd}  (${formatEther(minBuyQuote)} ETH)`);
+  console.log(`  graduation fee     ${graduationFeeBps} bps`);
+  console.log(`  snipe tax goes to  ${snipeTaxToLp ? "LP reserve" : "treasury"}`);
+  console.log(
+    `  fee split          creator ${SPLIT.creator} / lp ${SPLIT.lp} / referral ${SPLIT.referral} / treasury ${SPLIT.house} bps = ${CURVE_TIER.totalBps} (enforced in the contract)`
+  );
+  console.log(
+    `                     referral is carved from the CREATOR's leg; no referrer → it folds to treasury (${SPLIT.house + SPLIT.referral})`
+  );
+  // ⚠️ A ZERO HERE IS NOT A DEGRADED FEATURE — IT RE-OPENS A FUND TRAP.
+  // `poolFactory` is immutable with no setter. Without it migrateStalled
+  // reverts and the authority-only migrate() is once again the ONLY way the
+  // raise can ever leave the contract: lose that key and lpReservedQuote — the
+  // whole raise plus the LP leg — is unreachable by every function in the
+  // contract, permanently.
+  //
+  // Echoing it was not enough. A warning printed above a wall of other lines is
+  // not a decision, and the WORSE case printed no warning at all: a non-zero but
+  // wrong address (an EOA, or the factory's address on another chain) rendered
+  // as configured and still bricked the fallback. So this refuses by default,
+  // like the treasury does, and VERIFIES the address has code rather than
+  // trusting its shape.
+  const poolFactoryEnv = process.env.NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM;
+  const acceptNoFactory = process.argv.includes("--no-pool-factory");
+  if (!poolFactoryEnv && !acceptNoFactory) {
+    die(
+      "NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM is not set.\n" +
+        "  poolFactory is IMMUTABLE. Without it, migrateStalled cannot run and a\n" +
+        "  lost authority key strands every graduated market's raise forever.\n" +
+        "  Deploy SigmaPoolFactory first, or pass --no-pool-factory to accept that."
+    );
+  }
+  if (poolFactoryEnv && !/^0x[0-9a-fA-F]{40}$/.test(poolFactoryEnv)) {
+    die(`NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM must be a 0x address, got "${poolFactoryEnv}"`);
+  }
+  // ⚠️ VERIFY IT IS A CONTRACT, not merely a well-formed address, and do it
+  // BEFORE the dry-run return — a dry run exists to catch exactly this. An EOA,
+  // or the factory's address on a different chain, passes every shape check and
+  // renders as configured; migrateStalled then reverts on its first call, long
+  // afterwards, with the raise already locked behind it. poolFactory is
+  // immutable, so this is the only moment the mistake is fixable.
+  if (poolFactoryEnv) {
+    const { createPublicClient: mkClient, http: httpT } = await import("viem");
+    const probe = mkClient({ chain: robinhoodChain, transport: httpT() });
+    // ⚠️ A FAILED READ IS NOT AN OBSERVATION. This was
+    // `.catch(() => undefined)` feeding straight into `if (!code || code ===
+    // "0x")`, so ANY RPC failure — wrong URL, node down, a timeout — was
+    // reported as the definite on-chain fact "has NO CODE on chain 4663". The
+    // operator is then told their configuration is wrong, in the one message
+    // that says this is their last chance to fix an immutable field, about
+    // something the script never looked at. Both outcomes still stop the
+    // deploy — fail closed — but they are different facts and say so.
+    let code: string | undefined;
+    let readFailed: unknown = null;
+    try {
+      code = await probe.getCode({ address: poolFactoryEnv as `0x${string}` });
+    } catch (e) {
+      readFailed = e;
+    }
+    if (readFailed) {
+      die(
+        `Could not READ the pool factory's code on chain ${robinhoodChain.id}.\n` +
+          `  ${readFailed instanceof Error ? readFailed.message : String(readFailed)}\n` +
+          "  This says nothing about NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM — the address may be\n" +
+          "  perfectly good and the RPC simply unreachable. poolFactory is immutable, so the\n" +
+          "  deploy stops rather than proceed on an unverified address. Fix the RPC and re-run."
+      );
+    }
+    if (!code || code === "0x") {
+      die(
+        `NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM (${poolFactoryEnv}) has NO CODE on chain ${robinhoodChain.id}.\n` +
+          "  An EOA or a wrong-chain address passes every shape check and still bricks\n" +
+          "  migrateStalled. poolFactory is immutable — this is the only chance to fix it."
+      );
+    }
+  }
+  // ⚠️ THE OTHER IMMUTABLE FACTORY, CHECKED THE SAME WAY. bigRedFactory is as
+  // immutable as poolFactory and the treasury and got none of their validation:
+  // no shape test, no code probe, echoed below as configured. The factory's
+  // address on another chain — the exact case the poolFactory block names —
+  // made every Big Red launch revert, permanently. Unset stays allowed (Big Red
+  // is optional, not a fund trap); set-but-wrong does not.
+  const bigRedFactoryEnv = process.env.NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM;
+  if (bigRedFactoryEnv && !/^0x[0-9a-fA-F]{40}$/.test(bigRedFactoryEnv)) {
+    die(`NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM must be a 0x address, got "${bigRedFactoryEnv}"`);
+  }
+  if (bigRedFactoryEnv) {
+    const { createPublicClient: mkBigRedClient, http: bigRedHttp } = await import("viem");
+    const bigRedProbe = mkBigRedClient({ chain: robinhoodChain, transport: bigRedHttp() });
+    let bigRedCode: string | undefined;
+    let bigRedReadFailed: unknown = null;
+    try {
+      bigRedCode = await bigRedProbe.getCode({ address: bigRedFactoryEnv as `0x${string}` });
+    } catch (e) {
+      bigRedReadFailed = e;
+    }
+    if (bigRedReadFailed) {
+      die(
+        `Could not READ the Big Red factory's code on chain ${robinhoodChain.id}.\n` +
+          `  ${bigRedReadFailed instanceof Error ? bigRedReadFailed.message : String(bigRedReadFailed)}\n` +
+          "  bigRedFactory is immutable, so the deploy stops rather than proceed on an unverified address."
+      );
+    }
+    if (!bigRedCode || bigRedCode === "0x") {
+      die(
+        `NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM (${bigRedFactoryEnv}) has NO CODE on chain ${robinhoodChain.id}.\n` +
+          "  A wrong-chain or EOA address makes every Big Red launch revert, and bigRedFactory is immutable."
+      );
+    }
+  }
+  console.log(
+    `  Pool factory       ${poolFactoryEnv ?? "⚠️  UNSET (--no-pool-factory) — migrateStalled disabled, the raise would have ONE authority-gated exit"}`
+  );
+  console.log(
+    `  Big Red factory    ${bigRedFactoryEnv ?? "(unset — Big Red unavailable)"}`
+  );
+
+  if (!EXECUTE) {
+    console.log("\n  DRY RUN — nothing was sent. Re-run with --execute to deploy.\n");
+    return;
+  }
+
+  const pk = process.env.EVM_DEPLOYER_PRIVATE_KEY;
+  if (!pk || !/^0x[0-9a-fA-F]{64}$/.test(pk)) {
+    die("EVM_DEPLOYER_PRIVATE_KEY must be a 0x-prefixed 32-byte hex key.");
+  }
+  const account = privateKeyToAccount(pk as `0x${string}`);
+
+  const publicClient = createPublicClient({ chain: robinhoodChain, transport: http() });
+  const balance = await publicClient.getBalance({ address: account.address });
+  console.log(`\n  deployer           ${account.address}`);
+  console.log(`  balance            ${formatEther(balance)} ETH`);
+  if (balance === 0n) die("Deployer has no ETH on this chain. Fund it and retry.");
+
+  const walletClient = createWalletClient({ account, chain: robinhoodChain, transport: http() });
+  console.log("\n  deploying…");
+  const hash = await walletClient.deployContract({
+    abi: artifact.abi,
+    bytecode: artifact.bytecode as `0x${string}`,
+    args: [
+      account.address, // authority
+      treasury as `0x${string}`,
+      initVirtualQuote,
+      minBuyQuote,
+      graduationFeeBps,
+      snipeTaxToLp,
+      // Deploy SigmaBigRedFactory first and set this, or Big Red is
+      // unavailable and a creator asking for it gets a clean revert rather than
+      // a market that silently has no vault.
+      (bigRedFactoryEnv ?? "0x0000000000000000000000000000000000000000") as `0x${string}`,
+      // ⚠️ SET THIS. Deploy SigmaPoolFactory first. Without it `migrateStalled`
+      // reverts, and migrate() — which is authority-only by design — is once
+      // again the ONLY way the raise can ever leave this contract. A zero here
+      // is not a degraded feature; it re-opens the fund trap the fallback
+      // exists to close.
+      // The binding verified above — shape and code probe — as bigRedFactory's
+      // is, not a second read of the env.
+      (poolFactoryEnv ?? "0x0000000000000000000000000000000000000000") as `0x${string}`,
+    ],
+  });
+  console.log(`  tx                 ${hash}`);
+  const receipt = await publicClient.waitForTransactionReceipt({ hash });
+  if (receipt.status !== "success") die(`Deploy reverted. ${robinhoodChain.blockExplorers?.default.url}/tx/${hash}`);
+
+  console.log(`\n✓ SigmaBondingCurve deployed at ${receipt.contractAddress}`);
+  console.log(`  ${robinhoodChain.blockExplorers?.default.url}/address/${receipt.contractAddress}`);
+  console.log(`\n  Set this in your env so the app can find it:`);
+  console.log(`    NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM=${receipt.contractAddress}\n`);
+}
+
+main().catch((e) => die(e instanceof Error ? e.message : String(e)));

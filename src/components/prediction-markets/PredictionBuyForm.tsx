@@ -20,10 +20,18 @@
 //
 // `compact` prop tightens spacing + drops the giant glow text-shadow
 // for inline rendering in cramped surfaces (the right rail).
+//
+// PAPER TRADING — this form posts EXCLUSIVELY to the play-money AMM
+// ledger at /api/prediction-markets/bet, so its paper labeling is
+// intrinsic to the surface (not a per-market conditional): every
+// market that reaches this form is a paper market by construction.
+// On-chain (escrow) markets route to the wallet-signed
+// ParimutuelBetSheet instead and never mount this component.
 
 import { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 
 /* ── Re-exported types ─────────────────────────────────────────
  * Mirrors of the modal's types — kept here so consumers can import
@@ -61,6 +69,16 @@ export interface PredictionBuyFormProps {
   onSuccess: (result: BuyFormSuccessPayload) => void;
   /** Tightens spacing + drops the giant glow display for inline use. */
   compact?: boolean;
+  /** Round 18 (Terminal embed): suppress the paper CHIP and the explainer
+   *  line, which do not fit the Terminal's dense rows.
+   *
+   *  It deliberately no longer suppresses the commit-path copy. This form
+   *  posts exclusively to the play-money ledger (see the header), so the
+   *  Terminal used to render the identical AMM form with "Place Bet · $250"
+   *  and confirm it with "Bet placed — $250" while nothing was ever debited
+   *  and nothing can ever pay out. A chip can be dropped for density; the
+   *  label on the button a user commits with cannot. */
+  hidePaper?: boolean;
 }
 
 const MIN_STAKE = 1;
@@ -74,6 +92,7 @@ export function PredictionBuyForm({
   outcome,
   onSuccess,
   compact = false,
+  hidePaper = false,
 }: PredictionBuyFormProps) {
   const [stake, setStake] = useState<number>(DEFAULT_STAKE);
   const [submitting, setSubmitting] = useState(false);
@@ -260,9 +279,12 @@ export function PredictionBuyForm({
         </div>
       </div>
 
-      {/* Number input */}
+      {/* Number input — PaperBadge sits AT the stake entry so the
+          play-money nature is visible exactly where the $ amount is
+          typed, not just in a distant header. */}
       <label className="flex items-center gap-2 text-[10px] uppercase tracking-wider font-bold text-ink-400">
         <span>Stake</span>
+        {!hidePaper && <PaperBadge />}
         <span className="text-ink-500">·</span>
         <input
           type="number"
@@ -318,12 +340,21 @@ export function PredictionBuyForm({
           </span>
         </span>
         <span className="text-ink-300">
-          <span className="text-ink-400 mr-1.5">Max payout</span>
+          <span className="text-ink-400 mr-1.5">
+            {/* Always "(paper)" — the payout figure comes from the
+                play-money ledger regardless of embed. */}
+            Max payout (paper)
+          </span>
           <span className="font-bold text-white tabular-nums">
             ${maxPayout.toFixed(2)}
           </span>
         </span>
       </div>
+
+      {/* One explainer line per surface — the badge above marks the
+          input; this spells out what "paper" means before confirm.
+          Suppressed in the Terminal embed (hidePaper). */}
+      {!hidePaper && <PaperExplainerLine className="text-center" />}
 
       {error && (
         <p className="text-[12px] text-red-300 leading-relaxed text-center">
@@ -342,9 +373,10 @@ export function PredictionBuyForm({
         )}
       >
         {submitting && <Loader2 size={14} className="animate-spin" />}
+        {/* Never varies on hidePaper — this is the commit control. */}
         {submitting
-          ? "Placing bet…"
-          : `Place Bet · $${stake.toLocaleString()}`}
+          ? "Placing paper bet…"
+          : `Place Paper Bet · $${stake.toLocaleString()}`}
       </button>
     </div>
   );
@@ -377,6 +409,8 @@ function friendlyError(
       return "That outcome can't be matched to the market.";
     case "PRICE_INVALID":
       return "Price is in a bad state — try again in a moment.";
+    case "RATE_LIMITED":
+      return "Paper-bet limit reached for this hour — try again in a bit.";
     case "VALIDATION":
       return "Something about that stake didn't pass validation.";
     default:

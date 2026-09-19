@@ -1,0 +1,2040 @@
+"use client";
+
+// ChatRoom — the shared Telegram-style room engine behind the Community
+// (/c/[mint]) and Syndicate (/s/[id]) chat views. Bubble grammar is the
+// DM thread's (ConversationThread), extended Telegram-ward per the
+// founder's refinement pass (2026-08-18):
+//   • the content column is CAPPED (~40% narrower than the old full-bleed
+//     feed) and centered, over a full-bleed space-doodle wallpaper in the
+//     house green at ~20% opacity;
+//   • the composer is a compact centered RECTANGLE (rounded-xl, h-9) with
+//     a paperclip attach menu (Photo / GIF) on the left;
+//   • the pinned bar shows ONE pinned message at a time, Telegram-exact:
+//     clicking scrolls the feed to that message (with a highlight flash)
+//     and cycles to the next pin.
+//
+// Data is two layers. lib/chat/store supplies seeded deterministic history
+// (demo/dev-gated) plus the viewer's own messages and pin overrides in
+// localStorage; for rooms the backend knows, THIS component also fetches and
+// polls /api/rooms/[roomKey]/messages and merges those server rows UNDER the
+// store's layer (see the "Server sync" block below). The room API EXTENDED the
+// store — it did not replace it, and it did not replace this component either.
+
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  AlertTriangle,
+  Clapperboard,
+  Heart,
+  ImagePlus,
+  Loader2,
+  Headphones,
+  LineChart,
+  Link2,
+  MoreHorizontal,
+  MoreVertical,
+  Paperclip,
+  Plus,
+  Pin,
+  PinOff,
+  Send,
+  Trash2,
+  User,
+  X,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Avatar } from "@/components/ui/Avatar";
+import {
+  appendRoomMessage,
+  banRoomUser,
+  ensureRoomLivePin,
+  ensureRoomTokenPin,
+  loadRoomState,
+  recordRoomDiamonds,
+  recordRoomHeart,
+  recordRoomReaction,
+  removeRoomMessage,
+  replaceRoomMessageId,
+  seededHeartsFor,
+  seedRoomHistory,
+  setRoomLivePinHidden,
+  setRoomPin,
+  setRoomTokenPinHidden,
+  type ChatAuthorVM,
+  type ChatMessageVM,
+} from "@/lib/chat/store";
+import {
+  ROOM_FETCH_RETRY,
+  fetchRoomMessages,
+  isServerMessageId,
+  moderateRoomMessage,
+  sendRoomMessage,
+  vmFromServerMessage,
+  type ServerRoomMessage,
+} from "@/lib/chat/serverSync";
+import { seedFrom } from "@/lib/communities/demo";
+import { REACTION_EMOJIS } from "@/components/post/ReactionButton";
+import { Radio } from "lucide-react";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+
+/** Room panel tabs (Chat / Chart / Leaderboard) — owned by the host room,
+ *  rendered beside the pinned bubble. */
+export type RoomPanelMode = "chat" | "chart" | "leaderboard";
+
+const MENU_PANEL_CLASS =
+  "z-30 w-[150px] overflow-hidden rounded-xl border border-ink-600 bg-ink-800 py-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]";
+const MENU_ITEM_CLASS =
+  "flex w-full items-center gap-2.5 px-3 py-2 text-left text-[13px] font-semibold text-white transition hover:bg-white/[0.06]";
+
+function formatTime(ts: number): string {
+  return new Date(ts).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+/** The composer's centered cap — the ONE band that stays narrow
+ *  (founder 2026-08-18: the chat area runs full width, the message bar
+ *  does not). */
+const COMPOSER_COLUMN = "mx-auto w-full max-w-[560px]";
+
+/* ── Space wallpaper — hand-drawn doodle tile (stars, moon, rocket,
+      planet) stroked in the house green at ~0.2 alpha. Encoded once;
+      repeats behind the feed at full bleed. ── */
+const SPACE_TILE_SVG = `<svg xmlns='http://www.w3.org/2000/svg' width='260' height='260' viewBox='0 0 260 260'>
+<g fill='none' stroke='rgba(74,222,128,0.20)' stroke-width='1.5' stroke-linecap='round'>
+<circle cx='36' cy='40' r='1.6' fill='rgba(74,222,128,0.20)' stroke='none'/>
+<circle cx='214' cy='26' r='1.3' fill='rgba(74,222,128,0.18)' stroke='none'/>
+<circle cx='120' cy='94' r='1.4' fill='rgba(74,222,128,0.16)' stroke='none'/>
+<circle cx='190' cy='170' r='1.6' fill='rgba(74,222,128,0.20)' stroke='none'/>
+<circle cx='58' cy='210' r='1.3' fill='rgba(74,222,128,0.18)' stroke='none'/>
+<path d='M84 22 l0 8 M80 26 l8 0'/>
+<path d='M236 120 l0 7 M232.5 123.5 l7 0'/>
+<path d='M20 150 l0 6 M17 153 l6 0'/>
+<path d='M150 236 l0 8 M146 240 l8 0'/>
+<path d='M172 60 a13 13 0 1 0 10 21 a10 10 0 0 1 -10 -21'/>
+<circle cx='60' cy='110' r='11'/>
+<ellipse cx='60' cy='110' rx='19' ry='5' transform='rotate(-18 60 110)'/>
+<g transform='rotate(38 210 214)'>
+<path d='M210 200 q6 8 0 22 q-6 -14 0 -22'/>
+<path d='M206 216 l-5 6 M214 216 l5 6'/>
+<path d='M210 224 l0 6'/>
+</g>
+<path d='M96 176 q4 -8 12 -8 q2 -6 9 -6 q7 0 9 6 q8 1 8 8 l-38 0 q0 0 0 0' opacity='0.5'/>
+</g>
+</svg>`;
+const SPACE_TILE_URI = `url("data:image/svg+xml,${encodeURIComponent(SPACE_TILE_SVG)}")`;
+
+/* ── Bubbles (DM grammar) ─────────────────────────────────────────────── */
+function TextBubble({ body, mine }: { body: string; mine: boolean }) {
+  return (
+    <div
+      className={cn(
+        "max-w-full rounded-2xl px-3.5 py-2 text-[14.5px] leading-snug shadow-sm",
+        mine
+          ? "rounded-br-md bg-green-500 text-black"
+          : // Official two-tone (founder 2026-08-18): charcoal surface +
+            // ink-700 hairline — the Create-panel card relationship, so
+            // bubbles lift off the ink-900 base instead of sinking flat.
+            "rounded-bl-md border border-ink-700/70 bg-ink-800 text-white"
+      )}
+    >
+      <p className="whitespace-pre-wrap break-words">{body}</p>
+    </div>
+  );
+}
+
+function ImageBubble({
+  src,
+  mine,
+  onLoad,
+}: {
+  src: string;
+  mine: boolean;
+  /** Fires when the image decodes — the feed re-anchors if it was at the
+   *  bottom (an <img> with no reserved height grows the scroller late). */
+  onLoad?: () => void;
+}) {
+  return (
+    <div
+      className={cn(
+        "max-w-[240px] overflow-hidden rounded-2xl border border-ink-700/70 shadow-sm",
+        mine ? "rounded-br-md" : "rounded-bl-md"
+      )}
+    >
+      {/* object-contain — a tall meme letterboxes instead of cropping. */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={src}
+        alt="Shared image"
+        onLoad={onLoad}
+        className="block max-h-[280px] max-w-full object-contain"
+      />
+    </div>
+  );
+}
+
+/* ── One message row ──────────────────────────────────────────────────── */
+function MessageRow({
+  m,
+  newGroup,
+  groupEnd,
+  highlighted,
+  isAdmin,
+  menuOpen,
+  onMenu,
+  onTogglePin,
+  onDelete,
+  onWarn,
+  onKick,
+  onBan,
+  onReply,
+  onShareDm,
+  hearts,
+  hearted,
+  floating,
+  onHeart,
+  reactions,
+  onReact,
+  onImageLoad,
+}: {
+  m: ChatMessageVM;
+  newGroup: boolean;
+  groupEnd: boolean;
+  highlighted: boolean;
+  /** Admin-only moderation chrome (founder 2026-08-18): the ⋮ menu on
+   *  messages and the kick/ban menu on the sender identity. */
+  isAdmin: boolean;
+  /** Which menu is open for this row: ⋮ | user moderation | emoji picker. */
+  menuOpen: "actions" | "user" | "emoji" | null;
+  onMenu: (kind: "actions" | "user" | "emoji" | null) => void;
+  onTogglePin: (m: ChatMessageVM) => void;
+  onDelete: (m: ChatMessageVM) => void;
+  onWarn: (m: ChatMessageVM) => void;
+  onKick: (m: ChatMessageVM) => void;
+  onBan: (m: ChatMessageVM) => void;
+  onReply: (m: ChatMessageVM) => void;
+  onShareDm: (m: ChatMessageVM) => void;
+  hearts: number;
+  hearted: boolean;
+  floating: number;
+  onHeart: (m: ChatMessageVM, el: HTMLElement) => void;
+  reactions: Record<string, number>;
+  onReact: (m: ChatMessageVM, emoji: string) => void;
+  onImageLoad?: () => void;
+}) {
+  // Long-press (desktop hold or touch) on the heart opens the emoji
+  // picker; a completed long-press swallows the click so it doesn't ALSO
+  // heart.
+  const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressFired = useRef(false);
+  // Rows near the TOP of the scroller clip an upward popup, and anchors
+  // near the RIGHT edge clip a left-anchored one (overflow-y clips both
+  // axes) — measure the room around the anchor at open time against what
+  // THIS popup needs and flip whichever side won't fit.
+  const [popupPos, setPopupPos] = useState({ down: false, right: false });
+  const measureDrop = (el: HTMLElement | null, needAbove: number) => {
+    const scroller = el?.closest("[data-chat-scroll]");
+    if (!el || !scroller) return;
+    const er = el.getBoundingClientRect();
+    const sr = scroller.getBoundingClientRect();
+    setPopupPos({
+      down: er.top - sr.top < needAbove,
+      right: sr.right - er.left < 208,
+    });
+  };
+  const startPress = (el: HTMLElement) => {
+    longPressFired.current = false;
+    pressTimer.current = setTimeout(() => {
+      // Measure only when the press COMPLETES — a plain heart tap must
+      // not restyle a sibling menu that is reading the shared position.
+      longPressFired.current = true;
+      measureDrop(el, 130);
+      onMenu("emoji");
+    }, 450);
+  };
+  const endPress = () => {
+    if (pressTimer.current) clearTimeout(pressTimer.current);
+    pressTimer.current = null;
+  };
+  const mine = m.mine === true;
+  if (m.system) {
+    return (
+      <div data-msgid={m.id} className="my-3 flex justify-center">
+        <span className="rounded-full bg-green-500/10 px-3 py-1 text-[11px] font-bold text-green-300 ring-1 ring-inset ring-green-400/25">
+          {m.text}
+        </span>
+      </div>
+    );
+  }
+  const canModerateUser = isAdmin && !mine;
+  return (
+    <div
+      data-msgid={m.id}
+      className={cn(
+        "group/msg flex flex-col rounded-xl px-1.5 transition-colors duration-500",
+        // Founder 2026-08-18: ONE rail on desktop — own messages stay
+        // LEFT at lg+ (the green bubble is the identity) so the convo
+        // never ping-pongs across a wide room; mobile keeps the classic
+        // right-side split.
+        mine ? "items-end lg:items-start" : "items-start",
+        newGroup ? "mt-3" : "mt-0.5",
+        highlighted && "bg-green-500/10"
+      )}
+    >
+      <div
+        className={cn(
+          "flex max-w-[80%] items-end gap-2",
+          mine && "flex-row-reverse lg:flex-row"
+        )}
+      >
+        {/* Desktop-only gutter so own bubbles line up with the avatar
+            column of everyone else's. */}
+        {mine && <span className="hidden w-[26px] shrink-0 lg:block" aria-hidden />}
+        {!mine &&
+          (newGroup ? (
+            <span className="relative">
+              {canModerateUser ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    measureDrop(e.currentTarget, 130);
+                    onMenu(menuOpen === "user" ? null : "user");
+                  }}
+                  aria-label={`Moderate @${m.handle}`}
+                  className="block transition hover:-translate-y-px"
+                >
+                  <Avatar
+                    src={m.avatarUrl}
+                    alt={m.displayName}
+                    size={26}
+                    className="mb-0.5 shrink-0 !rounded-lg"
+                  />
+                </button>
+              ) : (
+                <Avatar
+                  src={m.avatarUrl}
+                  alt={m.displayName}
+                  size={26}
+                  className="mb-0.5 shrink-0 !rounded-lg"
+                />
+              )}
+              {menuOpen === "user" && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close menu"
+                    onClick={() => onMenu(null)}
+                    className="fixed inset-0 z-20 cursor-default"
+                    tabIndex={-1}
+                  />
+                <div
+                  role="menu"
+                  className={cn(
+                    "absolute left-0",
+                    popupPos.down ? "top-8" : "bottom-8",
+                    MENU_PANEL_CLASS
+                  )}
+                >
+                  <button type="button" role="menuitem" onClick={() => onKick(m)} className={MENU_ITEM_CLASS}>
+                    Kick @{m.handle.slice(0, 10)}
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => onBan(m)} className={cn(MENU_ITEM_CLASS, "text-rose-300")}>
+                    Ban @{m.handle.slice(0, 10)}
+                  </button>
+                </div>
+                </>
+              )}
+            </span>
+          ) : (
+            <span className="w-[26px] shrink-0" aria-hidden />
+          ))}
+        <div
+          className={cn(
+            "flex min-w-0 flex-col gap-1",
+            mine ? "items-end lg:items-start" : "items-start"
+          )}
+        >
+          {!mine && newGroup && (
+            <span className="px-1 text-[11px] font-bold text-ink-300">
+              {m.displayName}
+            </span>
+          )}
+          {m.replyTo && (
+            <span
+              className={cn(
+                "max-w-full truncate rounded-lg border-l-2 border-green-400/70 bg-white/[0.04] px-2 py-1 text-[11px] text-ink-300",
+                mine && "bg-black/10"
+              )}
+            >
+              <span className="font-bold text-green-300">
+                {m.replyTo.displayName}
+              </span>{" "}
+              {m.replyTo.text}
+            </span>
+          )}
+          <span className="relative flex max-w-full flex-col gap-1">
+          {m.imageUrl && <ImageBubble src={m.imageUrl} mine={mine} onLoad={onImageLoad} />}
+          {m.text.trim() !== "" && <TextBubble body={m.text} mine={mine} />}
+          {/* Heart — a corner badge at the bubble's bottom-right
+              (founder 2026-08-18). HOLLOW until the viewer hearts it.
+              Local flutter per tap; every 25th room tap fires the
+              app-wide explosion (see heartMessage). */}
+          <span className="absolute -bottom-2.5 -right-2">
+          <span className="relative">
+          <button
+            type="button"
+            onClick={(e) => {
+              if (longPressFired.current) {
+                longPressFired.current = false;
+                return;
+              }
+              onHeart(m, e.currentTarget);
+            }}
+            onPointerDown={(e) => startPress(e.currentTarget)}
+            onPointerUp={endPress}
+            onPointerLeave={endPress}
+            onContextMenu={(e) => e.preventDefault()}
+            aria-pressed={hearted}
+            aria-label={
+              hearted
+                ? `Hearted${hearts > 0 ? ` (${hearts})` : ""} — hold for reactions`
+                : `Heart this message${hearts > 0 ? ` (${hearts})` : ""} — hold for reactions`
+            }
+            className={cn(
+              "flex h-6 min-w-6 items-center gap-1 rounded-full border border-ink-700/70 bg-ink-900/90 px-1.5 text-rose-300/80 opacity-0 shadow-sm transition hover:scale-105 hover:text-rose-200 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-100",
+              (hearts > 0 || hearted) && "opacity-100",
+              hearted && "text-rose-200"
+            )}
+          >
+            <Heart size={13} fill={hearted ? "currentColor" : "none"} strokeWidth={2.25} />
+            {hearts > 0 && (
+              <span className="text-[11px] font-extrabold tabular-nums">
+                {hearts}
+              </span>
+            )}
+          </button>
+          {menuOpen === "emoji" && (
+            <>
+              <button
+                type="button"
+                aria-label="Close reactions"
+                onClick={() => onMenu(null)}
+                className="fixed inset-0 z-20 cursor-default"
+                tabIndex={-1}
+              />
+              <div
+                role="menu"
+                aria-label="React with an emoji"
+                // w-max is load-bearing: an absolute box shrink-to-fits
+                // against its tiny anchor span otherwise, collapsing the
+                // 6 grid tracks to ~1px and piling the emojis up.
+                className={cn(
+                  "absolute z-30 grid w-max grid-cols-6 gap-0.5 rounded-2xl border border-ink-600 bg-ink-800 p-1.5 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]",
+                  popupPos.down ? "top-8" : "bottom-8",
+                  popupPos.right ? "right-0" : "left-0"
+                )}
+              >
+                {[...REACTION_EMOJIS, "💎"].map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => onReact(m, emoji)}
+                    aria-label={`React ${emoji}`}
+                    className="grid h-7 w-7 place-items-center rounded-full text-[15px] transition hover:scale-125 hover:bg-white/10"
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          {Array.from({ length: floating }).map((_, i) => (
+            <span
+              key={i}
+              aria-hidden
+              className="pointer-events-none absolute left-1 top-0 text-rose-300"
+              style={{ animation: "sigma-chat-heart-float 0.9s ease-out forwards" }}
+            >
+              <Heart size={11} fill="currentColor" />
+            </span>
+          ))}
+        </span>
+          </span>
+          </span>
+          {Object.keys(reactions).length > 0 && (
+            <span className={cn("mt-2.5 flex max-w-full flex-wrap gap-1 pr-9", mine && "justify-end lg:justify-start")}>
+              {Object.entries(reactions).slice(0, 3).map(([emoji, count]) => (
+                <span
+                  key={emoji}
+                  className="inline-flex items-center gap-0.5 rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[11px] ring-1 ring-inset ring-white/10"
+                >
+                  {emoji}
+                  {count > 1 && (
+                    <span className="text-[9px] font-bold tabular-nums text-ink-300">
+                      {count}
+                    </span>
+                  )}
+                </span>
+              ))}
+              {Object.entries(reactions).length > 3 && (
+                <span className="inline-flex items-center rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[9px] font-bold tabular-nums text-ink-300 ring-1 ring-inset ring-white/10">
+                  +{Object.entries(reactions).length - 3}
+                </span>
+              )}
+            </span>
+          )}
+        </div>
+        <span className="relative mb-1 shrink-0">
+          <button
+            type="button"
+            onClick={(e) => {
+              // Admin menus run 5 items tall — need the full headroom.
+              measureDrop(e.currentTarget, isAdmin ? 250 : 140);
+              onMenu(menuOpen === "actions" ? null : "actions");
+            }}
+            aria-label="Message actions"
+            className={cn(
+              "grid h-6 w-6 place-items-center rounded-[7px] text-ink-500 opacity-0 transition hover:bg-white/10 hover:text-white focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-60",
+              (m.pinned || menuOpen === "actions") && "text-green-300 opacity-100"
+            )}
+          >
+            <MoreHorizontal size={13} />
+          </button>
+          {menuOpen === "actions" && (
+            <>
+              <button
+                type="button"
+                aria-label="Close menu"
+                onClick={() => onMenu(null)}
+                className="fixed inset-0 z-20 cursor-default"
+                tabIndex={-1}
+              />
+            <div
+              role="menu"
+              className={cn(
+                "absolute",
+                popupPos.down ? "top-8" : "bottom-8",
+                popupPos.right ? "right-0" : "left-0",
+                MENU_PANEL_CLASS
+              )}
+            >
+              <button type="button" role="menuitem" onClick={() => onReply(m)} className={MENU_ITEM_CLASS}>
+                Reply
+              </button>
+              {!mine && (
+                <button type="button" role="menuitem" onClick={() => onShareDm(m)} className={MENU_ITEM_CLASS}>
+                  Send DM
+                </button>
+              )}
+              {isAdmin && (
+                <>
+                  <button type="button" role="menuitem" onClick={() => onTogglePin(m)} className={MENU_ITEM_CLASS}>
+                    {m.pinned ? <PinOff size={14} className="text-green-300" /> : <Pin size={14} className="text-green-300" />}
+                    {m.pinned ? "Unpin" : "Pin"}
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => onWarn(m)} className={MENU_ITEM_CLASS}>
+                    <AlertTriangle size={14} className="text-amber-300" /> Warn
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => onDelete(m)} className={cn(MENU_ITEM_CLASS, "text-rose-300")}>
+                    <Trash2 size={14} /> Delete
+                  </button>
+                </>
+              )}
+            </div>
+            </>
+          )}
+        </span>
+      </div>
+      {groupEnd && (
+        <span
+          className={cn(
+            "mt-1 px-1 text-[10.5px] font-medium text-ink-400",
+            !mine ? "pl-[42px]" : "lg:pl-[42px]"
+          )}
+        >
+          {formatTime(m.ts)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/* ── The room ─────────────────────────────────────────────────────────── */
+export function ChatRoom({
+  roomKey,
+  roomName,
+  cast,
+  composerDisabled = false,
+  composerHint,
+  viewerHandle,
+  joinGate,
+  isAdmin = false,
+  panelTabs,
+  engagementTargets,
+  onEngagement,
+  livePin,
+  tokenPin,
+  onLinkToken,
+  onViewProfile,
+  announceRef,
+}: {
+  /** Stable id — storage + seed key (e.g. `c-<mint>` / `s-<syndicate id>`). */
+  roomKey: string;
+  roomName: string;
+  /** Seeded speakers; cast[0] is the room's founder/creator voice. */
+  cast: ChatAuthorVM[];
+  composerDisabled?: boolean;
+  composerHint?: ReactNode;
+  /** The viewer's @handle for system announcements (null → "you"). */
+  viewerHandle?: string | null;
+  /** Founder 2026-08-18 (open communities): typing is LOCKED until the
+   *  viewer joins — the composer shifts left and a long rounded-rectangle
+   *  Join button sits beside it. onJoin resolves true on success, which
+   *  posts the "@user just joined the chat" announcement. */
+  joinGate?: {
+    joined: boolean;
+    busy?: boolean;
+    onJoin: () => Promise<boolean>;
+  };
+  /** Admin chrome: only the room admin pins, moderates messages and
+   *  kicks/bans users. */
+  isAdmin?: boolean;
+  /** Chat / Chart / Leaderboard buttons beside the pinned bubble — the
+   *  host room owns what each mode docks. */
+  panelTabs?: {
+    options: RoomPanelMode[];
+    active: RoomPanelMode;
+    onSelect: (mode: RoomPanelMode) => void;
+  };
+  /** Header flight targets for the every-25-hearts diamond explosion
+   *  (live-room parity): the room's ◆ counter + the creator identity. */
+  engagementTargets?: {
+    diamondRef?: React.RefObject<HTMLElement | null>;
+    creatorRef?: React.RefObject<HTMLElement | null>;
+  };
+  /** Reports the room's heart/diamond totals for the header counter. */
+  onEngagement?: (hearts: number, diamonds: number) => void;
+  /** Creator-is-live special pin (founder 2026-08-18): a green bar at
+   *  the top of the strip; clicking it joins the Live Space directly. */
+  livePin?: { label: string; listeners?: number; onJoin: () => void };
+  /** Linked-token entry — a NORMAL pin-stack member like the live entry
+   *  (Frats' + → Link a Token). onOpen loads the chart in the dock. */
+  tokenPin?: {
+    label: string;
+    sub?: string;
+    glyph?: string | null;
+    imageUrl?: string | null;
+    onOpen: () => void;
+  };
+  /** Adds "Link a Token" to the + menu (Frat rooms). */
+  onLinkToken?: () => void;
+  /** Adds "View profile" to the + menu — routes to the room's profile
+   *  page (community /c/<mint>/profile, frat /sq/<id>/profile). */
+  onViewProfile?: () => void;
+  /** Imperative system-announcement hook — the host writes
+   *  announceRef.current?.("@you linked $TICK") after out-of-chat actions
+   *  (token linking). Wired to the same post_system the join gate uses. */
+  announceRef?: React.MutableRefObject<((text: string) => void) | null>;
+}) {
+  const [messages, setMessages] = useState<ChatMessageVM[] | null>(null);
+  const [pinnedIdx, setPinnedIdx] = useState(0);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Hydrate AFTER mount: seeded history derives timestamps from `now` and
+  // local messages come from localStorage — both diverge SSR vs client.
+  useEffect(() => {
+    const now = Date.now();
+    const seeded = seedRoomHistory(roomKey, roomName, cast, now);
+    const local = loadRoomState(roomKey);
+    const merged = [...seeded, ...local.messages]
+      .filter(
+        (m) =>
+          !local.removed[m.id] &&
+          (m.system === true || !local.banned.includes(m.handle))
+      )
+      .map((m) =>
+        local.pins[m.id] !== undefined ? { ...m, pinned: local.pins[m.id] } : m
+      )
+      .sort((a, b) => a.ts - b.ts);
+    setMessages(merged);
+    setHeartDeltas(local.hearts);
+    setRoomTaps(local.heartTaps);
+    setRoomDiamondsAdded(local.diamonds);
+    setReactions(local.reactions);
+    setPinTimes(local.pinTimes);
+    // The cast is stable per room; roomKey identifies the room.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomKey]);
+
+  // ── Server sync (founder vision 2026-08-27: real chat backend) ──
+  // Rooms the backend knows (real communities, server frats, market
+  // comments) fetch + poll /api/rooms/[roomKey]/messages and merge under
+  // the seeded/local layer; rooms it doesn't (demo cohort, benches) get
+  // one 4xx and stay purely local. Server rows are just more
+  // ChatMessageVMs — the room's visual grammar never changes.
+  const serverOkRef = useRef<boolean | null>(null);
+  const lastServerIdRef = useRef<string | null>(null);
+  const seenServerIdsRef = useRef<Set<string>>(new Set());
+
+  const mergeServerBatch = useCallback(
+    (batch: ServerRoomMessage[]) => {
+      if (batch.length === 0) return;
+      const local = loadRoomState(roomKey);
+      const newest = batch[batch.length - 1];
+      if (newest) lastServerIdRef.current = newest.id;
+      setMessages((prev) => {
+        const cur = prev ?? [];
+        const byId = new Map(cur.map((m) => [m.id, m] as const));
+        const fresh: ChatMessageVM[] = [];
+        // ── RECONCILE THE VIEWER'S OWN OPTIMISTIC ROW, DO NOT APPEND BESIDE IT ──
+        // The only dedupe below is on the SERVER id, which the client learns
+        // only when its POST resolves. A poll landing in the window between the
+        // row committing and that response arriving therefore appended the
+        // server copy next to the still-`local-…` optimistic one — the message
+        // rendered twice.
+        //
+        // It got worse on resolution: the POST handler renames the optimistic
+        // row to the server id, so BOTH entries then carried the same id —
+        // duplicate React keys, and every id-keyed handler (pin, delete, heart)
+        // hitting both. And if the POST's response was lost while the write
+        // committed, the local id was never replaced and the duplicate survived
+        // a reload.
+        //
+        // Matching on (mine, body, imageUrl) against un-reconciled local rows is
+        // a client-only stopgap. The proper fix is a client nonce echoed back on
+        // ServerRoomMessage, which needs a RoomMessage column — deferred.
+        const reconciled = new Map<string, string>(); // localId -> serverId
+        // ⚠️ `claimed` IS LOAD-BEARING, and its absence was a regression I
+        // shipped in the first version of this block. `cur` is a snapshot and is
+        // never mutated during the loop, so with two identical un-reconciled
+        // rows ("gm" sent twice in a row) BOTH server copies found the SAME
+        // local row: the first claimed it, the second was rejected by the
+        // reconciled-has check and fell through to fresh.push — rendering the
+        // message THREE times. Then local-B's POST resolved and renamed it to
+        // S2, so two rows shared one key and pin/delete/heart hit both.
+        //
+        // Tracking claims makes each server row take the NEXT unclaimed local
+        // row instead of re-finding the first.
+        const claimed = new Set<string>();
+        const claimLocalRow = (vm: ChatMessageVM): string | null => {
+          const hit = cur.find(
+            (m) =>
+              m.id.startsWith("local-") &&
+              !claimed.has(m.id) &&
+              m.mine &&
+              m.text === vm.text &&
+              (m.imageUrl ?? null) === (vm.imageUrl ?? null)
+          );
+          return hit ? hit.id : null;
+        };
+
+        for (const raw of batch) {
+          const dupe = seenServerIdsRef.current.has(raw.id) || byId.has(raw.id);
+          seenServerIdsRef.current.add(raw.id);
+          if (raw.deleted || dupe || local.removed[raw.id]) continue;
+          const vm = vmFromServerMessage(raw, viewerHandle);
+          if (local.banned.includes(vm.handle)) continue;
+          if (vm.mine) {
+            const localId = claimLocalRow(vm);
+            if (localId) {
+              // Take over the existing row's identity instead of adding one.
+              claimed.add(localId);
+              reconciled.set(localId, vm.id);
+              byId.set(vm.id, vm);
+              continue;
+            }
+          }
+          // Local pin overrides (this viewer un/re-pinned it) win over the
+          // server flag, matching the hydrate merge above.
+          if (local.pins[raw.id] !== undefined) vm.pinned = local.pins[raw.id];
+          fresh.push(vm);
+          byId.set(vm.id, vm);
+        }
+        if (fresh.length === 0 && reconciled.size === 0) return cur;
+        // Apply id reconciliation in place, preserving position, so the send
+        // never visibly jumps and pin/delete/heart keep working on it.
+        const base =
+          reconciled.size === 0
+            ? cur
+            : cur.map((m) =>
+                reconciled.has(m.id) ? { ...m, id: reconciled.get(m.id)! } : m
+              );
+        if (fresh.length === 0) return base;
+        // Resolve reply quotes now that the map holds both halves.
+        const resolved = fresh.map((vm) => {
+          const raw = batch.find((r) => r.id === vm.id);
+          const target = raw?.replyToId ? byId.get(raw.replyToId) : null;
+          return target
+            ? {
+                ...vm,
+                replyTo: {
+                  handle: target.handle,
+                  displayName: target.displayName,
+                  text: target.text,
+                },
+              }
+            : vm;
+        });
+        // `base`, NOT `cur` — cur still holds the un-reconciled local ids, so
+        // returning it here would throw away the reconciliation whenever the
+        // same batch also carried new rows, which is the common case.
+        return [...base, ...resolved].sort((a, b) => a.ts - b.ts);
+      });
+      // Server pins join the recency stack with their server timestamps.
+      setPinTimes((prev) => {
+        const out = { ...prev };
+        for (const raw of batch) {
+          if (raw.pinnedAt && local.pins[raw.id] === undefined) {
+            out[raw.id] = Date.parse(raw.pinnedAt) || Date.now();
+          }
+        }
+        return out;
+      });
+    },
+    // Setters are stable; local state is re-read per batch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [roomKey, viewerHandle]
+  );
+
+  useEffect(() => {
+    serverOkRef.current = null;
+    lastServerIdRef.current = null;
+    seenServerIdsRef.current = new Set();
+    let stop = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    (async () => {
+      // ── A THROTTLED MOUNT IS NOT AN UNBACKED ROOM ──
+      // `serverOkRef === false` is not just "no sync": handleSend skips
+      // sendRoomMessage on it, so every later message stays on this device
+      // and reaches nobody. One 429 from the 40/min read limiter (4 open
+      // rooms polling at 6s already sit at the cap) used to buy exactly
+      // that, for the whole mount, with nothing on screen saying so.
+      //
+      // ROOM_FETCH_RETRY leaves the flag UNRESOLVED and starts the poll
+      // instead: lastServerIdRef is still null, so the next tick issues the
+      // identical full fetch the mount would have. Only a real `null`
+      // (401/403/404) settles the room onto the local layer.
+      const first = await fetchRoomMessages(roomKey);
+      if (stop) return;
+      if (first === null) {
+        serverOkRef.current = false;
+        return;
+      }
+      if (first !== ROOM_FETCH_RETRY) {
+        serverOkRef.current = true;
+        mergeServerBatch(first.messages);
+      }
+      timer = setInterval(async () => {
+        // Hidden tabs skip the poll — nothing to paint, nothing to fetch.
+        if (document.visibilityState !== "visible") return;
+        const inc = await fetchRoomMessages(roomKey, lastServerIdRef.current);
+        if (stop || inc === ROOM_FETCH_RETRY) return;
+        if (!inc) {
+          // A null AFTER a confirmed sync is a blip on a live room — ignored
+          // exactly as before. A null while the flag is still unresolved is
+          // the throttled mount finally answering "no backend": settle it and
+          // stop polling, so a demo room that happened to be throttled does
+          // not poll forever.
+          if (serverOkRef.current === null) {
+            serverOkRef.current = false;
+            if (timer) clearInterval(timer);
+          }
+          return;
+        }
+        serverOkRef.current = true;
+        mergeServerBatch(inc.messages);
+      }, 6000);
+    })();
+    return () => {
+      stop = true;
+      if (timer) clearInterval(timer);
+    };
+  }, [roomKey, mergeServerBatch]);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    // Hidden documents suspend smooth-scroll animations entirely — a
+    // message sent from a background tab must still anchor.
+    const effective =
+      behavior === "smooth" && document.visibilityState !== "visible"
+        ? "auto"
+        : behavior;
+    el.scrollTo({ top: el.scrollHeight, behavior: effective });
+  }, []);
+  const isNearBottom = useCallback((slack = 48) => {
+    const el = scrollRef.current;
+    return !el || el.scrollHeight - el.scrollTop - el.clientHeight < slack;
+  }, []);
+
+  // Autoscroll on APPEND only — a pin toggle re-maps the array but must
+  // never yank a reader who scrolled up into the history.
+  const lastIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!messages || messages.length === 0) return;
+    const lastId = messages[messages.length - 1].id;
+    if (lastIdRef.current === lastId) return;
+    const first = lastIdRef.current === null;
+    lastIdRef.current = lastId;
+    scrollToBottom(first ? "auto" : "smooth");
+  }, [messages, scrollToBottom]);
+
+  // A late-decoding image grows the scroller after the append-scroll ran —
+  // re-anchor if the feed is within an image-height of the bottom.
+  const onImageLoad = useCallback(() => {
+    if (isNearBottom(340)) scrollToBottom("auto");
+  }, [isNearBottom, scrollToBottom]);
+
+  const [pinTimes, setPinTimes] = useState<Record<string, number>>({});
+  // Most-recent pin first (founder 2026-08-18); the seeded welcome pin
+  // carries no timestamp so it cycles last.
+  const pinned = useMemo(
+    () =>
+      (messages ?? [])
+        .filter((m) => m.pinned)
+        .sort((a, b) => (pinTimes[b.id] ?? 0) - (pinTimes[a.id] ?? 0)),
+    [messages, pinTimes]
+  );
+
+  // Founder 2026-08-18: ONE pin slot. The Creator-is-Live entry is a
+  // normal member of the pin stack, stamped when first seen — an admin
+  // pinning a message AFTER that moment covers it ("that's on them").
+  const [livePinMeta, setLivePinMeta] = useState<{
+    at: number;
+    hidden: boolean;
+  } | null>(null);
+  const liveActive = livePin !== undefined;
+  useEffect(() => {
+    if (liveActive) setLivePinMeta(ensureRoomLivePin(roomKey));
+    else setLivePinMeta(null);
+  }, [roomKey, liveActive]);
+  const liveShown = liveActive && livePinMeta !== null && !livePinMeta.hidden;
+  // The linked-token entry — same recency competition (Frats).
+  const [tokenPinMeta, setTokenPinMeta] = useState<{
+    at: number;
+    hidden: boolean;
+  } | null>(null);
+  const tokenActive = tokenPin !== undefined;
+  // Deps include the tokenPin OBJECT (hosts pass a memoized value): a
+  // relink swaps the identity, re-reading the fresh stamp/unhide that
+  // ensureRoomTokenPin(roomKey, true) just wrote — without this the
+  // mounted room ignores relinks until remount.
+  useEffect(() => {
+    if (tokenActive) setTokenPinMeta(ensureRoomTokenPin(roomKey));
+    else setTokenPinMeta(null);
+  }, [roomKey, tokenActive, tokenPin]);
+  const tokenShown =
+    tokenActive && tokenPinMeta !== null && !tokenPinMeta.hidden;
+  type PinEntry =
+    | { kind: "msg"; m: ChatMessageVM; t: number }
+    | { kind: "live"; t: number }
+    | { kind: "token"; t: number };
+  const pinStack = useMemo<PinEntry[]>(() => {
+    const entries: PinEntry[] = pinned.map((m) => ({
+      kind: "msg",
+      m,
+      t: pinTimes[m.id] ?? 0,
+    }));
+    if (liveShown)
+      entries.push({ kind: "live", t: livePinMeta?.at ?? 0 });
+    if (tokenShown)
+      entries.push({ kind: "token", t: tokenPinMeta?.at ?? 0 });
+    return entries.sort((a, b) => b.t - a.t);
+  }, [pinned, pinTimes, liveShown, livePinMeta, tokenShown, tokenPinMeta]);
+  // Keep the cycling pointer valid as pins come and go.
+  useEffect(() => {
+    if (pinnedIdx >= pinStack.length) setPinnedIdx(0);
+  }, [pinStack.length, pinnedIdx]);
+
+  /** Telegram behavior: the bar shows ONE pin; clicking scrolls the feed
+   *  to that message (highlight flash) and advances to the next pin. The
+   *  live entry has no message — its body click just cycles (Join chip
+   *  owns the join), or joins when it is the only pin. */
+  const jumpToPinned = useCallback(() => {
+    if (pinStack.length === 0) return;
+    const entry = pinStack[Math.min(pinnedIdx, pinStack.length - 1)];
+    if (entry.kind === "live") {
+      if (pinStack.length > 1) setPinnedIdx((i) => (i + 1) % pinStack.length);
+      else livePin?.onJoin();
+      return;
+    }
+    if (entry.kind === "token") {
+      if (pinStack.length > 1) setPinnedIdx((i) => (i + 1) % pinStack.length);
+      else tokenPin?.onOpen();
+      return;
+    }
+    const el = scrollRef.current?.querySelector(
+      `[data-msgid="${CSS.escape(entry.m.id)}"]`
+    );
+    el?.scrollIntoView({
+      block: "center",
+      behavior: document.visibilityState === "visible" ? "smooth" : "auto",
+    });
+    setHighlightId(entry.m.id);
+    if (highlightTimer.current) clearTimeout(highlightTimer.current);
+    highlightTimer.current = setTimeout(() => setHighlightId(null), 1400);
+    setPinnedIdx((i) => (i + 1) % pinStack.length);
+  }, [pinStack, pinnedIdx, livePin]);
+  useEffect(
+    () => () => {
+      if (highlightTimer.current) clearTimeout(highlightTimer.current);
+    },
+    []
+  );
+
+  // post() never touches the draft — callers own it (caption snapshot
+  // semantics for uploads).
+  const post = useCallback(
+    (
+      text: string,
+      imageUrl?: string,
+      replyTo?: ChatMessageVM["replyTo"],
+      replyToId?: string | null
+    ) => {
+      const body = text.trim();
+      if (body === "" && !imageUrl) return;
+      const msg: ChatMessageVM = {
+        id: `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        handle: "you",
+        displayName: "You",
+        avatarUrl: null,
+        text: body,
+        imageUrl: imageUrl ?? null,
+        ts: Date.now(),
+        mine: true,
+        replyTo: replyTo ?? null,
+      };
+      appendRoomMessage(roomKey, msg);
+      setMessages((prev) => [...(prev ?? []), msg]);
+      // Server-backed rooms persist the send; the optimistic row swaps to
+      // the canonical server id so reloads and other devices dedupe. A
+      // failed send keeps the local row — parity with the offline layer.
+      if (serverOkRef.current) {
+        // blob: object URLs are page-lifetime (signed-out fallback) — the
+        // server copy would 404 for everyone; send text-only in that case.
+        const shippableImage =
+          imageUrl && !imageUrl.startsWith("blob:") ? imageUrl : null;
+        void sendRoomMessage(roomKey, {
+          body,
+          imageUrl: shippableImage,
+          replyToId:
+            replyToId && isServerMessageId(replyToId) ? replyToId : null,
+        }).then((sent) => {
+          if (!sent) return;
+          seenServerIdsRef.current.add(sent.id);
+          replaceRoomMessageId(roomKey, msg.id, sent.id);
+          setMessages((prev) =>
+            (prev ?? []).map((x) =>
+              x.id === msg.id ? { ...x, id: sent.id } : x
+            )
+          );
+        });
+      }
+    },
+    [roomKey]
+  );
+
+  const togglePin = useCallback(
+    (m: ChatMessageVM) => {
+      const next = !m.pinned;
+      // Admin pins on server rows persist for every viewer; local overlay
+      // stays the optimistic layer either way.
+      if (isAdmin && serverOkRef.current && isServerMessageId(m.id)) {
+        void moderateRoomMessage(roomKey, m.id, next ? "pin" : "unpin");
+      }
+      setRoomPin(roomKey, m.id, next);
+      setPinTimes((prev) => {
+        const out = { ...prev };
+        if (next) out[m.id] = Date.now();
+        else delete out[m.id];
+        return out;
+      });
+      setMessages((prev) =>
+        (prev ?? []).map((x) => (x.id === m.id ? { ...x, pinned: next } : x))
+      );
+      // A fresh pin becomes the bar's default (index 0 after the sort).
+      if (next) setPinnedIdx(0);
+    },
+    [roomKey, isAdmin]
+  );
+
+  async function attachMeme(file: File) {
+    if (!file.type.startsWith("image/")) {
+      setError("Images only (.jpg, .png, .gif).");
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setError("Image must be under 8MB.");
+      return;
+    }
+    setError(null);
+    // Snapshot the caption NOW — anything typed while the upload runs is a
+    // fresh draft that survives.
+    const caption = draft;
+    setDraft("");
+    setUploading(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch("/api/upload/chat-media", {
+        method: "POST",
+        body: form,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        // No session (dev bench) — page-lifetime object URL fallback
+        // (loadRoomState expires stored blob: URLs honestly).
+        if (res.status === 401) {
+          post(caption, URL.createObjectURL(file));
+          return;
+        }
+        throw new Error(data.message ?? data.error ?? "Upload failed.");
+      }
+      post(caption, data.publicUrl);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Upload failed.");
+      if (caption) setDraft((d) => (d === "" ? caption : d));
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  // One open row-menu at a time; a toast strip for lightweight action
+  // confirmations (house pill grammar, self-contained).
+  const [openMenu, setOpenMenu] = useState<{
+    id: string;
+    kind: "actions" | "user" | "emoji";
+  } | null>(null);
+  const [pinMenuOpen, setPinMenuOpen] = useState(false);
+  // Profile pin — a persisted per-room toggle (founder 2026-08-18: the +
+  // item flips to "Unpin" once pinned). Local flag until a real
+  // profile-pin API lands.
+  const [profilePinned, setProfilePinned] = useState(false);
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem("sigma:profile-pins:v1");
+      const arr: unknown = raw ? JSON.parse(raw) : [];
+      setProfilePinned(Array.isArray(arr) && arr.includes(roomKey));
+    } catch {
+      setProfilePinned(false);
+    }
+  }, [roomKey]);
+  const toggleProfilePin = () => {
+    try {
+      const raw = window.localStorage.getItem("sigma:profile-pins:v1");
+      const arr: unknown = raw ? JSON.parse(raw) : [];
+      const list = Array.isArray(arr)
+        ? arr.filter((x): x is string => typeof x === "string")
+        : [];
+      const next = profilePinned
+        ? list.filter((k) => k !== roomKey)
+        : [...list.filter((k) => k !== roomKey), roomKey];
+      window.localStorage.setItem(
+        "sigma:profile-pins:v1",
+        JSON.stringify(next)
+      );
+    } catch {
+      /* private mode — session-only toggle still flips below. */
+    }
+    setProfilePinned((v) => !v);
+    showToast(
+      profilePinned ? "Removed from your profile" : "Room pinned to your profile"
+    );
+  };
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((text: string) => {
+    setToast(text);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2400);
+  }, []);
+  useEffect(
+    () => () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    },
+    []
+  );
+
+  const deleteMessage = (m: ChatMessageVM) => {
+    if (isAdmin && serverOkRef.current && isServerMessageId(m.id)) {
+      void moderateRoomMessage(roomKey, m.id, "delete");
+    }
+    removeRoomMessage(roomKey, m.id);
+    setMessages((prev) => (prev ?? []).filter((x) => x.id !== m.id));
+    setOpenMenu(null);
+    showToast("Message deleted");
+  };
+  const warnUser = (m: ChatMessageVM) => {
+    setOpenMenu(null);
+    post_system(`@${m.handle} was warned by an admin`);
+  };
+  const kickUser = (m: ChatMessageVM) => {
+    setOpenMenu(null);
+    post_system(`@${m.handle} was kicked from the chat`);
+  };
+  const banUser = (m: ChatMessageVM) => {
+    banRoomUser(roomKey, m.handle);
+    setMessages((prev) =>
+      (prev ?? []).filter((x) => x.system || x.handle !== m.handle)
+    );
+    setOpenMenu(null);
+    post_system(`@${m.handle} was banned from the chat`);
+  };
+
+  // ── Hearts + diamonds (live-room parity: every 25 taps → explosion,
+  //    one diamond to the room/token + one to the creator). ──
+  const rewards = useDiamondRewards();
+  const [heartDeltas, setHeartDeltas] = useState<Record<string, number>>({});
+  const [roomTaps, setRoomTaps] = useState(0);
+  const [roomDiamondsAdded, setRoomDiamondsAdded] = useState(0);
+  const [floats, setFloats] = useState<{ id: string; msgId: string }[]>([]);
+  // Seeded room baseline so the counter reads alive on first visit.
+  const baseHearts = 40 + (seedFrom(`${roomKey}-hearts`) % 180);
+  const baseDiamonds = Math.floor(baseHearts / 25);
+  const totalHearts = baseHearts + roomTaps;
+  const totalDiamonds = baseDiamonds + roomDiamondsAdded;
+  useEffect(() => {
+    onEngagement?.(totalHearts, totalDiamonds);
+  }, [totalHearts, totalDiamonds, onEngagement]);
+
+  const [reactions, setReactions] = useState<
+    Record<string, Record<string, number>>
+  >({});
+  const addReaction = (m: ChatMessageVM, emoji: string) => {
+    if (!recordRoomReaction(roomKey, m.id, emoji)) return;
+    setReactions((prev) => ({
+      ...prev,
+      [m.id]: { ...(prev[m.id] ?? {}), [emoji]: 1 },
+    }));
+    setOpenMenu(null);
+  };
+
+  const heartMessage = (m: ChatMessageVM, el: HTMLElement) => {
+    // ONE heart per message — repeat taps no-op (founder: no spamming).
+    if ((heartDeltas[m.id] ?? 0) >= 1) return;
+    const taps = recordRoomHeart(roomKey, m.id);
+    if (taps === null) return;
+    setHeartDeltas((prev) => ({ ...prev, [m.id]: 1 }));
+    setRoomTaps((prev) => prev + 1);
+    // Local flutter on every tap.
+    const floatId = `${m.id}-${Date.now().toString(36)}`;
+    setFloats((prev) => [...prev, { id: floatId, msgId: m.id }]);
+    setTimeout(
+      () => setFloats((prev) => prev.filter((f) => f.id !== floatId)),
+      950
+    );
+    // Every 25th tap: the app-wide explosion — one diamond flies to the
+    // room's ◆ counter, one to the creator (bus also credits the viewer's
+    // PTS footer).
+    if ((baseHearts + taps) % 25 === 0) {
+      rewards?.rewardFromHeart({
+        heartRect: el.getBoundingClientRect(),
+        diamondRect:
+          engagementTargets?.diamondRef?.current?.getBoundingClientRect() ??
+          null,
+        creatorRect:
+          engagementTargets?.creatorRef?.current?.getBoundingClientRect() ??
+          null,
+        glyph: "heart",
+      });
+      recordRoomDiamonds(roomKey, 2);
+      setRoomDiamondsAdded((prev) => prev + 2);
+    }
+  };
+
+  // ── Threaded replies ──
+  const [replyTarget, setReplyTarget] = useState<ChatMessageVM | null>(null);
+  const startReply = (m: ChatMessageVM) => {
+    setReplyTarget(m);
+    setOpenMenu(null);
+    // Highlight the original (the pinned-jump flash).
+    setHighlightId(m.id);
+    if (highlightTimer.current) clearTimeout(highlightTimer.current);
+    highlightTimer.current = setTimeout(() => setHighlightId(null), 1400);
+  };
+
+  const locked = joinGate != null && !joinGate.joined;
+  const handleJoin = async () => {
+    if (!joinGate || joinGate.busy) return;
+    const ok = await joinGate.onJoin();
+    if (!ok) return;
+    // Rosebot-style welcome: announce the join in the room.
+    post_system(`@${viewerHandle ?? "you"} just joined the chat`);
+  };
+  const post_system = (text: string) => {
+    const msg: ChatMessageVM = {
+      id: `local-sys-${Date.now().toString(36)}`,
+      handle: "system",
+      displayName: "System",
+      avatarUrl: null,
+      text,
+      ts: Date.now(),
+      mine: false,
+      system: true,
+    };
+    appendRoomMessage(roomKey, msg);
+    setMessages((prev) => [...(prev ?? []), msg]);
+  };
+  // Hand the host its announcement line (every render — post_system
+  // closes over fresh state; the cleanup nulls it on unmount).
+  useEffect(() => {
+    if (!announceRef) return;
+    announceRef.current = post_system;
+    return () => {
+      announceRef.current = null;
+    };
+  });
+
+  const pickFile = (accept: string) => {
+    const input = fileRef.current;
+    if (!input) return;
+    input.accept = accept;
+    setAttachOpen(false);
+    input.click();
+  };
+
+  const currentEntry =
+    pinStack.length > 0
+      ? pinStack[Math.min(pinnedIdx, pinStack.length - 1)]
+      : null;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* ── Strip: pinned bubble (narrower) + its ⋮ + Chat/Chart/Leaderboard
+            tab buttons (founder 2026-08-18). ── */}
+      {(currentEntry || panelTabs) && (
+        <div className="flex items-center gap-2 px-3 pt-2">
+          {/* Founder 2026-08-18: the live entry IS a normal pin — same
+              charcoal bubble, notch stack, ⋮ menu; Join chip at its right.
+              It competes on recency, so ONE pin shows at a time. */}
+          {currentEntry?.kind === "live" && livePin && (
+            <div className="relative flex min-w-0 max-w-[560px] flex-1 items-center rounded-xl border border-ink-700/70 bg-ink-900/80 backdrop-blur-sm">
+              <button
+                type="button"
+                onClick={jumpToPinned}
+                aria-label={
+                  pinStack.length > 1
+                    ? `Creator is live — pin ${Math.min(pinnedIdx, pinStack.length - 1) + 1} of ${pinStack.length}, show next`
+                    : "Creator is live — join the live room"
+                }
+                className="flex min-w-0 flex-1 items-center gap-2.5 px-3.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
+              >
+                <span className="flex shrink-0 flex-col gap-[2px]" aria-hidden>
+                  {(pinStack.length > 3 ? [0, 1, 2] : pinStack.map((_, i) => i)).map(
+                    (i) => (
+                      <span
+                        key={i}
+                        className={cn(
+                          "w-[3px] rounded-full",
+                          pinStack.length > 3 ? "h-2" : "h-3",
+                          i === Math.min(pinnedIdx, pinStack.length - 1) % 3
+                            ? "bg-green-400"
+                            : "bg-green-400/30"
+                        )}
+                      />
+                    )
+                  )}
+                </span>
+                <span className="relative flex h-2 w-2 shrink-0">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-60" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-green-400" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[10.5px] font-bold uppercase tracking-[0.12em] text-green-300">
+                    Creator is Live
+                  </span>
+                  <span className="block truncate text-[12.5px] font-semibold text-green-300">
+                    {livePin.label}
+                  </span>
+                </span>
+                {typeof livePin.listeners === "number" && (
+                  <span className="ml-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-bold tabular-nums text-ink-300">
+                    <Headphones size={11} />
+                    {livePin.listeners >= 1000
+                      ? `${(livePin.listeners / 1000).toFixed(1)}K`
+                      : livePin.listeners}
+                    <span className="hidden font-semibold text-ink-500 sm:inline">
+                      listening
+                    </span>
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={livePin.onJoin}
+                className="mr-1 inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-green-500 px-3 text-[11.5px] font-bold text-black transition hover:bg-green-400"
+              >
+                <Radio size={12} /> Join
+              </button>
+              <button
+                type="button"
+                onClick={() => setPinMenuOpen((v) => !v)}
+                aria-expanded={pinMenuOpen}
+                aria-label="Live pin actions"
+                className="mr-1.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
+              >
+                <MoreVertical size={14} />
+              </button>
+              {pinMenuOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close menu"
+                    onClick={() => setPinMenuOpen(false)}
+                    className="fixed inset-0 z-20 cursor-default"
+                    tabIndex={-1}
+                  />
+                  <div
+                    role="menu"
+                    aria-label="Live pin actions"
+                    className={cn("absolute right-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
+                  >
+                    {["Repost", "Quote post", "React", "Send via DM"].map((label) => (
+                      <button
+                        key={label}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPinMenuOpen(false);
+                          showToast(
+                            label === "Send via DM"
+                              ? "Live room link sent via DM"
+                              : `${label} — queued to your timeline`
+                          );
+                        }}
+                        className={MENU_ITEM_CLASS}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPinMenuOpen(false);
+                          setRoomLivePinHidden(roomKey, true);
+                          setLivePinMeta((m) =>
+                            m ? { ...m, hidden: true } : m
+                          );
+                        }}
+                        className={cn(MENU_ITEM_CLASS, "text-rose-300")}
+                      >
+                        <PinOff size={14} /> Unpin
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          {currentEntry?.kind === "token" && tokenPin && (
+            <div className="relative flex min-w-0 max-w-[560px] flex-1 items-center rounded-xl border border-ink-700/70 bg-ink-900/80 backdrop-blur-sm">
+              <button
+                type="button"
+                onClick={jumpToPinned}
+                aria-label={
+                  pinStack.length > 1
+                    ? `Linked token — pin ${Math.min(pinnedIdx, pinStack.length - 1) + 1} of ${pinStack.length}, show next`
+                    : "Linked token — open the chart"
+                }
+                className="flex min-w-0 flex-1 items-center gap-2.5 px-3.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
+              >
+                <span className="flex shrink-0 flex-col gap-[2px]" aria-hidden>
+                  {(pinStack.length > 3 ? [0, 1, 2] : pinStack.map((_, i) => i)).map(
+                    (i) => (
+                      <span
+                        key={i}
+                        className={cn(
+                          "w-[3px] rounded-full",
+                          pinStack.length > 3 ? "h-2" : "h-3",
+                          i === Math.min(pinnedIdx, pinStack.length - 1) % 3
+                            ? "bg-green-400"
+                            : "bg-green-400/30"
+                        )}
+                      />
+                    )
+                  )}
+                </span>
+                <span className="grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-[8px] bg-ink-800 text-[15px] ring-1 ring-inset ring-ink-700">
+                  {tokenPin.imageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={tokenPin.imageUrl}
+                      alt=""
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    (tokenPin.glyph ?? "◆")
+                  )}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[10.5px] font-bold uppercase tracking-[0.12em] text-green-300">
+                    Linked Token
+                  </span>
+                  <span className="block truncate text-[12.5px] font-semibold text-white">
+                    {tokenPin.label}
+                    {tokenPin.sub && (
+                      <span className="ml-1.5 font-semibold text-ink-400">
+                        {tokenPin.sub}
+                      </span>
+                    )}
+                  </span>
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={tokenPin.onOpen}
+                className="mr-1 inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-green-500 px-3 text-[11.5px] font-bold text-black transition hover:bg-green-400"
+              >
+                <LineChart size={12} /> Chart
+              </button>
+              <button
+                type="button"
+                onClick={() => setPinMenuOpen((v) => !v)}
+                aria-expanded={pinMenuOpen}
+                aria-label="Token pin actions"
+                className="mr-1.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
+              >
+                <MoreVertical size={14} />
+              </button>
+              {pinMenuOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close menu"
+                    onClick={() => setPinMenuOpen(false)}
+                    className="fixed inset-0 z-20 cursor-default"
+                    tabIndex={-1}
+                  />
+                  <div
+                    role="menu"
+                    aria-label="Token pin actions"
+                    className={cn("absolute right-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
+                  >
+                    {["Repost", "Quote post", "React", "Send via DM"].map((label) => (
+                      <button
+                        key={label}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPinMenuOpen(false);
+                          showToast(
+                            label === "Send via DM"
+                              ? "Token link sent via DM"
+                              : `${label} — queued to your timeline`
+                          );
+                        }}
+                        className={MENU_ITEM_CLASS}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPinMenuOpen(false);
+                          setRoomTokenPinHidden(roomKey, true);
+                          setTokenPinMeta((m) =>
+                            m ? { ...m, hidden: true } : m
+                          );
+                        }}
+                        className={cn(MENU_ITEM_CLASS, "text-rose-300")}
+                      >
+                        <PinOff size={14} /> Unpin
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          {currentEntry?.kind === "msg" && (
+            <div className="relative flex min-w-0 max-w-[560px] flex-1 items-center rounded-xl border border-ink-700/70 bg-ink-900/80 backdrop-blur-sm">
+              <button
+                type="button"
+                onClick={jumpToPinned}
+                aria-label={`Pinned message ${Math.min(pinnedIdx, pinStack.length - 1) + 1} of ${pinStack.length} — jump to it`}
+                className="flex min-w-0 flex-1 items-center gap-2.5 px-3.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
+              >
+                <span className="flex shrink-0 flex-col gap-[2px]" aria-hidden>
+                  {(pinStack.length > 3 ? [0, 1, 2] : pinStack.map((_, i) => i)).map(
+                    (i) => (
+                      <span
+                        key={i}
+                        className={cn(
+                          "w-[3px] rounded-full",
+                          pinStack.length > 3 ? "h-2" : "h-3",
+                          i === Math.min(pinnedIdx, pinStack.length - 1) % 3
+                            ? "bg-green-400"
+                            : "bg-green-400/30"
+                        )}
+                      />
+                    )
+                  )}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[10.5px] font-bold uppercase tracking-[0.12em] text-green-300/90">
+                    Pinned{pinStack.length > 1 ? ` ${Math.min(pinnedIdx, pinStack.length - 1) + 1}/${pinStack.length}` : ""}
+                    <span className="ml-1.5 normal-case tracking-normal text-ink-500">
+                      {currentEntry.m.displayName}
+                    </span>
+                  </span>
+                  <span className="block truncate text-[12.5px] text-ink-200">
+                    {currentEntry.m.imageUrl && !currentEntry.m.text
+                      ? "📷 Image"
+                      : currentEntry.m.text}
+                  </span>
+                </span>
+              </button>
+              {/* Heart the pinned message from the bar itself (founder
+                  2026-08-18) — same one-per-message rule as the feed. */}
+              <button
+                type="button"
+                onClick={(e) => heartMessage(currentEntry.m, e.currentTarget)}
+                aria-pressed={(heartDeltas[currentEntry.m.id] ?? 0) >= 1}
+                aria-label={
+                  (heartDeltas[currentEntry.m.id] ?? 0) >= 1
+                    ? "Hearted"
+                    : "Heart this pinned message"
+                }
+                className={cn(
+                  "mr-0.5 flex h-7 min-w-7 shrink-0 items-center justify-center gap-0.5 rounded-lg px-1 text-rose-300/80 transition hover:bg-white/10 hover:text-rose-200",
+                  (heartDeltas[currentEntry.m.id] ?? 0) >= 1 && "text-rose-200"
+                )}
+              >
+                <Heart
+                  size={12}
+                  fill={
+                    (heartDeltas[currentEntry.m.id] ?? 0) >= 1
+                      ? "currentColor"
+                      : "none"
+                  }
+                  strokeWidth={2}
+                />
+                {seededHeartsFor(currentEntry.m.id) +
+                  Math.min(1, heartDeltas[currentEntry.m.id] ?? 0) >
+                  0 && (
+                  <span className="text-[10px] font-extrabold tabular-nums">
+                    {seededHeartsFor(currentEntry.m.id) +
+                      Math.min(1, heartDeltas[currentEntry.m.id] ?? 0)}
+                  </span>
+                )}
+              </button>
+              {/* ⋮ inside the pinned area — repost / quote / react / DM. */}
+              <button
+                type="button"
+                onClick={() => setPinMenuOpen((v) => !v)}
+                aria-expanded={pinMenuOpen}
+                aria-label="Pinned message actions"
+                className="mr-1.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
+              >
+                <MoreVertical size={14} />
+              </button>
+              {pinMenuOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close menu"
+                    onClick={() => setPinMenuOpen(false)}
+                    className="fixed inset-0 z-20 cursor-default"
+                    tabIndex={-1}
+                  />
+                  <div
+                    role="menu"
+                    aria-label="Pinned message actions"
+                    className={cn("absolute right-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
+                  >
+                    {["Repost", "Quote post", "React", "Send via DM"].map((label) => (
+                      <button
+                        key={label}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPinMenuOpen(false);
+                          showToast(
+                            label === "Send via DM"
+                              ? "Pinned message sent via DM"
+                              : `${label} — queued to your timeline`
+                          );
+                        }}
+                        className={MENU_ITEM_CLASS}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPinMenuOpen(false);
+                          togglePin(currentEntry.m);
+                        }}
+                        className={cn(MENU_ITEM_CLASS, "text-rose-300")}
+                      >
+                        <PinOff size={14} /> Unpin
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          {panelTabs && (
+            <div className="relative ml-auto flex shrink-0 items-center gap-1.5">
+              <span className="relative">
+              <button
+                type="button"
+                onClick={() => setPlusMenuOpen((v) => !v)}
+                aria-expanded={plusMenuOpen}
+                aria-label="Room actions"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-ink-700 bg-ink-900/70 text-ink-400 transition hover:border-ink-600 hover:text-white"
+              >
+                <Plus size={14} />
+              </button>
+              {plusMenuOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close menu"
+                    onClick={() => setPlusMenuOpen(false)}
+                    className="fixed inset-0 z-20 cursor-default"
+                    tabIndex={-1}
+                  />
+                  <div
+                    role="menu"
+                    aria-label="Room actions"
+                    // right-0 on the button's OWN wrapper: the menu grows
+                    // LEFTWARD into the room, so it survives being the
+                    // only control in the strip (frats pre-link) where
+                    // left-0 ran ~106px past the room edge.
+                    className={cn("absolute right-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        toggleProfilePin();
+                      }}
+                      className={MENU_ITEM_CLASS}
+                    >
+                      {profilePinned ? (
+                        <>
+                          <PinOff size={14} className="text-green-300" /> Unpin
+                        </>
+                      ) : (
+                        <>
+                          <Pin size={14} className="text-green-300" /> Pin to
+                          Profile
+                        </>
+                      )}
+                    </button>
+                    {onLinkToken && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          onLinkToken();
+                        }}
+                        className={MENU_ITEM_CLASS}
+                      >
+                        <Link2 size={14} className="text-green-300" /> Link
+                        Token
+                      </button>
+                    )}
+                    {onViewProfile && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          onViewProfile();
+                        }}
+                        className={MENU_ITEM_CLASS}
+                      >
+                        <User size={14} className="text-green-300" /> View
+                        Profile
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+              </span>
+              {panelTabs.options.map((mode) => {
+                const active = panelTabs.active === mode;
+                const label =
+                  mode === "chat" ? "Chat" : mode === "chart" ? "Chart" : "Leaderboard";
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => panelTabs.onSelect(mode)}
+                    aria-pressed={active}
+                    className={cn(
+                      "h-8 rounded-lg px-3 text-[11.5px] font-bold transition",
+                      active
+                        ? "bg-green-500 text-black hover:bg-green-400"
+                        : "border border-ink-700 bg-ink-900/70 text-ink-400 hover:border-ink-600 hover:text-white"
+                    )}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── Feed — full-bleed space wallpaper, narrow content column. ── */}
+      <div
+        ref={scrollRef}
+        data-chat-scroll
+        className="flex-1 overflow-y-auto bg-ink-900 px-4 py-4"
+        style={{ backgroundImage: SPACE_TILE_URI, backgroundSize: "260px 260px" }}
+      >
+        {messages === null ? (
+          <div className="flex justify-center pt-10">
+            <Loader2 size={18} className="animate-spin text-ink-400" />
+          </div>
+        ) : messages.length === 0 ? (
+          <div className="pt-10 text-center text-sm text-ink-500">
+            No messages yet — say gm.
+          </div>
+        ) : (
+          <div className="flex w-full flex-col">
+            {messages.map((m, i) => {
+              const prev = messages[i - 1];
+              const next = messages[i + 1];
+              const newGroup =
+                !prev || prev.handle !== m.handle || m.ts - prev.ts > 5 * 60_000;
+              const groupEnd =
+                !next || next.handle !== m.handle || next.ts - m.ts > 5 * 60_000;
+              return (
+                <MessageRow
+                  key={m.id}
+                  m={m}
+                  newGroup={newGroup}
+                  groupEnd={groupEnd}
+                  highlighted={highlightId === m.id}
+                  isAdmin={isAdmin}
+                  menuOpen={openMenu?.id === m.id ? openMenu.kind : null}
+                  onMenu={(kind) =>
+                    setOpenMenu(kind ? { id: m.id, kind } : null)
+                  }
+                  onTogglePin={(x) => {
+                    togglePin(x);
+                    setOpenMenu(null);
+                  }}
+                  onDelete={deleteMessage}
+                  onWarn={warnUser}
+                  onKick={kickUser}
+                  onBan={banUser}
+                  onReply={startReply}
+                  onShareDm={(x) => {
+                    setOpenMenu(null);
+                    showToast(`Sent to @${x.handle} via DM`);
+                  }}
+                  hearts={seededHeartsFor(m.id) + Math.min(1, heartDeltas[m.id] ?? 0)}
+                  hearted={(heartDeltas[m.id] ?? 0) >= 1}
+                  floating={floats.filter((f) => f.msgId === m.id).length}
+                  onHeart={heartMessage}
+                  reactions={reactions[m.id] ?? {}}
+                  onReact={addReaction}
+                  onImageLoad={onImageLoad}
+                />
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {toast && (
+        <div className="pointer-events-none flex justify-center pb-1">
+          <span className="animate-sigma-pop-in rounded-xl border border-ink-600 bg-ink-800 px-4 py-2 text-[12.5px] font-semibold text-white shadow-2xl">
+            {toast}
+          </span>
+        </div>
+      )}
+
+      {/* ── Composer — compact centered rectangle + paperclip attach menu. ── */}
+      <style>{`
+        @keyframes sigma-chat-heart-float {
+          from { transform: translateY(0); opacity: 0.95; }
+          to   { transform: translateY(-26px); opacity: 0; }
+        }
+      `}</style>
+      <div className="border-t border-ink-700/70 bg-ink-900/85 p-2.5 backdrop-blur-md">
+        {replyTarget && (
+          <div className={cn("mb-1.5 flex items-center gap-2 rounded-lg border-l-2 border-green-400/70 bg-white/[0.04] px-2.5 py-1.5", COMPOSER_COLUMN)}>
+            <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-300">
+              Replying to{" "}
+              <span className="font-bold text-green-300">
+                {replyTarget.displayName}
+              </span>{" "}
+              — {replyTarget.text || "📷 Image"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setReplyTarget(null)}
+              aria-label="Cancel reply"
+              className="grid h-5 w-5 shrink-0 place-items-center rounded-md text-ink-500 transition hover:bg-white/10 hover:text-white"
+            >
+              <X size={11} />
+            </button>
+          </div>
+        )}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (draft.trim() === "") return;
+            post(
+              draft,
+              undefined,
+              replyTarget
+                ? {
+                    handle: replyTarget.handle,
+                    displayName: replyTarget.displayName,
+                    text: replyTarget.text || "📷 Image",
+                  }
+                : undefined,
+              replyTarget?.id ?? null
+            );
+            setDraft("");
+            setReplyTarget(null);
+          }}
+          className={cn("flex flex-col gap-1.5", COMPOSER_COLUMN)}
+        >
+          {error && (
+            <p role="alert" className="text-[12.5px] text-red-400">
+              {error}
+            </p>
+          )}
+          {composerHint}
+          <div className="relative flex items-center gap-1.5">
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void attachMeme(f);
+                e.currentTarget.value = "";
+              }}
+            />
+            {/* Attach menu — paperclip, opens Photo / GIF options. */}
+            {attachOpen && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Close attachment menu"
+                  onClick={() => setAttachOpen(false)}
+                  className="fixed inset-0 z-10 cursor-default"
+                  tabIndex={-1}
+                />
+                <div
+                  role="menu"
+                  aria-label="Attachment options"
+                  className="absolute bottom-11 left-0 z-20 w-[150px] overflow-hidden rounded-xl border border-ink-600 bg-ink-800 py-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => pickFile("image/*")}
+                    className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[13px] font-semibold text-white transition hover:bg-white/[0.06]"
+                  >
+                    <ImagePlus size={15} className="text-green-300" /> Photo
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => pickFile("image/gif")}
+                    className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[13px] font-semibold text-white transition hover:bg-white/[0.06]"
+                  >
+                    <Clapperboard size={15} className="text-green-300" /> GIF
+                  </button>
+                </div>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => setAttachOpen((v) => !v)}
+              disabled={composerDisabled || locked || uploading}
+              aria-expanded={attachOpen}
+              aria-label="Add an attachment"
+              title="Attach"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-ink-300 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {uploading ? (
+                <Loader2 size={16} className="animate-spin" />
+              ) : (
+                <Paperclip size={16} />
+              )}
+            </button>
+            <input
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder={
+                locked
+                  ? `Join to chat in ${roomName}`
+                  : composerDisabled
+                    ? "Read-only"
+                    : `Message ${roomName}…`
+              }
+              aria-label={`Message ${roomName}`}
+              disabled={composerDisabled || locked}
+              className="h-9 min-w-0 flex-1 rounded-xl border border-ink-700 bg-ink-900 px-3.5 text-[13.5px] text-white placeholder:text-ink-500 transition-colors focus:border-green-400/55 focus:outline-none disabled:opacity-60"
+            />
+            {locked ? (
+              <button
+                type="button"
+                onClick={() => void handleJoin()}
+                disabled={joinGate?.busy}
+                aria-label={`Join ${roomName}`}
+                className="flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-green-500 px-8 text-[13px] font-bold text-black transition hover:bg-green-400 active:scale-[0.98] disabled:opacity-60"
+              >
+                {joinGate?.busy ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  "Join"
+                )}
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={composerDisabled || draft.trim() === ""}
+                aria-label="Send message"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-green-500 text-black transition hover:bg-green-400 disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-500"
+              >
+                <Send size={15} />
+              </button>
+            )}
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

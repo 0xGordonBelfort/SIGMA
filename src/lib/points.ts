@@ -37,12 +37,28 @@ export const POINTS = {
   PREDICTION_SHARE: 2,
 } as const;
 
-/** Trading rewards — 4 diamonds per $1 of BUY volume. Sells earn a reduced
+/** Trading rewards — 0.2 diamonds per $1 of BUY volume, i.e. 1 diamond per $5
+ *  spent (founder 2026-08-13; was 4 per $1, a 20x cut). Sells earn a reduced
  *  rate (see SELL_DIAMONDS_PER_USD). Intentionally kept OUT of the Parlor
  *  playbook (surfaced only on the trade surfaces), but it still flows into
- *  the unified diamonds = points balance via the compute functions below. */
-export const TRADE_DIAMONDS_PER_USD = 4;
-/** Sells earn 25% of the buy rate — 1 diamond per $1 of SELL volume. */
+ *  the unified diamonds = points balance via the compute functions below.
+ *
+ *  ⚠ THE RATE IS FRACTIONAL AND EVERY CONSUMER FLOORS. Both compute functions
+ *  below and the per-trade figure on the DEX trade feed / live room take
+ *  Math.floor of usd × rate, so a buy under $5 now earns ZERO diamonds
+ *  ($3 → floor(0.6) = 0) where it used to earn 12. That is the arithmetic of
+ *  "1 per $5", not a rounding bug — do not "fix" it by rounding the rate.
+ *
+ *  ⚠ NOT RETROACTIVE-SAFE IN THE OTHER DIRECTION EITHER: the points engine
+ *  recomputes lifetime totals from raw TokenTrade volume on every read, so
+ *  changing this constant RESTATES ALL HISTORY at the new rate. Nobody keeps
+ *  the diamonds they earned at 4/$; every displayed trading balance drops 20x
+ *  the moment this ships. */
+export const TRADE_DIAMONDS_PER_USD = 0.2;
+/** Sells earn 25% of the buy rate — 0.05 diamonds per $1 of SELL volume, i.e.
+ *  1 diamond per $20 sold. Derived, never hardcoded, so the two rates cannot
+ *  drift apart; the founder's "1 per $5" was specified for BUYS and this is
+ *  what the existing 25% derivation makes of it. */
 export const SELL_DIAMONDS_PER_USD = TRADE_DIAMONDS_PER_USD * 0.25;
 // SOL→USD fallback rate for converting raw lamport trade volume to dollars,
 // used only when the live oracle is unreachable. Mirrors the terminal source
@@ -335,7 +351,7 @@ export const POINTS_PLAYBOOK: { action: string; value: number; description: stri
   },
 ];
 
-export async function computePointsForUser(
+async function computePointsForUserUncached(
   userId: string,
   // { applyMultiplier: false } → multiplier-free total. REQUIRED for the
   // halving snapshot / any redemption math — see the RECORDED LIMITATION
@@ -427,17 +443,18 @@ export async function computePointsForUser(
       where: { id: userId },
       select: { embeddedWalletAddress: true, walletAddress: true },
     }),
-    // 2x Diamond multiplier for badge subscribers (Matrix sub / org owner /
-    // org seat) — fetched in the same parallel batch, applied ONCE at the
-    // end. Skipped entirely (hard 1, zero queries) when the caller asked
-    // for a multiplier-free total.
+    // 2x Diamond multiplier for org-tier subscribers (org owner / org
+    // seat — Matrix is badge-only) — fetched in the same parallel batch,
+    // applied ONCE at the end. Skipped entirely (hard 1, zero queries)
+    // when the caller asked for a multiplier-free total.
     opts?.applyMultiplier === false
       ? Promise.resolve(1)
       : getDiamondMultiplier(userId),
   ]);
 
-  // ── Trading rewards — 4 diamonds per $1 of BUY volume + 1 diamond per $1
-  // of SELL volume (sells earn 25% of buys), matched to the user's wallet(s).
+  // ── Trading rewards — 0.2 diamonds per $1 of BUY volume (1 per $5) + 0.05
+  // per $1 of SELL volume (sells earn 25% of buys), matched to the user's
+  // wallet(s).
   // solLamports is a positive magnitude on both sides, so we sum each side
   // separately and weight it. `.catch` keeps points working if TokenTrade
   // isn't migrated yet. ──
@@ -485,11 +502,12 @@ export async function computePointsForUser(
   // because the engine recomputes lifetime totals from scratch with no
   // time dimension, the 2x is RETROACTIVE — subscribing doubles a user's
   // ENTIRE historical balance and lapsing halves it back. That means a
-  // single $18 month timed to the halving snapshot would double a
-  // multi-year balance for the redemption. Coverage-window gating was
-  // considered and rejected here: the frozen subscriptionPerks contract is
-  // deliberately current-status ("covered NOW → 2x", batched, max 3
-  // queries), so windowing would need a different contract. The exploit
+  // single org-tier month ($99 base, or one $9 seat) timed to the halving
+  // snapshot would double a multi-year balance for the redemption.
+  // Coverage-window gating was considered and rejected here: the frozen
+  // subscriptionPerks contract is deliberately current-status ("covered
+  // NOW → 2x", batched, max 2 queries), so windowing would need a
+  // different contract. The exploit
   // is instead closed at the snapshot boundary: any halving-snapshot /
   // redemption code MUST call computePointsForUser(s) with
   // { applyMultiplier: false } to read multiplier-free totals. The
@@ -510,10 +528,65 @@ export async function computePointsForUser(
       // streams, and prediction-market engagement — quality-gated on the
       // engager and capped per UTC day (see ANTI-FARM GUARDS). ──
       (gatedEngagement.get(userId) ?? 0) +
-      // Trading rewards — 4 diamonds per $1 of trade volume.
+      // Trading rewards — 0.2 diamonds per $1 of BUY volume (1 per $5).
       tradingDiamonds) *
     diamondMultiplier
   );
+}
+
+/* ─────────────────────── single-user result cache ──────────────────────── */
+
+/**
+ * One user's points, memoised for a few seconds.
+ *
+ * ── WHY ──
+ * This is not a cheap read. One call fans out to ~12 parallel aggregates plus
+ * computeGatedEngagementPoints, which is two raw-SQL passes over EVERY Like,
+ * Repost, quote, reply, StreamHeart and MarketEngagement the user has ever
+ * RECEIVED, each row carrying an EXISTS anti-farm probe — so its cost grows
+ * with the account's lifetime engagement and never comes back down.
+ *
+ * And it sat uncached on a hot path: GET /api/users/[username]/profile (the
+ * mini-profile sheet that opens on any username tap in a live room) called it
+ * per request, with no cache and no rate limit. Popular accounts got
+ * permanently slower, and the same account tapped by fifty viewers recomputed
+ * fifty times. The app layout already wrapped its own call in a 60s
+ * unstable_cache; every other caller paid full price.
+ *
+ * ── THE WINDOW (checklist G) ──
+ * 30s, and points are display values — a badge count and a leaderboard rank.
+ * The failure direction is a slightly stale number for at most half a minute,
+ * never a wrong authorization or a wrong balance for redemption math. Admin
+ * gifts (POST /api/points/gift) show up within the same window.
+ *
+ * `applyMultiplier` is part of the key: the multiplier-free total required for
+ * halving-snapshot / redemption math must never be served from an entry
+ * computed WITH the 2x, or vice versa.
+ *
+ * Per-process, like every other cache in this repo: on Vercel each instance
+ * keeps its own map, so this cuts load rather than capping it.
+ */
+const POINTS_TTL_MS = 30_000;
+const POINTS_CACHE_MAX = 5_000;
+const pointsCache = new Map<string, { at: number; value: number }>();
+
+export async function computePointsForUser(
+  userId: string,
+  opts?: { applyMultiplier?: boolean }
+): Promise<number> {
+  const key = `${userId}:${opts?.applyMultiplier === false ? "raw" : "mult"}`;
+  const hit = pointsCache.get(key);
+  if (hit && Date.now() - hit.at < POINTS_TTL_MS) return hit.value;
+
+  const value = await computePointsForUserUncached(userId, opts);
+
+  if (pointsCache.size >= POINTS_CACHE_MAX) {
+    // Map preserves insertion order, so the first key is the oldest write.
+    const oldest = pointsCache.keys().next();
+    if (!oldest.done) pointsCache.delete(oldest.value);
+  }
+  pointsCache.set(key, { at: Date.now(), value });
+  return value;
 }
 
 /**
@@ -529,6 +602,9 @@ export async function computePointsForUsers(
 ): Promise<Map<string, number>> {
   if (userIds.length === 0) return new Map();
   const giftsClient = (prisma as any).pointGift;
+  // CalloutReward — Diamond Points earned from 📣 calls. Summed straight in,
+  // same as gifts, so profile (computePointsForUser) and leaderboard agree.
+  const calloutRewardsClient = (prisma as any).calloutReward;
   // Batch each metric with a groupBy. Hearts use _sum on the count column
   // since each StreamHeart row aggregates many taps from one (stream,user)
   // pair.
@@ -541,6 +617,7 @@ export async function computePointsForUsers(
     referrals,
     heartsSent,
     giftsByRecipientRaw,
+    calloutsByUserRaw,
     // Reward splitting (creator side) + hearts received + market
     // engagement — gated on engager quality and capped per UTC day via
     // the same SQL computePointsForUser uses, so profile + leaderboard
@@ -603,6 +680,20 @@ export async function computePointsForUsers(
           where: { recipientId: { in: userIds } },
         })
       : Promise.resolve([] as { recipientId: string; _sum: { amount: number | null } }[]),
+    // Diamond Points from callouts per user. `.catch` so a not-yet-migrated
+    // table degrades to 0 instead of breaking the whole leaderboard calc
+    // (matches the defensive pattern in computePointsForUser above).
+    calloutRewardsClient?.groupBy
+      ? calloutRewardsClient
+          .groupBy({
+            by: ["userId"],
+            _sum: { amount: true },
+            where: { userId: { in: userIds } },
+          })
+          .catch(
+            () => [] as { userId: string; _sum: { amount: number | null } }[]
+          )
+      : Promise.resolve([] as { userId: string; _sum: { amount: number | null } }[]),
     // Gated + capped engagement categories, computed in SQL.
     computeGatedEngagementPoints(userIds),
     // Each user's Solana wallets (embedded + legacy) for trade matching.
@@ -610,15 +701,19 @@ export async function computePointsForUsers(
       where: { id: { in: userIds } },
       select: { id: true, embeddedWalletAddress: true, walletAddress: true },
     }),
-    // 2x Diamond multiplier per user (Matrix sub / org owner / org seat).
-    // Skipped entirely (empty map → everyone defaults to 1, zero queries)
-    // when the caller asked for multiplier-free totals.
+    // 2x Diamond multiplier per user (org owner / org seat — Matrix is
+    // badge-only). Skipped entirely (empty map → everyone defaults to 1,
+    // zero queries) when the caller asked for multiplier-free totals.
     opts?.applyMultiplier === false
       ? Promise.resolve(new Map<string, number>())
       : getDiamondMultipliers(userIds),
   ]);
   const giftsByRecipient = giftsByRecipientRaw as Array<{
     recipientId: string;
+    _sum: { amount: number | null };
+  }>;
+  const calloutsByUser = calloutsByUserRaw as Array<{
+    userId: string;
     _sum: { amount: number | null };
   }>;
 
@@ -636,7 +731,9 @@ export async function computePointsForUsers(
   for (const r of referrals)
     add(r.referrerId, r._count._all * POINTS.REFERRAL);
 
-  // Hearts sent — milestone-bucketed (every 25 hearts = 2 points).
+  // Hearts sent — milestone-bucketed (every 25 hearts earns
+  // POINTS.HEARTS_SENT_PER_25, currently 1; both this batch path and the
+  // single-user path read the constant, so do not restate the number here).
   for (const r of heartsSent) {
     const hearts = r._sum.count ?? 0;
     add(r.senderId, Math.floor(hearts / 25) * POINTS.HEARTS_SENT_PER_25);
@@ -647,14 +744,20 @@ export async function computePointsForUsers(
     add(r.recipientId, r._sum.amount ?? 0);
   }
 
+  // Callout rewards — straight sum, same as computePointsForUser.
+  for (const r of calloutsByUser) {
+    add(r.userId, r._sum.amount ?? 0);
+  }
+
   // ── Gated + capped engagement: reward splitting (creator side) for
   // likes / reposts / quotes / replies received, hearts received on own
   // streams, and prediction-market engagement — quality-gated on the
   // engager and capped per UTC day (see ANTI-FARM GUARDS). ──
   for (const [uid, pts] of gatedEngagement) add(uid, pts);
 
-  // ── Trading rewards — 4 diamonds per $1 of each user's GROSS trade volume
-  // (buys + sells), matched by wallet. We accumulate each user's total lamports
+  // ── Trading rewards — 0.2 diamonds per $1 of BUY volume (1 per $5) and 0.05
+  // per $1 of SELL, over each user's GROSS trade volume
+  // matched by wallet. We accumulate each user's total lamports
   // across all their wallets first, then floor×rate ONCE, so the leaderboard
   // matches computePointsForUser exactly (avoids floor-of-sum vs sum-of-floors
   // drift for users with two wallets). ──

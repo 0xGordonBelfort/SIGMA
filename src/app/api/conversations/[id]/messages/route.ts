@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { createNotification } from "@/lib/notifications";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { DMAttachmentSchema, parseDMAttachment } from "@/lib/dmAttachment";
 
 async function assertParticipant(conversationId: string, userId: string) {
@@ -32,12 +33,27 @@ export async function GET(
 
   const url = new URL(req.url);
   const cursor = url.searchParams.get("cursor");
-  const limit = Math.min(100, Number(url.searchParams.get("limit") ?? 50));
+  const cursorAt = cursor ? new Date(cursor) : null;
+  if (cursorAt && Number.isNaN(cursorAt.getTime())) {
+    return NextResponse.json({ error: "INVALID_CURSOR" }, { status: 400 });
+  }
+  // Clamp before Prisma sees it: `?limit=abc` reaches `take` as NaN (a
+  // client-triggerable 500) and a negative one is read by Prisma as "from the
+  // end", silently serving the last page as if it were the first. Same idiom
+  // as posts/route.ts, where this was fixed and then never propagated.
+  const rawLimit = Number(url.searchParams.get("limit") ?? 50);
+  const limit = Math.min(
+    100,
+    Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 50)
+  );
 
   const messages = await prisma.directMessage.findMany({
     where: {
       conversationId: id,
-      ...(cursor ? { createdAt: { lt: new Date(cursor) } } : {}),
+  // An unparseable cursor becomes an Invalid Date and throws inside the Prisma
+  // filter. Reject it rather than dropping the filter and serving page one
+  // dressed as page N — the INVALID_CURSOR rule from posts/route.ts.
+      ...(cursorAt ? { createdAt: { lt: cursorAt } } : {}),
     },
     orderBy: { createdAt: "desc" },
     take: limit,
@@ -80,6 +96,13 @@ export async function POST(
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
+
+  // Rate limit right after auth — every accepted send writes a message, a
+  // Notification row per recipient, and two realtime broadcasts, so the cap
+  // has to sit ahead of the participant/block reads a flood would otherwise
+  // fan out. Same limiter + 429 body as the other social writes.
+  const gate = rateLimit(`dm:${user.id}`, SOCIAL_LIMITS.dm);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const { id } = await params;
   const allowed = await assertParticipant(id, user.id);
@@ -148,10 +171,31 @@ export async function POST(
     sender: message.sender,
   };
 
-  // Broadcast to dm:{id} channel for real-time delivery to recipients
+  // SIGNAL ONLY — never the message itself.
+  //
+  // `dm:{id}` is a default-PUBLIC Supabase Realtime channel (no channel in
+  // this app passes `{ config: { private: true } }`, and doing so requires
+  // RLS policies on realtime.messages that do not exist yet — see
+  // docs/realtime-channel-privacy.md). This used to put the message BODY and
+  // ATTACHMENT on that channel, so anyone who learned a conversation id could
+  // subscribe and read the conversation in real time.
+  //
+  // The wire now carries only a "something arrived" tick. The client fetches
+  // the content over GET /api/conversations/[id]/messages, which requires the
+  // session cookie and asserts participation. Nothing here identifies the
+  // sender or the recipients either — an eavesdropper on the topic learns
+  // that a message exists and when, and nothing else.
   await supabaseAdmin
     .channel(`dm:${id}`)
-    .send({ type: "broadcast", event: "message", payload: shaped })
+    .send({
+      type: "broadcast",
+      event: "message",
+      payload: {
+        type: "new_message",
+        messageId: message.id,
+        timestamp: message.createdAt.toISOString(),
+      },
+    })
     .catch(() => {});
 
   // Ring the bell for every recipient — createNotification creates the row AND
@@ -171,11 +215,19 @@ export async function POST(
 
   // Nudge every participant's inbox (incl. the sender) so the conversation
   // list reorders + unread state updates live, without a reload.
+  //
+  // SIGNAL ONLY, for the same reason as `dm:{id}` above — `inbox:{userId}` is
+  // also a default-PUBLIC channel, and its topic is keyed by a knowable user
+  // id. Carrying the conversation id here handed anyone who knew a user's id a
+  // live feed of which threads they were active in, and the ids needed to
+  // subscribe to those `dm:{id}` topics. The tick alone is enough: the client
+  // (ConversationList) ignores the payload and refetches the inbox over the
+  // cookie-authed GET, so nothing on the wire needs to identify the thread.
   await Promise.all(
     [user.id, ...others.map((o) => o.userId)].map((uid) =>
       supabaseAdmin
         .channel(`inbox:${uid}`)
-        .send({ type: "broadcast", event: "update", payload: { conversationId: id } })
+        .send({ type: "broadcast", event: "update", payload: {} })
         .catch(() => {})
     )
   );

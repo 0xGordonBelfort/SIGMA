@@ -2,10 +2,10 @@
 // trade activity: buys/sells indexed from the launchpad, most recent first.
 // (Diamond/LP activity is layered in as those event sources land.)
 import { NextResponse } from "next/server";
-import { PublicKey } from "@solana/web3.js";
 import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import type { ActivityVM } from "@/lib/portfolio/types";
+import { resolvePortfolioOwners } from "@/lib/portfolio/owners";
 
 export const runtime = "nodejs";
 
@@ -28,19 +28,20 @@ function rel(d: Date): string {
 }
 
 export async function GET(req: Request) {
-  const owner = new URL(req.url).searchParams.get("owner");
-  if (!owner) {
-    return NextResponse.json({ error: "MISSING_OWNER" }, { status: 400 });
+  // The subject is the signed-in ACCOUNT, not a client-supplied address — see
+  // src/lib/portfolio/owners.ts for why the total was previously incoherent.
+  const res_ = await resolvePortfolioOwners(req);
+  if (!res_.ok) {
+    return NextResponse.json({ error: res_.error }, { status: res_.status });
   }
-  try {
-    new PublicKey(owner);
-  } catch {
-    return NextResponse.json({ error: "INVALID_OWNER" }, { status: 400 });
+  const owners = res_.owners;
+  if (owners.length === 0) {
+    return NextResponse.json({ activity: [] });
   }
 
   const [trades, solUsd] = await Promise.all([
     prisma.tokenTrade.findMany({
-      where: { traderAddress: owner },
+      where: { traderAddress: { in: owners } },
       orderBy: { createdAt: "desc" },
       take: 40,
       select: {
@@ -64,7 +65,13 @@ export async function GET(req: Request) {
       id: t.id,
       kind: buy ? ("buy" as const) : ("sell" as const),
       title: `${buy ? "Bought" : "Sold"} $${ticker}`,
-      subtitle: `Swap · ${buy ? `${sol.toFixed(2)} ◎ → ${compact(tokens)}` : `${compact(tokens)} → ${sol.toFixed(2)} ◎`}`,
+      // USD-first: the swap leg is stated in dollars; withheld ("—")
+      // when the oracle fetch failed rather than a fabricated figure.
+      subtitle: `Swap · ${
+        buy
+          ? `${solUsd > 0 ? `$${(sol * solUsd).toFixed(2)}` : "—"} → ${compact(tokens)}`
+          : `${compact(tokens)} → ${solUsd > 0 ? `$${(sol * solUsd).toFixed(2)}` : "—"}`
+      }`,
       amountLabel: `${buy ? "+" : "-"}${compact(tokens)} ${ticker}`,
       valueUsd: sol * (solUsd || 0),
       at: rel(t.createdAt),

@@ -6,6 +6,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { projectHostPublishPermission } from "@/lib/streams/hostPermissions";
 
 const Schema = z.object({
   action: z.enum(["accept", "decline"]),
@@ -62,10 +63,38 @@ export async function POST(
     return NextResponse.json({ error: "MAX_HOSTS_REACHED" }, { status: 400 });
   }
 
+  // Already on stage? create() below would violate the streamId+userId
+  // unique and 500, leaving the invite PENDING forever — the invitee could
+  // never clear it and the host saw a stale outstanding invite. Treat it as
+  // success and just settle the invite.
+  if (hosts.some((h) => h.userId === me.id)) {
+    await prisma.coHostInvite.update({
+      where: { id: inviteId },
+      data: { status: "ACCEPTED", respondedAt: new Date() },
+    });
+    // They are already a host on paper but may have JOINED as a listener, so
+    // the running room still has them at canPublish:false. Project anyway —
+    // this is exactly the "I was promoted but my mic is dead" case.
+    const live = await projectHostPublishPermission({
+      streamId: id,
+      roomName: invite.stream.roomName,
+      creatorId: invite.stream.creatorId,
+      userId: me.id,
+      scope: "cohost-invite/accept(already-host)",
+    });
+    return NextResponse.json({ ok: true, alreadyHost: true, live });
+  }
+
   // Find first empty slot 0..3
   const taken = new Set(hosts.map((h) => h.slot));
   let slot = 0;
   while (slot < 4 && taken.has(slot)) slot += 1;
+
+  // No free slot — the stage is full. Say so instead of writing slot=4 and
+  // violating the slot constraint with an unhandled 500.
+  if (slot >= 4) {
+    return NextResponse.json({ error: "STAGE_FULL" }, { status: 409 });
+  }
 
   await prisma.$transaction([
     prisma.streamHost.create({
@@ -77,6 +106,16 @@ export async function POST(
     }),
   ]);
 
+  // Row is committed — grant publish on the running room so the new co-host
+  // can speak immediately instead of reloading. Never fails the accept.
+  const live = await projectHostPublishPermission({
+    streamId: id,
+    roomName: invite.stream.roomName,
+    creatorId: invite.stream.creatorId,
+    userId: me.id,
+    scope: "cohost-invite/accept",
+  });
+
   // Notify the room so all clients refresh their host list
   await supabaseAdmin
     .channel(`stream:${id}:hosts`)
@@ -87,5 +126,5 @@ export async function POST(
     })
     .catch(() => {});
 
-  return NextResponse.json({ ok: true, accepted: true });
+  return NextResponse.json({ ok: true, accepted: true, live });
 }

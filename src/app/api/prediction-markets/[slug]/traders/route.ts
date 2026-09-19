@@ -24,10 +24,38 @@
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 export const dynamic = "force-dynamic";
 
+/** Base units → whole tokens (lamports / USDC 1e6) — mirrors
+ *  rawToTokens in predictions/escrow/bets/route.ts. */
+function rawToTokens(raw: bigint, currency: string): number {
+  return Number(raw) / (currency === "USDC" ? 1e6 : 1e9);
+}
+
 const MAX_TRADERS_PER_REQUEST = 50;
+
+// ══════════════════════════════════════════════════════════════════════════
+//  THE OUTPUT CAP WAS NOT AN INPUT CAP, AND THIS ROUTE IS ANONYMOUS.
+// ══════════════════════════════════════════════════════════════════════════
+// MAX_TRADERS_PER_REQUEST is applied to the RANKED list, after every bet on
+// the market has already been loaded from Postgres with a User join and an
+// outcome join and aggregated in a JS Map. Bet count grows without bound with
+// market activity (escrow-mirrored bets have no per-user cap), the route is
+// force-dynamic, uncached and unauthenticated, and it degrades to an empty
+// list on error — so a busy market's leaderboard hydrated its whole bet
+// history on every render, and one anonymous request to a hot slug cost a full
+// scan plus two joins.
+//
+// The scan is now bounded and the bound is DISCLOSED (`truncated` in the
+// response, plus a log line) rather than silently pretending it ranked
+// everything. Newest-first, because the ranking key — stake in DOLLARS — is
+// not orderable in SQL: escrow-mirrored rows keep token counts in stakeUsdc
+// and convert through stakeRaw + the SOL oracle below, so ordering by that
+// column would systematically truncate escrow bets rather than small ones.
+const MAX_BETS_SCANNED = 5_000;
 
 interface TraderRowResponse {
   userId: string;
@@ -42,10 +70,21 @@ interface TraderRowResponse {
 }
 
 export async function GET(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ slug: string }> }
 ) {
   const { slug } = await params;
+
+  // Public + unauthenticated by design (the rail renders for signed-out
+  // visitors), so bound it the way the other anonymous route does — this one
+  // is a read-heavy scan, which makes it the cheaper amplification target of
+  // the two. Per-instance, like every rateLimit call here; the shared-store
+  // fix is tracked as infra.
+  const ip =
+    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const gate = rateLimit(`pm:traders:${ip}`, { max: 120, windowMs: 60_000 });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   try {
     const market = await prisma.predictionMarket.findUnique({
       where: { slug },
@@ -60,6 +99,9 @@ export async function GET(
 
     const bets = await prisma.predictionBet.findMany({
       where: { marketId: market.id },
+      orderBy: { createdAt: "desc" },
+      // +1 so a full page is distinguishable from an exactly-full one.
+      take: MAX_BETS_SCANNED + 1,
       include: {
         user: {
           select: {
@@ -72,6 +114,17 @@ export async function GET(
         outcome: { select: { label: true, currentPrice: true } },
       },
     });
+
+    const truncated = bets.length > MAX_BETS_SCANNED;
+    if (truncated) {
+      bets.length = MAX_BETS_SCANNED;
+      console.warn(
+        `[prediction-markets/traders] market ${slug} has more than ` +
+          `${MAX_BETS_SCANNED} bets; ranking the most recent ${MAX_BETS_SCANNED}. ` +
+          `A trader whose entire position is older than that window is missing ` +
+          `from this leaderboard.`
+      );
+    }
 
     type Entry = {
       user: {
@@ -88,8 +141,29 @@ export async function GET(
       firstAt: number;
     };
 
+    // Escrow-mirrored bets store TOKEN COUNTS in stakeUsdc (e.g. 0.05
+    // for a 0.05 SOL bet — predictions/escrow/bets fills the non-null
+    // AMM columns with stand-ins), so a $-denominated aggregation must
+    // convert through stakeRaw + currency instead. SOL converts at the
+    // live oracle rate; if the oracle is DOWN those bets are EXCLUDED
+    // (the trades route's rule: render nothing rather than a stale or
+    // invented rate) instead of mixing token counts into dollars.
+    const needsSolUsd = bets.some(
+      (b) => b.depositTxHash !== null && b.currency === "SOL"
+    );
+    const solUsd = needsSolUsd ? await fetchSolUsd().catch(() => null) : null;
+    const stakeUsdOf = (bet: (typeof bets)[number]): number | null => {
+      if (bet.depositTxHash === null) return Number(bet.stakeUsdc);
+      if (bet.stakeRaw == null) return null;
+      const tokens = rawToTokens(bet.stakeRaw, bet.currency ?? "SOL");
+      if (bet.currency === "USDC") return tokens;
+      return solUsd != null ? tokens * solUsd : null;
+    };
+
     const byUser = new Map<string, Entry>();
     for (const bet of bets) {
+      const stake = stakeUsdOf(bet);
+      if (stake === null) continue;
       let entry = byUser.get(bet.userId);
       if (!entry) {
         entry = {
@@ -103,7 +177,6 @@ export async function GET(
         };
         byUser.set(bet.userId, entry);
       }
-      const stake = Number(bet.stakeUsdc);
       entry.totalStake += stake;
       entry.betCount += 1;
       entry.firstAt = Math.min(entry.firstAt, bet.createdAt.getTime());
@@ -153,7 +226,7 @@ export async function GET(
         };
       });
 
-    return NextResponse.json({ ok: true, traders });
+    return NextResponse.json({ ok: true, traders, truncated });
   } catch (err) {
     console.warn(
       "[prediction-markets/traders] query failed:",

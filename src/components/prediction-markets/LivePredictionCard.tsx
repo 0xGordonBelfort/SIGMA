@@ -23,6 +23,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Heart, Loader2, TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   PredictionBetModal,
   type BetSuccessOutcome,
@@ -33,8 +34,16 @@ import {
   ParimutuelClaimButton,
   ParimutuelResolveControl,
 } from "./ParimutuelActions";
-import { computeOdds } from "@/lib/parimutuel";
+import {
+  computeOdds,
+  DEFAULT_CREATOR_FEE_BPS,
+  DEFAULT_PLATFORM_FEE_BPS,
+  parseRaw,
+} from "@/lib/parimutuel";
 import { useEscrow } from "@/lib/escrow/useEscrow";
+import { mirrorEscrowBet } from "@/lib/escrow/mirrorBet";
+import { isPaperMarket } from "@/lib/predictions/marketMode";
+import { PaperBadge } from "./PaperBadge";
 import {
   firstNewsItem,
   formatNewsAge,
@@ -95,6 +104,9 @@ export interface LivePredictionCardData {
   id: string;
   slug: string;
   question: string;
+  /** The author's thesis — PredictionMarket.description, passed through by
+   *  /api/prediction-markets/open. Absent/null on older payloads. */
+  description?: string | null;
   imageUrl: string | null;
   category: string;
   /** Human-facing market identifier — shown prominently on cue
@@ -117,6 +129,15 @@ export interface LivePredictionCardData {
   repostCount?: number | null;
   bookmarkCount?: number | null;
   shareCount?: number | null;
+  /** REAL market author + creation time from /api/prediction-markets/open
+   *  — absent on sources that don't carry them (cue surfaces then hide
+   *  the creator row / age stamp instead of inventing demo identities). */
+  createdBy?: {
+    username: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+  } | null;
+  createdAt?: string | null;
   /** Layout discriminator — see PredictionMarketType in
    *  prisma/schema.prisma. The card switches its outcomes block
    *  based on this value. */
@@ -191,6 +212,10 @@ export interface LivePredictionCardProps {
    *  popping a separate modal. Leave unset to keep the default
    *  modal-opening behavior. */
   onBetIntent?: (outcomeId: string) => void;
+  /** Round 18 (Terminal embed): suppress every paper-trading cue on
+   *  this card (badges + "Paper bet placed" copy + the bet modal's
+   *  paper labeling). Default false — every other surface unchanged. */
+  hidePaper?: boolean;
 }
 
 export function LivePredictionCard({
@@ -200,6 +225,7 @@ export function LivePredictionCard({
   compact = false,
   dense = false,
   onBetIntent,
+  hidePaper = false,
 }: LivePredictionCardProps) {
   // Local outcome state — initialized from props, overridden by the
   // server's response after a successful bet. Reset whenever the
@@ -210,15 +236,32 @@ export function LivePredictionCard({
   const [localOutcomes, setLocalOutcomes] = useState<
     LivePredictionCardOutcome[] | null
   >(null);
+  // Same story for the parimutuel pools: our own bet moves them the instant
+  // it lands, but the parent's `market` prop doesn't refresh on a bet (the
+  // predictions layout only router.refresh()es after market CREATION). Held
+  // as an override so anything the server later pushes down wins — see the
+  // reset effect below.
+  const [localPools, setLocalPools] = useState<{
+    poolYesRaw: string;
+    poolNoRaw: string;
+  } | null>(null);
   const lastSyncedMarketIdRef = useRef<string>(market.id);
   useEffect(() => {
     if (lastSyncedMarketIdRef.current !== market.id) {
       lastSyncedMarketIdRef.current = market.id;
       setLocalOutcomes(null);
+      setLocalPools(null);
     }
   }, [market.id]);
+  // Fresh pools from the server supersede our optimistic ones — theirs
+  // include everyone else's bets, ours only our own.
+  useEffect(() => {
+    setLocalPools(null);
+  }, [market.poolYesRaw, market.poolNoRaw]);
 
   const effectiveOutcomes = localOutcomes ?? market.outcomes;
+  const poolYesRaw = localPools?.poolYesRaw ?? market.poolYesRaw;
+  const poolNoRaw = localPools?.poolNoRaw ?? market.poolNoRaw;
   const [yes, no] = effectiveOutcomes;
 
   // ── Predictions V3 (parimutuel) ──
@@ -226,14 +269,24 @@ export function LivePredictionCard({
   // USDC pools (not AMM prices) and YES/NO route to the wallet-signed
   // ParimutuelBetSheet. `pmSide` tracks which side's sheet is open.
   const isParimutuel = market.engine === "PARIMUTUEL";
+  // Paper (play-money AMM) vs on-chain escrow — keyed off
+  // escrowAddress via the shared helper so escrow-backed rows keep
+  // their real presentation and paper rows read as paper wherever
+  // the card renders a $ figure. hidePaper (the Terminal embed)
+  // force-clears it so every paper cue on this card disappears.
+  const isPaper = !hidePaper && isPaperMarket(market);
+  // The two legs of the parimutuel take rate, from their named constants. This
+  // read `?? 400` + `?? 100` — the same pair re-typed in PredictionPageRightRail
+  // and summing to the 500 ParimutuelBetSheet typed separately, so a Config
+  // change updated none of the three. PREDICTION-MARKET schedule, unrelated to
+  // src/lib/launchpad/fees.ts.
   const pmFeeBps =
-    (market.platformFeeBps ?? 400) + (market.creatorFeeBps ?? 100);
+    (market.platformFeeBps ?? DEFAULT_PLATFORM_FEE_BPS) +
+    (market.creatorFeeBps ?? DEFAULT_CREATOR_FEE_BPS);
   const pmOdds = useMemo(
     () =>
-      isParimutuel
-        ? computeOdds(market.poolYesRaw, market.poolNoRaw, pmFeeBps)
-        : null,
-    [isParimutuel, market.poolYesRaw, market.poolNoRaw, pmFeeBps]
+      isParimutuel ? computeOdds(poolYesRaw, poolNoRaw, pmFeeBps) : null,
+    [isParimutuel, poolYesRaw, poolNoRaw, pmFeeBps]
   );
   const [pmSide, setPmSide] = useState<"YES" | "NO" | null>(null);
   const pmResolved = isParimutuel && (!!market.winningSide || !!market.voided);
@@ -256,19 +309,39 @@ export function LivePredictionCard({
         amount: BigInt(intent.stakeRaw),
         currency: intent.currency,
       });
-      await fetch("/api/predictions/escrow/bets", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          escrowAddress: market.escrowAddress,
-          side: intent.side,
-          stakeRaw: intent.stakeRaw,
-          signature: res.signature,
-          userWallet: escrow.walletAddress,
-        }),
-      }).catch(() => {});
+      // The on-chain leg has already executed — mirrorEscrowBet retries
+      // transient failures and otherwise throws a "bet IS placed, don't
+      // re-submit" error the sheet surfaces (never a silent divergence).
+      await mirrorEscrowBet({
+        escrowAddress: market.escrowAddress,
+        side: intent.side,
+        stakeRaw: intent.stakeRaw,
+        signature: res.signature,
+        userWallet: escrow.walletAddress,
+      });
+      // Fold our own stake into the pools we display. Same arithmetic the
+      // mirror route runs (the WHOLE stake joins the side pool — fees come
+      // off the pot at settlement, not on deposit), so the chips, the odds
+      // strip, and the next bet sheet's projection stop quoting a line this
+      // very bet already moved.
+      setLocalPools((prev) => {
+        const yesPool = parseRaw(prev?.poolYesRaw ?? market.poolYesRaw);
+        const noPool = parseRaw(prev?.poolNoRaw ?? market.poolNoRaw);
+        const stake = parseRaw(intent.stakeRaw);
+        return {
+          poolYesRaw: (
+            intent.side === "YES" ? yesPool + stake : yesPool
+          ).toString(),
+          poolNoRaw: (
+            intent.side === "NO" ? noPool + stake : noPool
+          ).toString(),
+        };
+      });
+      // Hand the confirmed signature back so the sheet's success state can
+      // show the on-chain receipt (tx + explorer link).
+      return { signature: res.signature };
     },
-    [market.escrowAddress, escrow]
+    [market.escrowAddress, market.poolYesRaw, market.poolNoRaw, escrow]
   );
 
   // For parimutuel markets the displayed % is the implied probability (this
@@ -516,8 +589,8 @@ export function LivePredictionCard({
                   className="mt-3"
                   compact
                   currency={market.currency ?? "SOL"}
-                  poolYesRaw={market.poolYesRaw}
-                  poolNoRaw={market.poolNoRaw}
+                  poolYesRaw={poolYesRaw}
+                  poolNoRaw={poolNoRaw}
                   totalFeeBps={pmFeeBps}
                   winningSide={market.winningSide}
                   voided={market.voided ?? false}
@@ -566,6 +639,9 @@ export function LivePredictionCard({
               (right), all on one tidy line pinned to the bottom. */}
           <div className="mt-auto pt-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0 text-[11px] tabular-nums text-ink-400">
+              {/* Paper chip beside the $ volume — the one place the
+                  compact tile renders a ledger figure. */}
+              {isPaper && <PaperBadge />}
               <span className="font-bold text-ink-200">
                 {formatUsdc(market.volumeUsdc)}
               </span>
@@ -619,6 +695,7 @@ export function LivePredictionCard({
             marketId={market.id}
             question={market.question}
             outcome={openOutcome}
+            hidePaper={hidePaper}
             onClose={() => setBetOutcomeId(null)}
             onSuccess={(result) => {
               applyBetSuccess(result.market.outcomes, {
@@ -638,8 +715,8 @@ export function LivePredictionCard({
             question={market.question}
             side={pmSide ?? "YES"}
             currency={market.currency ?? "SOL"}
-            poolYesRaw={market.poolYesRaw}
-            poolNoRaw={market.poolNoRaw}
+            poolYesRaw={poolYesRaw}
+            poolNoRaw={poolNoRaw}
             totalFeeBps={pmFeeBps}
             onPlaced={handlePlaceBet}
           />
@@ -940,25 +1017,29 @@ export function LivePredictionCard({
           {formatCategory(market.category)}
         </span>
         <LivePulseDot closesAt={market.closesAt} />
-        <span
-          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md border border-green-400/45 text-green-300 tabular-nums"
-          title={`Earn ${resolveDiamondReward(
-            market.id,
-            market.diamondReward
-          )} diamonds for betting on this market`}
-          aria-label={`Diamond reward: ${resolveDiamondReward(
-            market.id,
-            market.diamondReward
-          )}`}
-          style={{
-            textShadow: "0 0 4px rgba(74, 222, 128, 0.55)",
-          }}
-        >
-          <DiamondGlyph size={10} className="text-green-300 shrink-0" />
-          <span className="text-[10px] font-extrabold leading-none">
-            +{resolveDiamondReward(market.id, market.diamondReward)}
+        {/* Hidden when no reward is configured (resolve returns 0 outside
+            demo) — a '+0 ◆' chip would advertise nothing. */}
+        {resolveDiamondReward(market.id, market.diamondReward) > 0 && (
+          <span
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md border border-green-400/45 text-green-300 tabular-nums"
+            title={`Earn ${resolveDiamondReward(
+              market.id,
+              market.diamondReward
+            )} diamonds for betting on this market`}
+            aria-label={`Diamond reward: ${resolveDiamondReward(
+              market.id,
+              market.diamondReward
+            )}`}
+            style={{
+              textShadow: "0 0 4px rgba(74, 222, 128, 0.55)",
+            }}
+          >
+            <DiamondGlyph size={10} className="text-green-300 shrink-0" />
+            <span className="text-[10px] font-extrabold leading-none">
+              +{resolveDiamondReward(market.id, market.diamondReward)}
+            </span>
           </span>
-        </span>
+        )}
       </div>
 
       {/* ─── Bottom content block ──────────────────────────────
@@ -997,9 +1078,13 @@ export function LivePredictionCard({
         ) : market.marketType === "SPORTS" ? (
           <SportsOutcomesBlock
             outcomes={effectiveOutcomes}
-            onBet={(o) =>
-              onBetIntent ? onBetIntent(o.id) : setBetOutcomeId(o.id)
-            }
+            // Route through the shared parimutuel-first dispatcher so a
+            // SPORTS-typed escrow market can never fall into the paper
+            // AMM form. Side is POSITIONAL (first outcome = YES) to
+            // match the card's own `[yes, no]` convention — sports
+            // labels are team names, so label-matching "yes" would
+            // misroute every click.
+            onBet={(o) => routeBet(o.id === yes?.id ? "YES" : "NO", o.id)}
           />
         ) : market.marketType === "CRYPTO_MICRO" ? (
           <CryptoMicroBlock outcomes={effectiveOutcomes} />
@@ -1029,6 +1114,9 @@ export function LivePredictionCard({
             repost counts intentionally absent from cards: they
             live in the pinned-rail engagement row + expanded modal. */}
         <div className="flex items-center gap-1.5 text-[11px] tabular-nums">
+          {/* Paper chip beside the $ volume — the banner card's one
+              ledger figure. Escrow markets skip it (real money). */}
+          {isPaper && <PaperBadge />}
           <span className="font-bold text-white">
             {formatUsdc(market.volumeUsdc)}
           </span>
@@ -1058,7 +1146,13 @@ export function LivePredictionCard({
           <div className="rounded-lg border border-blue-400/45 bg-blue-500/12 px-2.5 py-1.5 text-[11px] text-blue-200 inline-flex items-center gap-1.5">
             <Check size={12} />
             <span className="font-bold">
-              Bet placed — ${successBanner.stake.toLocaleString()} on{" "}
+              {/* Success copy stays honest: fills from the AMM modal
+                  are paper-ledger entries, never real-money fills. */}
+              {/* Keyed off the MARKET, never off hidePaper: the Terminal embed
+              may drop the chip for density but must not tell the user a
+              play-money fill was a real one. */}
+            {isPaperMarket(market) ? "Paper bet placed" : "Bet placed"} — $
+              {successBanner.stake.toLocaleString()} on{" "}
               {successBanner.outcomeLabel} for{" "}
               {successBanner.shares.toFixed(2)} shares.
             </span>
@@ -1075,8 +1169,8 @@ export function LivePredictionCard({
             {isParimutuel && (
               <ParimutuelOddsStrip
                 currency={market.currency ?? "SOL"}
-                poolYesRaw={market.poolYesRaw}
-                poolNoRaw={market.poolNoRaw}
+                poolYesRaw={poolYesRaw}
+                poolNoRaw={poolNoRaw}
                 totalFeeBps={pmFeeBps}
                 winningSide={market.winningSide}
                 voided={market.voided ?? false}
@@ -1117,8 +1211,8 @@ export function LivePredictionCard({
                   currency={market.currency ?? "SOL"}
                   winningSide={market.winningSide}
                   voided={market.voided ?? false}
-                  poolYesRaw={market.poolYesRaw}
-                  poolNoRaw={market.poolNoRaw}
+                  poolYesRaw={poolYesRaw}
+                  poolNoRaw={poolNoRaw}
                   totalFeeBps={pmFeeBps}
                 />
               </div>
@@ -1198,8 +1292,8 @@ export function LivePredictionCard({
           question={market.question}
           side={pmSide ?? "YES"}
           currency={market.currency ?? "SOL"}
-          poolYesRaw={market.poolYesRaw}
-          poolNoRaw={market.poolNoRaw}
+          poolYesRaw={poolYesRaw}
+          poolNoRaw={poolNoRaw}
           totalFeeBps={pmFeeBps}
           onPlaced={handlePlaceBet}
         />
@@ -1332,6 +1426,9 @@ function OutcomeChip({
  *  block below. Mock data per category — slot drops in real
  *  pipeline data when it ships. */
 function CardNewsSnippet({ category }: { category: string }) {
+  // Fabricated headline with a real-outlet byline (see mockNews.ts) —
+  // demo mode only; never rendered as real content with demo off.
+  if (!DEMO_MODE) return null;
   const item = firstNewsItem(category);
   if (!item) return null;
   return (
@@ -1500,45 +1597,68 @@ function LiveActivityScroll({
         tone: a.side === "YES" ? "yes" : "no",
       });
     });
-    const comments =
-      MOCK_CHAT_BY_CATEGORY[category] ??
-      MOCK_CHAT_BY_CATEGORY.GENERAL ??
-      [];
-    // Deterministic per-market shuffle seed so the comment order
-    // is stable across renders. Otherwise a re-render would jump
-    // mid-cycle.
-    let seed = 0;
-    for (let i = 0; i < marketId.length; i++) {
-      seed = (seed * 31 + marketId.charCodeAt(i)) >>> 0;
-    }
-    const rand = () => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 0x100000000;
-    };
-    comments.forEach((c, i) => {
-      const username =
-        MOCK_CHAT_USERNAMES[
-          Math.floor(rand() * MOCK_CHAT_USERNAMES.length)
-        ];
-      items.push({
-        key: `comment-${marketId}-${i}`,
-        kind: "comment",
-        username,
-        text: c,
-        tone: "neutral",
+    // Canned commentary from invented usernames is DEMO-ONLY — same
+    // gate as CardNewsSnippet above. With demo off the pool is real
+    // bets only; the <4-item pause below keeps quiet markets static
+    // instead of cycling fake social proof between real bet rows.
+    if (DEMO_MODE) {
+      const comments =
+        MOCK_CHAT_BY_CATEGORY[category] ??
+        MOCK_CHAT_BY_CATEGORY.GENERAL ??
+        [];
+      // Deterministic per-market shuffle seed so the comment order
+      // is stable across renders. Otherwise a re-render would jump
+      // mid-cycle.
+      let seed = 0;
+      for (let i = 0; i < marketId.length; i++) {
+        seed = (seed * 31 + marketId.charCodeAt(i)) >>> 0;
+      }
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 0x100000000;
+      };
+      comments.forEach((c, i) => {
+        const username =
+          MOCK_CHAT_USERNAMES[
+            Math.floor(rand() * MOCK_CHAT_USERNAMES.length)
+          ];
+        items.push({
+          key: `comment-${marketId}-${i}`,
+          kind: "comment",
+          username,
+          text: c,
+          tone: "neutral",
+        });
       });
-    });
+    }
     return items;
   }, [marketId, category, recentActivity]);
 
   const [head, setHead] = useState(0);
+  // Viewport gate (perf, 2026-07-26): a feed can mount dozens of these
+  // cards, and each ticker used to hold its own 3.5s interval whether or
+  // not the card was anywhere near the screen. The rotation now runs only
+  // while the ticker is visible — off-screen cards freeze on their last
+  // frame and resume when scrolled back in.
+  const tickerRef = useRef<HTMLDivElement>(null);
+  const [onScreen, setOnScreen] = useState(false);
   useEffect(() => {
-    if (pool.length < 4) return;
+    const el = tickerRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setOnScreen(true); // no observer support — behave as before
+      return;
+    }
+    const io = new IntersectionObserver(([e]) => setOnScreen(e.isIntersecting));
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  useEffect(() => {
+    if (pool.length < 4 || !onScreen) return;
     const id = setInterval(() => {
       setHead((h) => (h + 1) % pool.length);
     }, 3500);
     return () => clearInterval(id);
-  }, [pool.length]);
+  }, [pool.length, onScreen]);
 
   if (pool.length === 0) return null;
   const visibleCount = Math.min(3, pool.length);
@@ -1548,7 +1668,10 @@ function LiveActivityScroll({
   }
 
   return (
-    <div className="rounded-lg bg-black/55 backdrop-blur-sm border border-white/8 px-2.5 py-2 space-y-1">
+    <div
+      ref={tickerRef}
+      className="rounded-lg bg-black/55 backdrop-blur-sm border border-white/8 px-2.5 py-2 space-y-1"
+    >
       <div className="flex items-center gap-1.5 text-[9px] uppercase font-extrabold tracking-wider text-white/55">
         <span className="relative flex h-1.5 w-1.5">
           <span className="absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75 animate-ping" />
@@ -2304,6 +2427,10 @@ export function resolveDiamondReward(
   override?: number | null
 ): number {
   if (override != null && override > 0) return override;
+  // Outside demo, an unconfigured market advertises NO reward — the
+  // seeded chip promised '+N ◆' that no backend would ever pay
+  // (the token cards' seedDiamonds contract, EngagementCounters).
+  if (!DEMO_MODE) return 0;
   let h = 0;
   for (let i = 0; i < id.length; i++) {
     h = (h * 31 + id.charCodeAt(i)) >>> 0;
@@ -2323,6 +2450,10 @@ export function resolveHeartCount(
   override?: number | null
 ): number {
   if (override != null && override > 0) return override;
+  // Outside demo, real markets show their REAL count (0 included) —
+  // mirrors the token cards' seedHearts contract instead of inventing
+  // 12–712 hearts on markets nobody has hearted.
+  if (!DEMO_MODE) return 0;
   let h = 0;
   for (let i = 0; i < id.length; i++) {
     h = (h * 31 + id.charCodeAt(i)) >>> 0;

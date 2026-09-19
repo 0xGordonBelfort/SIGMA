@@ -8,10 +8,14 @@
 //   1. Concurrency safety. Multiple HTTP requests can land on the
 //      same streamId near-simultaneously (e.g. a host clicks "Go
 //      Live" twice, or the orchestrator fires /speak before the
-//      previous /speak has settled). The registry's `getOrSpawn`
-//      / `get` / `stopAndDelete` shape lets every caller reason
-//      about lifecycle through one synchronous map instead of
-//      passing bot references around.
+//      previous /speak has settled). The registry's `getBot` /
+//      `registerBot` / `stopAndDelete` shape lets every caller
+//      reason about lifecycle through one synchronous map instead
+//      of passing bot references around. There is NO `getOrSpawn`:
+//      the map alone does not serialize a spawn, because
+//      registerBot lands only after MaxBot.start() resolves. The
+//      /spawn route owns the in-flight claim that closes that
+//      window — see `spawning` in routes/max-bot.ts.
 //
 //   2. Process-local lifecycle. Bots are stateful (open LiveKit
 //      connection + a queued speak buffer). They MUST be cleaned

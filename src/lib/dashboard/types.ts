@@ -1,3 +1,4 @@
+import type { FeeChain } from "@/lib/launchpad/fees";
 // View-model types for the Creator Dashboard (/dashboard) — a creator's personal
 // management hub for the tokens they launched, their liquidity, Big Red Button
 // settings, earnings, and other creator tools. Shape-first (like lib/portfolio +
@@ -57,10 +58,15 @@ export interface CreatorLaunchVM {
   volume24hUsd: number;
   change24hPct: number;
   holderCount: number;
-  /** Bonding-curve progress to graduation, percent (null once graduated). */
+  /** Bonding-curve progress to graduation, percent (null once graduated, and
+   *  null when the raise has not been indexed — never 0 for unknown). */
   graduationPct: number | null;
-  raisedSol: number;
-  graduationSol: number;
+  /** Which chain's graduation point the percent above is measured against:
+   *  85 SOL on Solana, 4.2 ETH on Robinhood. They are not convertible.
+   *  raisedSol/graduationSol used to live here and were rendered through a USD
+   *  formatter — `usd.compact(85)` prints "$85" for eighty-five SOL — so the
+   *  panel showed a fabricated dollar figure against the wrong chain's target. */
+  chain: FeeChain;
   features: LaunchFeatures;
   bigRed: BigRedState;
   /** Pool exists only post-graduation. */
@@ -87,4 +93,84 @@ export interface DashboardData {
   /** True when the launches / earnings are demo fallback rather than the
    *  creator's real on-chain/DB data — surfaces a "Preview data" chip. */
   demo: boolean;
+}
+
+/* ── Creator revenue (the sections below the tab panel) ─────────────────
+ *
+ * Referral performance, subscribers, payouts and the earnings curve have NO
+ * read layer anywhere in the app today, so all four are DEMO_MODE-only view
+ * models. They live outside DashboardData because DashboardView never sees
+ * them: /dashboard renders them from its own shell (CreatorRevenueSections),
+ * which returns null with the flag off — so a non-demo deployment shows no
+ * extra section at all rather than an empty one. */
+
+/** One bar in the "earnings over time" chart. */
+export interface EarningsPointVM {
+  label: string;
+  usd: number;
+}
+
+/** A person who signed up on the creator's referral link. */
+export interface ReferredUserVM {
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  /** Which recurring plan they pay for, or null when they never converted. */
+  plan: "MATRIX" | "FOUNDER" | null;
+  /** The creator's monthly cut from this person, USD (0 when unconverted). */
+  monthlyUsd: number;
+  joinedLabel: string;
+}
+
+/** A paying subscriber to the creator's own subscription. */
+export interface SubscriberVM {
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  /** Consecutive months subscribed. */
+  months: number;
+  /** Lifetime gross paid by this subscriber, USD. */
+  lifetimeUsd: number;
+}
+
+/** A settled payout to the creator's wallet. */
+export interface PayoutVM {
+  id: string;
+  dateLabel: string;
+  source: string;
+  amountUsd: number;
+  /** Settlement asset — every creator payout settles in USDC today. */
+  asset: "USDC";
+  status: "Settled" | "Processing";
+}
+
+/** Everything the creator-revenue band renders. */
+export interface CreatorRevenueVM {
+  earningsSeries: EarningsPointVM[];
+  earningsLifetimeUsd: number;
+  earnings30dUsd: number;
+  referrals: {
+    signups: number;
+    activePlans: number;
+    monthlyUsd: number;
+    lifetimeUsd: number;
+    volumeTotalSol: number;
+    volumeUnderCapSol: number;
+    volumeEarnedSol: number;
+    matrixCutUsd: number;
+    founderCutUsd: number;
+    users: ReferredUserVM[];
+  };
+  subscribers: {
+    count: number;
+    priceUsd: number;
+    grossMonthlyUsd: number;
+    netMonthlyUsd: number;
+    netSharePct: number;
+    top: SubscriberVM[];
+  };
+  payouts: {
+    lifetimeUsd: number;
+    rows: PayoutVM[];
+  };
 }

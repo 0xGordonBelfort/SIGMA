@@ -20,8 +20,8 @@
  *      after that you can swap the `as Program<any>` casts for the generated types).
  *   3. Anchor.toml [programs.localnet] must list (the real sigma_dex is intentionally
  *      NOT listed → not deployed):
- *         sigma_launchpad_bigred = "61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW"
- *         sigma_dex_testonly      = "yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb"
+ *         sigma_launchpad_bigred = "Ax1eYH4pVkvv27wVWJd3UWvHZ1Bazd35QoGmrd7UDxYC"
+ *         sigma_dex_testonly      = "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
  *
  * Two waves (mirrors the testing plan):
  *   • ACCRUAL / CONFIG / RECLAIM — touch only the launchpad. Run as-is:
@@ -61,7 +61,7 @@ anchor.setProvider(provider);
 const connection = provider.connection;
 
 const launchpad = anchor.workspace.SigmaLaunchpadBigred as Program<any>;
-// DEX program handle (IDL + program id yF5dQ4Jh). Anchor emits one IDL per program
+// DEX program handle (IDL + program id 3bEepHPc). Anchor emits one IDL per program
 // id, and the test-only duplicate shares the real DEX's id, so we reference SigmaDex
 // here — the interface is identical. The BYTECODE deployed at that address on the
 // local validator is the TEST-ONLY duplicate `sigma_dex_testonly` (Anchor.toml

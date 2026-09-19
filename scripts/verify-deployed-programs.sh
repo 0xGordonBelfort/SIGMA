@@ -25,19 +25,66 @@ DEPLOY_DIR="$REPO/target/deploy"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+# ── Prereq gate — HARD FAIL, deliberately ────────────────────────────────────
+# The deployed-or-not test below is `if ! solana program show …`. That cannot
+# distinguish "this program is absent from the cluster" from "solana is not on
+# PATH" — both are a non-zero exit. Without this gate a missing CLI reports
+# EVERY program as "✗ NOT DEPLOYED", and the closing guidance then reads as an
+# instruction to redeploy all of them. On mainnet that is ~13.7 SOL of redundant
+# deploys, or worse, redeploying over live code.
+#
+# This is not hypothetical: observed 2026-09-13. With solana off PATH all six
+# programs reported NOT DEPLOYED; with it on PATH all six reported ✓ MATCHES.
+# A verifier that cannot tell a broken environment from a broken deployment is
+# worse than no verifier, because it answers confidently either way.
+_missing=0
+if ! command -v solana >/dev/null 2>&1; then
+  echo "✗ prereq missing: solana not on PATH" >&2; _missing=1
+fi
+if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+  echo "✗ prereq missing: neither sha256sum nor shasum on PATH" >&2; _missing=1
+fi
+if [ "${SKIP_BUILD:-0}" != "1" ] && ! command -v anchor >/dev/null 2>&1; then
+  echo "✗ prereq missing: anchor not on PATH (or re-run with SKIP_BUILD=1)" >&2; _missing=1
+fi
+if [ "$_missing" != "0" ]; then
+  {
+    echo
+    echo "Refusing to run. A missing tool would be reported as 'NOT DEPLOYED' for every"
+    echo "program, which is indistinguishable from a genuine absence. Fix PATH first:"
+    echo '  export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"'
+  } >&2
+  exit 2
+fi
+
 sha() { # sha256 of stdin → hex
   if command -v sha256sum >/dev/null 2>&1; then sha256sum | awk '{print $1}';
   else shasum -a 256 | awk '{print $1}'; fi
 }
 
 # id | human name | candidate .so files (space-separated) to compare against.
-# 3oh7… is listed against BOTH launchpad builds so the report tells you which
-# bytecode is actually live there (original vs in-place fork upgrade).
+#
+# Fzxqunrgot… (the launchpad id) is listed against BOTH launchpad builds so the
+# report tells you which bytecode is actually live there — the original, or the
+# in-place Big Red fork upgrade.
+#
+# .so RESOLUTION: a bare filename resolves under $DEPLOY_DIR ($REPO/target/deploy).
+# A token containing "/" resolves against $REPO instead. That is what makes
+# diamonds_settlement reachable: it lives in its OWN Anchor workspace
+# (src/lib/diamonds/onchain/program), not the root one, so it never appears in
+# $REPO/target/deploy and was silently unverifiable before.
+#
+# ⚠️ sigma_dex_testonly is deliberately ABSENT and must stay absent. It shares the
+# real DEX's keypair by design (tests/big-red.ts), so it loads at the DEX's own
+# address. It is a localnet-only fixture; verifying or deploying it against a real
+# cluster would target the live DEX id.
 PROGRAMS=(
-  "3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN|launchpad (original id)|sigma_launchpad.so sigma_launchpad_bigred.so"
-  "61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW|launchpad bigred (own keypair id)|sigma_launchpad_bigred.so"
-  "yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb|sigma_dex|sigma_dex.so"
-  "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1|prediction_escrow|prediction_escrow.so"
+  "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE|launchpad (original id)|sigma_launchpad.so sigma_launchpad_bigred.so"
+  "Ax1eYH4pVkvv27wVWJd3UWvHZ1Bazd35QoGmrd7UDxYC|launchpad bigred (own keypair id)|sigma_launchpad_bigred.so"
+  "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg|sigma_dex|sigma_dex.so"
+  "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz|prediction_escrow|prediction_escrow.so"
+  "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD|bounty_escrow|bounty_escrow.so"
+  "7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J|diamonds_settlement|src/lib/diamonds/onchain/program/target/deploy/diamonds_settlement.so"
 )
 
 echo "dump-and-hash · cluster: $RPC"
@@ -47,6 +94,16 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
   echo "[build] anchor build (fresh HEAD bytecode)…"
   if ! (cd "$REPO" && anchor build >/dev/null 2>&1); then
     echo "  ⚠ anchor build failed — re-run with SKIP_BUILD=1 to compare against existing target/deploy/*.so"
+  fi
+  # diamonds-settlement is a SEPARATE Anchor workspace. Without this its .so is
+  # whatever was last built by hand, while the line above claims "fresh HEAD
+  # bytecode" — a stale artifact would hash-match the chain and report a false ✓.
+  DIAMONDS_WS="$REPO/src/lib/diamonds/onchain/program"
+  if [ -d "$DIAMONDS_WS" ]; then
+    echo "[build] anchor build · diamonds workspace…"
+    if ! (cd "$DIAMONDS_WS" && anchor build >/dev/null 2>&1); then
+      echo "  ⚠ diamonds build failed — its ✓/✗ below is against a possibly STALE .so"
+    fi
   fi
 fi
 echo
@@ -73,9 +130,14 @@ for entry in "${PROGRAMS[@]}"; do
 
   matched=""
   for so in $SOS; do
-    local_so="$DEPLOY_DIR/$so"
+    # A token with "/" is a repo-relative path (a program in its own Anchor
+    # workspace); a bare filename lives in the root workspace's target/deploy.
+    case "$so" in
+      */*) local_so="$REPO/$so" ;;
+      *)   local_so="$DEPLOY_DIR/$so" ;;
+    esac
     if [ ! -f "$local_so" ]; then
-      echo "   · $so: local build missing (run anchor build)"
+      echo "   · $so: local build missing (run anchor build in its workspace)"
       continue
     fi
     # The dump is zero-padded up to the allocated account size; truncate it to
@@ -98,12 +160,17 @@ done
 cat <<'NOTE'
 Next:
   • Any id showing NOT DEPLOYED  → deploy that program from HEAD.
-  • 3oh7… MATCHES sigma_launchpad.so        → still the ORIGINAL; the in-place
-    Big Red upgrade has not happened. Deploy the fork there + set
-    NEXT_PUBLIC_LAUNCHPAD_BIGRED=1 in lockstep.
-  • 3oh7… MATCHES sigma_launchpad_bigred.so → already the fork; set
-    NEXT_PUBLIC_LAUNCHPAD_BIGRED=1.
+  • Fzxqunrgot… MATCHES sigma_launchpad.so        → the ORIGINAL launchpad; the
+    in-place Big Red upgrade has not happened. NEXT_PUBLIC_LAUNCHPAD_BIGRED must
+    stay UNSET. This is the expected devnet state as of 2026-09-13.
+  • Fzxqunrgot… MATCHES sigma_launchpad_bigred.so → the fork is live at the
+    launchpad id; set NEXT_PUBLIC_LAUNCHPAD_BIGRED=1 in lockstep. Never set that
+    flag on the strength of Ax1eYH… being deployed — the client addresses the
+    launchpad id, not the fork's own id.
   • Any "MATCHES NONE"            → live code is stale vs HEAD (possibly a
     pre-audit build). Redeploy from HEAD and re-run this.
   • Check the Authority line is the upgrade key you control before any upgrade.
+    Post-migration that is 2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp; the old
+    authority HmvhvxnusrwAuFUu3CDL2cZfbFedsVWC8v5Y3ta8prbp is LOST, and anything
+    still showing it can never be upgraded again.
 NOTE

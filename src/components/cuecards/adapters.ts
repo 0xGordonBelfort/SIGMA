@@ -1,0 +1,187 @@
+// Client-side VM adapters — map the REAL Sigma Terminal data shapes onto
+// the locked cue-card VMs WITHOUT forking the card components.
+//
+//   • FakeSigmaLaunch / LaunchCardData (what /launchpad hydrates) →
+//     TokenCueCardVM / PresaleCueCardVM. Numbers come from the SAME
+//     helpers the rest of the Terminal uses so a token reads identically
+//     everywhere: bondingCurvePct() (shared with SharedLaunchRightRail)
+//     and seedHearts/seedDiamonds (shared with the live Trading modal's
+//     counters).
+//   • LivePredictionCardData (what /prediction-markets + the Terminal
+//     Predictions tab hydrate) → MarketCueCardVM. Hearts/diamonds come
+//     from the SAME resolveHeartCount/resolveDiamondReward the compact
+//     LivePredictionCard used, so the swap changes pixels, not numbers.
+
+import { bondingCurvePct } from "@/components/launchpad/CreatorTokenCard";
+import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
+import { DEMO_MODE } from "@/lib/demoMode";
+import {
+  seedDiamonds,
+  seedHearts,
+} from "@/components/launchpad/EngagementCounters";
+import {
+  resolveDiamondReward,
+  resolveHeartCount,
+  type LivePredictionCardData,
+} from "@/components/prediction-markets/LivePredictionCard";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+import { demoExtrasFor, marketExtrasFor } from "@/lib/cuecards/seeds";
+import { endsLabel, titleCaseCategory } from "@/lib/cuecards/marketFormat";
+import type {
+  MarketCueCardVM,
+  PresaleCueCardVM,
+  TokenCueCardVM,
+} from "@/lib/cuecards/types";
+
+/** Terminal launch → creator-token cue card. */
+export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
+  const extras = demoExtrasFor(l.ticker);
+  const graduated = l.phase === "graduated";
+  // Round 22: launch-contract + pair flags for the handle-row icons —
+  // the SAME deterministic terminalEntryFromLaunch derivation the board
+  // uses (r16 convention), so a token's icons agree everywhere.
+  const feat = terminalEntryFromLaunch(l).features;
+  const bondPctRaw = bondingCurvePct(l);
+  return {
+    kind: "token",
+    mint: l.mint,
+    name: l.name,
+    ticker: l.ticker,
+    imageUrl: l.imageUrl ?? null,
+    marketCapUsd: l.marketCapUsd > 0 ? l.marketCapUsd : null,
+    change24hPct: l.change24h ?? 0,
+    // SAME value the page right rail shows for this token — and NULL when it
+    // cannot be measured. This rounded a hash of the mint address, and
+    // `bondIsReal` was set from `graduated` rather than from whether the number
+    // was real, so the ring rendered a confident fill for a figure nobody
+    // measured while the stat beside it said "—".
+    bondPct: bondPctRaw == null ? 0 : Math.round(bondPctRaw),
+    bondIsReal: bondPctRaw != null,
+    graduated,
+    // The Terminal feed's own live flag (fixture rows carry it; real
+    // serializeForCard rows don't have a live signal client-side yet).
+    creatorLive: Boolean((l as { isLive?: boolean }).isLive),
+    creator: {
+      // Matches the existing dense card's "by @{creator}" line — real
+      // rows carry the creator wallet, fixtures a handle. Not a
+      // resolvable Sigma profile from this feed, so isReal stays false.
+      handle: l.creator,
+      avatarUrl: l.mockHost?.avatarUrl ?? l.imageUrl ?? null,
+      isReal: false,
+    },
+    // SAME seeds the live Trading modal's counters use for this mint.
+    hearts: seedHearts(l.mint),
+    diamonds: seedDiamonds(l.mint),
+    motif: extras.motif,
+    hue: extras.hue,
+    launchedAt: l.launchedAt,
+    features: {
+      goldenHour: feat.goldenHour,
+      bigRed: feat.bigRed,
+      tokenizedAgent: feat.tokenizedAgent,
+      cashback: feat.cashback,
+      pairUsdc: feat.pairUsdc,
+    },
+  };
+}
+
+/** Terminal presale launch → pre-sale cue card. */
+export function launchToPresaleCueVM(l: FakeSigmaLaunch): PresaleCueCardVM {
+  const extras = demoExtrasFor(l.ticker);
+  const raised = Math.max(0, l.raisedSol ?? 0);
+  const target = l.graduationSol || 1000;
+  return {
+    kind: "presale",
+    mint: l.mint,
+    name: l.name,
+    ticker: l.ticker,
+    imageUrl: l.imageUrl ?? null,
+    raisedSol: Math.round(raised),
+    targetSol: target,
+    bondPct: Math.round(Math.max(0, Math.min(100, (raised / target) * 100))),
+    creator: {
+      handle: l.creator,
+      avatarUrl: l.mockHost?.avatarUrl ?? l.imageUrl ?? null,
+      isReal: false,
+    },
+    hearts: seedHearts(l.mint),
+    diamonds: seedDiamonds(l.mint),
+    motif: extras.motif,
+    hue: extras.hue,
+    launchedAt: l.launchedAt,
+  };
+}
+
+/** Open-market feed row → prediction-market cue card. Returns null for
+ *  non-binary rows (multi-outcome / malformed) — those keep whatever
+ *  rendering the surface already has for them. */
+export function marketToCueVM(
+  m: LivePredictionCardData
+): MarketCueCardVM | null {
+  const yes = m.outcomes.find((o) => o.label.toLowerCase() === "yes");
+  const no = m.outcomes.find((o) => o.label.toLowerCase() === "no");
+  if (!yes || !no) return null;
+  const yesPrice = Number(yes.currentPrice);
+  const noPrice = Number(no.currentPrice);
+  const extras = marketExtrasFor(m.slug);
+  return {
+    kind: "market",
+    id: m.id,
+    slug: m.slug,
+    question: m.question,
+    imageUrl: m.imageUrl,
+    category: titleCaseCategory(m.category),
+    volumeUsd: Number(m.volumeUsdc),
+    endsLabel: endsLabel(m.closesAt),
+    yesPct: Math.round(yesPrice * 100),
+    yesPriceUsd: yesPrice,
+    noPriceUsd: noPrice,
+    winningSide: yesPrice >= noPrice ? "YES" : "NO",
+    // Thesis (founder 2026-08-24): the REAL description first; demo
+    // markets get the SAME clearly-sample stand-in the semi modal's
+    // Thesis tab renders (never printed as the author's words); real
+    // markets without one hide the magnifier. Demo predicate mirrors
+    // isLocalOnlyMarket (DockMarketSemiRedesign) without importing the
+    // whole modal into this light adapter module.
+    thesis: m.description?.trim()
+      ? m.description.trim()
+      : m.id.startsWith("demo-market-") ||
+          m.slug.startsWith("t-") ||
+          m.slug.startsWith("sp-")
+        ? `${m.question.replace(/\?$/, "")} — the set-up is there: flows, narrative and timing are lining up, and the current ${Math.round(yesPrice * 100)}¢ Yes price underrates it. Sizing in early, adding on dips.`
+        : null,
+    // REAL author when the feed carries one (/open now serves createdBy).
+    // Otherwise: seeded demo identity in DEMO_MODE only — outside demo an
+    // authorless market hides its creator row (MarketCueCardVM contract)
+    // instead of wearing an invented handle + badges.
+    creator: m.createdBy
+      ? {
+          handle: m.createdBy.username,
+          avatarUrl: m.createdBy.avatarUrl,
+          isReal: true,
+          badges: [],
+        }
+      : DEMO_MODE
+        ? {
+            handle: extras.creatorHandle,
+            avatarUrl: null,
+            isReal: false,
+            badges: extras.creatorBadges,
+          }
+        : null,
+    // SAME resolvers the compact LivePredictionCard used, so the counts
+    // a user sees for a market don't change with the card swap. (Both
+    // resolvers return honest 0s outside DEMO_MODE.)
+    hearts:
+      m.heartCount && m.heartCount > 0
+        ? m.heartCount
+        : resolveHeartCount(m.id),
+    diamonds: resolveDiamondReward(m.id, m.diamondReward),
+    // REAL createdAt when served; seeded age only in DEMO_MODE.
+    createdAt:
+      m.createdAt ??
+      (DEMO_MODE ? new Date(Date.now() - extras.ageMs).toISOString() : undefined),
+    motif: extras.motif,
+    hue: extras.hue,
+  };
+}
