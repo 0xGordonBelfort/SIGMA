@@ -393,7 +393,7 @@ export function BigRedPanel({
                   scope and lists the Solana program ids below, so the honest
                   fix is to say which schedule the number belongs to rather than
                   render a chain-aware label off a chain we do not have.
-                  Robinhood's creator leg is 0.70%, not 0.50%. */}
+                  Robinhood's creator leg is 0.60%, not 0.50%. */}
               Redirects your{" "}
               <b className="text-ink-200">{CREATOR_FEE_LABEL} creator fee (Solana)</b> into an
               automated fund that buys back your token and adds two-sided liquidity —
@@ -566,7 +566,7 @@ function BigRedContractsCard() {
         name="Sigma launchpad program"
         // SCOPED, like the panel above it. This card lists the SOLANA program
         // ids, so CREATOR_FEE_LABEL (0.50%) is the right number — but Big Red
-        // now runs on Robinhood too at 0.70%, and an unqualified fee beside
+        // now runs on Robinhood too at 0.60%, and an unqualified fee beside
         // "Big Red" reads as the feature's rate rather than this chain's.
         note={`Bonding curve + creator fees — Big Red's ${CREATOR_FEE_LABEL} Solana source`}
         id={launchpadId}
@@ -770,7 +770,7 @@ export function EarningsPanel({
           value={formatUsd(e.dexFeesUsdEst)}
           tag="Estimated"
           tagClass="text-amber-400 border-amber-400/30"
-          note="0.35% paid to your wallet, not ledgered"
+          note={`${DEX_CREATOR_FEE_LABEL} paid to your wallet, not ledgered`}
         />
       </div>
       <div className={cn(CARD, "mt-4 flex items-center justify-between gap-3 p-4")}>

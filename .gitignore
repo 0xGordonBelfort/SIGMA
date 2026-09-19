@@ -48,5 +48,16 @@ build/evm/
 
 # Foundry: build cache and vendored test libs (forge-std is a plain
 # clone, not a submodule — regenerate with the clone in the Layer 2 notes)
-cache/
-lib/
+#
+# ⚠️ ROOT-ANCHORED, AND THAT LEADING SLASH IS LOAD-BEARING. These were written
+# as `cache/` and `lib/`. A pattern with no leading slash matches a directory of
+# that name at ANY depth, so `lib/` silently covered src/lib, src/components/lib
+# and scripts/lib — the tree that holds fees.ts, referralProgram.ts,
+# parimutuel.ts and every launchpad/solana/evm module.
+#
+# Nothing broke, because an already-TRACKED file is never ignored. The damage
+# would have been to the next NEW file added under src/lib: absent from git
+# status, absent from every commit, no error and no warning. Both of these name
+# artifacts that exist only at the repo root, so both are anchored there.
+/cache/
+/lib/

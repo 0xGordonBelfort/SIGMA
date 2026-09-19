@@ -892,7 +892,7 @@ function QuoteSymbol({ quote }: { quote: SigmaPool["quote"] }) {
 }
 
 /** Blue teardrop + LP-fee chip — the LP's share of every trade, from the
- *  master revenue model (0.25% under $15M MC, 0.20% above). */
+ *  master revenue model (0.20%, the same at both DEX tiers). */
 function PoolFeeBadge({ pool }: { pool: SigmaPool }) {
   return (
     <span
@@ -1440,7 +1440,8 @@ function LiquidityActionDrawer({
 
   // ── LP economics — single source of truth: fees.ts ───────────────────
   // Full-range constant-product only. The LP fee comes from the token's
-  // market-cap DEX tier (0.25% under $15M, 0.20% above) via resolveDexTier;
+  // market-cap DEX tier (0.20%, the same under and above $15M) via
+  // resolveDexTier;
   // the APR is the canonical full-range lpAprPct(...) (identical to the
   // pool/table value).
   const lpFeeBps = pool.lpFeeBps;

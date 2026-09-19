@@ -34,7 +34,12 @@ import {
   ParimutuelClaimButton,
   ParimutuelResolveControl,
 } from "./ParimutuelActions";
-import { computeOdds, parseRaw } from "@/lib/parimutuel";
+import {
+  computeOdds,
+  DEFAULT_CREATOR_FEE_BPS,
+  DEFAULT_PLATFORM_FEE_BPS,
+  parseRaw,
+} from "@/lib/parimutuel";
 import { useEscrow } from "@/lib/escrow/useEscrow";
 import { mirrorEscrowBet } from "@/lib/escrow/mirrorBet";
 import { isPaperMarket } from "@/lib/predictions/marketMode";
@@ -270,8 +275,14 @@ export function LivePredictionCard({
   // the card renders a $ figure. hidePaper (the Terminal embed)
   // force-clears it so every paper cue on this card disappears.
   const isPaper = !hidePaper && isPaperMarket(market);
+  // The two legs of the parimutuel take rate, from their named constants. This
+  // read `?? 400` + `?? 100` — the same pair re-typed in PredictionPageRightRail
+  // and summing to the 500 ParimutuelBetSheet typed separately, so a Config
+  // change updated none of the three. PREDICTION-MARKET schedule, unrelated to
+  // src/lib/launchpad/fees.ts.
   const pmFeeBps =
-    (market.platformFeeBps ?? 400) + (market.creatorFeeBps ?? 100);
+    (market.platformFeeBps ?? DEFAULT_PLATFORM_FEE_BPS) +
+    (market.creatorFeeBps ?? DEFAULT_CREATOR_FEE_BPS);
   const pmOdds = useMemo(
     () =>
       isParimutuel ? computeOdds(poolYesRaw, poolNoRaw, pmFeeBps) : null,

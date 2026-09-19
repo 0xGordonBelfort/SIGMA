@@ -145,7 +145,8 @@ const CLAIMABLE_ABI = [
  *
  * ⚠️ THIS IS WHERE ROBINHOOD REVENUE GOES AFTER GRADUATION, AND IT WAS INVISIBLE.
  * SigmaPool._routeFee credits `claimable[treasury] += houseCut` on every swap —
- * 0.65% of a 1.25% fee — and the reader looked only at the curve. A comment
+ * 0.30% of a 1.30% fee, or 0.40% when an unreferred trade folds the referral
+ * leg back into house — and the reader looked only at the curve. A comment
  * there acknowledged the omission in as many words, while the report still
  * returned degraded:false and presented the total as complete. Documenting a
  * hole is not closing it, and verify-indexer §4c is strict enough that even

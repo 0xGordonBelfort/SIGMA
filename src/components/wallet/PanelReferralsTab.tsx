@@ -23,6 +23,10 @@ import { useCallback, useEffect, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useUsdDisplay } from "@/lib/launchpad/usdDisplay";
+// The referrer's earn rate is READ, never typed. This file stated "0.15%" as a
+// literal through the 2026-09-18 migration that moved the DEX referral leg to
+// 10 bps, so the empty state promised half again what the chain pays.
+import { REFERRAL_VOLUME_LABEL } from "@/lib/referralProgram";
 
 /* eslint-disable @next/next/no-img-element */
 
@@ -204,8 +208,8 @@ export function PanelReferralsTab() {
       </div>
       {data.referred.length === 0 ? (
         <p className="py-2 text-[11px] leading-relaxed text-ink-500">
-          No referrals yet. Share your link — you earn 0.15% of referred
-          DEX volume, paid straight to your wallet on-chain.
+          No referrals yet. Share your link — you earn {REFERRAL_VOLUME_LABEL} of
+          referred DEX volume, paid straight to your wallet on-chain.
         </p>
       ) : (
         <div className="mt-0.5 max-h-[200px] overflow-y-auto pr-0.5">

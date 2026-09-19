@@ -335,13 +335,18 @@ const evmCurveSrc = solidityCurveSrc;
 const EVM_SPLIT = {
   creator: solBps(evmCurveSrc, "CREATOR_FEE_BPS"),
   lp: solBps(evmCurveSrc, "LP_FEE_BPS"),
+  referral: solBps(evmCurveSrc, "REFERRAL_FEE_BPS"),
   treasury: solBps(evmCurveSrc, "TREASURY_FEE_BPS"),
   total: solBps(evmCurveSrc, "TRADE_FEE_BPS"),
 };
 for (const [k, v] of Object.entries(EVM_SPLIT)) {
   ok(v >= 0n, `EVM ${k} bps was parsed out of SigmaBondingCurve.sol (${v})`);
 }
-check("EVM creator+lp+treasury == TRADE_FEE_BPS", EVM_SPLIT.creator + EVM_SPLIT.lp + EVM_SPLIT.treasury, EVM_SPLIT.total);
+check(
+  "EVM creator+lp+referral+treasury == TRADE_FEE_BPS",
+  EVM_SPLIT.creator + EVM_SPLIT.lp + EVM_SPLIT.referral + EVM_SPLIT.treasury,
+  EVM_SPLIT.total
+);
 const SOLANA_SPLIT = {
   creator: rustBps(rustConstsSrc, "CREATOR_FEE_BPS"),
   referral: rustBps(rustConstsSrc, "REFERRAL_FEE_BPS"),
@@ -358,8 +363,13 @@ check(
   SOLANA_SPLIT.total
 );
 
-// Rounding dust: the contract computes creator and lp, then gives treasury the
-// remainder, so no wei can be stranded. Prove it over a sweep of fee sizes.
+// Rounding dust: the contract computes creator, lp and referral, then gives
+// treasury the remainder, so no wei can be stranded. That ordering is also what
+// stops the referral being an ADDITION to the fee — the total cannot grow past
+// TRADE_FEE_BPS no matter what the legs do. What makes it a CARVE-OUT rather
+// than merely a bounded leg is the FOLD, pinned below: with no referrer the leg
+// returns to treasury instead of being paid out. Both are proved here, because
+// the sentence is only true if both hold.
 console.log("\n5. FEE ROUTING — no wei stranded by integer division");
 {
   // ⚠️ THE PROPERTY IS IN THE CONTRACT, NOT IN THIS LOOP.
@@ -378,12 +388,36 @@ console.log("\n5. FEE ROUTING — no wei stranded by integer division");
   // — no parentheses, so the sibling negative check missed it too — left the
   // remainder as dead code while the legs stopped summing.
   ok(
-    !/treasuryCut\s*=(?!\s*fee - creatorCut - lpCut)/.test(routeFee.replace("uint256 treasuryCut = fee - creatorCut - lpCut;", "")),
+    !/treasuryCut\s*=(?!\s*fee - creatorCut - lpCut - referralCut)/.test(routeFee.replace("uint256 treasuryCut = fee - creatorCut - lpCut - referralCut;", "")),
     "and treasuryCut is never reassigned after the remainder is taken"
   );
   ok(
-    /uint256 treasuryCut = fee - creatorCut - lpCut;/.test(routeFee),
+    /uint256 treasuryCut = fee - creatorCut - lpCut - referralCut;/.test(routeFee),
     "the LAST leg is the REMAINDER, so integer division cannot strand a wei"
+  );
+  // ⚠️ THE FOLD, PINNED — AND IT WAS NOT, UNTIL THIS LINE. Deleting
+  // `referralCut = 0` from _routeFee leaves every other check in this section
+  // green, while 10 bps of every no-referrer trade is credited to address(0)
+  // and treasury silently drops from 40/130 to 30/130. The remainder form above
+  // cannot see it: the legs still sum, they are just paid to the wrong place.
+  // The carve-out claim at the top of this section is true ONLY because of this
+  // conditional, so the conditional is named rather than assumed.
+  // ⚠️ TWO DESTINATIONS NOW, SO TWO PINS. This was a single regex over
+  // `if (referrer == address(0) || referrer == msg.sender) { referralCut = 0; }`
+  // and a message saying both cases "fold back to treasury". Creator-pays split
+  // them: a self-referral returns the leg to the CREATOR it was carved from,
+  // and only an absent referrer reaches treasury. Pinning them together would
+  // now assert something false, and pinning only one would leave the other
+  // deletable without a gate noticing.
+  ok(
+    /if \(referrer == msg\.sender\) \{\s*creatorCut \+= referralCut;\s*referralCut = 0;/.test(
+      routeFee
+    ),
+    "a SELF-REFERRAL returns the leg to the creator, not to treasury"
+  );
+  ok(
+    /\} else if \(referrer == address\(0\)\) \{\s*referralCut = 0;/.test(routeFee),
+    "and an ABSENT referrer folds it to treasury via the remainder"
   );
   ok(
     !/treasuryCut = \(fee \* TREASURY_FEE_BPS\)/.test(routeFee),
@@ -393,9 +427,17 @@ console.log("\n5. FEE ROUTING — no wei stranded by integer division");
   for (let fee = 1n; fee <= 5_000n; fee += 7n) {
     const creator = (fee * EVM_SPLIT.creator) / EVM_SPLIT.total;
     const lp = (fee * EVM_SPLIT.lp) / EVM_SPLIT.total;
-    const treasury = fee - creator - lp;
-    if (creator + lp + treasury !== fee) stranded += 1;
-    if (treasury < 0n) stranded += 1;
+    // BOTH paths, not just the carved one. Referral at 10/130 is what a
+    // REFERRED trade pays; referral forced to 0 is the FOLDED path, which is
+    // what every trade with no referrer pays — the majority of them, and the
+    // split harness-fee-split actually measures on chain. Conservation has to
+    // hold on both, and modelling only the carved path left the dominant
+    // runtime branch unswept.
+    for (const referral of [(fee * EVM_SPLIT.referral) / EVM_SPLIT.total, 0n]) {
+      const treasury = fee - creator - lp - referral;
+      if (creator + lp + referral + treasury !== fee) stranded += 1;
+      if (treasury < 0n) stranded += 1;
+    }
   }
   check("and the parsed bps never make the remainder negative", BigInt(stranded), 0n);
 }
@@ -467,8 +509,37 @@ console.log("\n5b. SNIPE TAX — levied on what was executed, not what was sent"
 {
   const curveSrc = stripComments(evmCurveSrc, ".sol");
   const buyBody =
-    curveSrc.match(/function buy\(address token, uint256 minTokensOut\) external payable nonReentrant \{[\s\S]*?\n    \}/)?.[0] ?? "";
+    // ⚠️ ANCHOR ON buy( AND ON THE FUNCTION'S OWN CLOSING BRACE, NOTHING ELSE.
+    // This hardcoded the whole single-line signature — `buy(address token,
+    // uint256 minTokensOut) external payable nonReentrant {` — so adding the
+    // referrer parameter, which Solidity style then spread over four lines,
+    // matched nothing. The extraction returned EMPTY and the length guard on
+    // the next line CAUGHT it — that is the check that went red, and it is how
+    // the break was found at all. The three body checks below would have gone
+    // vacuous on "" had that guard not been there; it was, so they did not.
+    // A signature is the wrong thing to pin here: this section is about the
+    // BODY, and pinning the signature is what made a reformat able to blind it.
+    // Match the name, skip whatever the parameters and modifiers are, and stop
+    // at the first brace closed at function indent. The signature is pinned
+    // separately just below, so loosening this leaves no arity unguarded.
+    curveSrc.match(/function buy\([\s\S]*?\n    \}/)?.[0] ?? "";
   ok(buyBody.length > 0, "buy() was found, to scope the checks below");
+  // ⚠️ THE SIGNATURES, PINNED APART FROM THE BODY. The extraction above ignores
+  // parameters on purpose, which means nothing there would notice the referrer
+  // being DELETED, or reordered ahead of minTokensOut. sell() had no pin at all
+  // anywhere in the repo. Both fee legs enter through these two signatures, so
+  // both are named here — the position matters as much as the presence, because
+  // a reorder keeps the arity and changes what every caller is paying for.
+  ok(
+    /function buy\(\s*address token,\s*uint256 minTokensOut,\s*address referrer\s*\)/.test(curveSrc),
+    "buy() takes the referrer LAST, after minTokensOut"
+  );
+  ok(
+    /function sell\(\s*address token,\s*uint256 tokensIn,\s*uint256 minQuoteOut,\s*address referrer\s*\)/.test(
+      curveSrc
+    ),
+    "and sell() takes it last too — the sell path routes through the same splitter"
+  );
   ok(
     /uint256 executedGross = taxBps == 0 \? charged : grossUp\(charged, taxBps\);/.test(buyBody),
     "the clamp re-derives the executed GROSS from the charge"

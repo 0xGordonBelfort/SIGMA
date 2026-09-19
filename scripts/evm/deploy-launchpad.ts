@@ -132,7 +132,8 @@ async function main() {
   console.log(`  minimum buy        $${minBuyUsd}  (${formatEther(minBuyQuote)} ETH)`);
   console.log(`  graduation fee     ${graduationFeeBps} bps`);
   console.log(`  snipe tax goes to  ${snipeTaxToLp ? "LP reserve" : "treasury"}`);
-  console.log(`  fee split          creator 70 / lp 20 / treasury 40 bps = 130 (enforced in the contract)`);
+  console.log(`  fee split          creator 60 / lp 20 / referral 10 / treasury 40 bps = 130 (enforced in the contract)`);
+  console.log(`                     referral is carved from the CREATOR's leg; no referrer → it folds to treasury (50)`);
   // ⚠️ A ZERO HERE IS NOT A DEGRADED FEATURE — IT RE-OPENS A FUND TRAP.
   // `poolFactory` is immutable with no setter. Without it migrateStalled
   // reverts and the authority-only migrate() is once again the ONLY way the

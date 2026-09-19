@@ -33,6 +33,9 @@ import { formatUsd, formatCompactUsd } from "@/lib/portfolio/format";
 import { getCreatorRevenueDemo } from "@/lib/dashboard/demo";
 import type { CreatorRevenueVM } from "@/lib/dashboard/types";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+// Read the volume rate, never type it. Both Stat subs below stated "0.15%" as
+// literals across the migration that moved the DEX referral leg to 10 bps.
+import { REFERRAL_VOLUME_LABEL } from "@/lib/referralProgram";
 
 const CARD = "rounded-2xl border border-white/[0.08] bg-ink-800";
 const ROW_HOVER = "transition-colors duration-150 hover:bg-white/[0.03]";
@@ -292,9 +295,12 @@ function Referrals({ rev }: { rev: CreatorRevenueVM }) {
           </div>
         ))}
       </div>
-      {/* The volume side, stated honestly: the 0.15% slice is charged per trade
-          and only below the $15M market-cap ceiling, so most referred volume on
-          the big caps earns nothing. */}
+      {/* The volume side, stated honestly: the slice is charged per trade and
+          only below the $15M market-cap ceiling, so most referred volume on the
+          big caps earns nothing. The rate itself is interpolated from
+          REFERRAL_VOLUME_LABEL rather than written here — this comment named
+          0.15% for a while after the chain had moved to 0.10%, and a figure in
+          prose beside a figure in JSX is how the two drift apart. */}
       <div className="mt-3 grid gap-2.5 sm:grid-cols-3">
         <Stat
           label="Referred volume"
@@ -304,12 +310,12 @@ function Referrals({ rev }: { rev: CreatorRevenueVM }) {
         <Stat
           label="Under the $15M cap"
           value={refUsd(r.volumeUnderCapSol)}
-          sub="the only slice that pays 0.15%"
+          sub={`the only slice that pays ${REFERRAL_VOLUME_LABEL}`}
         />
         <Stat
           label="Volume earnings"
           value={refUsd(r.volumeEarnedSol, 2)}
-          sub="0.15% of the slice above"
+          sub={`${REFERRAL_VOLUME_LABEL} of the slice above`}
           valueClass="text-green-400"
         />
       </div>

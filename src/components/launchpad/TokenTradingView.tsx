@@ -128,7 +128,7 @@ import { useLiveRooms } from "./useLiveRooms";
 import { buildLiveSpaces } from "./liveSpaces";
 import { LiveSpacesDrawer } from "./LiveSpacesDrawer";
 // Canonical revenue model — the single source of truth for every fee tier
-// (1.30% bonding / 1.25% DEX <$15M / 0.30% DEX ≥$15M) and how it splits.
+// (1.30% bonding / 1.30% DEX <$15M / 0.30% DEX ≥$15M) and how it splits.
 import {
   resolveFeeTier,
   toFeeChain,
@@ -1687,9 +1687,13 @@ function HoldersTable({ entry }: { entry: TerminalEntry }) {
  *  per-recipient breakdown. Every rate comes from the canonical revenue model
  *  (@/lib/launchpad/fees — the single source of truth), resolved live from the
  *  token's lifecycle stage + market cap:
- *    • Bonding curve            → 1.30% (130 bps)
- *    • DEX · $69K–$15M mcap     → 1.25% (125 bps)
- *    • DEX · $15M+ mcap         → 0.30% ( 30 bps)
+ *    • Bonding curve            → 1.30% (130 bps)   both chains
+ *    • DEX · $69K–$15M mcap     → 1.30% (130 bps)   Solana
+ *    • DEX · $15M+ mcap         → 0.30% ( 30 bps)   SOLANA ONLY — the $15M
+ *      cliff does not exist on Robinhood, whose pool declares a single flat
+ *      SWAP_FEE_BPS and charges 1.30% at every market cap. The panel resolves
+ *      the tier chain-aware a few lines below, so this ladder is the Solana
+ *      ladder plus one flat EVM rate, not three tiers everywhere.
  *  Protocol-fee amounts apply the resolved rate to the token's 24h volume so
  *  the figures are always consistent with the tier the token is actually in. */
 function FeesPanel({ entry }: { entry: TerminalEntry }) {
@@ -1719,7 +1723,7 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
       label: "Trading Fees",
       note:
         tier.stage === "bonding"
-          ? "Liquidity pool · begins after graduation"
+          ? "Liquidity pool · accrues now, seeds the pool at graduation"
           : "Liquidity pool",
       bps: breakdown.recipients.lp,
       usd: amounts.recipients.lp,
@@ -1802,8 +1806,10 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
 }
 
 /** A single row in the Fees breakdown — label + optional bps/network chip on
- *  the left, ◎ + $ amount on the right. A zero-bps fee (e.g. the liquidity
- *  fee while still on the bonding curve) renders an em-dash, not a fake 0. */
+ *  the left, ◎ + $ amount on the right. A zero-bps fee renders an em-dash, not
+ *  a fake 0 — e.g. the referral leg at the $15M+ tier, which really is 0. The
+ *  example this used to give, "the liquidity fee while still on the bonding
+ *  curve", can no longer occur: every bonding tier carries lp 20. */
 function FeeBreakdownRow({
   label,
   note,

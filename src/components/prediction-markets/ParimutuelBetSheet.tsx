@@ -28,6 +28,7 @@ import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
 import {
   computeOdds,
+  DEFAULT_TOTAL_FEE_BPS,
   formatAmountUsd,
   formatMultiple,
   projectWin,
@@ -368,7 +369,16 @@ export function ParimutuelBetSheet({
                 <ShieldCheck size={13} className="text-ink-300 shrink-0" />
                 <span>
                   Your stake is escrowed on-chain. Winners split the pot minus{" "}
-                  {((totalFeeBps ?? 500) / 100).toFixed(0)}% — verifiable on Solscan.
+                  {/* The fallback is the CONSTANT, not a retyped 500 — and the
+                      rate is not rounded. `.toFixed(0)` printed a 250-bps
+                      market as "3%" and a 450-bps one as "5%", so the number
+                      beside "verifiable on Solscan" was not the number the
+                      chain charges. Number() drops trailing zeros without
+                      rounding: 500 -> "5", 130 -> "1.3", 30 -> "0.3".
+                      PARIMUTUEL take rate — not a swap fee. fees.ts has no
+                      prediction tier; do not cross-wire the two models. */}
+                  {String(Number(((totalFeeBps ?? DEFAULT_TOTAL_FEE_BPS) / 100).toFixed(2)))}% —
+                  verifiable on Solscan.
                 </span>
               </div>
 

@@ -85,7 +85,9 @@ async function main() {
   console.log(`  launchpad          ${launchpad}`);
   console.log(`  creator            ${creator}  (provenance; the fee recipient comes from the market)`);
   console.log(`  treasury           ${treasury}`);
-  console.log(`  swap fee           1.25%  (0.35 creator · 0.25 LP · 0.65 house)`);
+  console.log(`  swap fee           1.30%  (0.60 creator · 0.20 LP · 0.10 referral · 0.40 house)`);
+  console.log(`                     referral is carved from the CREATOR's leg, not Sigma's`);
+  console.log(`                     no referrer → folds to house (0.50) · self-referral → back to creator (0.70)`);
   console.log(`  seed liquidity     LOCKED forever — no path burns the seed shares`);
   console.log(`  LP rewards         swap fee only; no protocol-margin subsidy exists`);
 

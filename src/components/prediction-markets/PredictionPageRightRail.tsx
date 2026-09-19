@@ -25,6 +25,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  DEFAULT_CREATOR_FEE_BPS,
+  DEFAULT_PLATFORM_FEE_BPS,
+} from "@/lib/parimutuel";
+import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
@@ -683,8 +687,13 @@ export function InlineTrade({
 
   // ── Parimutuel (V3) branch ──
   const isParimutuel = market?.engine === "PARIMUTUEL";
+  // Named constants, not re-typed literals. The identical `?? 400` + `?? 100`
+  // lived here and in LivePredictionCard, and ParimutuelBetSheet typed their
+  // sum as 500 — three copies of the parimutuel defaults sharing no source.
+  // PREDICTION-MARKET schedule; nothing to do with launchpad swap fees.
   const pmFeeBps =
-    (market?.platformFeeBps ?? 400) + (market?.creatorFeeBps ?? 100);
+    (market?.platformFeeBps ?? DEFAULT_PLATFORM_FEE_BPS) +
+    (market?.creatorFeeBps ?? DEFAULT_CREATOR_FEE_BPS);
   const pmResolved = isParimutuel && (!!market?.winningSide || !!market?.voided);
   const [pmSide, setPmSide] = useState<"YES" | "NO" | null>(null);
 

@@ -42,10 +42,20 @@ const encUint = (v) => pad32(BigInt(v).toString(16));
 const encAddr = (a) => pad32(a.replace(/^0x/, "").toLowerCase());
 const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
 
+// Every trade below names NO referrer. The referral leg is CARVED OUT of the
+// house cut rather than added on top, and a zero-address referrer folds it back
+// into that cut — so these calls still move the same 130 bps total, with
+// treasury collecting the whole house leg. Nothing below actually depends on
+// that split: this file is about Big Red's latch, and the claimable assertions
+// here are either snapshot-relative or run before the first swap. The note is
+// here so the zero word reads as deliberate rather than as a referrer somebody
+// forgot to pass. Big Red's own _swap passes address(0) for the same reason.
+const NO_REFERRER = encAddr("0x0000000000000000000000000000000000000000");
+
 const SEL = {
   createLaunch: sel("createLaunch(string,string,uint16,uint256)"),
   markets: sel("markets(address)"),
-  buy: sel("buy(address,uint256)"),
+  buy: sel("buy(address,uint256,address)"),
   graduate: sel("graduate(address)"),
   migrate: sel("migrate(address,address)"),
   graduationQuote: sel("graduationQuote()"),
@@ -71,8 +81,8 @@ const SEL = {
   removeLiqToCreator: sel("removeLiquidityToCreator(uint256,uint256,uint256)"),
   shares: sel("shares(address)"),
   approve: sel("approve(address,uint256)"),
-  swapTokenForQuote: sel("swapTokenForQuote(uint256,uint256)"),
-  swapQuoteForToken: sel("swapQuoteForToken(uint256)"),
+  swapTokenForQuote: sel("swapTokenForQuote(uint256,uint256,address)"),
+  swapQuoteForToken: sel("swapQuoteForToken(uint256,address)"),
   removeLiquidity: sel("removeLiquidity(uint256,uint256,uint256)"),
   minAutoBpsC: sel("MIN_AUTO_FIRE_BPS_OF_DEPTH()"),
   addLiquidity: sel("addLiquidity(uint256,uint256)"),
@@ -252,7 +262,7 @@ async function main() {
   const gradTarget = await readUint(curve, SEL.graduationQuote);
   let graduated = false;
   for (let i = 0; i < 40 && !graduated; i += 1) {
-    const b = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), GRAD_BUY);
+    const b = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0) + NO_REFERRER, GRAD_BUY);
     if (b.execResult.exceptionError) { console.log("   buy", i, "reverted:", revertName(b)); break; }
     const g = await call(CREATOR, curve, SEL.graduate + encAddr(token));
     // NotGraduatable on the early rounds is expected — the loop is what gets
@@ -691,7 +701,7 @@ async function main() {
     // have to be VALID, because addLiquidity mints min(byQuote, byToken) and a
     // 2-base-unit add rounds that to zero and reverts.
     await setBalance(BUYER, 10n ** 18n * 50n);
-    const buyBack = await call(BUYER, pool, SEL.swapQuoteForToken + encUint(1), 10n ** 18n * 5n);
+    const buyBack = await call(BUYER, pool, SEL.swapQuoteForToken + encUint(1) + NO_REFERRER, 10n ** 18n * 5n);
     check(!buyBack.execResult.exceptionError, "the attacker acquires a token balance", revertName(buyBack));
     const boundBefore = await readUint(pool, SEL.reserveQuoteForSizeBound);
     const spotBefore = await readUint(pool, SEL.reserveQuote);
@@ -1048,7 +1058,7 @@ async function main() {
     // for ONE block of capital exposure.
     await setBalance(STRANGER, 10n ** 18n * 10_000n);
     NOW += 1_300; // past every earlier chain, so the next add STARTS one
-    const bought = await call(STRANGER, pool, SEL.swapQuoteForToken + encUint(1), 10n ** 18n * 20n);
+    const bought = await call(STRANGER, pool, SEL.swapQuoteForToken + encUint(1) + NO_REFERRER, 10n ** 18n * 20n);
     check(!bought.execResult.exceptionError, "the attacker buys tokens to provide with", revertName(bought));
     const all = await strangerTokens();
     const dust = all / 1000n > 0n ? all / 1000n : 1n;
@@ -1112,7 +1122,7 @@ async function main() {
     // flash-loan throttle on every firing, the unbounded-carry defect by
     // another route.
     NOW += 1_300;
-    const bought2 = await call(STRANGER, pool, SEL.swapQuoteForToken + encUint(1), 10n ** 18n * 20n);
+    const bought2 = await call(STRANGER, pool, SEL.swapQuoteForToken + encUint(1) + NO_REFERRER, 10n ** 18n * 20n);
     check(!bought2.execResult.exceptionError, "the provider buys tokens again", revertName(bought2));
     const all2 = await strangerTokens();
     const dust2 = all2 / 1000n > 0n ? all2 / 1000n : 1n;

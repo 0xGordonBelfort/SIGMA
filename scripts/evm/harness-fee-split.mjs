@@ -53,9 +53,27 @@ const formatWei = (w) => `${Number(w) / 1e18} ETH`;
 
 const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
 
+// The referrer word every buy below passes. address(0) FOLDS the 0.10%
+// referral leg into the treasury leg — see _routeFee — so what this file
+// measures is the NO-REFERRER split: creator 60/130, lp 20/130, treasury
+// 50/130.
+//
+// ⚠️ THIS USED TO SAY 70/20/40 AND THAT THE EXPECTATIONS "DID NOT HAVE TO
+// MOVE". Both were true while the referral was carved out of Sigma's leg: the
+// fold returned Sigma's own 10 bps, so the measured numbers matched the
+// pre-carve-out three-leg split exactly. Creator-pays inverts that. The 10 bps
+// now comes out of the CREATOR's leg (70 -> 60), so an unreferred trade hands
+// treasury 10 bps it did not fund — 40 of its own plus the folded 10 — and the
+// expectations below moved with it.
+//
+// address(0) is also the ONLY branch this file exercises. A self-referral
+// returns the leg to the creator instead, and nothing here executes that path;
+// test/evm/FeeSplit.t.sol covers it.
+const NO_REFERRER = encAddr("0x0000000000000000000000000000000000000000");
+
 const SEL = {
   createLaunch: sel("createLaunch(string,string,uint16,uint256)"),
-  buy: sel("buy(address,uint256)"),
+  buy: sel("buy(address,uint256,address)"),
   graduate: sel("graduate(address)"),
   claimable: sel("claimable(address)"),
   markets: sel("markets(address)"),
@@ -245,7 +263,7 @@ async function main() {
   // below rather than pretended away.
   console.log("\n── Buying, and measuring where the fee actually went ──");
   const BUY = 10n ** 18n; // 1 ETH
-  const bought = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), BUY);
+  const bought = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0) + NO_REFERRER, BUY);
   check(!bought.execResult.exceptionError, `buy of 1 ETH succeeded${bought.execResult.exceptionError ? ` (${bought.execResult.exceptionError})` : ""}`);
 
   const readClaimable = async (who) => {
@@ -257,16 +275,23 @@ async function main() {
   const treasuryOwed = await readClaimable(TREASURY.toString());
 
   // With the snipe tax at 99%: afterTax = 0.01 ETH, fee = 1.30% of that.
+  // The treasury leg is the REMAINDER — the contract computes creator, lp and
+  // referral and hands treasury what is left, and NO_REFERRER folds the
+  // referral to zero. Only `expectedCreator` is pinned to a constant here;
+  // treasury is derived by subtraction below, so it tracks the contract rather
+  // than restating it. That is why this block needed one number changed
+  // (70 -> 60) rather than two, and why a wrong creator constant cannot be
+  // masked by a compensating treasury constant — there isn't one.
   const afterTax = BUY - (BUY * 9900n) / 10000n;
   const fee = (afterTax * 130n) / 10000n;
-  const expectedCreator = (fee * 70n) / 130n;
+  const expectedCreator = (fee * 60n) / 130n;
   const expectedLp = (fee * 20n) / 130n;
   const expectedTreasuryFromFee = fee - expectedCreator - expectedLp;
   const snipeTax = BUY - afterTax;
 
   check(
     creatorOwed === expectedCreator,
-    `creator credited exactly 70/130 of the fee (${creatorOwed} wei)`,
+    `creator credited exactly 60/130 of the fee (${creatorOwed} wei)`,
     `expected ${expectedCreator}`
   );
   // ⚠️ THE LP-RESERVE RULE, ASSERTED BY EXECUTION.
@@ -285,7 +310,7 @@ async function main() {
   );
   check(
     creatorOwed + expectedTreasuryFromFee + expectedLp === fee,
-    "the three legs still sum to exactly the fee — nothing stranded or double-paid"
+    "the three FUNDED legs still sum to exactly the fee — nothing stranded or double-paid"
   );
 
   // ⚠️ READ THE RESERVES FROM CHAIN, not from our own arithmetic.
@@ -308,7 +333,7 @@ async function main() {
   );
   check(
     onChainProtocol === expectedTreasuryFromFee,
-    `the protocol leg is HELD on chain at exactly 40/130 (${onChainProtocol} wei)`,
+    `the protocol leg is HELD on chain at exactly 50/130 — its own 40 plus the 10 the folded referral hands it (${onChainProtocol} wei)`,
     `expected ${expectedTreasuryFromFee}`
   );
   check(
@@ -361,7 +386,7 @@ async function main() {
   let protocolAtGraduation = 0n;
   let treasuryBeforeGraduation = 0n;
   for (let i = 0; i < 40; i++) {
-    const r = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), GRAD_BUY, 100);
+    const r = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0) + NO_REFERRER, GRAD_BUY, 100);
     if (r.execResult.exceptionError) break;
     buys += 1;
     const beforeRaised = await readMarketField(4); // realQuoteReserves
@@ -425,7 +450,7 @@ async function main() {
   // Whether it graduated on this buy or the previous one, the invariant that
   // matters is the same: once graduated, the curve is finalized and refuses
   // further trades.
-  const afterGrad = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), 10n ** 18n, 100);
+  const afterGrad = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0) + NO_REFERRER, 10n ** 18n, 100);
   // ⚠️ THE REASON, NOT MERELY "it reverted". The message names NotActive and the
   // check tested only that SOMETHING threw — and by this point the curve is also
   // out of tokens, so deleting the `graduated || finalized` guard from buy()
@@ -549,9 +574,17 @@ async function main() {
   // that nobody used the word "cliff" — a second tier under any other name
   // would have passed.
   const pc = (n) => Number(evmPool.match(new RegExp(`uint16 public constant ${n} = (\\d+)`))?.[1]);
-  check(pc("SWAP_FEE_BPS") === 125, `Robinhood pool charges 1.25% (${pc("SWAP_FEE_BPS")} bps)`);
+  // 1.30%, matching the curve's TRADE_FEE_BPS rather than sitting 5 bps under
+  // it. The referral leg was carved out of house on both sides of graduation,
+  // so a trader pays the same rate before and after — and this pin is what
+  // stops the pool's total drifting back apart from the curve's.
+  check(pc("SWAP_FEE_BPS") === 130, `Robinhood pool charges 1.30% (${pc("SWAP_FEE_BPS")} bps)`);
+  // FOUR legs, not three. The referral was carved OUT of house (40 -> 30), so
+  // the total never moved — which means a three-term sum here would now come up
+  // exactly 10 bps short and read as a broken schedule rather than a new leg.
   check(
-    pc("CREATOR_FEE_BPS") + pc("LP_FEE_BPS") + pc("HOUSE_FEE_BPS") === pc("SWAP_FEE_BPS"),
+    pc("CREATOR_FEE_BPS") + pc("LP_FEE_BPS") + pc("REFERRAL_FEE_BPS") + pc("HOUSE_FEE_BPS") ===
+      pc("SWAP_FEE_BPS"),
     "and its legs sum to that total"
   );
   // ⚠️ AND THE CHARGE ITSELF, PINNED. The sum above pins the declared legs to
@@ -568,12 +601,19 @@ async function main() {
   );
   // ⚠️ AND THE SPLIT. The charge is pinned above; how it is ROUTED was not, and
   // the closure report named the leg-sum as the backstop for a second schedule.
-  // It cannot be one: it reads four constant names and is arithmetically blind
+  // It cannot be one: it reads five constant names and is arithmetically blind
   // to `_routeFee` returning a different LP cut behind a depth test. The legs are
-  // pinned statement by statement — no branch, no other rate. Exact on purpose:
-  // a reformat fails loudly here, which is cheaper than a second schedule passing.
+  // pinned statement by statement. Exact on purpose: a reformat fails loudly
+  // here, which is cheaper than a second schedule passing.
+  //
+  // There ARE two branches in the body now — the referral FOLD, and the credit
+  // that skips a zero leg — and neither reads a rate. That distinction is the
+  // whole point of pinning the body line by line rather than counting branches:
+  // a branch that SELECTED a bps constant would change these exact statements
+  // and fail here, while the fold, which only zeroes a cut already computed
+  // from REFERRAL_FEE_BPS, is spelled out and accounted for.
   const routeBody = (
-    evmPool.match(/function _routeFee\(uint256 fee\) private returns \(uint256 lpCut\) \{([\s\S]*?)\n    \}/)?.[1] ?? ""
+    evmPool.match(/function _routeFee\(uint256 fee, address referrer\) private returns \(uint256 lpCut\) \{([\s\S]*?)\n    \}/)?.[1] ?? ""
   )
     .split("\n")
     .map((l) => l.trim())
@@ -584,12 +624,31 @@ async function main() {
         "if (fee == 0) return 0;",
         "uint256 creatorCut = (fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS;",
         "lpCut = (fee * LP_FEE_BPS) / SWAP_FEE_BPS;",
-        "uint256 houseCut = fee - creatorCut - lpCut;",
+        "uint256 referralCut = (fee * REFERRAL_FEE_BPS) / SWAP_FEE_BPS;",
+        // ⚠️ TWO BRANCHES SINCE CREATOR-PAYS, AND THIS PIN IS EXACT ON PURPOSE.
+        // This was one line — `if (referrer == address(0) || referrer ==
+        // msg.sender)` — folding both cases to house. The referral is now
+        // carved out of the CREATOR's leg, so the two cases pay different
+        // parties: a self-referral returns it to the creator, an absent
+        // referrer leaves it to the house remainder. Loosening the comparison
+        // to tolerate either shape would retire the guarantee this check
+        // exists for — that no OTHER rate can appear in _routeFee — which a
+        // leg-sum check alone has already been shown not to catch.
+        "if (referrer == msg.sender) {",
+        "creatorCut += referralCut;",
+        "referralCut = 0;",
+        "} else if (referrer == address(0)) {",
+        "referralCut = 0;",
+        "}",
+        "uint256 houseCut = fee - creatorCut - lpCut - referralCut;",
         "claimable[creatorLegRecipient] += creatorCut;",
         "claimable[treasury] += houseCut;",
-        "totalClaimable += creatorCut + houseCut;",
+        "if (referralCut > 0) {",
+        "claimable[referrer] += referralCut;",
+        "}",
+        "totalClaimable += creatorCut + houseCut + referralCut;",
       ]),
-    "and _routeFee splits the fee into exactly the three declared legs — no branch, no other rate",
+    "and _routeFee splits the fee into exactly the four declared legs, house taking the remainder — no other rate",
     JSON.stringify(routeBody)
   );
   // ⚠️ ANY VISIBILITY, OR NONE, AND ANY WIDTH. Both declaration nets below
@@ -629,8 +688,11 @@ async function main() {
   // every leg is measured against — and reported five schedules where there is
   // one. A net widened without being told what it is looking FOR fails on
   // correct code, which is how a gate teaches the next author to delete it.
+  // FIVE since the referral leg landed: SWAP, CREATOR, LP, REFERRAL, HOUSE. It
+  // is a fourth LEG of the one schedule, not a second schedule — the sum check
+  // above is what tells those two apart, and it still pins them to 130.
   check(
-    feeDecls.length === 4,
+    feeDecls.length === 5,
     `there is exactly ONE fee schedule in the pool — ${feeDecls.length} rate-named declaration(s) of any type or mutability`,
     `found: ${JSON.stringify(feeDecls)}`
   );
@@ -658,7 +720,7 @@ async function main() {
   //   • no bps identifier may be read behind ANY conditional.
   const bpsDecls = scopeDecls.filter((d) => /BPS|Bps|bps/.test(d.name)).map((d) => d.text);
   check(
-    bpsDecls.length === 5,
+    bpsDecls.length === 6,
     `every bps-valued constant is accounted for — ${bpsDecls.length} declaration(s)`,
     `found: ${JSON.stringify(bpsDecls)}`
   );
@@ -683,7 +745,7 @@ async function main() {
       const before = (await vm.stateManager.getAccount(BUYER)).balance;
       // t=2: snipeTaxBps(2) = 2475. Both sends exhaust the 4.2 ETH curve, so
       // both fills are the entire CURVE_TOKENS allocation.
-      const r = await call(BUYER, curve, SEL.buy + encAddr(tk) + encUint(0), send, 2);
+      const r = await call(BUYER, curve, SEL.buy + encAddr(tk) + encUint(0) + NO_REFERRER, send, 2);
       const after = (await vm.stateManager.getAccount(BUYER)).balance;
       return { net: before - after, err: r.execResult.exceptionError, token: tk };
     };
@@ -713,7 +775,7 @@ async function main() {
       const [qTokens, qFee, qTax, qRefund] = [w(0), w(1), w(2), w(3)];
 
       const before = (await vm.stateManager.getAccount(BUYER)).balance;
-      const r = await call(BUYER, curve, SEL.buy + encAddr(tk) + encUint(0), SEND, 2);
+      const r = await call(BUYER, curve, SEL.buy + encAddr(tk) + encUint(0) + NO_REFERRER, SEND, 2);
       const after = (await vm.stateManager.getAccount(BUYER)).balance;
       check(!r.execResult.exceptionError, "and the same buy executes");
       const actualNet = before - after;
@@ -880,7 +942,9 @@ async function main() {
     failures === 0
       ? `\nAttested against bytecode compiled by THIS run (solc ${SOLC_VERSION}),\n` +
           "verified byte-for-byte against the sources on disk.\n" +
-          "  • Robinhood 70/20/40 flat, and graduation at 4.2 ETH (Pons) —\n" +
+          "  • Robinhood 60/20/10/40 flat — and with no referrer passed, as\n" +
+          "    everywhere in this run, the referral leg folds into treasury\n" +
+          "    and it is measured as 60/20/50. Graduation at 4.2 ETH (Pons) —\n" +
           "    BY EXECUTION in @ethereumjs/vm. The curve was driven to\n" +
           "    graduation and the resulting balances read back from it.\n" +
           "  • Solana bonding 50/10/20/50, cliff 5/5/20, and graduation at\n" +

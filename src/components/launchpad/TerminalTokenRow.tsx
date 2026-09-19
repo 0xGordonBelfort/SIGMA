@@ -420,19 +420,36 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // cashback on either chain — see the CASHBACK note in fees.ts.)
   //   • Bonding curve ("new"/"mid"), SOLANA → 1.30%  (0.50 creator ·
   //     0.10 referral · 0.20 LP · 0.50 house).
-  //   • Bonding curve, ROBINHOOD → 1.30%  (0.70 creator · 0.20 LP ·
-  //     0.40 house; no referral leg on the EVM curve).
-  //   • Graduated, ROBINHOOD → DEX 1.25%  (0.35 creator · 0.65 house ·
-  //     0.25 LP; Solana's referral leg folded into house).
-  //   • Graduated, $69K–$15M MC → DEX 1.25%  (0.35 creator · 0.15 referral ·
-  //     0.50 house · 0.25 LP).
+  //   • Bonding curve, ROBINHOOD → 1.30%  (0.60 creator · 0.20 LP ·
+  //     0.10 referral · 0.40 house).
+  //   • Graduated, ROBINHOOD → DEX 1.30%  (0.60 creator · 0.20 LP ·
+  //     0.10 referral · 0.40 house) — same split as its curve, no MC tiering.
+  //   • Graduated, $69K–$15M MC → DEX 1.30%  (0.40 creator · 0.10 referral ·
+  //     0.60 house · 0.20 LP).
   //   • Graduated, $15M+ MC → DEX 0.30%  (0.05 creator · 0.05 house ·
-  //     0.20 LP).
+  //     0.20 LP; the referral leg is 0 at this tier).
   // Detection keys off the same `bucket` + market cap the board already
   // assigns, so a token flipping to "graduated" (or crossing $15M) re-prices
   // its quick-trade fee with no other change. `hasReferrer: true` shows the
-  // canonical split including the referral slice (payout wiring is a future
-  // task).
+  // canonical split including the referral slice. That slice is CARVED OUT of
+  // the CREATOR's leg, never Sigma's and never added on top — this block said
+  // "carved out of house" through the migration that inverted it.
+  //
+  // THE TWO UNPAYABLE CASES NO LONGER LAND IN THE SAME PLACE. With no referrer
+  // the leg folds to house, so on Robinhood house takes 0.40% referred and
+  // 0.50% unreferred. On a SELF-REFERRAL it returns to the creator instead
+  // (0.70%), leaving house whole at 0.40% — a trader passing their own address
+  // gains nothing, which is what removes the incentive to try.
+  //
+  // WHERE THE SLICE GOES ALSO DIFFERS BY CHAIN: both EVM contracts credit the
+  // referrer on chain, per trade, while Solana's BONDING leg is still HELD IN
+  // TREASURY until attribution ships. Canonical on both chains; actually paid
+  // out on one.
+  //
+  // ⚠️ THESE BULLETS ARE A PARAPHRASE OF fees.ts AND HAVE DRIFTED TWICE — once
+  // listing only Solana, once carrying the previous migration's EVM numbers.
+  // verify-usd-surfaces §8b now reads this block RAW and pins it to the tier
+  // table, because §7/§7b strip comments and cannot see it.
   const tradeFee: TradeFeeBreakdown = getTokenTradeFees(
     { bucket: entry.bucket, marketCapUsd: launch.marketCapUsd, chain: toFeeChain(launch.chain) },
     { hasReferrer: true, cashbackEnabled: features.cashback }
@@ -1394,8 +1411,10 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
 
             {/* Fast Buy — the quick-trade action. Its hover popover shows
                 the LIFECYCLE-AWARE fee (auto-switches 1.30% bonding ↔ the
-                market-cap-tiered DEX fee on graduation: 1.25% under $15M,
-                0.30% above). The button shows the column toolbar's active
+                DEX fee on graduation). That DEX fee is market-cap tiered on
+                SOLANA ONLY — 1.30% under $15M, 0.30% above. Robinhood has no
+                cliff: SigmaPool declares one flat SWAP_FEE_BPS and charges
+                1.30% at every size. The button shows the column toolbar's active
                 quick-buy amount; the parent's onFastBuy decides whether the
                 buy is real (configured + DB-backed) or the demo stub. */}
             <FastBuyButton

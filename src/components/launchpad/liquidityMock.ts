@@ -54,10 +54,10 @@ export interface SigmaPool {
   /** Token market cap (USD). Drives the master-model DEX fee tier (and thus
    *  the LP fee share) — see resolveDexTier in src/lib/launchpad/fees.ts. */
   marketCapUsd: number;
-  /** LP's share of every trade, in bps, from the master model (25 under
-   *  $15M MC, 20 above). The single source of truth for LP earnings. */
+  /** LP's share of every trade, in bps, from the master model (20, the same
+   *  at both market-cap tiers). The single source of truth for LP earnings. */
   lpFeeBps: number;
-  /** Total DEX trading fee for this market-cap tier, in bps (125 / 30). */
+  /** Total DEX trading fee for this market-cap tier, in bps (130 / 30). */
   dexFeeBps: number;
 }
 
@@ -162,7 +162,7 @@ export function getSigmaPools(): SigmaPool[] {
       const feeBps = pickFeeTier(mint, quote);
       // LP economics come from the master revenue model (src/lib/launchpad/
       // fees.ts): the DEX fee tier is set by the token's market cap, and LPs
-      // earn the `lp` slice of every trade (0.25% under $15M, 0.20% above).
+      // earn the `lp` slice of every trade (0.20%, the same at both tiers).
       const dexTier = resolveDexTier(e.launch.marketCapUsd);
       const lpFeeBps = dexTier.split.lp;
       const dexFeeBps = dexTier.totalBps;

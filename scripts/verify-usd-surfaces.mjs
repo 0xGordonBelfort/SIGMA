@@ -907,6 +907,190 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
   );
 }
 
+console.log("\n── 8. A rendered fee rate is DERIVED, never typed ──");
+{
+  // A rate typed into a surface is wrong the moment the model moves, and it is
+  // wrong SILENTLY — no compile error, no failing sum, just a number a trader
+  // reads. This migration found four of them live: DashboardPanels rendered
+  // "0.35%" while importing the label that already said 0.40%, and three more
+  // stated the superseded 0.15% referral leg.
+  //
+  // §7 and §7b already read two of these files, and neither would have caught
+  // any of it: both read through stripComments, and none of their assertions
+  // inspects a numeric literal. This section is the missing axis, not a
+  // duplicate of theirs.
+  const FEE_SURFACES = [
+    "src/components/launchpad/TerminalTokenRow.tsx",
+    "src/components/dashboard/DashboardPanels.tsx",
+    "src/components/wallet/PanelReferralsTab.tsx",
+    "src/app/(app)/dashboard/CreatorRevenueSections.tsx",
+  ];
+  // Stripped here on purpose: a rate DOCUMENTED in a comment is §8b's subject,
+  // not this one's. What §8a forbids is a typed rate that reaches a screen.
+  //
+  // ⚠️ EVERY DECIMAL PERCENTAGE IS A VIOLATION UNTIL ALLOWLISTED BY NAME, AND
+  // THE FIRST VERSION OF THIS CHECK WAS NOT. It matched only percentages with
+  // fee vocabulary nearby — fee/creator/referral/house/treasury/lp — and it
+  // PASSED. The self-test below then proved it fired on exactly ONE of the four
+  // literals this migration found in production. The other three read "0.35%
+  // paid to your wallet", "the only slice that pays 0.15%" and "0.15% of the
+  // slice above": the product's words, not the model's. A vocabulary list is a
+  // standing bet that you guessed the copywriter's phrasing, and it lost on the
+  // first attempt — while printing OK.
+  //
+  // So the polarity is inverted: flag everything, and pay one allowlist line
+  // per legitimate non-fee rate, each naming its real gate. There is exactly
+  // ONE today. That is cheaper than a vocabulary that silently stops covering
+  // the next sentence somebody writes.
+  const RATE_RE = /\d+\.\d+\s*%/g;
+  const ALLOWED = [
+    {
+      // SigmaBigRed.sol:117 — `MAX_FIRE_BPS_OF_DEPTH = 50`. A buyback SIZE
+      // clamp, not a fee, and already pinned against the contract by
+      // verify-bigred §C2b. This surface has a real gate; it just isn't ours.
+      text: "each fire is capped at 0.5% of pool depth",
+      why: "Big Red depth cap — pinned by verify-bigred against MAX_FIRE_BPS_OF_DEPTH",
+    },
+  ];
+  const typed = [];
+  for (const f of FEE_SURFACES) {
+    const src = stripComments(read(f));
+    for (const m of src.matchAll(RATE_RE)) {
+      const near = src.slice(Math.max(0, m.index - 90), m.index + 90).replace(/\s+/g, " ");
+      if (ALLOWED.some((a) => near.includes(a.text))) continue;
+      typed.push(`${f} → ${m[0]} (…${near.trim().slice(0, 80)}…)`);
+    }
+  }
+  check(
+    typed.length === 0,
+    `no launchpad fee surface renders a typed percentage (${FEE_SURFACES.length} file(s), ${ALLOWED.length} allowlisted)`,
+    typed.join(" | ")
+  );
+
+  // ⚠️ NON-VACUITY. A violation count of zero reads identically whether the
+  // corpus is clean or the pattern has stopped matching anything — which is how
+  // a gate keeps printing OK long after it went blind. Bind to render sites
+  // KNOWN to be correct: TerminalTokenRow derives its popover total, its
+  // per-leg rows and its aria-label/title through feeLabel(). If those stop
+  // being found, this section is reading the wrong file and says so.
+  const derived = [
+    ...stripComments(read("src/components/launchpad/TerminalTokenRow.tsx")).matchAll(
+      /feeLabel\(/g
+    ),
+  ].length;
+  check(
+    derived >= 4,
+    `and the check is alive — ${derived} derived feeLabel() render site(s) found, floor 4`
+  );
+
+  // ⚠️ AN ALLOWLIST ENTRY THAT MATCHES NOTHING IS A PERMANENT HOLE. It stopped
+  // excusing anything real the moment the text moved, and it now sits waiting
+  // for some future literal to drift underneath it. A stale entry must be
+  // deleted, not left lying there — so prove each one still corresponds to
+  // text that exists.
+  const corpus = FEE_SURFACES.map((f) =>
+    stripComments(read(f)).replace(/\s+/g, " ")
+  ).join(" ");
+  const deadAllow = ALLOWED.filter((a) => !corpus.includes(a.text));
+  check(
+    deadAllow.length === 0,
+    `and all ${ALLOWED.length} allowlist entr${ALLOWED.length === 1 ? "y" : "ies"} still match real text`,
+    deadAllow.map((a) => `${a.text} — ${a.why}`).join(" | ")
+  );
+
+  // ⚠️ THE PATTERN IS EXERCISED, NOT MERELY RUN — AND THIS IS THE CHECK THAT
+  // CAUGHT §8a BEING WRONG BEFORE IT SHIPPED. The first version printed OK
+  // while missing three of the four literals below. A violation count of zero
+  // cannot tell you which of those two worlds you are in; only firing the
+  // pattern at known-bad input can. Keep this pattern wherever a gate's
+  // detection power is not otherwise observable.
+  //
+  // Fresh non-global regex on purpose: RATE_RE carries /g, and .test() on a
+  // global regex advances lastIndex between calls — the same input would
+  // alternate true/false across this list.
+  const firesOn = (s) => /\d+\.\d+\s*%/.test(s);
+  const MUST_CATCH = [
+    `note="0.35% paid to your wallet, not ledgered"`,
+    `you earn 0.15% of referred DEX volume`,
+    `sub="the only slice that pays 0.15%"`,
+    `sub="0.15% of the slice above"`,
+  ];
+  const missed = MUST_CATCH.filter((s) => !firesOn(s));
+  check(
+    missed.length === 0,
+    `and it fires on all ${MUST_CATCH.length} literals this migration found in production`,
+    missed.join(" | ")
+  );
+  check(
+    ALLOWED.every((a) => firesOn(a.text)),
+    "and each allowlisted rate is excused BY THE ALLOWLIST, not by a blind spot in the pattern"
+  );
+
+  // ── EXEMPT, BY NAME AND WITH A REASON ──
+  // Both of these render a percentage that is NOT a launchpad swap fee, so
+  // demanding they derive from fees.ts would be a false positive — and a false
+  // positive is how the next person justifies weakening the check.
+  //
+  //   · PREDICTION MARKETS — a 5% parimutuel TAKE RATE (4% platform + 1%
+  //     creator). Its source is DEFAULT_TOTAL_FEE_BPS in src/lib/parimutuel.ts;
+  //     fees.ts has no prediction tier at all. Held to its own model below.
+  //   · SYNDICATES — a 0.15% community volume pool split 50/50 between
+  //     Callouts and Syndicates, with no fee indexer behind it yet
+  //     (src/lib/syndicates/demo.ts). A separate programme that happens to
+  //     share a digit with the superseded referral leg; renumbering it to
+  //     0.10% would silently re-rate someone else's money.
+  check(
+    /DEFAULT_TOTAL_FEE_BPS/.test(read("src/components/prediction-markets/ParimutuelBetSheet.tsx")),
+    "  exempt: the parimutuel sheet derives its take rate from its OWN constant"
+  );
+  check(
+    !/\.toFixed\(0\)\s*\}?%/.test(read("src/components/prediction-markets/ParimutuelBetSheet.tsx")),
+    "  and does not round it — a 250 bps market must not render as 3%"
+  );
+}
+
+console.log("\n── 8b. The fee enumeration is kept in LOCKSTEP with fees.ts ──");
+{
+  // TerminalTokenRow carries a five-bullet paraphrase of the tier table. It is
+  // a COMMENT, so §7, §7b and §8a — all of which strip — are blind to it, and
+  // it has drifted TWICE: once listing only Solana while the component already
+  // resolved Robinhood tiers, once carrying the previous migration's EVM split.
+  // A stale rate in a comment is still the rate the next person copies.
+  const feesRaw = read("src/lib/launchpad/fees.ts");
+  const rowRaw = read("src/components/launchpad/TerminalTokenRow.tsx");
+  const legsOf = (id) => {
+    const body = feesRaw.match(new RegExp(`id: "${id}"[\\s\\S]*?split: \\{([^}]*)\\}`))?.[1] ?? "";
+    const leg = (n) => Number(body.match(new RegExp(`${n}:\\s*(\\d+)`))?.[1]);
+    return { creator: leg("creator"), referral: leg("referral"), house: leg("house") };
+  };
+  const pct = (bps) => (bps / 100).toFixed(2);
+  const evm = legsOf("bonding_evm");
+  const sol = legsOf("dex_standard");
+
+  // Non-vacuity again: prove the tier table actually parsed before trusting a
+  // comparison against it. A failed regex yields NaN, and NaN !== anything.
+  check(
+    Number.isFinite(evm.creator) && Number.isFinite(sol.house),
+    `the tier table parsed (bonding_evm creator ${evm.creator}, dex_standard house ${sol.house})`
+  );
+  check(
+    rowRaw.includes(`${pct(evm.creator)} creator`),
+    `the ROBINHOOD bullets cite fees.ts's creator leg (${pct(evm.creator)})`
+  );
+  check(
+    rowRaw.includes(`${pct(evm.house)} house`),
+    `and its house leg (${pct(evm.house)})`
+  );
+  check(
+    rowRaw.includes(`${pct(sol.house)} house`),
+    `and the Solana DEX bullet cites that tier's house leg (${pct(sol.house)})`
+  );
+  check(
+    !/0\.70 creator|0\.30 house|0\.50 creator · 0\.10 referral ·\s*\n?\s*\/\/\s*0\.50 house/.test(rowRaw),
+    "and no superseded creator/house figure survives anywhere in the block"
+  );
+}
+
 {
   // ── DEPLOY SCRIPTS MUST NOT SEND WITHOUT --execute ──
   // Every one of these writes an IMMUTABLE on-chain constant. A script that

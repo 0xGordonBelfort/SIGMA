@@ -501,10 +501,35 @@ check(
   /return \(expected \* \(BPS_DENOMINATOR - AUTO_MAX_SLIPPAGE_BPS\)\) \/ BPS_DENOMINATOR;/.test(bigRed),
   "and the floor is quote MINUS the band, not the band itself"
 );
+// The referrer argument is PINNED, not merely tolerated. The buyback has no
+// referrer, so address(0) folds the 0.10% referral leg into house, mirroring
+// Solana. A THIRD-PARTY address there would divert that leg on every firing,
+// forever. Big Red's own address would not: _routeFee folds on
+// `referrer == msg.sender`, and msg.sender at the pool IS Big Red, so
+// address(this) is a self-referral that lands in the same place — SigmaBigRed
+// says exactly that at its own call site. It is still rejected here, because
+// the call has to say what it means rather than arrive somewhere correct by
+// accident. A regex widened to accept any second argument would wave the
+// third-party case through, which is the failure mode the note above describes.
+//
+// EVERY swap, not just this one. The message says "every", and this file
+// already learned once — see the seed() enumeration further down — that a
+// body-scoped regex lets a SECOND call site be added elsewhere while the
+// original keeps matching and the claim quietly stops being true. So count
+// them rather than trusting the scope.
+const poolSwapCalls = [
+  ...bigRed.matchAll(/swapQuoteForToken\{value: [^}]*\}\(([\s\S]*?)\);/g),
+].map((m) => m[1].trim());
 check(
-  /swapQuoteForToken\{value: quoteIn\}\(floor_\)/.test(swapBody) &&
+  poolSwapCalls.length === 1,
+  `Big Red swaps against the pool from exactly ONE call site (found ${poolSwapCalls.length})`,
+  poolSwapCalls.join("  |  ")
+);
+check(
+  poolSwapCalls.length === 1 &&
+    /^floor_,\s*address\(0\)$/.test(poolSwapCalls[0]) &&
     /if \(out < floor_\) revert SlippageExceeded\(\);/.test(swapBody),
-  "and every swap passes that floor to the pool AND re-checks the fill"
+  "and every swap passes that floor to the pool with NO referrer AND re-checks the fill"
 );
 check(
   /_swap\(p, toBuy, auto_ \? _derivedFloor\(p, toBuy\) : minTokensOut\)/.test(fireBody),

@@ -13,6 +13,13 @@ export const USDC_DECIMALS = 6;
 
 /** 4% platform + 1% creator = 5% (matches Config defaults). */
 export const DEFAULT_TOTAL_FEE_BPS = 500;
+/** The two legs of DEFAULT_TOTAL_FEE_BPS, named because three components were
+ *  re-deriving them as bare `?? 400` / `?? 100` literals — LivePredictionCard,
+ *  PredictionPageRightRail and ParimutuelBetSheet — so a Config change updated
+ *  none of them. These are the PREDICTION-MARKET schedule and have nothing to
+ *  do with src/lib/launchpad/fees.ts; do not cross-wire the two models. */
+export const DEFAULT_PLATFORM_FEE_BPS = 400;
+export const DEFAULT_CREATOR_FEE_BPS = 100;
 const BPS = 10_000;
 
 export function currencyDecimals(c: PredictionCurrency): number {
