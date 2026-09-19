@@ -18,7 +18,10 @@ interface ISigmaPoolFull {
     /// excludes liquidity that has not yet survived LIQUIDITY_MATURITY_BLOCKS.
     function reserveQuoteForSizeBound() external view returns (uint256);
     function reserveToken() external view returns (uint256);
-    function swapQuoteForToken(uint256 minTokensOut) external payable returns (uint256);
+    function swapQuoteForToken(uint256 minTokensOut, address referrer)
+        external
+        payable
+        returns (uint256);
     function quoteSwapQuoteForToken(uint256 quoteIn) external view returns (uint256, uint256);
     function addLiquidity(uint256 tokensIn, uint256 minShares) external payable returns (uint256);
     function quoteAddLiquidity(uint256 quoteIn, uint256 tokensIn) external view returns (uint256);
@@ -350,7 +353,21 @@ contract SigmaBigRed {
     }
 
     function _swap(address p, uint256 quoteIn, uint256 floor_) private returns (uint256 out) {
-        out = ISigmaPoolFull(p).swapQuoteForToken{value: quoteIn}(floor_);
+        // address(0) — the buyback has no referrer, and the 0.10% leg folds to
+        // house, exactly as it does on Solana. Deliberate, and the reasoning
+        // CHANGED with the creator-pays migration: this used to say that
+        // passing Big Red's own address "folds to the same place anyway". It no
+        // longer would. msg.sender at the pool IS Big Red, so its own address
+        // is a self-referral, and _routeFee now returns that leg to the CREATOR
+        // — which, when a vault is attached, is Big Red itself via
+        // creatorLegRecipient. Passing address(0) is what actually sends it to
+        // house; the alternative would quietly pay the vault 10 bps more.
+        //
+        // This interface is a LOCAL redeclaration — solc never checks it
+        // against SigmaPool, so a stale arity here compiles clean and reverts
+        // only at runtime, with no fallback to absorb it. Big Red and the pool
+        // must ship in the SAME deploy.
+        out = ISigmaPoolFull(p).swapQuoteForToken{value: quoteIn}(floor_, address(0));
         if (out < floor_) revert SlippageExceeded();
     }
 

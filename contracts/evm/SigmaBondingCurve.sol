@@ -81,13 +81,27 @@ interface ISigmaPool {
 /// FEE MODEL — 1.30% TOTAL, ENFORCED HERE, NOT IN APP CODE
 /// ============================================================================
 /// Robinhood platform-launched split (founder-locked 2026-09-06):
-///     creator  0.70%  ( 70 bps)  -> paid in the QUOTE ASSET (ETH), never the
+///     creator  0.60%  ( 60 bps)  -> paid in the QUOTE ASSET (ETH), never the
 ///                                   launched token
 ///     lp       0.20%  ( 20 bps)  -> accrues to this market's LP reserve and
 ///                                   seeds the locked pool at graduation
+///     referral 0.10%  ( 10 bps)  -> claimable by the referrer named per-trade,
+///                                   paid live rather than held to graduation
 ///     treasury 0.40%  ( 40 bps)  -> Sigma treasury
 ///                        ------
 ///     total    1.30%  (130 bps)
+///
+/// The referral leg is CARVED OUT OF THE CREATOR'S LEG, never added on top:
+/// the creator went 0.70% -> 0.60% to fund it, and the treasury is whole at
+/// 0.40%.
+///
+/// ⚠️ THIS BLOCK PREVIOUSLY SAID THE OPPOSITE — that treasury went 0.40% ->
+/// 0.30% to fund the leg. That was the model this migration replaced.
+///
+/// The two unpayable cases no longer share a destination. With NO REFERRER the
+/// leg folds to treasury, which takes 0.50% on that trade. On a SELF-REFERRAL
+/// it returns to the creator (0.60% + 0.10%), leaving treasury whole at 0.40%
+/// — so a trader passing their own address gains nothing.
 ///
 /// The constructor asserts the legs sum to TRADE_FEE_BPS.
 ///
@@ -100,14 +114,16 @@ interface ISigmaPool {
 ///
 /// ⚠️ THE TWO CHAINS SPLIT DIFFERENTLY, ON PURPOSE (founder 2026-09-06).
 /// Solana is 50 creator / 10 referral / 20 lp / 50 treasury; this contract is
-/// 70 / 20 / 40 with no referral leg. src/lib/launchpad/fees.ts models the
-/// SOLANA side only, so no Robinhood fee disclosure may be read from
-/// CREATOR_FEE_LABEL — it would understate the creator's share by 20 bps.
+/// 70 creator / 20 lp / 10 referral / 30 treasury. Both total 130 bps and both
+/// carry the same 10 bps referral leg — it is the creator/treasury division
+/// that differs. src/lib/launchpad/fees.ts models the SOLANA side only, so no
+/// Robinhood fee disclosure may be read from CREATOR_FEE_LABEL — it would
+/// understate the creator's share by 20 bps.
 ///
 /// FLAT FOREVER, NO CLIFF — during bonding AND after it. This sentence used to
 /// read "the $15M tier applies only after graduation, on the AMM", which is the
 /// SOLANA rule copied onto the wrong chain. Robinhood has one schedule for the
-/// life of the token: 1.30% on the curve, then SigmaPool's flat 1.25% on the
+/// life of the token: 1.30% on the curve, then SigmaPool's flat 1.30% on the
 /// AMM. SigmaPool has no tier mechanism and must not grow one — it never reads
 /// a market cap, and harness-fee-split asserts that it cannot.
 ///
@@ -147,8 +163,18 @@ contract SigmaBondingCurve {
     // ── Fee constants (bps). These are READ by the fee math below. ──────────
     uint16 public constant BPS_DENOMINATOR = 10_000;
     uint16 public constant TRADE_FEE_BPS = 130; // 1.30% total
-    uint16 public constant CREATOR_FEE_BPS = 70; // 0.70% -> creator, in ETH
+    uint16 public constant CREATOR_FEE_BPS = 60; // 0.60% -> creator, in ETH
     uint16 public constant LP_FEE_BPS = 20; // 0.20% -> LP reserve
+    /// @notice Carved OUT of the CREATOR's leg, never added on top: the creator
+    ///         went 70 -> 60 to fund it and the treasury is whole at 40, so
+    ///         TRADE_FEE_BPS is unchanged at 130 and the trader pays exactly
+    ///         what they paid before.
+    ///
+    ///         ⚠️ THIS SAID THE OPPOSITE. It read "treasury went 40 -> 30 to
+    ///         fund it", which was the previous model — the referral used to
+    ///         come out of Sigma's share. The direction is now inverted, and
+    ///         the total is the only thing that did not move.
+    uint16 public constant REFERRAL_FEE_BPS = 10; // 0.10% -> referrer
     uint16 public constant TREASURY_FEE_BPS = 40; // 0.40% -> Sigma treasury
     /// @notice Safety ceiling on the configurable graduation fee. Mirrors
     ///         constants.rs:47 MAX_FEE_BPS.
@@ -245,10 +271,12 @@ contract SigmaBondingCurve {
         uint256 protocolFeeReserve;
         uint256 lpReservedQuote;
         uint64 createdAt;
-        /// @dev Optional Big Red vault. When non-zero the creator's 0.70% leg
+        /// @dev Optional Big Red vault. When non-zero the creator's 0.60% leg
         ///      is credited HERE instead of to the creator's wallet — a
         ///      REDIRECT of their own share, never an extra fee and never out
-        ///      of the treasury's. Set once at createLaunch and never again:
+        ///      of the treasury's. A self-referral's returned 0.10% rides the
+        ///      same redirect, since it lands in the creator leg before this
+        ///      choice is made. Set once at createLaunch and never again:
         ///      a mutable destination would let a creator's fee stream be
         ///      re-pointed after buyers had priced the launch on it.
         address bigRed;
@@ -360,7 +388,7 @@ contract SigmaBondingCurve {
         if (graduationFeeBps_ > MAX_FEE_BPS) revert FeeTooHigh();
         // The invariant the Solana program does not have: the legs must sum to
         // the total, checked at construction rather than asserted in a comment.
-        if (CREATOR_FEE_BPS + LP_FEE_BPS + TREASURY_FEE_BPS != TRADE_FEE_BPS) {
+        if (CREATOR_FEE_BPS + LP_FEE_BPS + REFERRAL_FEE_BPS + TREASURY_FEE_BPS != TRADE_FEE_BPS) {
             revert FeeSplitMismatch();
         }
         authority = authority_;
@@ -498,7 +526,14 @@ contract SigmaBondingCurve {
     /// @notice Buy on the curve. Mirrors `buy` (lib.rs:202-367) including the
     ///         clamped-fill re-pricing at lib.rs:294-300.
     /// @param minTokensOut Slippage floor, checked against the CLAMPED fill.
-    function buy(address token, uint256 minTokensOut) external payable nonReentrant {
+    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
+    ///        no referrer; the leg then folds to treasury. Passing your own
+    ///        address also folds — see `_routeFee`.
+    function buy(address token, uint256 minTokensOut, address referrer)
+        external
+        payable
+        nonReentrant
+    {
         if (paused) revert Paused();
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
@@ -557,7 +592,7 @@ contract SigmaBondingCurve {
         if (tokensOut == 0) revert InsufficientCurveTokens();
         if (tokensOut < minTokensOut) revert SlippageExceeded();
 
-        _routeFee(m, fee, snipeTax);
+        _routeFee(m, fee, snipeTax, referrer);
 
         m.virtualQuote += quoteForCurve;
         m.virtualToken -= tokensOut;
@@ -588,7 +623,13 @@ contract SigmaBondingCurve {
     /// @notice Sell back to the curve. Mirrors `sell` (lib.rs:369-430): the fee
     ///         is taken on the gross quote OUT, i.e. still the quote leg, never
     ///         the token leg.
-    function sell(address token, uint256 tokensIn, uint256 minQuoteOut) external nonReentrant {
+    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
+    ///        no referrer; the leg then folds to treasury. Passing your own
+    ///        address also folds — see `_routeFee`.
+    function sell(address token, uint256 tokensIn, uint256 minQuoteOut, address referrer)
+        external
+        nonReentrant
+    {
         if (paused) revert Paused();
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
@@ -609,7 +650,7 @@ contract SigmaBondingCurve {
 
         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
 
-        _routeFee(m, fee, 0);
+        _routeFee(m, fee, 0, referrer);
 
         m.virtualToken += tokensIn;
         m.virtualQuote -= quoteOutGross;
@@ -909,21 +950,46 @@ contract SigmaBondingCurve {
 
     // ── Internals ───────────────────────────────────────────────────────────
 
-    /// @dev Splits the trade fee into its three legs and credits them. The
+    /// @dev Splits the trade fee into its four legs and credits them. The
     ///      creator leg is credited in the QUOTE ASSET, never the launched
     ///      token — a creator's earnings must not be denominated in the thing
     ///      whose price they control.
-    function _routeFee(Market storage m, uint256 fee, uint256 snipeTax) private {
+    function _routeFee(Market storage m, uint256 fee, uint256 snipeTax, address referrer) private {
         if (fee > 0) {
             // Derive legs from the total so rounding dust cannot strand value:
-            // creator and lp are computed, treasury takes the remainder.
+            // creator, lp and referral are computed, treasury takes the
+            // remainder. The referral is a CARVE-OUT of the CREATOR's leg — the
+            // creator constant above is already net of it (70 -> 60) — so the
+            // treasury accrual is whole at 40 and TRADE_FEE_BPS never moves.
             uint256 creatorCut = (fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS;
             uint256 lpCut = (fee * LP_FEE_BPS) / TRADE_FEE_BPS;
-            uint256 treasuryCut = fee - creatorCut - lpCut;
+            uint256 referralCut = (fee * REFERRAL_FEE_BPS) / TRADE_FEE_BPS;
+            // TWO DESTINATIONS. This said the leg "goes to the TREASURY — it is
+            // never redirected to the creator, on either chain", which is now
+            // exactly backwards for one of the two cases:
+            //   · msg.sender — self-referral returns the leg to the creator it
+            //     was carved from. The trader gains nothing, which is what
+            //     removes the incentive to pass their own address.
+            //   · address(0) — no one to pay, so the treasury remainder takes
+            //     it below.
+            // Mirrors sigma-dex's `Referrer` enum on the Solana side.
+            if (referrer == msg.sender) {
+                creatorCut += referralCut;
+                referralCut = 0;
+            } else if (referrer == address(0)) {
+                referralCut = 0;
+            }
+            uint256 treasuryCut = fee - creatorCut - lpCut - referralCut;
             // ONLY the creator's leg is paid during bonding. Redirected when
             // Big Red is attached — reading the market's own field rather than
             // a parameter means no call site can route it anywhere else.
             claimable[m.bigRed == address(0) ? m.creator : m.bigRed] += creatorCut;
+            // Paid live alongside the creator, NOT held to graduate(). A
+            // referrer on a launch that never graduates would otherwise never
+            // be paid at all, and most launches never graduate.
+            if (referralCut > 0) {
+                claimable[referrer] += referralCut;
+            }
             // Held, not credited. Both are released by graduate().
             m.lpFeeReserve += lpCut;
             m.protocolFeeReserve += treasuryCut;

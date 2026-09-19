@@ -1,0 +1,38 @@
+[profile.default]
+src = "contracts/evm"
+# NOT under contracts/evm. scripts/evm/compile.mjs compiles every .sol under
+# that directory recursively and cannot resolve forge-std, so a test file there
+# breaks the production compile, both EVM harnesses, and attestation.
+test = "test/evm"
+out = "out"
+libs = ["node_modules", "lib"]
+solc = "0.8.26"
+optimizer = true
+optimizer_runs = 200
+# Stack-too-deep on the legacy pipeline (CompilerUtils.cpp:1459) — the IR
+# pipeline is the compiler's own prescribed fix. NOTE: viaIR produces DIFFERENT
+# BYTECODE from the legacy pipeline. Fine for a test artifact; before any real
+# deploy, scripts/evm/deploy-launchpad.ts must set the same flag or we test one
+# bytecode and ship another.
+via_ir = true
+# MUST match scripts/evm/compile.mjs:85, which is the path that actually ships.
+# Foundry 1.8.3 defaults to a newer target than solc-js pins here, and a
+# different EVM version is a different bytecode — the whole point of matching
+# viaIR above is lost if the target diverges instead.
+evm_version = "paris"
+# Contracts are compiled against the SAME OpenZeppelin the rest of the repo
+# builds with (package.json pins ^5.0.2). Remapping into node_modules rather
+# than a forge-installed lib/ copy keeps one OZ version in the tree — two
+# copies at different versions is how a contract and its tests end up
+# disagreeing about what IERC20 is.
+remappings = [
+    "@openzeppelin/contracts/=node_modules/@openzeppelin/contracts/",
+    # Test-only. forge-std is a PLAIN clone in lib/, deliberately not a git
+    # submodule: adding one would write .gitmodules mid-migration, and lib/ is
+    # gitignored so the vendored copy never enters a commit.
+    "forge-std/=lib/forge-std/src/",
+]
+
+[fmt]
+line_length = 100
+tab_width = 4

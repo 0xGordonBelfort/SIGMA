@@ -1,0 +1,66 @@
+#!/usr/bin/env node
+// Run the Foundry (forge) test suite as a gate in the verify:all chain.
+//
+// ── WHY THIS WRAPPER EXISTS, AND IS NOT JUST `forge test` ────────────────────
+// foundryup installs `forge` into ~/.foundry/bin, and that directory is NOT on
+// the PATH npm hands a script. Measured on this machine: `command -v forge`
+// returns nothing from a login zsh, nothing under `npm exec`, and nothing from
+// plain sh — while the binary sits at ~/.foundry/bin/forge the whole time. A
+// bare `forge test` in package.json therefore dies with "command not found" on
+// the very machine that HAS Foundry installed, and takes the entire verify:all
+// chain red with it for a reason that has nothing to do with the code under
+// test. That is precisely how a gate teaches people to ignore it.
+//
+// ── WHY IT FAILS INSTEAD OF SKIPPING ─────────────────────────────────────────
+// The obvious alternative — exit 0 with "Foundry not installed, skipping" —
+// is worse. These tests are the ONLY execution coverage of the referral-paid
+// path: every EVM harness passes address(0), so the folded branch is the only
+// one they ever run. Without the tests below, a mutation that pays a referrer
+// while treasury still takes 40/130 — routing 140 bps of a 130 bps charge —
+// leaves every other gate green. A gate that silently skips when its tool is
+// missing is not coverage, which is the whole reason these were wired in.
+//
+// So: resolve the binary from the places it actually lands, and if it is truly
+// absent, fail with the install command rather than pretending to pass.
+
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { homedir } from "node:os";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+// PATH first so an explicitly-installed forge always wins over a stray copy,
+// then the locations foundryup and the package managers actually use.
+function resolveForge() {
+  const onPath = spawnSync("sh", ["-c", "command -v forge"], { encoding: "utf8" });
+  if (onPath.status === 0 && onPath.stdout.trim()) return onPath.stdout.trim();
+  for (const candidate of [
+    join(homedir(), ".foundry", "bin", "forge"),
+    "/opt/homebrew/bin/forge",
+    "/usr/local/bin/forge",
+  ]) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+const forge = resolveForge();
+if (!forge) {
+  console.error("\n✗ forge not found — the Solidity tests cannot run.\n");
+  console.error("  These are the only execution coverage of the referral-paid fee path.");
+  console.error("  Skipping them would leave a 10 bps mis-route green across every gate.\n");
+  console.error("  Install Foundry, then re-run:");
+  console.error("    curl -L https://foundry.paradigm.xyz | bash && foundryup\n");
+  process.exit(1);
+}
+
+// foundry.toml lives at the repo root and its `src`/`test`/`remappings` are all
+// root-relative, so the working directory is load-bearing, not incidental.
+const run = spawnSync(forge, ["test"], { cwd: ROOT, stdio: "inherit" });
+if (run.error) {
+  console.error(`\n✗ could not execute ${forge}: ${run.error.message}\n`);
+  process.exit(1);
+}
+process.exit(run.status ?? 1);

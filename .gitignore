@@ -45,3 +45,8 @@ ops/launchd/*.plist
 build/evm/
 .vercel
 .env*
+
+# Foundry: build cache and vendored test libs (forge-std is a plain
+# clone, not a submodule — regenerate with the clone in the Layer 2 notes)
+cache/
+lib/

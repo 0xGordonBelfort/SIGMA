@@ -45,19 +45,40 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// cannot make it.
 ///
 /// ============================================================================
-/// FEES — 1.25%, MIRRORING THE SOLANA DEX TIER
+/// FEES — 1.30%, TIER 1 (PLATFORM-LAUNCHED)
 /// ============================================================================
-///     creator  0.35%  ( 35 bps) -> claimable, in ETH
-///     lp       0.25%  ( 25 bps) -> STAYS IN THE POOL, growing every share
-///     house    0.65%  ( 65 bps) -> Sigma treasury
+///     creator  0.60%  ( 60 bps) -> claimable, in ETH
+///     lp       0.20%  ( 20 bps) -> STAYS IN THE POOL, growing every share
+///     referral 0.10%  ( 10 bps) -> claimable by the referrer named per-swap
+///     house    0.40%  ( 40 bps) -> Sigma treasury
 ///                        ------
-///     total    1.25%  (125 bps)
+///     total    1.30%  (130 bps)
 ///
-/// Solana's equivalent tier is 35 / 15 referral / 50 house / 25 lp. There is no
-/// referral programme on EVM, so that 15 bps is folded into house here rather
-/// than left as a leg nothing pays — the same treatment Solana's bonding tier
-/// gives its own unallocated referral leg. Total and LP share are identical
-/// across the two chains, which is what a trader and an LP actually compare.
+/// The referral leg is CARVED OUT OF THE CREATOR'S LEG, never added on top:
+/// the creator went 0.70% -> 0.60% to fund it, and house is whole at 0.40%.
+///
+/// ⚠️ THIS BLOCK PREVIOUSLY SAID THE OPPOSITE — that house went 0.65% -> 0.30%
+/// to fund the leg. That was the model this migration replaced. The trader's
+/// total is the one thing that did not move through either change.
+///
+/// The two unpayable cases no longer share a destination, which is the whole
+/// point of the change. With NO REFERRER the leg folds to house, which then
+/// takes 0.50% on that swap. On a SELF-REFERRAL it returns to the creator
+/// (0.70%) and house stays whole at 0.40% — so a trader passing their own
+/// address gains nothing. See _routeFee.
+///
+/// Solana's equivalent standard tier is 40 creator / 10 referral / 20 lp / 60
+/// house. Both chains now total 130 bps, both carry a 10 bps referral leg,
+/// both give LPs 20 bps, and on BOTH the referral is carved out of the
+/// creator's leg rather than Sigma's. Only the creator/house division differs,
+/// and it differs because the two chains started from different places: EVM's
+/// house was already 0.40% and never funded a referral, so it stays there and
+/// the 10 bps comes out of EVM's 0.70% creator leg. Solana's house had been
+/// funding the leg, so it returns to 0.60% as the creator drops to 0.40%.
+///
+/// ⚠️ DO NOT "HARMONIZE" THESE. The end states are 60/20/10/40 here and
+/// 40/20/10/60 there, on purpose. Total and LP share are what a trader and an
+/// LP actually compare, and those match across the two chains.
 ///
 /// ⚠️ NO SNIPE TAX HERE. The Pons-style decaying tax is a BONDING-phase
 /// mechanism and lives in SigmaBondingCurve. Applying it to pool swaps would
@@ -75,10 +96,11 @@ contract SigmaPool {
     error FeeSplitMismatch();
 
     uint16 public constant BPS_DENOMINATOR = 10_000;
-    uint16 public constant SWAP_FEE_BPS = 125; // 1.25% total
-    uint16 public constant CREATOR_FEE_BPS = 35; // 0.35%
-    uint16 public constant LP_FEE_BPS = 25; // 0.25% — retained, grows every share
-    uint16 public constant HOUSE_FEE_BPS = 65; // 0.65%
+    uint16 public constant SWAP_FEE_BPS = 130; // 1.30% total
+    uint16 public constant CREATOR_FEE_BPS = 60; // 0.60% — 70 less the 10 it funds
+    uint16 public constant LP_FEE_BPS = 20; // 0.20% — retained, grows every share
+    uint16 public constant REFERRAL_FEE_BPS = 10; // 0.10% — carved out of the CREATOR's leg
+    uint16 public constant HOUSE_FEE_BPS = 40; // 0.40% — Sigma's leg, whole
 
     /// @notice The bonding curve that seeds this pool. Only it may call `seed`.
     address public immutable launchpad;
@@ -96,7 +118,8 @@ contract SigmaPool {
     /// who happens to hold the old key.
     address public treasury;
 
-    /// @notice Who receives the 0.35% creator leg of every swap.
+    /// @notice Who receives the 0.60% creator leg of every swap — and the
+    ///         referral's 0.10% on top of it when a trader self-refers.
     ///
     /// ⚠️ SET BY THE LAUNCHPAD AT SEED, NOT BY THE DEPLOYER. The curve knows
     /// whether the market has a Big Red vault attached (Market.bigRed), and
@@ -261,7 +284,11 @@ contract SigmaPool {
     }
 
     constructor(address launchpad_, address token_, address creator_, address treasury_) {
-        if (CREATOR_FEE_BPS + LP_FEE_BPS + HOUSE_FEE_BPS != SWAP_FEE_BPS) revert FeeSplitMismatch();
+        // FOUR terms since the referral became a real on-chain leg. At three it
+        // would revert here on every deploy: 60 + 20 + 40 = 120 != 130.
+        if (
+            CREATOR_FEE_BPS + LP_FEE_BPS + REFERRAL_FEE_BPS + HOUSE_FEE_BPS != SWAP_FEE_BPS
+        ) revert FeeSplitMismatch();
         // ⚠️ "All four are immutable" WAS FALSE OF ONE OF THEM. `treasury` has a
         // setter twelve lines below (setTreasury) and is reassigned there; the
         // other three are. The sentence told the deploying operator this was
@@ -290,7 +317,7 @@ contract SigmaPool {
     ///         to the address first. The balance is now only a floor.
     /// @param expectedQuote  Quote the launchpad actually sent.
     /// @param expectedTokens Tokens the launchpad actually sent.
-    /// @param creatorLegRecipient_ Where the 0.35% creator leg goes. The
+    /// @param creatorLegRecipient_ Where the 0.60% creator leg goes. The
     ///        launchpad passes Market.bigRed when a vault is attached, else the
     ///        creator's own address.
     ///
@@ -381,7 +408,15 @@ contract SigmaPool {
     /* ── Swaps ─────────────────────────────────────────────────────────── */
 
     /// @notice Buy tokens with ETH.
-    function swapQuoteForToken(uint256 minTokensOut) external payable nonReentrant returns (uint256 out) {
+    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
+    ///        no referrer; the leg then folds to house. Passing your own
+    ///        address also folds — see `_routeFee`.
+    function swapQuoteForToken(uint256 minTokensOut, address referrer)
+        external
+        payable
+        nonReentrant
+        returns (uint256 out)
+    {
         _touch();
         if (!seeded) revert NotSeeded();
         if (msg.value == 0) revert ZeroAmount();
@@ -395,7 +430,7 @@ contract SigmaPool {
         if (out == 0) revert ZeroAmount();
         if (out < minTokensOut) revert SlippageExceeded();
 
-        uint256 lpCut = _routeFee(fee);
+        uint256 lpCut = _routeFee(fee, referrer);
         reserveQuote += inAfterFee + lpCut;
         reserveToken -= out;
 
@@ -404,7 +439,14 @@ contract SigmaPool {
     }
 
     /// @notice Sell tokens for ETH.
-    function swapTokenForQuote(uint256 tokensIn, uint256 minQuoteOut) external nonReentrant returns (uint256 out) {
+    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
+    ///        no referrer; the leg then folds to house. Passing your own
+    ///        address also folds — see `_routeFee`.
+    function swapTokenForQuote(uint256 tokensIn, uint256 minQuoteOut, address referrer)
+        external
+        nonReentrant
+        returns (uint256 out)
+    {
         _touch();
         if (!seeded) revert NotSeeded();
         if (tokensIn == 0) revert ZeroAmount();
@@ -421,10 +463,14 @@ contract SigmaPool {
         //
         // ⚠️ THE SECOND BENEFIT THIS USED TO CLAIM DESCRIBES AN EMPTY SET.
         // It said guarding `gross` "also rejects a trade whose entire output is
-        // eaten by the fee". At SWAP_FEE_BPS = 125 with floor division,
-        // `gross - (gross * 125) / 10000` is zero for exactly one input: zero.
-        // Checked over every gross from 1 to 200,000 — no value where the fee
-        // consumes the whole output. So the two guards are equivalent here and
+        // eaten by the fee". At SWAP_FEE_BPS = 130 with floor division,
+        // `gross - (gross * 130) / 10000` is zero for exactly one input: zero.
+        // That holds for ANY rate below 10000 — floor division cannot take the
+        // whole of a positive gross — so it survived the referral carve-out
+        // moving the legs, and it is a stronger statement than the hand-checked
+        // 1..200,000 range this used to cite, which was computed at the old 125
+        // and would have quietly gone stale. So the two guards are equivalent
+        // here and
         // the sentence advertised a property that cannot occur, which reads as
         // extra coverage the guard does not have. The mirror to the DEX is the
         // real reason, and it is enough.
@@ -433,7 +479,7 @@ contract SigmaPool {
         out = gross - fee;
         if (out < minQuoteOut) revert SlippageExceeded();
 
-        uint256 lpCut = _routeFee(fee);
+        uint256 lpCut = _routeFee(fee, referrer);
         reserveToken += tokensIn;
         // The pool gives up `gross` and keeps the LP leg, exactly mirroring the
         // buy side.
@@ -710,14 +756,51 @@ contract SigmaPool {
     ///      the caller folds back into the reserve. House takes the remainder
     ///      so integer division cannot strand wei in a contract nobody can
     ///      sweep — the lesson from the bonding curve's stalled LP reserve.
-    function _routeFee(uint256 fee) private returns (uint256 lpCut) {
+    function _routeFee(uint256 fee, address referrer) private returns (uint256 lpCut) {
         if (fee == 0) return 0;
         uint256 creatorCut = (fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS;
         lpCut = (fee * LP_FEE_BPS) / SWAP_FEE_BPS;
-        uint256 houseCut = fee - creatorCut - lpCut;
+        uint256 referralCut = (fee * REFERRAL_FEE_BPS) / SWAP_FEE_BPS;
+        // TWO DESTINATIONS, NOT ONE — this block used to fold both cases to
+        // house under a single condition. Under creator-pays the 10 bps is
+        // carved out of the CREATOR's leg, so where it lands when it cannot be
+        // paid is a real economic choice, not bookkeeping:
+        //   · msg.sender — a trader self-referring to dodge their own fee. The
+        //     leg returns to the creator it was carved from, so the trader
+        //     gains nothing and Sigma is untouched. Removing the incentive is
+        //     what makes this safe, rather than a guard that can be evaded.
+        //   · address(0) — nobody to attribute it to, so house takes it via the
+        //     remainder below.
+        // Mirrors sigma-dex's `Referrer` enum, which had to stop being a bool
+        // for exactly this reason: two cases, two destinations.
+        //
+        // Neither catches a second wallet the trader controls. No chain can,
+        // short of a server-signed attestation. That forged case takes the leg
+        // that would otherwise have folded to house — so Sigma bears it, not
+        // the creator, and the exposure is bounded to one trade's own fee.
+        if (referrer == msg.sender) {
+            creatorCut += referralCut;
+            referralCut = 0;
+        } else if (referrer == address(0)) {
+            referralCut = 0;
+        }
+        // House takes the REMAINDER so integer division cannot strand wei in a
+        // contract nobody can sweep. A folded referral therefore lands in house
+        // by construction rather than through a second addition that could
+        // drift out of step with the subtraction above.
+        uint256 houseCut = fee - creatorCut - lpCut - referralCut;
         claimable[creatorLegRecipient] += creatorCut;
         claimable[treasury] += houseCut;
-        totalClaimable += creatorCut + houseCut;
+        if (referralCut > 0) {
+            claimable[referrer] += referralCut;
+        }
+        // ONE accumulator site, not one per leg. Every wei of the fee except
+        // the LP's stays claimable, and house is the remainder, so this total
+        // is exact in every branch — including a folded referral, which is
+        // already zero by the time it is added. A second `totalClaimable +=`
+        // inside the branch above would be a fourth credit site, and the
+        // solvency invariant is easier to hold to when there is only one.
+        totalClaimable += creatorCut + houseCut + referralCut;
     }
 
     /// @dev Record the pre-block reserve on the FIRST mutating call of a block.

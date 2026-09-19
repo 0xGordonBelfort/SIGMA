@@ -110,7 +110,7 @@ export function useEvmLaunch() {
       // `find` returns whichever wallet was connected last — and the app
       // invites the user to connect an external one from Settings → Wallet.
       // SigmaBondingCurve pins `m.creator = msg.sender` at createLaunch and
-      // never again, so the wrong pick sends the 0.70% creator fee stream to a
+      // never again, so the wrong pick sends the 0.60% creator fee stream to a
       // MetaMask address for the life of the token, immutably.
       //
       // No fallback: refusing is correct. A launch signed from a wallet the
