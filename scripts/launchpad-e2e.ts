@@ -121,7 +121,13 @@ async function main() {
   // on-chain — tracked separately as a robustness item.)
   // Expected fee for `amount` lamports at `bps` (floor — mirrors on-chain).
   const feeOf = (amount: number, bps: number) => Math.floor((amount * bps) / 10000);
-  const STD = { total: 130, creator: 50, referral: 10, house: 50, lp: 20 };
+  // ⚠️ CREATOR-PAYS. The referral leg is carved out of the CREATOR's leg, not
+  // Sigma's: creator 50 -> 40 funds the 10 bps referral, and house is whole at
+  // 60. This object drives every DEX assertion below, so it is the single place
+  // the graduated-tier split is stated. Mirrors programs/sigma-dex/src/
+  // constants.rs STD_* and src/lib/launchpad/fees.ts FEE_TIERS.dex_standard,
+  // both of which verify:fees holds to each other.
+  const STD = { total: 130, creator: 40, referral: 10, house: 60, lp: 20 };
   const LARGE = { total: 30, creator: 5, referral: 0, house: 5, lp: 20 };
   const balOf = (k: PublicKey) => connection.getBalance(k, "confirmed");
   await fund(treasury.publicKey, 10_000_000); // 0.01 SOL — make rent-exempt
@@ -200,8 +206,14 @@ async function main() {
       user: buyer.publicKey,
       userToken: buyerToken,
       treasury: payer.publicKey,
-      // Pinned on chain to market.creator; this script created the launch.
-      creator: payer.publicKey,
+      // ⚠️ MUST BE THE MARKET'S RECORDED CREATOR, NOT THE PAYER. `Buy.creator`
+      // carries `#[account(mut, address = market.creator)]` — an address pin that
+      // exists so a caller cannot name any wallet and redirect the creator leg to
+      // themselves. create_launch above recorded `creator.publicKey` (a keypair
+      // kept DISTINCT from payer so the creator-fee delta is measurable), so
+      // passing payer here violates that constraint with ConstraintAddress 2012.
+      // The old comment claimed the two were the same account; they never were.
+      creator: creator.publicKey,
       contribution,
       tokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
@@ -341,7 +353,15 @@ async function main() {
 
   // ── 8b. BUY with an UNFUNDED (0-balance) referrer — the referral must FOLD to
   // House so the swap STILL SUCCEEDS (this was a hard "insufficient funds for
-  // rent" failure before the on-chain fold fix). Pool is still STANDARD here. ──
+  // rent" failure before the on-chain fold fix). Pool is still STANDARD here.
+  //
+  // ⚠️ THIS IS THE SUB-RENT FOLD, NOT THE THREE-STATE ENUM. A freshly generated
+  // keypair is still SYSTEM-OWNED, so sigma-dex/lib.rs classifies it
+  // `Referrer::Payable` — not `None`. What sends this one to House is
+  // `fold_sub_rent_fees`, driven by `rent_min` / `referrer_lamports`: the credit
+  // would leave the recipient below rent-exemption, so it folds. `Referrer::None`
+  // is the DIFFERENT case of a missing or non-System-owned account. Both land on
+  // House, by separate paths, and conflating them hides whichever one breaks. ──
   console.log("\n[8b] BUY with an unfunded referrer (asserts referral folds to House)…");
   const freshReferrer = Keypair.generate(); // 0 balance → sub-rent recipient
   tBef = await balOf(treasury.publicKey);
@@ -357,6 +377,36 @@ async function main() {
     (await balOf(treasury.publicKey)) - tBef === feeOf(buyAmt, STD.house) + feeOf(buyAmt, STD.referral),
     `exp ${feeOf(buyAmt, STD.house) + feeOf(buyAmt, STD.referral)}`
   );
+
+  // ── 8c. SELF-REFERRAL — referrer == the trader. Folds to the CREATOR. ──
+  // The attack this closes: a trader passing their own address to capture the
+  // referral slice. Under creator-pays that slice comes out of the CREATOR's
+  // leg, so routing it back to the creator means the trader gains exactly
+  // nothing — which is why sigma-dex/lib.rs checks `r.key() == user.key()`
+  // FIRST, ahead of the System-owned test, and returns `Referrer::SelfReferral`.
+  // Asserted on the CREATOR's balance rather than the trader's: the trader is
+  // also paying for the swap, so their delta is not a clean signal.
+  console.log("\n[8c] BUY with referrer == trader (asserts self-referral folds to CREATOR)…");
+  cBef = await balOf(creator.publicKey);
+  rBef = await balOf(referrer.publicKey);
+  tBef = await balOf(treasury.publicKey);
+  await dex.methods
+    .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
+    .accounts(swapAccounts(swapperToken, swapper.publicKey))
+    .signers([swapper])
+    .rpc();
+  ok("swap with self-referral SUCCEEDED", true);
+  ok(
+    "creator received creator + referral (self-referral folded in)",
+    (await balOf(creator.publicKey)) - cBef === feeOf(buyAmt, STD.creator) + feeOf(buyAmt, STD.referral),
+    `exp ${feeOf(buyAmt, STD.creator) + feeOf(buyAmt, STD.referral)}`
+  );
+  ok(
+    "house leg unchanged by a self-referral (treasury got only its own leg)",
+    (await balOf(treasury.publicKey)) - tBef === feeOf(buyAmt, STD.house),
+    `exp ${feeOf(buyAmt, STD.house)}`
+  );
+  ok("the standing referrer received nothing", (await balOf(referrer.publicKey)) - rBef === 0);
 
   // ── 9. keeper flips to LARGE tier — re-assert the new split ──
   console.log("\n[9] set_pool_tier(large) + BUY (asserts LARGE-tier split)…");
