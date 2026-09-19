@@ -19,13 +19,17 @@ use anchor_lang::prelude::*;
 /// What it looked like WHEN IT WAS BROKEN, kept because the shape is the hazard
 /// and the next inserted variant reproduces it exactly:
 ///
+/// ```text
 ///     6002  Unauthorized     (main)  vs  FeeBelowCreatorSlice  (fork)
 ///     6009  SlippageExceeded (main)  vs  AlreadyGraduated      (fork)
+/// ```
 ///
 /// What it is TODAY — read out of both enums, not asserted:
 ///
+/// ```text
 ///     6002  Unauthorized     (main)  ==  Unauthorized     (fork)
 ///     6009  SlippageExceeded (main)  ==  SlippageExceeded (fork)
+/// ```
 ///
 /// constants.rs says this fork is meant to be DEPLOYED AT THE ORIGINAL
 /// LAUNCHPAD'S PROGRAM ID, and src/lib/solana/marketDecode.ts already treats

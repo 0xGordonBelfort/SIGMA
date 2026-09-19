@@ -55,6 +55,14 @@ pub const PRESALE_FIXED_TARGET_LAMPORTS: u64 = 1_000 * 1_000_000_000; // 1,000 S
 /// every existing market. Keeping it named means the day it ships, the only
 /// edit is the destination in `split_trade_fee` — the totals traders pay never
 /// move.
+///
+/// ⚠️ TWO MODELS LIVE ON THIS CHAIN, AND THAT IS DELIBERATE. The bonding
+/// referral is Sigma-funded and dormant; the creator-pays model applies only to
+/// graduated DEX pools. sigma-dex carves its 10 bps out of the CREATOR's leg
+/// (40/20/10/60), while the bonding leg below is still carved from Sigma's and
+/// folds into the treasury because nothing pays it out yet. Do not "harmonize"
+/// the two: there is no payout to re-route here and no creator leg to carve
+/// from until referrals ship.
 pub const BPS_DENOMINATOR: u64 = 10_000;
 pub const TRADE_FEE_BPS: u16 = 130; // 1.30% total bonding-curve trading fee
 pub const CREATOR_FEE_BPS: u16 = 50; // 0.50% → token creator

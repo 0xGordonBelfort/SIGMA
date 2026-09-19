@@ -1053,7 +1053,8 @@ pub mod sigma_launchpad_bigred {
         // ── LEG A: pure buyback → creator's token ATA ──
         if buyback_sol >= MIN_BUY_LAMPORTS {
             let (sr, tr) = (pool0.sol_reserves, pool0.token_reserves);
-            let quote = big_red::expected_buy_out(buyback_sol, sr, tr, large_cap)?;
+            let quote =
+                big_red::expected_buy_out(buyback_sol, sr, tr, large_cap, pool0.graduated)?;
             let min_out = big_red::floor_with_band(quote)?;
             sigma_dex::cpi::swap(
                 CpiContext::new_with_signer(
@@ -1092,7 +1093,8 @@ pub mod sigma_launchpad_bigred {
                 // Refresh reserves after LEG A and quote the lp-buy.
                 let pool1 = read_pool(&ctx.accounts.pool.to_account_info())?;
                 let (sr, tr) = (pool1.sol_reserves, pool1.token_reserves);
-                let quote = big_red::expected_buy_out(lp_buy_sol, sr, tr, large_cap)?;
+                let quote =
+                    big_red::expected_buy_out(lp_buy_sol, sr, tr, large_cap, pool1.graduated)?;
                 let min_out = big_red::floor_with_band(quote)?;
                 sigma_dex::cpi::swap(
                     CpiContext::new_with_signer(
