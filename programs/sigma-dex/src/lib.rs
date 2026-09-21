@@ -9,9 +9,60 @@
 use anchor_lang::prelude::*;
 use anchor_lang::system_program;
 use anchor_spl::associated_token::AssociatedToken;
-use anchor_spl::token::{
-    self, Burn, Mint, MintTo, Token, TokenAccount, Transfer as SplTransfer,
+// ⚠️ `token_interface`, NOT `token` — see the note in sigma-launchpad's lib.rs.
+// `anchor_spl::token::*` hardcodes `&spl_token::ID` into the instruction it builds
+// and ignores `ctx.program`, so swapping only the ACCOUNT types would leave every
+// CPI dispatching to legacy SPL Token with Token-2022 accounts.
+use anchor_spl::token_interface::{
+    self as token_interface, Burn, Mint, MintTo, TokenAccount, TokenInterface,
+    TransferChecked,
 };
+use anchor_spl::token_interface::spl_token_2022::extension::{
+    BaseStateWithExtensions, ExtensionType, StateWithExtensions,
+};
+
+/// ── WHICH TOKEN-2022 MINTS MAY BACK A POOL ──────────────────────────────────
+/// Founder decision, 2026-09-21: reject TRANSFER FEE and TRANSFER HOOK; allow
+/// permanent-delegate, pausable and scaled-ui-amount.
+///
+/// The line is drawn at ACCOUNTING, not at trust. A transfer fee means the vault
+/// receives less than the amount this program credits to `token_reserves`, so
+/// every inbound transfer overstates the pool and it eventually cannot pay out
+/// what it claims to hold — a silent drain that no amount of disclosure fixes. A
+/// transfer hook can be installed or repointed AFTER a pool is live, at which
+/// point every swap begins reverting against a pool nobody can drain or close.
+/// Both corrupt the program's own arithmetic.
+///
+/// Permanent-delegate and pausable are different in kind: they are ISSUER TRUST
+/// risks, they leave the arithmetic exact, and `src/lib/launchpad/quoteAssets.ts`
+/// already discloses them per asset. Rejecting them here would also make the
+/// tokenized-equity class ungraduatable (STRCx carries both), which is a product
+/// decision this check has no business making.
+///
+/// ⚠️ THIS CHECK IS NEW BECAUSE THE TYPE SWAP DELETED ITS PREDECESSOR.
+/// `seed_pool`'s two `require!`s (mint_authority.is_none, freeze_authority.is_none)
+/// were SUFFICIENT only because legacy SPL has exactly two mint-level authorities
+/// — the old comment there said Token-2022 mints "cannot reach this point at all"
+/// because `Account<Mint>` would fail to deserialize them. `InterfaceAccount<Mint>`
+/// accepts both programs, so that sentence stopped being true the moment the types
+/// changed. None of TransferFee, TransferHook, PermanentDelegate or Pausable is an
+/// "authority", so all four sail past both existing checks.
+fn reject_hazardous_mint_extensions(mint: &AccountInfo) -> Result<()> {
+    // A legacy SPL mint has no extension data by construction — nothing to read.
+    if *mint.owner == anchor_spl::token::ID {
+        return Ok(());
+    }
+    let data = mint.try_borrow_data()?;
+    let state = StateWithExtensions::<anchor_spl::token_interface::spl_token_2022::state::Mint>::unpack(&data)?;
+    for ext in state.get_extension_types()? {
+        match ext {
+            ExtensionType::TransferFeeConfig => return Err(DexError::MintHasTransferFee.into()),
+            ExtensionType::TransferHook => return Err(DexError::MintHasTransferHook.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
 
 pub mod constants;
 pub mod errors;
@@ -145,21 +196,23 @@ pub mod sigma_dex {
             sol_in,
         )?;
         // Token in: provider → pool token vault.
-        token::transfer(
+        token_interface::transfer_checked(
             CpiContext::new(
                 ctx.accounts.token_program.to_account_info(),
-                SplTransfer {
+                TransferChecked {
                     from: ctx.accounts.user_token.to_account_info(),
+                    mint: ctx.accounts.token_mint.to_account_info(),
                     to: ctx.accounts.pool_token.to_account_info(),
                     authority: ctx.accounts.user.to_account_info(),
                 },
             ),
             token_in,
+            ctx.accounts.token_mint.decimals,
         )?;
         // LP out: mint to provider (signed by pool).
         let mint_key = ctx.accounts.token_mint.key();
         let pool_seeds: &[&[u8]] = &[POOL_SEED, mint_key.as_ref(), &[ctx.accounts.pool.bump]];
-        token::mint_to(
+        token_interface::mint_to(
             CpiContext::new_with_signer(
                 ctx.accounts.token_program.to_account_info(),
                 MintTo {
@@ -215,7 +268,7 @@ pub mod sigma_dex {
         require!(sol_out >= min_sol_out && token_out >= min_token_out, DexError::SlippageExceeded);
 
         // Burn LP from the provider.
-        token::burn(
+        token_interface::burn(
             CpiContext::new(
                 ctx.accounts.token_program.to_account_info(),
                 Burn {
@@ -229,17 +282,19 @@ pub mod sigma_dex {
         // Token out: pool vault → provider (signed by pool).
         let mint_key = ctx.accounts.token_mint.key();
         let pool_seeds: &[&[u8]] = &[POOL_SEED, mint_key.as_ref(), &[ctx.accounts.pool.bump]];
-        token::transfer(
+        token_interface::transfer_checked(
             CpiContext::new_with_signer(
                 ctx.accounts.token_program.to_account_info(),
-                SplTransfer {
+                TransferChecked {
                     from: ctx.accounts.pool_token.to_account_info(),
+                    mint: ctx.accounts.token_mint.to_account_info(),
                     to: ctx.accounts.user_token.to_account_info(),
                     authority: ctx.accounts.pool.to_account_info(),
                 },
                 &[pool_seeds],
             ),
             token_out,
+            ctx.accounts.token_mint.decimals,
         )?;
         // SOL out: pool PDA → provider (direct lamport debit).
         debit_pool(&ctx.accounts.pool, &ctx.accounts.user.to_account_info(), sol_out)?;
@@ -389,17 +444,19 @@ pub mod sigma_dex {
                 sol_transfer(&sys, &user_ai, &r, fees.referral)?;
             }
             // pool → user (tokens), signed by the pool PDA.
-            token::transfer(
+            token_interface::transfer_checked(
                 CpiContext::new_with_signer(
                     ctx.accounts.token_program.to_account_info(),
-                    SplTransfer {
+                    TransferChecked {
                         from: ctx.accounts.pool_token.to_account_info(),
+                        mint: ctx.accounts.token_mint.to_account_info(),
                         to: ctx.accounts.user_token.to_account_info(),
                         authority: ctx.accounts.pool.to_account_info(),
                     },
                     &[pool_seeds],
                 ),
                 out,
+                ctx.accounts.token_mint.decimals,
             )?;
 
             let p = &mut ctx.accounts.pool;
@@ -417,16 +474,18 @@ pub mod sigma_dex {
             require!(trader_net >= min_out, DexError::SlippageExceeded);
 
             // token in: user → pool vault.
-            token::transfer(
+            token_interface::transfer_checked(
                 CpiContext::new(
                     ctx.accounts.token_program.to_account_info(),
-                    SplTransfer {
+                    TransferChecked {
                         from: ctx.accounts.user_token.to_account_info(),
+                        mint: ctx.accounts.token_mint.to_account_info(),
                         to: ctx.accounts.pool_token.to_account_info(),
                         authority: ctx.accounts.user.to_account_info(),
                     },
                 ),
                 amount_in,
+                ctx.accounts.token_mint.decimals,
             )?;
             // SOL out from the pool PDA (each debit checks rent-exemption).
             debit_pool(&ctx.accounts.pool, &ctx.accounts.user.to_account_info(), trader_net)?;
@@ -500,10 +559,18 @@ pub mod sigma_dex {
         // swaps/withdrawals. Launchpad tokens already satisfy both (create_launch
         // revokes MintTokens and never sets a freeze authority), so this never
         // trips on the happy path — it enforces those guarantees on-chain at the
-        // DEX boundary as defense-in-depth. NOTE: Token-2022 (transfer-fee /
-        // transfer-hook) mints cannot reach this point at all — every DEX account
-        // is the legacy SPL `Account<Mint>` / `Program<Token>`, so a Token-2022
-        // mint fails to deserialize (its fee-on-transfer would desync reserves).
+        // DEX boundary as defense-in-depth.
+        //
+        // ⚠️ THE NOTE THAT USED TO BE HERE IS GONE BECAUSE IT STOPPED BEING TRUE.
+        // It said Token-2022 mints "cannot reach this point at all" because every
+        // DEX account was the legacy `Account<Mint>` / `Program<Token>` and a
+        // Token-2022 mint would fail to deserialize. `InterfaceAccount<Mint>` and
+        // `Interface<TokenInterface>` accept both programs, so that sentence died
+        // with the type swap. The two checks below test AUTHORITIES, and none of
+        // TransferFee, TransferHook, PermanentDelegate or Pausable is an
+        // authority — they all pass both. `reject_hazardous_mint_extensions` is
+        // the replacement, and it runs first.
+        reject_hazardous_mint_extensions(&ctx.accounts.token_mint.to_account_info())?;
         require!(
             ctx.accounts.token_mint.mint_authority.is_none(),
             DexError::MintAuthorityNotRevoked
@@ -866,7 +933,7 @@ pub struct InitPool<'info> {
         bump
     )]
     pub pool: Account<'info, Pool>,
-    pub token_mint: Account<'info, Mint>,
+    pub token_mint: InterfaceAccount<'info, Mint>,
     /// LP mint — authority = pool PDA.
     #[account(
         init,
@@ -876,7 +943,7 @@ pub struct InitPool<'info> {
         mint::decimals = LP_DECIMALS,
         mint::authority = pool,
     )]
-    pub lp_mint: Account<'info, Mint>,
+    pub lp_mint: InterfaceAccount<'info, Mint>,
     /// Pool token vault — ATA owned by the pool PDA.
     #[account(
         init,
@@ -884,10 +951,10 @@ pub struct InitPool<'info> {
         associated_token::mint = token_mint,
         associated_token::authority = pool,
     )]
-    pub pool_token: Account<'info, TokenAccount>,
+    pub pool_token: InterfaceAccount<'info, TokenAccount>,
     #[account(mut)]
     pub payer: Signer<'info>,
-    pub token_program: Program<'info, Token>,
+    pub token_program: Interface<'info, TokenInterface>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
     pub rent: Sysvar<'info, Rent>,
@@ -905,27 +972,27 @@ pub struct ModifyLiquidity<'info> {
         has_one = lp_mint,
     )]
     pub pool: Account<'info, Pool>,
-    pub token_mint: Account<'info, Mint>,
+    pub token_mint: InterfaceAccount<'info, Mint>,
     #[account(mut, seeds = [LP_MINT_SEED, token_mint.key().as_ref()], bump)]
-    pub lp_mint: Account<'info, Mint>,
+    pub lp_mint: InterfaceAccount<'info, Mint>,
     #[account(
         mut,
         associated_token::mint = token_mint,
         associated_token::authority = pool,
     )]
-    pub pool_token: Account<'info, TokenAccount>,
+    pub pool_token: InterfaceAccount<'info, TokenAccount>,
     #[account(mut)]
     pub user: Signer<'info>,
     #[account(mut)]
-    pub user_token: Account<'info, TokenAccount>,
+    pub user_token: InterfaceAccount<'info, TokenAccount>,
     #[account(
         init_if_needed,
         payer = user,
         associated_token::mint = lp_mint,
         associated_token::authority = user,
     )]
-    pub user_lp: Account<'info, TokenAccount>,
-    pub token_program: Program<'info, Token>,
+    pub user_lp: InterfaceAccount<'info, TokenAccount>,
+    pub token_program: Interface<'info, TokenInterface>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
 }
@@ -941,17 +1008,17 @@ pub struct Swap<'info> {
         has_one = token_mint,
     )]
     pub pool: Account<'info, Pool>,
-    pub token_mint: Account<'info, Mint>,
+    pub token_mint: InterfaceAccount<'info, Mint>,
     #[account(
         mut,
         associated_token::mint = token_mint,
         associated_token::authority = pool,
     )]
-    pub pool_token: Account<'info, TokenAccount>,
+    pub pool_token: InterfaceAccount<'info, TokenAccount>,
     #[account(mut)]
     pub user: Signer<'info>,
     #[account(mut)]
-    pub user_token: Account<'info, TokenAccount>,
+    pub user_token: InterfaceAccount<'info, TokenAccount>,
     /// CHECK: SOL recipient of the House fee. Constrained to the configured
     /// treasury, so it cannot be redirected by the trader.
     #[account(mut, address = config.treasury)]
@@ -965,7 +1032,7 @@ pub struct Swap<'info> {
     /// trustless). Omitting it or self-referring folds the share to the House.
     #[account(mut)]
     pub referrer: Option<UncheckedAccount<'info>>,
-    pub token_program: Program<'info, Token>,
+    pub token_program: Interface<'info, TokenInterface>,
     pub system_program: Program<'info, System>,
 }
 
@@ -980,7 +1047,7 @@ pub struct SetPoolTier<'info> {
         has_one = token_mint,
     )]
     pub pool: Account<'info, Pool>,
-    pub token_mint: Account<'info, Mint>,
+    pub token_mint: InterfaceAccount<'info, Mint>,
     pub authority: Signer<'info>,
 }
 
@@ -995,13 +1062,13 @@ pub struct SeedPool<'info> {
         has_one = token_mint,
     )]
     pub pool: Account<'info, Pool>,
-    pub token_mint: Account<'info, Mint>,
+    pub token_mint: InterfaceAccount<'info, Mint>,
     #[account(
         mut,
         associated_token::mint = token_mint,
         associated_token::authority = pool,
     )]
-    pub pool_token: Account<'info, TokenAccount>,
+    pub pool_token: InterfaceAccount<'info, TokenAccount>,
     /// The migrator — MUST be the launchpad's market PDA for this mint, signing
     /// via CPI seeds. Constraining it to PDA([LAUNCHPAD_MARKET_SEED, token_mint],
     /// LAUNCHPAD_PROGRAM_ID) means ONLY the launchpad `migrate` CPI can seed a

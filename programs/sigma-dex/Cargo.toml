@@ -17,5 +17,13 @@ no-log-ix-name = []
 idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
 
 [dependencies]
-anchor-lang = { version = "0.31.1", features = ["init-if-needed"] }
+# `allow-missing-optionals` is what makes the Token-2022 mint slots a NON-BREAKING
+# append. Without it `Option<T>` returns AccountNotEnoughKeys on an exhausted
+# account slice instead of `Ok(None)` (anchor-lang-0.31.1 accounts/option.rs:29-41),
+# so appending even an OPTIONAL account would brick every client that has not been
+# redeployed. Anchor documents this feature for exactly this: "adding optional
+# accounts at the end of the Accounts struct without causing a breaking change."
+# It only changes behaviour when the slice is EXHAUSTED — a mid-list optional is
+# still encoded as the program id — so the widening is confined to trailing slots.
+anchor-lang = { version = "0.31.1", features = ["init-if-needed", "allow-missing-optionals"] }
 anchor-spl = "0.31.1"

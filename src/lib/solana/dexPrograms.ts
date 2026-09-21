@@ -98,8 +98,18 @@ export function deriveDexLpMint(tokenMint: PublicKey): [PublicKey, number] {
 }
 
 /** Pool token vault — the pool PDA's associated token account for the mint. */
-export function deriveDexPoolVault(tokenMint: PublicKey, pool: PublicKey): PublicKey {
-  return getAssociatedTokenAddressSync(tokenMint, pool, true /* allowOwnerOffCurve */);
+export function deriveDexPoolVault(
+  tokenMint: PublicKey,
+  pool: PublicKey,
+  /** ⚠️ THE ATA ADDRESS DEPENDS ON THE TOKEN PROGRAM. `getAssociatedTokenAddressSync`
+   *  defaults to legacy TOKEN_PROGRAM_ID, so for a Token-2022 mint it silently
+   *  returns an address that is NOT the real ATA — no throw, just the wrong
+   *  pubkey. The program then rejects it on the `associated_token::` constraint
+   *  with an error naming the account rather than the cause. Pass the mint's
+   *  actual owner whenever it might not be legacy. */
+  tokenProgram: PublicKey = TOKEN_PROGRAM_ID
+): PublicKey {
+  return getAssociatedTokenAddressSync(tokenMint, pool, true /* allowOwnerOffCurve */, tokenProgram);
 }
 
 /* ── Instruction builders ────────────────────────────────────── */
@@ -131,6 +141,10 @@ export function buildSwapInstruction(args: {
   amountIn: bigint;
   minOut: bigint;
   solToToken: boolean;
+  /** Token program that owns `mint`. Defaults to legacy TOKEN_PROGRAM_ID.
+   *  A pool is single-token-program, so this one value covers the token mint,
+   *  the LP mint and both derived ATAs. */
+  tokenProgram?: PublicKey;
 }): TransactionInstruction {
   const [config] = deriveDexConfig();
   const [pool] = deriveDexPool(args.mint);
@@ -151,7 +165,7 @@ export function buildSwapInstruction(args: {
       args.referrer
         ? { pubkey: args.referrer, isSigner: false, isWritable: true }
         : OPTIONAL_NONE(),
-      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: args.tokenProgram ?? TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
     ],
     data: Buffer.from(
@@ -170,12 +184,20 @@ function modifyLiquidityKeys(args: {
   mint: PublicKey;
   user: PublicKey;
   userToken: PublicKey;
+  tokenProgram?: PublicKey;
 }) {
   const [config] = deriveDexConfig();
   const [pool] = deriveDexPool(args.mint);
   const [lpMint] = deriveDexLpMint(args.mint);
-  const poolToken = deriveDexPoolVault(args.mint, pool);
-  const userLp = getAssociatedTokenAddressSync(lpMint, args.user);
+  // ⚠️ A POOL IS SINGLE-TOKEN-PROGRAM, BY CONSTRUCTION. `init_pool` creates the
+  // LP mint under the same `token_program` the token vault is checked against,
+  // so the token mint and the LP mint always belong to the SAME program and one
+  // value derives both ATAs. That is what makes one `token_program` account
+  // enough for an instruction that touches two different mints.
+  const tokenProgram = args.tokenProgram ?? TOKEN_PROGRAM_ID;
+  const poolToken = deriveDexPoolVault(args.mint, pool, tokenProgram);
+  // WAS MISSING ITS programId ARGUMENT — the silent-wrong-address bug above.
+  const userLp = getAssociatedTokenAddressSync(lpMint, args.user, false, tokenProgram);
   return [
     { pubkey: config, isSigner: false, isWritable: false },
     { pubkey: pool, isSigner: false, isWritable: true },
@@ -185,7 +207,7 @@ function modifyLiquidityKeys(args: {
     { pubkey: args.user, isSigner: true, isWritable: true },
     { pubkey: args.userToken, isSigner: false, isWritable: true },
     { pubkey: userLp, isSigner: false, isWritable: true },
-    { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+    { pubkey: tokenProgram, isSigner: false, isWritable: false },
     { pubkey: ASSOCIATED_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
     { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
   ];
@@ -199,6 +221,8 @@ export function buildAddLiquidityInstruction(args: {
   solIn: bigint;
   maxTokenIn: bigint;
   minLpOut: bigint;
+  /** Token program that owns `mint`; defaults to legacy TOKEN_PROGRAM_ID. */
+  tokenProgram?: PublicKey;
 }): TransactionInstruction {
   return new TransactionInstruction({
     programId: DEX_PROGRAM_ID,
@@ -222,6 +246,8 @@ export function buildRemoveLiquidityInstruction(args: {
   lpIn: bigint;
   minSolOut: bigint;
   minTokenOut: bigint;
+  /** Token program that owns `mint`; defaults to legacy TOKEN_PROGRAM_ID. */
+  tokenProgram?: PublicKey;
 }): TransactionInstruction {
   return new TransactionInstruction({
     programId: DEX_PROGRAM_ID,

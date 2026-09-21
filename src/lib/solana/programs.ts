@@ -138,6 +138,20 @@ export const SIGMA_PROGRAM_ID = PARSED_SIGMA ?? SENTINEL_PUBKEY;
 // executed these builders: scripts/client-smoke-e2e.ts is their only caller
 // outside the app and it has no npm script at all.
 
+/** ── TOKEN-2022: WHICH PROGRAM OWNS THIS MINT ────────────────────────────────
+ *  Every launchpad instruction used to hardcode the legacy SPL Token program.
+ *  The programs now bind `Interface<TokenInterface>`, which accepts legacy SPL
+ *  **or** Token-2022, so the caller says which one.
+ *
+ *  Default stays TOKEN_PROGRAM_ID: every mint `create_launch` has ever made is
+ *  legacy, and the default must keep existing callers byte-identical.
+ *
+ *  ⚠️ Read this off the MINT ACCOUNT'S OWNER, never guess it. `getMint()` /
+ *  `getAccountInfo(mint).owner` is the only authority on which program a mint
+ *  belongs to, and passing the wrong one fails the transaction rather than
+ *  misrouting — the program's `Interface` check rejects a mismatch. */
+export const LEGACY_TOKEN_PROGRAM_ID = TOKEN_PROGRAM_ID;
+
 /** Hardcoded program ID for `sigma-predictions` (binary prediction
  *  markets with virtual curves). Separate program because the
  *  account layout doesn't overlap and admin-gating logic differs. */
@@ -457,6 +471,10 @@ export function buildCreateLaunchInstruction(args: {
   mode: number;
   /** 32 raw bytes; ZERO_WHITELIST_ROOT for non-whitelist launches. */
   whitelistRoot: Uint8Array;
+  /** Token program that will OWN the newly created mint — TOKEN_PROGRAM_ID
+   *  (legacy, the default) or TOKEN_2022_PROGRAM_ID. This is the single switch
+   *  that makes a launch a Token-2022 launch. */
+  tokenProgram?: PublicKey;
 }): TransactionInstruction {
   if (args.whitelistRoot.length !== 32) {
     throw new Error(
@@ -486,7 +504,11 @@ export function buildCreateLaunchInstruction(args: {
         isSigner: false,
         isWritable: true,
       },
-      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      // ⚠️ THIS SLOT DECIDES WHICH PROGRAM OWNS THE NEW MINT. `create_launch`
+      // inits the mint with `mint::decimals` and no extension clauses, so
+      // whatever is passed here becomes its owner — this is the single switch
+      // that would make a launch a Token-2022 launch. Default legacy.
+      { pubkey: args.tokenProgram ?? TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
       { pubkey: SYSVAR_RENT_PUBKEY, isSigner: false, isWritable: false },
     ],
@@ -563,6 +585,10 @@ export function buildBuyInstruction(args: {
   solIn: bigint;
   minTokensOut: bigint;
   proof?: Uint8Array[];
+  /** Token program that owns `mint` — TOKEN_PROGRAM_ID (legacy, the default)
+   *  or TOKEN_2022_PROGRAM_ID. Read it off the mint account's owner; never
+   *  guess. See LEGACY_TOKEN_PROGRAM_ID above. */
+  tokenProgram?: PublicKey;
   /** Does THIS launch have Big Red enabled? When true a writable
    *  ["bigred", mint] vault is passed; when false the optional slot is encoded
    *  as the program id (Anchor's "None"). Defaults to disabled. */
@@ -586,8 +612,15 @@ export function buildBuyInstruction(args: {
       { pubkey: args.creator, isSigner: false, isWritable: true },
       { pubkey: contribution, isSigner: false, isWritable: true },
       ...bigRedVaultKeys(args.mint, args.bigRedEnabled),
-      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: args.tokenProgram ?? TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      // ── TOKEN-2022 MINT SLOT, APPENDED LAST ──────────────────────────────
+      // Optional on chain. The program falls back to the unchecked legacy
+      // transfer when it is absent, but ONLY for a legacy SPL mint — a
+      // Token-2022 mint with no mint account returns MintAccountRequired.
+      // Emitting it is what puts this client on `transfer_checked`. It goes
+      // after every pre-existing account, so the ordinals above are unmoved.
+      { pubkey: args.mint, isSigner: false, isWritable: false },
     ],
     data: Buffer.from(
       concatBytes(
@@ -610,6 +643,10 @@ export function buildSellInstruction(args: {
   creator: PublicKey;
   tokensIn: bigint;
   minSolOut: bigint;
+  /** Token program that owns `mint` — TOKEN_PROGRAM_ID (legacy, the default)
+   *  or TOKEN_2022_PROGRAM_ID. Read it off the mint account's owner; never
+   *  guess. See LEGACY_TOKEN_PROGRAM_ID above. */
+  tokenProgram?: PublicKey;
   /** Big Red V2 fork only — see buildBuyInstruction. Defaults to disabled. */
   bigRedEnabled?: boolean;
 }): TransactionInstruction {
@@ -627,7 +664,14 @@ export function buildSellInstruction(args: {
       { pubkey: args.treasury, isSigner: false, isWritable: true },
       { pubkey: args.creator, isSigner: false, isWritable: true },
       ...bigRedVaultKeys(args.mint, args.bigRedEnabled),
-      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: args.tokenProgram ?? TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      // ── TOKEN-2022 MINT SLOT, APPENDED LAST ──────────────────────────────
+      // Optional on chain. The program falls back to the unchecked legacy
+      // transfer when it is absent, but ONLY for a legacy SPL mint — a
+      // Token-2022 mint with no mint account returns MintAccountRequired.
+      // Emitting it is what puts this client on `transfer_checked`. It goes
+      // after every pre-existing account, so the ordinals above are unmoved.
+      { pubkey: args.mint, isSigner: false, isWritable: false },
     ],
     data: Buffer.from(
       concatBytes(
@@ -645,6 +689,10 @@ export function buildClaimPresaleInstruction(args: {
   mint: PublicKey;
   user: PublicKey;
   userToken: PublicKey;
+  /** Token program that owns `mint` — TOKEN_PROGRAM_ID (legacy, the default)
+   *  or TOKEN_2022_PROGRAM_ID. Read it off the mint account's owner; never
+   *  guess. See LEGACY_TOKEN_PROGRAM_ID above. */
+  tokenProgram?: PublicKey;
 }): TransactionInstruction {
   const [market] = deriveSigmaMarket(args.mint);
   const [vaultToken] = deriveSigmaVault(args.mint);
@@ -659,7 +707,14 @@ export function buildClaimPresaleInstruction(args: {
       { pubkey: contribution, isSigner: false, isWritable: true },
       { pubkey: args.user, isSigner: true, isWritable: true },
       { pubkey: args.userToken, isSigner: false, isWritable: true },
-      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: args.tokenProgram ?? TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      // ── TOKEN-2022 MINT SLOT, APPENDED LAST ──────────────────────────────
+      // Optional on chain. The program falls back to the unchecked legacy
+      // transfer when it is absent, but ONLY for a legacy SPL mint — a
+      // Token-2022 mint with no mint account returns MintAccountRequired.
+      // Emitting it is what puts this client on `transfer_checked`. It goes
+      // after every pre-existing account, so the ordinals above are unmoved.
+      { pubkey: args.mint, isSigner: false, isWritable: false },
     ],
     data: Buffer.from(IX_CLAIM_PRESALE_DISCRIMINATOR),
   });

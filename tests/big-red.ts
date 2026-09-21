@@ -243,6 +243,11 @@ async function buy(buyer: Keypair, mint: PublicKey, solIn: BN) {
       bigRedVault: bigRedVaultPda(mint),
       tokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
+      // The appended Token-2022 slot. Optional ON CHAIN — the program falls
+      // back to the unchecked legacy transfer without it — but Anchor's TS
+      // client will not omit an account it cannot resolve, and these tests are
+      // a NEW client, so they pass it and exercise `transfer_checked`.
+      mint,
     })
     .signers([buyer])
     .rpc();
@@ -503,6 +508,58 @@ describe("Big Red V2 — accrual, config & reclaim", () => {
     assert.isAbove(await connection.getBalance(creator.publicKey), before, "reclaimed without the disable dance");
   });
 
+  // ── THE STAGED-MIGRATION PROOF ──────────────────────────────────────────
+  // The Token-2022 surgery appends an OPTIONAL `mint` to buy/sell/claim_presale
+  // so that clients which have not been redeployed keep working. That claim is
+  // worthless unless something actually exercises it, so this test IS an old
+  // client: it builds the instruction and then TRUNCATES the account list to
+  // the 13 keys that existed before the append, leaving the slice exhausted
+  // exactly as a pre-upgrade client would.
+  //
+  // This is the `allow-missing-optionals` path (anchor-lang accounts/option.rs),
+  // which is different from passing `null` — null encodes the PROGRAM ID at that
+  // position, so the slice is never exhausted and a different branch runs.
+  // Both must work; only this one is what a stale client actually sends.
+  it("STAGED: a pre-upgrade client that omits the appended mint still buys", async () => {
+    const creator = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    const mint = await createLaunch(creator);
+    const buyer = Keypair.generate();
+    await airdrop(buyer.publicKey, 20);
+
+    const market = marketPda(mint);
+    const userToken = await createAssociatedTokenAccountIdempotent(connection, buyer, mint, buyer.publicKey);
+    const { creator: mktCreator } = await lpAccount.market.fetch(market);
+
+    const ix = await launchpad.methods
+      .buy(sol(1), new BN(0), [])
+      .accountsPartial({
+        config: lpConfig(),
+        market,
+        vaultToken: vaultTokenPda(mint),
+        vault: vaultAuthPda(mint),
+        user: buyer.publicKey,
+        userToken,
+        treasury,
+        creator: mktCreator,
+        contribution: contributionPda(market, buyer.publicKey),
+        bigRedVault: bigRedVaultPda(mint),
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        mint,
+      })
+      .instruction();
+
+    assert.equal(ix.keys.length, 14, "the upgraded client sends 14 accounts");
+    ix.keys = ix.keys.slice(0, 13); // ← become the old client
+
+    const before = Number(await tokenBal(userToken));
+    const tx = new anchor.web3.Transaction().add(ix);
+    await provider.sendAndConfirm!(tx, [buyer]);
+    const after = Number(await tokenBal(userToken));
+    assert.isAbove(after, before, "the 13-account buy still delivered tokens");
+  });
+
   it("update_config rejects trade_fee_bps below the creator slice (#5)", async () => {
     await expectReject(
       launchpad.methods
@@ -748,6 +805,10 @@ async function reclaimBigRed(creator: Keypair, mint: PublicKey, withSpl: boolean
       tokenProgram: TOKEN_PROGRAM_ID,
       associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
+      // The LP-mint slot the original plan missed: reclaim sweeps TWO mints.
+      // `null` is Anchor's "None" — correct here, because the LP leg only runs
+      // when vaultLp/creatorLp are passed, and these calls pass neither.
+      lpMint: null,
     })
     .signers([creator])
     .rpc();

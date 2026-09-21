@@ -42,4 +42,8 @@ pub enum DexError {
     BelowRentExempt,
     #[msg("Math overflow")]
     MathOverflow,
+    #[msg("mint carries a Token-2022 transfer fee: a fee-on-transfer token makes the pool's stored reserves disagree with the vault's real balance on every trade")]
+    MintHasTransferFee,
+    #[msg("mint carries a Token-2022 transfer hook: a hook can be installed or changed later and would make every swap revert")]
+    MintHasTransferHook,
 }
