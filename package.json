@@ -60,6 +60,7 @@
     "test:anchor": "bash scripts/test-localnet.sh",
     "test:anchor:firing": "BIGRED_FIRING=1 bash scripts/test-localnet.sh",
     "test:anchor:types": "tsc --noEmit -p tsconfig.test.json",
+    "smoke:client": "tsx scripts/client-smoke-e2e.ts",
     "verify:attestation": "node scripts/evm/verify-attestation.mjs",
     "harness:bigred": "node scripts/evm/harness-bigred-latch.mjs",
     "test:evm": "node scripts/evm/forge-test.mjs",

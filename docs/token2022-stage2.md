@@ -1,6 +1,16 @@
 # Token-2022 stage 2 — what must land together, and why
 
-**Status: not built. Stage 1 shipped 2026-09-21 (`2c2d2351`).**
+**Status: not built. Stage 1 shipped AND DEPLOYED to devnet 2026-09-21
+(`2c2d2351`; upgrades `24T65Hbq…` launchpad, `2VnZgZFM…` dex).**
+
+> Devnet now runs stage 1. Source and production agree — verified by
+> `npm run verify:client-ordinals -- --deployed` and by a live
+> `npm run smoke:client` (create_launch → buy → sell through the web app's own
+> builders, slippage guards at the exact client quote, so client curve math and
+> on-chain math are proven identical). `sigma_dex`'s programdata was extended by
+> 100,000 bytes to fit (deficit was 9,416); it now has ~90,584 bytes of headroom
+> and the launchpad ~102,112, so **stage 2 should not need another extend** —
+> confirm before assuming it, an extend is irreversible and costs real SOL.
 This is a checklist, not a design. It exists because stage 1 deliberately left
 three things unfinished in ways that are safe *only while they stay together*,
 and the failure mode of doing them piecemeal is not obvious from any one diff.
