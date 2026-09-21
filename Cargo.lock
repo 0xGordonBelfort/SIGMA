@@ -1458,15 +1458,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sigma-launchpad-bigred"
-version = "0.1.0"
-dependencies = [
- "anchor-lang",
- "anchor-spl",
- "sigma-dex",
-]
-
-[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
