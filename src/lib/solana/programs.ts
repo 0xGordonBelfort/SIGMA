@@ -114,18 +114,29 @@ const PARSED_ADMIN = tryParsePubkey(
  *  before relying on it. */
 export const SIGMA_PROGRAM_ID = PARSED_SIGMA ?? SENTINEL_PUBKEY;
 
-/** True when the deployed launchpad program is the Big Red V2 fork, whose
- *  `buy` / `sell` contexts carry one extra optional `big_red_vault` account.
- *
- *  MUST be flipped in LOCKSTEP with deploying the fork's bytecode at the
- *  launchpad program id: the original program has NO such account, so sending
- *  the extra slot to it mis-aligns the account list and every buy/sell fails
- *  (and vice-versa — the fork REQUIRES the slot). This flag is the seam that
- *  makes the in-place V2 upgrade a clean one-shot: deploy the fork, set
- *  NEXT_PUBLIC_LAUNCHPAD_BIGRED=1. Instruction data + discriminators are
- *  unchanged (the `buy`/`sell` names and args are identical), so ONLY the
- *  account list differs between the two bytecodes. */
-export const LAUNCHPAD_BIGRED = process.env.NEXT_PUBLIC_LAUNCHPAD_BIGRED === "1";
+// ⚠️ `LAUNCHPAD_BIGRED` IS GONE, AND LEAVING IT WOULD HAVE BEEN A LIVE BREAK.
+//
+// It read NEXT_PUBLIC_LAUNCHPAD_BIGRED and selected between TWO bytecodes that
+// could be deployed at the launchpad id: the original, whose buy/sell had no
+// Big Red accounts, and the fork, which required them. Its own docblock said it
+// "MUST be flipped in LOCKSTEP with deploying the fork's bytecode."
+//
+// Phase C (2026-09-21) merged Big Red into sigma-launchpad and deployed that
+// binary at Fzxqunrgot…. The lockstep half never happened: the flag is unset in
+// .env, .env.local and all three .env.vercel.* files. So the client was emitting
+// the ORIGINAL account lists at a program that REQUIRES the Big Red ones —
+// create_launch 9 accounts against 10, buy 11 against 13, sell 8 against 10.
+// Every create, buy and sell from the web app was mis-aligned and failing.
+//
+// A flag with exactly one correct value is a landmine, not a seam. There is one
+// program now, it requires these accounts, so they are emitted unconditionally
+// and the flag is deleted rather than defaulted on — the same call as deleting
+// the fork crate and the DEX duplicate, for the same reason.
+//
+// scripts/verify-client-ordinals.ts now compares every builder in this file
+// against the built IDL, positionally. Nothing caught this because nothing
+// executed these builders: scripts/client-smoke-e2e.ts is their only caller
+// outside the app and it has no npm script at all.
 
 /** Hardcoded program ID for `sigma-predictions` (binary prediction
  *  markets with virtual curves). Separate program because the
@@ -244,8 +255,7 @@ export function deriveSigmaContribution(
 
 /** Derive the Big Red vault PDA — the SystemAccount that receives the
  *  redirected creator fee slice on a Big-Red-enabled launch. Seeds =
- *  ["bigred", mint] (BIG_RED_SEED in the fork's constants.rs). Only meaningful
- *  when the deployed program is the Big Red V2 fork (see LAUNCHPAD_BIGRED). */
+ *  ["bigred", mint] (BIG_RED_SEED in programs/sigma-launchpad/src/constants.rs). */
 export function deriveBigRedVault(mint: PublicKey): [PublicKey, number] {
   return PublicKey.findProgramAddressSync(
     [Buffer.from("bigred"), mint.toBuffer()],
@@ -466,19 +476,16 @@ export function buildCreateLaunchInstruction(args: {
       { pubkey: vaultToken, isSigner: false, isWritable: true },
       { pubkey: vault, isSigner: false, isWritable: false },
       { pubkey: args.creator, isSigner: true, isWritable: true },
-      // The fork's CreateLaunch initialises the ["bigred_state", mint] sibling
-      // here, immediately after `creator`. The ORIGINAL launchpad has no such
-      // account, so the slot is present only when the Big Red fork is deployed —
-      // exactly as big_red_vault is on buy/sell. Anchor matches positionally.
-      ...(LAUNCHPAD_BIGRED
-        ? [
-            {
-              pubkey: deriveBigRedState(args.mint)[0],
-              isSigner: false,
-              isWritable: true,
-            },
-          ]
-        : []),
+      // CreateLaunch initialises the ["bigred_state", mint] sibling here,
+      // immediately after `creator` — ordinal 6 of 10. Anchor matches
+      // positionally, and this slot is REQUIRED by the deployed program, so it
+      // is unconditional. It was behind LAUNCHPAD_BIGRED, which was never
+      // turned on after Phase C deployed the merged binary; see the top of file.
+      {
+        pubkey: deriveBigRedState(args.mint)[0],
+        isSigner: false,
+        isWritable: true,
+      },
       { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
       { pubkey: SYSVAR_RENT_PUBKEY, isSigner: false, isWritable: false },
@@ -498,29 +505,27 @@ export function buildCreateLaunchInstruction(args: {
  *  expects (buy: after `contribution`; sell: after `creator`).
  *
  *  ⚠️ ORDINALS MOVED on the 1.30%-split rewrite: both contexts gained a
- *  `creator` account immediately after `treasury`. The fork must be
- *  rebuilt against the same layout before LAUNCHPAD_BIGRED is switched on,
- *  or the extra slot lands in the wrong position.
+ *  `creator` account immediately after `treasury`. verify-client-ordinals.ts
+ *  now pins every slot in this file against the built IDL, so a repeat of that
+ *  move fails `verify:all` instead of failing on chain.
+ *
+ *  ALWAYS returns two keys. It used to return [] when the flag was off, for a
+ *  program that no longer exists; see the note at the top of this file.
  *
  *  Returns:
- *    • []                         — when the deployed program is the ORIGINAL
- *      launchpad (LAUNCHPAD_BIGRED off): the slot must be ABSENT or the account
- *      list mis-aligns.
- *    • [ Some(PDA, writable) ]    — when this launch has Big Red enabled: the
+ *    • [ Some(PDA, writable), state ] — this launch has Big Red enabled: the
  *      real ["bigred", mint] vault the handler credits the redirected creator
  *      slice into.
- *    • [ None (program-id) ]      — Big Red disabled (every launch until a
+ *    • [ None (program-id), state ]   — Big Red disabled (every launch until a
  *      creator turns it on): Anchor encodes an absent optional account as the
  *      program id itself.
  *
  *  A false negative (None for an actually-enabled launch) fails the tx cleanly
- *  with the fork's `BigRedVaultMissing` rather than losing funds, so the flag
- *  is safe to default off. */
+ *  with `BigRedVaultMissing` rather than losing funds. */
 function bigRedVaultKeys(
   mint: PublicKey,
   bigRedEnabled: boolean | undefined
 ): { pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[] {
-  if (!LAUNCHPAD_BIGRED) return [];
   const [state] = deriveBigRedState(mint);
   // ⚠️ TWO SLOTS NOW, IN THIS ORDER: the OPTIONAL vault, then the REQUIRED
   // state. The fork declares big_red_state immediately after big_red_vault, and
@@ -558,9 +563,9 @@ export function buildBuyInstruction(args: {
   solIn: bigint;
   minTokensOut: bigint;
   proof?: Uint8Array[];
-  /** Big Red V2 fork only: does THIS launch have Big Red enabled? When true a
-   *  writable ["bigred", mint] vault is added; ignored unless the deployed
-   *  program is the fork (LAUNCHPAD_BIGRED). Defaults to disabled. */
+  /** Does THIS launch have Big Red enabled? When true a writable
+   *  ["bigred", mint] vault is passed; when false the optional slot is encoded
+   *  as the program id (Anchor's "None"). Defaults to disabled. */
   bigRedEnabled?: boolean;
 }): TransactionInstruction {
   const [config] = deriveSigmaConfig();
