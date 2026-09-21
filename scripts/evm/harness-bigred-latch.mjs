@@ -30,6 +30,7 @@ import { utf8ToBytes } from "ethereum-cryptography/utils.js";
 // Compiles from source and refuses on drift AT IMPORT TIME — nothing below can
 // run against bytecode this run did not build. See scripts/evm/attest.mjs.
 import { ROOT, SOLC_VERSION, artifact } from "./attest.mjs";
+import { readBigRed } from "../lib/bigred-source.mjs";
 
 let failures = 0;
 const check = (ok, msg, detail) => {
@@ -456,8 +457,7 @@ async function main() {
   // two chains' clamps could diverge with this check still green — the exact
   // drift this harness exists to prevent.
   const rustClamp = BigInt(
-    (fs
-      .readFileSync(path.join(ROOT, "programs/sigma-launchpad-bigred/src/constants.rs"), "utf8")
+    (readBigRed("constants.rs")
       .match(/pub const MAX_BIGRED_POOL_FRACTION_BPS: u16 = (\d+);/) ?? [])[1] ?? "0"
   );
   check(rustClamp > 0n, "the Rust's MAX_BIGRED_POOL_FRACTION_BPS was found and parsed");

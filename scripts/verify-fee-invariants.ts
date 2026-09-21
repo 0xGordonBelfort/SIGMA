@@ -615,10 +615,35 @@ function main() {
       }
       return out;
     };
-    const programFiles = [...walkFiles("programs", /\.rs$/), ...walkFiles("contracts/evm", /\.sol$/)];
+    const rustFiles = walkFiles("programs", /\.rs$/);
+    const solFiles = walkFiles("contracts/evm", /\.sol$/);
+    const programFiles = [...rustFiles, ...solFiles];
+    // ⚠️ NON-VACUITY WITHOUT A MAGIC NUMBER. This was `>= 40`, a hard-coded
+    // floor that happened to sit just above the file count of the day — and
+    // deleting ONE crate takes it under. Phase C of docs/custom-pairs-plan.md
+    // deletes programs/sigma-launchpad-bigred (7 .rs files), which drops the
+    // total from 45 to 38 and fails this check while nothing is actually wrong.
+    //
+    // Worse, this gate is INVISIBLE to the search that found the other four
+    // fork-crate readers: it never names the crate, it walks a directory and
+    // counts. A grep for "sigma-launchpad-bigred" cannot find it.
+    //
+    // The property this is really asserting is that the walk did not silently
+    // return nothing — so assert THAT, structurally: every crate that exists
+    // contributed at least one file, and the Solidity side did too. That stays
+    // true when a crate is added or removed, and still fails loudly if a walk
+    // breaks.
+    const crates = readdirSync(join(ROOT, "programs"), { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name !== "target" && e.name !== "node_modules")
+      .map((e) => e.name);
+    const emptyCrates = crates.filter(
+      (c) => !rustFiles.some((f) => f.startsWith(`programs/${c}/`))
+    );
     check(
-      programFiles.length >= 40,
-      `the premise reads every program and contract source (${programFiles.length} files)`
+      crates.length > 0 && emptyCrates.length === 0 && solFiles.length > 0,
+      `the premise reads every program and contract source (${crates.length} crate(s), ` +
+        `${rustFiles.length} .rs + ${solFiles.length} .sol)`,
+      emptyCrates.length ? `crates contributing no files: ${emptyCrates.join(", ")}` : undefined
     );
     const paying = programFiles.filter((f) => /cashback/i.test(readFileSync(join(ROOT, f), "utf8")));
     check(

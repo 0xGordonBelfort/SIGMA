@@ -1,6 +1,11 @@
 use anchor_lang::prelude::*;
 
-/// Global singleton — PDA ["config"]. Authority is a Squads multisig.
+/// Global singleton — PDA ["config"].
+///
+/// ⚠️ NOT A MULTISIG TODAY — FUTURE WORK, NOT A CURRENT CONTROL. This said
+/// "Authority is a Squads multisig". It is not: the recorded authority is a
+/// plain System-Program-owned keypair that is also the BPF upgrade authority.
+/// Multisig is deferred by founder decision; see docs/custom-pairs.md §5.7e-f.
 #[account]
 #[derive(InitSpace)]
 pub struct Config {

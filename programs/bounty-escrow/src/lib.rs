@@ -10,7 +10,7 @@
 //!
 //! Trust model — the deadline is the boundary. Every bounty carries a
 //! required `refund_after` (≤ 1 year). BEFORE it, the poster alone controls
-//! approvals; the Squads config authority cannot touch the bounty at all.
+//! approvals; the config authority cannot touch the bounty at all.
 //! AFTER it, `refund` turns permissionless (to the poster only) and the
 //! authority may arbitrate approvals/revokes/closes for vanished posters —
 //! it still can't ticket itself or redirect funds, but it does choose who
@@ -66,8 +66,10 @@ declare_id!("4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"); // devnet deploy ke
 pub mod bounty_escrow {
     use super::*;
 
-    /// One-time: create the global Config. `authority` should be the Squads
-    /// multisig. It can pause new bounties and, ONLY after a bounty's refund
+    /// One-time: create the global Config. `authority` is intended to be a
+    /// multisig — ⚠️ multisig is deferred future work, not a current control (docs/custom-pairs.md §5.7e-f); today it is a
+    /// plain keypair that is also the upgrade authority. It can pause new
+    /// bounties and, ONLY after a bounty's refund
     /// deadline, arbitrate approvals/revokes — it has no path that moves
     /// funds anywhere but a ticketed claimer or a poster. Callable only by
     /// the program's upgrade authority, so the config slot can't be
@@ -87,7 +89,8 @@ pub mod bounty_escrow {
         Ok(())
     }
 
-    /// Authority-only handover (e.g. rotating the Squads multisig).
+    /// Authority-only handover (e.g. rotating to a multisig — see the note on
+    /// `initialize_config`; that rotation has not happened).
     pub fn set_authority(ctx: Context<AdminConfig>, new_authority: Pubkey) -> Result<()> {
         ctx.accounts.config.authority = new_authority;
         Ok(())

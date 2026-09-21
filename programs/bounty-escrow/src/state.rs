@@ -14,7 +14,9 @@ pub enum BountyState {
     Refunded,
 }
 
-/// Global singleton — PDA ["config"]. The authority (a Squads multisig) can
+/// Global singleton — PDA ["config"]. ⚠️ The authority is NOT a multisig — that
+/// is deferred future work, not a current control (docs/custom-pairs.md §5.7e-f).
+/// It can
 /// pause NEW bounties and act as an approval backstop; it has NO path that
 /// moves funds anywhere except a ticketed claimer or the bounty's own poster.
 #[account]

@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { stripComments } from "./lib/strip-comments.mjs";
+import { readBigRed, bigRedPath } from "./lib/bigred-source.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
@@ -402,8 +403,10 @@ check(
 {
   // The Rust's own rails must still be there. Both chains, or the parity claim
   // is only about the chain that happens to be checked.
-  const rustConsts = strip(read("programs/sigma-launchpad-bigred/src/constants.rs"), ".rs");
-  const rustLib = strip(read("programs/sigma-launchpad-bigred/src/lib.rs"), ".rs");
+  // RESOLVED, not hard-coded: Phase C merges Big Red into sigma-launchpad and
+  // deletes this crate. See scripts/lib/bigred-source.mjs.
+  const rustConsts = strip(readBigRed("constants.rs"), ".rs");
+  const rustLib = strip(readBigRed("lib.rs"), ".rs");
   check(
     /pub const MIN_BIGRED_POT_LAMPORTS: u64 = 10_000_000;/.test(rustConsts),
     "Solana still carries its own AUTO minimum pot (0.01 SOL)"
@@ -1122,6 +1125,138 @@ for (const f of [
     calls.filter((a) => !/\.chain\b/.test(a)).map((a) => `toFeeChain(${a})`).join(", ")
   );
 }
+
+console.log("\n── 7. The in-place upgrade must not brick existing markets ──");
+// ⚠️ RELOCATED FROM verify-fork-parity §4f, and it had to move before that gate
+// could be retired. This is the ONLY automated assertion anywhere in the repo
+// that `init_big_red_state` exists — a repo-wide grep for the instruction
+// returns this block and the Rust that defines it, nothing else. Phase C's
+// backfill depends on it, and Phase C is the commit that deletes the crate
+// fork-parity reads, so leaving it there would have deleted the check in the
+// same change that made the backfill load-bearing.
+{
+  // Its own read: the section above scopes `rustLib` to its own block.
+  const rustLib = strip(readBigRed("lib.rs"), ".rs");
+  // ⚠️ OPTION A TRADED ONE MIGRATION BREAK FOR ANOTHER, AND ONLY ONE WAS CLOSED.
+  // Moving the Big Red fields off Market made the LAYOUT break unrepresentable.
+  // But buy/sell now REQUIRE the ["bigred_state", mint] PDA — correctly, since
+  // reading its absence as "disabled" is a routing bypass a caller could forge
+  // by omission — and only `create_launch` could `init` it. This fork deploys at
+  // the SAME program id as sigma-launchpad, so every market that already exists
+  // has no such PDA: after the upgrade every buy and sell on it fails with
+  // AccountNotInitialized, permanently, with no instruction able to fix it.
+  check(
+    /pub fn init_big_red_state\(ctx: Context<InitBigRedState>\)/.test(rustLib),
+    "a backfill instruction exists, so a pre-existing market can be unbricked"
+  );
+  {
+    const ctxBlock =
+      rustLib.match(/pub struct InitBigRedState<'info> \{[\s\S]*?\n\}/)?.[0] ?? "";
+    check(ctxBlock.length > 0, "its Accounts context was found");
+    check(
+      /init,\s*payer = payer,[\s\S]{0,160}?seeds = \[BIG_RED_STATE_SEED, market\.mint\.as_ref\(\)\]/.test(
+        ctxBlock
+      ),
+      "and it INITS the PDA at the seed buy/sell read"
+    );
+    // It must prove the mint is a real launch of this program, or the PDA could
+    // be created against an arbitrary key.
+    check(
+      /seeds = \[MARKET_SEED, market\.mint\.as_ref\(\)\], bump = market\.bump/.test(ctxBlock),
+      "and requires the MARKET PDA, so it cannot be created for an arbitrary mint"
+    );
+    // Permissionless is the point — anyone may unbrick — but it must grant
+    // nothing, so it may not be gated on the creator AND may not enable.
+    check(
+      !/has_one = creator/.test(ctxBlock),
+      "and is permissionless — a brick nobody can clear is the same as a brick"
+    );
+    check(
+      !/init_if_needed/.test(ctxBlock),
+      "and uses init, not init_if_needed — no re-initialisation path over a live latch"
+    );
+  }
+  {
+    const body =
+      rustLib.match(/pub fn init_big_red_state[\s\S]*?\n    \}/)?.[0] ?? "";
+    check(
+      /brs\.enabled = false;/.test(body) &&
+        /brs\.buyback_bps = 0;/.test(body) &&
+        /brs\.auto_fired = false;/.test(body),
+      "and it writes the DISABLED state — identical to what create_launch writes"
+    );
+    check(
+      !/enabled = true/.test(body),
+      "so an anonymous caller cannot switch Big Red on for a market they do not own"
+    );
+  }
+  // Enabling stays creator-only.
+  {
+    const cfg =
+      rustLib.match(/pub struct ConfigureBigRed<'info> \{[\s\S]*?\n\}/)?.[0] ?? "";
+    check(
+      /has_one = creator/.test(cfg),
+      "configure_big_red is still has_one = creator — the backfill grants nothing"
+    );
+  }
+}
+
+console.log("\n── 4c. The fork's PROSE must not describe a dead fee model ──");
+{
+  const forkConsts = readBigRed("constants.rs");
+  // The constants drifted to 45/15/70 once and were fixed; the docblock above
+  // them drifted at the same moment and was not. A comment is the only source
+  // of truth a compiler cannot check, which is why it needs a gate.
+  check(
+    !/0\.45%|45 bps\)|Referral\s+0\.15%|House\s+0\.70%/.test(forkConsts),
+    "no 45/15/70 split survives in the fork's comments"
+  );
+  // ⚠️ ONE HISTORICAL SENTENCE FRAGMENT WAS BANNED while the message claims the
+  // far broader property. Any rewording of the same false idea passes. Ban the
+  // IDEA: the fee is split four ways, so no comment may describe it arriving
+  // whole at one destination.
+  check(
+    !/routes it to platform_treasury|entire fee to (the )?treasury|whole fee to (the )?treasury|one undivided|single transfer to (the )?treasury/i.test(
+      forkConsts
+    ),
+    "and it no longer claims the fee is taken in one undivided transfer, in any wording"
+  );
+  check(
+    !/^pub const HOUSE_FEE_BPS/m.test(strip(forkConsts, ".rs")),
+    "the dead HOUSE_FEE_BPS alias is gone — it had no readers in the crate"
+  );
+  // ⚠️ THIS LOOP BUILT A REGEXP AND NEVER USED IT. `const re = new RegExp(...)`
+  // was dead code, so the section under the heading "The fork's PROSE must not
+  // describe a dead fee model" performed ZERO prose-versus-value verification —
+  // its four checks asserted only that the constants are DECLARED, which the
+  // section above already covers. The whole point is that the trailing comment
+  // on each line agrees with the number beside it; that is now what is checked.
+  for (const name of ["CREATOR_FEE_BPS", "REFERRAL_FEE_BPS", "LP_FEE_BPS", "TREASURY_FEE_BPS"]) {
+    const decl = forkConsts.match(
+      new RegExp(`pub const ${name}: u16 = (\\d+);([^\\n]*)`)
+    );
+    check(!!decl, `${name} is still declared in the fork`);
+    if (decl) {
+      const bps = Number(decl[1]);
+      const prose = decl[2] ?? "";
+      const stated = prose.match(/(\d+\.\d\d)%/);
+      check(
+        !!stated,
+        `${name}: its comment states a percentage, so prose and value can be compared`,
+        prose.trim()
+      );
+      check(
+        !!stated && Math.abs(Number(stated[1]) - bps / 100) < 1e-9,
+        `${name}: and that percentage MATCHES the value (${bps} bps = ${(bps / 100).toFixed(2)}%)`,
+        stated ? `comment says ${stated[1]}%` : undefined
+      );
+    }
+  }
+}
+
+// Labelled §4f in verify-fork-parity until it was relocated here; before that
+// it was §4e, colliding with the Market-layout section. Citations to
+// "fork-parity §4f" mean this block.
 
 console.log(
   failures === 0

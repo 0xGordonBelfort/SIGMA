@@ -20,6 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { stripComments } from "./lib/strip-comments.mjs";
+import { bigRedPath } from "./lib/bigred-source.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -275,9 +276,9 @@ console.log("\n── 5. Nothing that looks like a comment survives in the real 
 const REAL = [
   ["programs/sigma-dex/src/lib.rs", ".rs", "pub fn swap("],
   ["programs/sigma-launchpad/src/lib.rs", ".rs", "fn split_trade_fee(fee: u64)"],
-  ["programs/sigma-launchpad-bigred/src/lib.rs", ".rs", "pub fn execute_big_red("],
+  [bigRedPath("lib.rs"), ".rs", "pub fn execute_big_red("],
   ["programs/sigma-launchpad/src/constants.rs", ".rs", "pub const TRADE_FEE_BPS: u16 = 130;"],
-  ["programs/sigma-launchpad-bigred/src/constants.rs", ".rs", "pub const CREATOR_FEE_BPS: u16 = 50;"],
+  [bigRedPath("constants.rs"), ".rs", "pub const CREATOR_FEE_BPS: u16 = 50;"],
   ["contracts/evm/SigmaBondingCurve.sol", ".sol", "function sweepStalledReserve(address token)"],
   ["contracts/evm/SigmaPool.sol", ".sol", "function skim() external nonReentrant {"],
   ["contracts/evm/SigmaBigRed.sol", ".sol", "function fire(bool auto_, uint256 minTokensOut)"],

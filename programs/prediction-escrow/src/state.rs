@@ -56,8 +56,21 @@ pub enum WinningSide {
     No,
 }
 
-/// Global singleton — PDA ["config"]. Authority is a Squads multisig and can
-/// only tune params; it can NEVER move user funds.
+/// Global singleton — PDA ["config"]. The authority can only tune params: no
+/// instruction in this program moves user funds.
+///
+/// ⚠️ NOT A MULTISIG TODAY — FUTURE WORK, NOT A CURRENT CONTROL.
+/// This said "Authority is a Squads multisig". It is not: the recorded
+/// authority is System-Program-owned with zero data (a plain keypair), and the
+/// same key is the BPF upgrade authority on every program. Multisig is deferred
+/// by founder decision (solo operator); see docs/custom-pairs.md §5.7e-f.
+///
+/// ⚠️ AND THE SECOND HALF NEEDED THE SAME TREATMENT. "It can NEVER move
+/// user funds" is true of the ROLE and false of the KEYHOLDER: no
+/// instruction here lets the authority move user or curve funds, but the holder
+/// of this key can deploy one, because it is also the upgrade authority. The
+/// guarantee is PROCEDURAL, not structural — it holds exactly as long as that
+/// key is not used to change the program.
 #[account]
 #[derive(InitSpace)]
 pub struct Config {

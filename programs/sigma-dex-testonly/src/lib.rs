@@ -593,8 +593,17 @@ pub mod sigma_dex {
     /// flip can only mischarge between the two LEGITIMATE tier totals (125 ↔ 30
     /// bps), never an arbitrary fee (the `MAX_FEE_BPS` check below holds for both)
     /// and never trader/LP principal. The control is therefore the authority key
-    /// itself: it MUST be the Squads multisig (see `Config.authority`,
-    /// state.rs), and every change emits `PoolTierChanged` so the keeper can be
+    /// itself.
+    ///
+    /// ⚠️ THE CONTROL THIS NAMES DOES NOT EXIST. It said the key "MUST be the
+    /// Squads multisig". There is no multisig: the authority is a plain keypair
+    /// that is also the upgrade authority, and multisig is deferred by founder
+    /// decision (docs/custom-pairs.md §5.7e-f). So the bound stated above — that
+    /// a compromised flip can only mischarge between two legitimate tiers — is
+    /// the ONLY control on this boundary today. It is a real bound and it still
+    /// holds; it is simply not backed by the key custody this comment claimed.
+    ///
+    /// Every change emits `PoolTierChanged` so the keeper can be
     /// reconciled against the indexer off-chain. An on-chain rate-limit is
     /// deliberately NOT added — it would risk delaying a legitimate correction
     /// when market cap oscillates around the boundary.

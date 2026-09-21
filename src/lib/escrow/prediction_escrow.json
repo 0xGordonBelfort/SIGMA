@@ -487,8 +487,9 @@
     {
       "name": "initialize_config",
       "docs": [
-        "One-time: create the global Config. `authority` should be the Squads",
-        "multisig. Params are validated against the fee cap."
+        "One-time: create the global Config. `authority` is intended to be a",
+        "multisig. ⚠️ NOT a multisig today — deferred future work, not a current control (docs/custom-pairs.md §5.7e-f); the authority is a plain keypair that is also the upgrade authority.",
+        "Params are validated against the fee cap."
       ],
       "discriminator": [
         208,
@@ -1341,8 +1342,10 @@
     {
       "name": "Config",
       "docs": [
-        "Global singleton — PDA [\"config\"]. Authority is a Squads multisig and can",
-        "only tune params; it can NEVER move user funds."
+        "Global singleton — PDA [\"config\"]. The authority can only tune params: no",
+        "instruction in this program moves user funds.",
+        "⚠️ NOT a multisig today — deferred future work, not a current control (docs/custom-pairs.md §5.7e-f); the authority is a plain keypair that is also the upgrade authority.",
+        "The 'can NEVER move user funds' guarantee is true of the ROLE and false of the KEYHOLDER, who can deploy such an instruction because the same key is the upgrade authority. It is PROCEDURAL, not structural."
       ],
       "type": {
         "kind": "struct",

@@ -10,7 +10,8 @@
 //! FIRST DRAFT — for review/audit, NOT yet built/tested (no Anchor toolchain in
 //! this environment). Before building, a Rust/Anchor dev should verify:
 //!   1. `declare_id!` + Anchor.toml ids → run `anchor keys sync`.
-//!   2. The Squads multisig pubkey (passed to `initialize_config` as authority).
+//!   2. The authority pubkey (passed to `initialize_config`).
+//!      ⚠️ multisig is deferred future work, not a current control (docs/custom-pairs.md §5.7e-f).
 //!   3. The exact `pyth-solana-receiver-sdk` API (`get_price_no_older_than`,
 //!      `FeedId`) against the pinned version; SOL/USD + BTC/USD feed ids.
 //!   4. The dual-currency OPTIONAL token accounts on place_bet/resolve/claim —
@@ -44,8 +45,10 @@ const VAULT_SEED: &[u8] = b"vault";
 pub mod prediction_escrow {
     use super::*;
 
-    /// One-time: create the global Config. `authority` should be the Squads
-    /// multisig. Params are validated against the fee cap.
+    /// One-time: create the global Config. `authority` is intended to be a
+    /// multisig — ⚠️ multisig is deferred future work, not a current control (docs/custom-pairs.md §5.7e-f); today it is a
+    /// plain keypair that is also the upgrade authority. Params are validated
+    /// against the fee cap.
     pub fn initialize_config(
         ctx: Context<InitializeConfig>,
         authority: Pubkey,
