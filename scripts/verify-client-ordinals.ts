@@ -38,6 +38,28 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
+import { execFileSync } from "node:child_process";
+import * as crypto from "node:crypto";
+
+/** `--deployed` additionally asks whether the IDL this gate measures against is
+ *  the one actually RUNNING. Off by default: a build gate that needs an RPC
+ *  endpoint fails for reasons that are not the code's fault (the same reasoning
+ *  scripts/verify-quote-registry.ts records for its `--online` probes). */
+const DEPLOYED = process.argv.includes("--deployed");
+const RPC = process.env.RPC ?? "https://api.devnet.solana.com";
+
+/** The repo's shell scripts all prepend the Agave install dir because `solana`
+ *  is frequently not on a bare PATH (it lives under ~/.local/share/solana).
+ *  A gate that reports "could not read the deployed program" when the real
+ *  problem is a missing binary is a gate that teaches people to ignore it. */
+function solanaBin(): string {
+  const candidates = [
+    `${process.env.HOME}/.local/share/solana/install/active_release/bin/solana`,
+    "/usr/local/bin/solana",
+  ];
+  for (const c of candidates) if (fs.existsSync(c)) return c;
+  return "solana"; // fall back to PATH
+}
 
 const ROOT = path.resolve(__dirname, "..");
 
@@ -187,6 +209,50 @@ console.log(
   `    is a dropped, inserted or reordered slot, which is what actually happens\n` +
   `    when an account is added to an instruction and one builder is forgotten.\n`
 );
+console.log(
+  `  ⚠ AND IT MEASURES SOURCE, NOT PRODUCTION. target/idl/*.json comes from the\n` +
+  `    LOCAL build. Between editing a program and deploying it, the client and the\n` +
+  `    local IDL agree while the DEPLOYED program disagrees with both — this gate\n` +
+  `    is green and production is not. Run \`npm run verify:client-ordinals -- --deployed\`\n` +
+  `    (or RPC=… ) to ask whether the live bytecode is the one measured here.\n`
+);
+
+if (DEPLOYED) {
+  console.log(`── 5. Is the IDL measured above the one actually deployed? (${RPC}) ──`);
+  const sha = (b: Buffer) => crypto.createHash("sha256").update(b).digest("hex");
+  // Trailing zero padding differs between a dump and a build artefact; strip it
+  // so the comparison is of CODE, not of however much slack the loader left.
+  const strip = (b: Buffer) => { let e = b.length; while (e > 0 && b[e - 1] === 0) e--; return b.subarray(0, e); };
+  for (const [name, idl, so] of [
+    ["sigma_launchpad", lpIdl, "target/deploy/sigma_launchpad.so"],
+    ["sigma_dex", dexIdl, "target/deploy/sigma_dex.so"],
+  ] as const) {
+    const local = path.join(ROOT, so);
+    if (!fs.existsSync(local)) { check(false, `${name}: ${so} is missing`, "run `anchor build`"); continue; }
+    let dumped: Buffer;
+    const tmp = path.join(ROOT, ".anchor", `${name}-deployed.so`);
+    try {
+      fs.mkdirSync(path.dirname(tmp), { recursive: true });
+      execFileSync(solanaBin(), ["program", "dump", "-u", RPC, idl.address, tmp], { stdio: "pipe" });
+      dumped = fs.readFileSync(tmp);
+    } catch (e) {
+      check(false, `${name}: could not read the deployed program at ${idl.address}`,
+        String((e as Error).message).slice(0, 200));
+      continue;
+    }
+    const a = sha(strip(dumped)), b = sha(strip(fs.readFileSync(local)));
+    check(a === b,
+      `${name}: live bytecode ${a === b ? "IS" : "is NOT"} the build this gate measured`,
+      a === b ? undefined :
+      `deployed ${a.slice(0, 16)}…  local ${b.slice(0, 16)}…\n` +
+      `        The account lists above describe your SOURCE. The program running at\n` +
+      `        ${idl.address}\n` +
+      `        is different, so a client that matches the table above may still be\n` +
+      `        mis-aligned against production. Deploy, or expect a mismatch.`);
+    fs.rmSync(tmp, { force: true });
+  }
+  console.log("");
+}
 console.log("═════════════════════════════════════════════\n");
 
 if (failures > 0) {
