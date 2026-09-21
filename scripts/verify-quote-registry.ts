@@ -1,0 +1,390 @@
+#!/usr/bin/env node
+// The quote-asset registry, asserted.
+//
+// ── WHY A GATE AND NOT A REVIEW ──
+// Every failure this table can have is SILENT. A wrong `decimals` does not
+// throw — it multiplies or divides by a power of ten. A class that resolves to
+// two enabled assets returns whichever was declared first. An `enabled: true`
+// row with no calibration mints a market whose Big Red trigger is permanently
+// wrong, and `autoTriggerMarketCap` has no setter, so nothing can correct it
+// afterwards. None of that is visible in a diff.
+//
+// ── WHAT IT DELIBERATELY DOES NOT CHECK ──
+// It does not re-read the chain. Network calls in a build gate make the build
+// depend on an RPC endpoint's mood, and this repo already records what that
+// costs. The on-chain values are pinned in `verifiedBy` strings instead; the
+// gate checks that every row HAS one and that the shape of the row is coherent
+// with it. Re-verification against mainnet is a separate, manual step.
+//
+// Usage: npx tsx scripts/verify-quote-registry.ts
+
+import {
+  QUOTE_ASSETS,
+  TRANSPORT_SUPPORT,
+  HAZARD_CONSEQUENCE,
+  quoteAssetsFor,
+  enabledQuoteAssets,
+  resolveQuoteClass,
+  quoteAdmissionError,
+  needsToken2022Support,
+  isEnabled,
+  disabledReasons,
+  type QuoteAsset,
+  type QuoteChain,
+} from "../src/lib/launchpad/quoteAssets";
+
+/** `--online` re-runs every solana-rpc probe against mainnet. Off by default:
+ *  a build gate that needs an RPC endpoint fails for reasons that are not the
+ *  code's fault. On demand it is the only thing that catches a decimals drift. */
+const ONLINE = process.argv.includes("--online");
+
+let failures = 0;
+const check = (ok: boolean, msg: string, detail?: string) => {
+  console.log(`  ${ok ? "OK  " : "FAIL"}  ${msg}`);
+  if (!ok) {
+    failures += 1;
+    if (detail) console.log(`        ${detail}`);
+  }
+};
+
+const CHAINS: QuoteChain[] = ["solana", "robinhood"];
+
+console.log("\n── 1. The table is well-formed ──");
+{
+  const keys = QUOTE_ASSETS.map((a) => a.key);
+  check(new Set(keys).size === keys.length, "every key is unique", keys.join(", "));
+  check(
+    QUOTE_ASSETS.every((a) => a.key === `${a.chain}:${a.key.split(":")[1]}`),
+    "and every key is namespaced by its own chain, so a key cannot claim the wrong one",
+    QUOTE_ASSETS.filter((a) => !a.key.startsWith(`${a.chain}:`)).map((a) => a.key).join(", ")
+  );
+  check(
+    QUOTE_ASSETS.every((a) => !!a.verification && !!a.verification.checkedOn),
+    "and every row carries a structured, re-runnable verification"
+  );
+  // Enablement is DERIVED, so "enabled with no reason" is unrepresentable. What
+  // is still worth asserting is that a disabled row always produces a sentence.
+  const silent = QUOTE_ASSETS.filter((a) => !isEnabled(a) && disabledReasons(a).length === 0);
+  check(silent.length === 0, "and every disabled row produces at least one reason");
+}
+
+console.log("\n── 2. Decimals and the native sentinel ──");
+{
+  // The sentinel is the registry's Pubkey::default() / address(0): null means
+  // the chain's own coin. Anything else must carry an address, or a lookup
+  // would silently fall through to native.
+  const nativeRows = QUOTE_ASSETS.filter((a) => a.class === "native");
+  check(
+    nativeRows.every((a) => a.address === null && a.tokenProgram === "native"),
+    "native rows carry a null address and the native token program"
+  );
+  const nonNative = QUOTE_ASSETS.filter((a) => a.class !== "native");
+  check(
+    nonNative.every((a) => a.address !== null && a.address.length > 0),
+    "and every non-native row carries an address",
+    nonNative.filter((a) => !a.address).map((a) => a.key).join(", ")
+  );
+  check(
+    QUOTE_ASSETS.every((a) => Number.isInteger(a.decimals) && a.decimals >= 0 && a.decimals <= 18),
+    "and every decimals value is a plausible integer"
+  );
+  // ⚠️ THE ONE THAT MATTERS. STRCx is 8 — matching neither the stables' 6 nor
+  // either native coin. A reader who assumes "stable = 6, native = 9 or 18,
+  // therefore equity = 6" is wrong by 100x, and that assumption is exactly what
+  // an unchecked table invites.
+  const strcx = QUOTE_ASSETS.find((a) => a.key === "solana:strcx");
+  check(strcx?.decimals === 8, "and STRCx is 8 decimals — not 6, not 9", `got ${strcx?.decimals}`);
+  const sol = QUOTE_ASSETS.find((a) => a.key === "solana:native");
+  const eth = QUOTE_ASSETS.find((a) => a.key === "robinhood:native");
+  check(sol?.decimals === 9 && eth?.decimals === 18, "and the two native coins are 9 and 18");
+}
+
+console.log("\n── 3. Calibration — the permanently-wrong-trigger guard ──");
+{
+  // This is the check the file exists for. `autoTriggerMarketCap` is an
+  // immutable constructor argument on a vault deployed INLINE by createLaunch,
+  // so a market created against an uncalibrated quote is wrong forever.
+  const enabledUncalibrated = QUOTE_ASSETS.filter(
+    (a) => isEnabled(a) && a.initVirtualQuoteRaw === null
+  );
+  check(
+    enabledUncalibrated.length === 0,
+    "no ENABLED asset lacks a curve calibration",
+    enabledUncalibrated.map((a) => a.key).join(", ")
+  );
+  check(
+    QUOTE_ASSETS.every((a) => a.initVirtualQuoteRaw === null || a.initVirtualQuoteRaw > 0n),
+    "and no calibration is zero or negative"
+  );
+  // The valuation axis, made visible. Two assets at the same decimals with
+  // wildly different unit prices must not share a scale — if they ever do it is
+  // a copy-paste, because nothing about decimals implies a value.
+  const calibrated = QUOTE_ASSETS.filter((a) => a.initVirtualQuoteRaw !== null);
+  const byScale = new Map<string, QuoteAsset[]>();
+  for (const a of calibrated) {
+    const k = String(a.initVirtualQuoteRaw);
+    byScale.set(k, [...(byScale.get(k) ?? []), a]);
+  }
+  const shared = [...byScale.values()].filter((g) => g.length > 1);
+  check(
+    shared.length === 0,
+    "and no two assets share a calibration — decimals never imply a valuation",
+    shared.map((g) => g.map((a) => a.key).join(" == ")).join(" | ")
+  );
+}
+
+console.log("\n── 4. Class resolution is unambiguous ──");
+{
+  for (const chain of CHAINS) {
+    for (const cls of ["native", "stable", "equity"] as const) {
+      let threw: string | null = null;
+      try {
+        resolveQuoteClass(chain, cls);
+      } catch (e) {
+        threw = e instanceof Error ? e.message : String(e);
+      }
+      check(threw === null, `${chain}/${cls} resolves without ambiguity`, threw ?? undefined);
+    }
+  }
+  // The asymmetry is the point, so assert it rather than letting it drift.
+  check(
+    resolveQuoteClass("robinhood", "equity") === null,
+    "robinhood has NO equity class in v1 — STRC does not exist on 4663"
+  );
+  check(
+    quoteAssetsFor("solana").some((a) => a.class === "equity"),
+    "and solana DOES declare one, which is the v1 asymmetry"
+  );
+}
+
+console.log("\n── 5. Admission — allowed passes, disallowed is REFUSED with a reason ──");
+{
+  for (const chain of CHAINS) {
+    for (const a of enabledQuoteAssets(chain)) {
+      check(quoteAdmissionError(chain, a.key) === null, `${a.key} is admitted`);
+    }
+    for (const a of quoteAssetsFor(chain).filter((x) => !isEnabled(x))) {
+      const err = quoteAdmissionError(chain, a.key);
+      check(!!err && err.length > 10, `${a.key} is REFUSED, with a sentence`, err ?? "(none)");
+    }
+  }
+  check(
+    quoteAdmissionError("solana", "does-not-exist") !== null,
+    "an unknown key is refused rather than treated as native"
+  );
+  // Cross-chain confusion is the mistake a flat key space invites.
+  check(
+    quoteAdmissionError("solana", "robinhood:usdg") !== null,
+    "and a robinhood asset is refused on solana"
+  );
+  check(
+    quoteAdmissionError("robinhood", "solana:strcx") !== null,
+    "and a solana asset is refused on robinhood"
+  );
+}
+
+console.log("\n── 6. The Token-2022 prerequisite is recorded, not assumed ──");
+{
+  // Three of five rows are Token-2022, and no Sigma program can hold ANY of
+  // them today: all three bind Program<'info, Token>. The registry must not be
+  // able to enable one while that is true.
+  const t22 = QUOTE_ASSETS.filter(needsToken2022Support);
+  check(t22.length > 0, `${t22.length} asset(s) require Token-2022 support`);
+  // A Solana row must name a Solana token program and an EVM row must not.
+  const solRows = QUOTE_ASSETS.filter((a) => a.chain === "solana");
+  const evmRows = QUOTE_ASSETS.filter((a) => a.chain === "robinhood");
+  check(
+    solRows.every((a) => a.tokenProgram !== "erc20"),
+    "and no Solana row claims an ERC-20 token program"
+  );
+  check(
+    evmRows.every((a) => a.tokenProgram === "erc20" || a.tokenProgram === "native"),
+    "and no EVM row claims an SPL token program",
+    evmRows.filter((a) => !["erc20", "native"].includes(a.tokenProgram)).map((a) => a.key).join(", ")
+  );
+  const enabledT22 = t22.filter(isEnabled);
+  check(
+    enabledT22.length === 0,
+    "and NONE of them is enabled — every Sigma program still binds legacy SPL",
+    enabledT22.map((a) => a.key).join(", ")
+  );
+  check(
+    t22.every((a) => disabledReasons(a).some((r) => /Token-2022/.test(r))),
+    "and each says so in its reason, so the blocker is findable from the row"
+  );
+  // ⚠️ IMPOSSIBLE, NOT MERELY DISCOURAGED. Enablement is derived, so there is no
+  // boolean to flip. Prove it: with the capability flag still false, no edit to
+  // a ROW can enable a Token-2022 asset.
+  check(
+    TRANSPORT_SUPPORT.solana.token2022 === false,
+    "the Solana Token-2022 capability flag is still false — the program surgery has not landed"
+  );
+  check(
+    t22.every((a) => disabledReasons({ ...a, initVirtualQuoteRaw: 1n, usdFeed: "x" }).length > 0),
+    "and a row with calibration AND a feed is STILL disabled while that flag is false — " +
+      "enablement cannot be forced from the row"
+  );
+}
+
+console.log("\n── 7. Hazards are declared where the chain says they exist ──");
+{
+  // Presence, not current value: a 0 bps transfer fee with a live authority is
+  // the hazard, because the curve credits what it ASKED for, not what arrived.
+  const usdgSol = QUOTE_ASSETS.find((a) => a.key === "solana:usdg");
+  check(
+    !!usdgSol?.hazards.includes("transfer-fee"),
+    "Solana USDG declares transfer-fee — 0 bps today, authority live"
+  );
+  check(
+    !!usdgSol?.hazards.includes("permanent-delegate"),
+    "and declares permanent-delegate"
+  );
+  const strcx = QUOTE_ASSETS.find((a) => a.key === "solana:strcx");
+  check(
+    !!strcx?.hazards.includes("pausable") && !!strcx?.hazards.includes("permanent-delegate"),
+    "STRCx declares pausable and permanent-delegate — the carve-out's subject"
+  );
+  check(
+    !!strcx?.hazards.includes("scaled-ui-amount"),
+    "and scaled-ui-amount, so no reader assumes raw == displayed"
+  );
+  // The comparison the signed decision turns on, asserted so it cannot quietly
+  // stop being true: Solana's USDC is strictly less hazardous than its USDG.
+  const usdcSol = QUOTE_ASSETS.find((a) => a.key === "solana:usdc");
+  check(
+    !!usdcSol && !!usdgSol && usdcSol.hazards.length < usdgSol.hazards.length,
+    "and Solana USDC carries strictly fewer hazards than Solana USDG",
+    `usdc=${usdcSol?.hazards.length} usdg=${usdgSol?.hazards.length}`
+  );
+  // An asset with no USD feed cannot be enabled: under the fail-closed rule it
+  // would render an em-dash everywhere, which is correct and unusable.
+  const noFeedEnabled = QUOTE_ASSETS.filter((a) => isEnabled(a) && a.usdFeed === null);
+  check(
+    noFeedEnabled.length === 0,
+    "and no enabled asset lacks a USD feed",
+    noFeedEnabled.map((a) => a.key).join(", ")
+  );
+}
+
+(async () => {
+  console.log("\n── 8. Verification probes are runnable, not prose ──");
+  {
+    // The reproducing command must be DATA, or it rots into a comment nobody can
+    // execute — and `initVirtualQuoteRaw`'s only defence is that its inputs stay
+    // checkable. Offline this asserts the probes are well-formed; `--online`
+    // actually runs them.
+    const rpcRows = QUOTE_ASSETS.filter((a) => a.verification.method === "solana-rpc");
+    check(rpcRows.length > 0, `${rpcRows.length} row(s) carry an executable solana-rpc probe`);
+    check(
+      rpcRows.every((a) => a.verification.method === "solana-rpc" && a.verification.mint === a.address),
+      "and each probes the mint the row actually names",
+      rpcRows
+        .filter((a) => a.verification.method === "solana-rpc" && a.verification.mint !== a.address)
+        .map((a) => a.key)
+        .join(", ")
+    );
+    check(
+      rpcRows.every(
+        (a) =>
+          a.verification.method === "solana-rpc" &&
+          a.verification.expect.decimals === a.decimals
+      ),
+      "and each probe's expected decimals MATCHES the row's decimals",
+      rpcRows
+        .filter(
+          (a) =>
+            a.verification.method === "solana-rpc" && a.verification.expect.decimals !== a.decimals
+        )
+        .map((a) => a.key)
+        .join(", ")
+    );
+
+    if (!ONLINE) {
+      console.log("  ····  --online not set; probes not executed against mainnet");
+    } else {
+      for (const a of rpcRows) {
+        if (a.verification.method !== "solana-rpc") continue;
+        const body = {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "getAccountInfo",
+          params: [a.verification.mint, { encoding: "jsonParsed" }],
+        };
+        const res = await fetch("https://api.mainnet-beta.solana.com", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const json: any = await res.json();
+        const info = json?.result?.value?.data?.parsed?.info;
+        const owner: string = json?.result?.value?.owner ?? "";
+        if (!info) {
+          check(false, `${a.key}: mint is readable on mainnet`, "no parsed info returned");
+          continue;
+        }
+        const prog =
+          owner === "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" ? "token-2022" : "spl-token";
+        const ext: any[] = info.extensions ?? [];
+        const fee = ext.find((e) => e.extension === "transferFeeConfig");
+        const md = ext.find((e) => e.extension === "tokenMetadata");
+        const actual: Record<string, string | number> = {
+          decimals: info.decimals,
+          tokenProgram: prog,
+          ...(md ? { metadataSymbol: md.state?.symbol } : {}),
+          ...(fee ? { transferFeeBasisPoints: fee.state?.newerTransferFee?.transferFeeBasisPoints } : {}),
+        };
+        for (const [k, want] of Object.entries(a.verification.expect)) {
+          check(
+            actual[k] === want,
+            `${a.key}: on-chain ${k} is ${JSON.stringify(want)}`,
+            `got ${JSON.stringify(actual[k])}`
+          );
+        }
+      }
+    }
+  }
+
+  // ── THE SUMMARY, AND IT IS NOT DECORATION ──
+  // Four of these facts are load-bearing and each is ONE green line among forty
+  // in a suite of twenty-two gates. A check nobody reads is the failure mode this
+  // repo keeps finding, so the consequences get printed rather than implied.
+  console.log("\n════ QUOTE REGISTRY — THE FACTS THAT DECIDE LISTINGS ════");
+  for (const chain of CHAINS) {
+    const rows = quoteAssetsFor(chain);
+    console.log(`\n  ${chain}:`);
+    for (const a of rows) {
+      const live = isEnabled(a);
+      console.log(
+        `    ${live ? "LIVE    " : "disabled"} ${a.symbol.padEnd(6)} ${String(a.decimals).padStart(2)}dp  ` +
+          `${a.tokenProgram.padEnd(11)} ${a.hazards.length} hazard(s)`
+      );
+      for (const h of a.hazards) console.log(`               ⚠ ${h}: ${HAZARD_CONSEQUENCE[h]}`);
+    }
+  }
+  const usdc = QUOTE_ASSETS.find((a) => a.key === "solana:usdc");
+  const usdg = QUOTE_ASSETS.find((a) => a.key === "solana:usdg");
+  console.log(
+    "\n  ⚠ SOLANA STABLE COMPARISON — the signed choice, and why:\n" +
+      `      USDC  ${usdc?.hazards.length} hazard(s)  (plain legacy SPL)\n` +
+      `      USDG  ${usdg?.hazards.length} hazard(s)  (Token-2022; transfer fee 0 bps TODAY,\n` +
+      "                          authority 2apBGMsS… can switch it on at any time)\n" +
+      "      A fee switched on later makes every pool holding USDG lose value on\n" +
+      "      transfer while its STORED reserve says otherwise. USDC is the signed\n" +
+      "      Solana stable (docs/custom-pairs.md §5.6).\n"
+  );
+  console.log(
+    `  ⚠ Token-2022 capability: solana=${TRANSPORT_SUPPORT.solana.token2022}  ` +
+      `non-native transport: solana=${TRANSPORT_SUPPORT.solana.nonNative} ` +
+      `robinhood=${TRANSPORT_SUPPORT.robinhood.nonNative}\n` +
+      "      While those are false the equity class CANNOT be enabled from a row.\n"
+  );
+  console.log("════════════════════════════════════════════════════════\n");
+
+  console.log(
+    failures === 0
+      ? "The quote-asset registry holds.\n"
+      : `${failures} check(s) FAILED.\n`
+  );
+  process.exit(failures === 0 ? 0 : 1);
+
+})();

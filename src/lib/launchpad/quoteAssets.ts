@@ -1,0 +1,407 @@
+// The quote-asset registry — what a launch may be priced and traded against.
+//
+// ╔══════════════════════════════════════════════════════════════════════════╗
+// ║  THIS FILE IS A SOURCE OF TRUTH, NOT A CONVENIENCE.                      ║
+// ╚══════════════════════════════════════════════════════════════════════════╝
+//
+// ── WHY IT EXISTS BEFORE THE CURVE DOES ──
+// docs/custom-pairs-plan.md §1.5 orders the registry ahead of the curve, and
+// the reason is one immutable: `autoTriggerMarketCap` is a constructor argument
+// on the Big Red vault, which `createLaunch` deploys INLINE, and the vault has
+// no setter. A market created before the registry can supply the quote's
+// decimals and valuation therefore carries a permanently wrong trigger — 1e12
+// too large and the one-shot never arms; 1e12 too small and it fires at the
+// thinnest depth the market will ever have. There is no correcting it after.
+//
+// ── THE TWO AXES, AND THE SECOND ONE HIDES BEHIND THE FIRST ──
+//   DECIMALS   a 6-decimal quote needs raw values 1e12 apart from an 18-decimal
+//              one. Mechanical — and `verification` below makes it RE-checkable
+//              against the chain, not merely checked once.
+//   VALUATION  an asset whose UNIT PRICE differs from the chain's native coin
+//              needs different values EVEN AT MATCHING DECIMALS.
+//              `verify-curve-parity` §2 proves quote-scale invariance for the
+//              decimals axis and says nothing about this one.
+//
+// ⚠️ `initVirtualQuoteRaw` is the valuation axis and it is the most dangerous
+// number in this file. If it is wrong for a row, every market launched against
+// that row carries a permanently wrong Big Red trigger, and NO LATER GATE
+// CATCHES IT, because a wrong number is perfectly self-consistent. Its only
+// defence is that its INPUTS stay verifiable — which is why `verification` is
+// structured data a machine can execute, not prose a human can skim.
+//
+// ── ENABLEMENT IS DERIVED, NOT DECLARED ──
+// `enabled` is deliberately NOT a field. See `isEnabled()`.
+
+/** Which launchpad a quote asset belongs to. Mirrors `FeeChain`: the two chains
+ *  that run a Sigma curve, not every chain the app can price. */
+export type QuoteChain = "solana" | "robinhood";
+
+/** The class a creator picks, per the signed D2 decision (docs/custom-pairs.md
+ *  §5.5): a creator chooses a CLASS and it resolves to that chain's entry. */
+export type QuoteClass = "native" | "stable" | "equity";
+
+/** Which token program owns the mint. `erc20` is the EVM answer and is not a
+ *  Solana value — a type that excuses a wrong member stops meaning anything. */
+export type TokenProgram = "native" | "spl-token" | "token-2022" | "erc20";
+
+/**
+ * Issuer capabilities that change what an AMM may assume.
+ *
+ * ⚠️ PRESENCE IS THE HAZARD, NOT THE CURRENT VALUE. `transferFeeConfig` at 0 bps
+ * with a live authority is not "no fee" — it is "no fee until the issuer says
+ * otherwise", and the curve would then credit what it ASKED for rather than what
+ * ARRIVED. Every flag is a capability an issuer holds, not a state it is in.
+ */
+export type QuoteHazard =
+  | "permanent-delegate"
+  | "pausable"
+  | "freezable"
+  | "transfer-fee"
+  | "transfer-hook"
+  | "scaled-ui-amount"
+  | "mintable";
+
+/** What each hazard actually does, printed by the gate's summary so the
+ *  consequence is on screen rather than in a reader's head. */
+export const HAZARD_CONSEQUENCE: Record<QuoteHazard, string> = {
+  "permanent-delegate":
+    "issuer can move or burn from a pool vault with no signature from it",
+  pausable: "issuer can make every transfer revert — sells included",
+  freezable: "issuer can freeze an individual account, including a pool vault",
+  "transfer-fee":
+    "a fee exists or can be switched on; fee-on-transfer desyncs stored reserves",
+  "transfer-hook":
+    "a hook is armed; if one is installed later every swap begins failing",
+  "scaled-ui-amount":
+    "displayed = raw x multiplier; raw is safe, every derived display figure is not",
+  mintable: "supply can still grow",
+};
+
+/**
+ * How a verified number can be CHECKED AGAIN. Structured so the gate can run it
+ * (`--online`) rather than trusting a sentence that ages silently.
+ */
+export type Verification =
+  | {
+      readonly method: "solana-rpc";
+      readonly mint: string;
+      /** Probe keys the gate knows how to evaluate, and their expected values. */
+      readonly expect: Readonly<Record<string, string | number>>;
+      readonly checkedOn: string;
+    }
+  | {
+      readonly method: "repo-constant";
+      readonly file: string;
+      readonly symbol: string;
+      readonly checkedOn: string;
+    }
+  | {
+      readonly method: "ledger-registry";
+      /** Already verified on chain by src/lib/ledger/assets.ts, whose deposit
+       *  watcher asserts decimals() at boot and refuses to start on a mismatch. */
+      readonly chainKey: string;
+      readonly checkedOn: string;
+    };
+
+export type QuoteAsset = {
+  readonly key: string;
+  readonly chain: QuoteChain;
+  readonly class: QuoteClass;
+  readonly symbol: string;
+  /** Solana mint, EVM contract address (lowercase), or null for the chain's
+   *  native coin. Null is the registry's `Pubkey::default()` / `address(0)`. */
+  readonly address: string | null;
+  /** VERIFIED. A wrong value does not throw — it multiplies or divides by a
+   *  power of ten. `verification` is how it STAYS verified. */
+  readonly decimals: number;
+  readonly tokenProgram: TokenProgram;
+  readonly hazards: readonly QuoteHazard[];
+  /** ⚠️ THE VALUATION AXIS. Null means uncalibrated, which blocks enablement. */
+  readonly initVirtualQuoteRaw: bigint | null;
+  readonly minBuyQuoteRaw: bigint | null;
+  /** Null means no USD feed exists — under the fail-closed rule the market is
+   *  unpriceable rather than mispriced, which blocks enablement. */
+  readonly usdFeed: string | null;
+  readonly verification: Verification;
+  readonly note?: string;
+};
+
+/**
+ * ⚠️ WHAT THE PROGRAMS CAN ACTUALLY HOLD TODAY. Enablement is derived from this
+ * table, so flipping a flag is a claim about DEPLOYED CODE, not an intention.
+ *
+ * `nonNative` is false for a reason wider than Token-2022: there is no quote
+ * vault of any kind. Solana's curve holds lamports on the Market PDA and the
+ * EVM curve takes `msg.value`, so no SPL quote works either.
+ */
+export const TRANSPORT_SUPPORT: Readonly<
+  Record<QuoteChain, { readonly nonNative: boolean; readonly token2022: boolean }>
+> = {
+  // Plan Phase I flips `nonNative`; Phase E flips `token2022` (the
+  // Interface<TokenInterface> surgery across three programs).
+  solana: { nonNative: false, token2022: false },
+  // Plan Phase G flips `nonNative`. `token2022` has no meaning on EVM and no
+  // EVM row asks for it.
+  robinhood: { nonNative: false, token2022: false },
+};
+
+export const QUOTE_ASSETS: readonly QuoteAsset[] = [
+  // ── Solana ───────────────────────────────────────────────────────────────
+  {
+    key: "solana:native",
+    chain: "solana",
+    class: "native",
+    symbol: "SOL",
+    address: null,
+    decimals: 9,
+    tokenProgram: "native",
+    hazards: [],
+    initVirtualQuoteRaw: 30_000_000_000n, // 30 SOL — the shipped constant
+    minBuyQuoteRaw: 1_000_000n,
+    usdFeed: "oracle:sol-usd",
+    verification: {
+      method: "repo-constant",
+      file: "programs/sigma-launchpad/src/constants.rs",
+      symbol: "INIT_VIRTUAL_SOL",
+      checkedOn: "2026-09-21",
+    },
+    note: "The status quo. Every existing Solana market is this row.",
+  },
+  {
+    key: "solana:usdc",
+    chain: "solana",
+    class: "stable",
+    symbol: "USDC",
+    address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    decimals: 6,
+    tokenProgram: "spl-token",
+    hazards: ["freezable", "mintable"],
+    initVirtualQuoteRaw: null,
+    minBuyQuoteRaw: null,
+    usdFeed: "assumed-dollar",
+    verification: {
+      method: "solana-rpc",
+      mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      expect: { decimals: 6, tokenProgram: "spl-token" },
+      checkedOn: "2026-09-21",
+    },
+    note:
+      "The signed Solana stable (docs/custom-pairs.md §5.6). Plain legacy SPL — " +
+      "the LEAST hazardous quote on this chain by some distance.",
+  },
+  {
+    key: "solana:usdg",
+    chain: "solana",
+    class: "stable",
+    symbol: "USDG",
+    address: "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH",
+    decimals: 6,
+    tokenProgram: "token-2022",
+    hazards: [
+      "permanent-delegate",
+      "freezable",
+      "transfer-fee",
+      "transfer-hook",
+      "mintable",
+    ],
+    initVirtualQuoteRaw: null,
+    minBuyQuoteRaw: null,
+    usdFeed: "assumed-dollar",
+    verification: {
+      method: "solana-rpc",
+      mint: "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH",
+      expect: {
+        decimals: 6,
+        tokenProgram: "token-2022",
+        metadataSymbol: "USDG",
+        // ⚠️ THE LOADED GUN, PINNED. 0 bps today with a live authority. If this
+        // probe ever returns non-zero, every pool holding USDG is already
+        // losing value on transfer and its stored reserve is already wrong.
+        transferFeeBasisPoints: 0,
+      },
+      checkedOn: "2026-09-21",
+    },
+    note:
+      "⚠️ NOT the same shape as Solana USDC: Token-2022 with a permanent delegate, " +
+      "an armed transfer hook, and a SWITCHABLE transfer fee (0 bps now, authority " +
+      "2apBGMsS6ti9RyF5TwQTDswXBWskiJP2LD4cUEDqYJjk). Recorded so the comparison " +
+      "against USDC is on the record rather than in someone's memory.",
+  },
+  {
+    key: "solana:strcx",
+    chain: "solana",
+    class: "equity",
+    symbol: "STRCx",
+    address: "Xs78JED6PFZxWc2wCEPspZW9kL3Se5J7L5TChKgsidH",
+    decimals: 8,
+    tokenProgram: "token-2022",
+    hazards: [
+      "permanent-delegate",
+      "pausable",
+      "freezable",
+      "transfer-hook",
+      "scaled-ui-amount",
+      "mintable",
+    ],
+    initVirtualQuoteRaw: null,
+    minBuyQuoteRaw: null,
+    // ⚠️ Listed in Hermes, NOT posted on Solana — docs/custom-pairs-plan.md §0.2a.
+    usdFeed: null,
+    verification: {
+      method: "solana-rpc",
+      mint: "Xs78JED6PFZxWc2wCEPspZW9kL3Se5J7L5TChKgsidH",
+      expect: { decimals: 8, tokenProgram: "token-2022" },
+      checkedOn: "2026-09-21",
+    },
+    note:
+      "The v1 equity flagship. ⚠️ DECIMALS ARE 8 — matching neither stable (6) nor " +
+      "native (9). ⚠️ usdFeed is null and that is honest: neither Pyth feed for this " +
+      "wrapper has a price account on Solana mainnet.",
+  },
+
+  // ── Robinhood Chain (EVM, 4663) ──────────────────────────────────────────
+  {
+    key: "robinhood:native",
+    chain: "robinhood",
+    class: "native",
+    symbol: "ETH",
+    address: null,
+    decimals: 18,
+    tokenProgram: "native",
+    hazards: [],
+    // 4.2 ETH graduation target * 30 / 85. ⚠️ PRICE-CALIBRATED, not merely
+    // decimals-scaled — see the two axes in the header.
+    initVirtualQuoteRaw: 1_482_352_941_176_470_588n,
+    minBuyQuoteRaw: null,
+    usdFeed: "oracle:eth-usd",
+    verification: {
+      method: "repo-constant",
+      file: "scripts/evm/deploy-launchpad.ts",
+      symbol: "GRADUATION_TARGET_WEI",
+      checkedOn: "2026-09-21",
+    },
+    note:
+      "minBuyQuoteRaw is null because it is not a constant: the deploy script " +
+      "divides a USD minimum by a --eth-usd rate typed at the command line.",
+  },
+  {
+    key: "robinhood:usdg",
+    chain: "robinhood",
+    class: "stable",
+    symbol: "USDG",
+    address: "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+    decimals: 6,
+    tokenProgram: "erc20",
+    hazards: ["freezable", "mintable"],
+    initVirtualQuoteRaw: null,
+    minBuyQuoteRaw: null,
+    usdFeed: "assumed-dollar",
+    verification: {
+      method: "ledger-registry",
+      chainKey: "robinhood",
+      checkedOn: "2026-09-21",
+    },
+    note:
+      "The signed EVM v1 stable. Paxos-issued, canonical:false in the ledger " +
+      "registry — depeg risk independent of Circle.",
+  },
+
+  // ⚠️ NO EVM EQUITY ROW, AND THE ABSENCE IS THE DECISION. STRC does not exist
+  // on 4663 and bridging either wrapper is unverified — see plan §0.1a.
+];
+
+const byKey = new Map(QUOTE_ASSETS.map((a) => [a.key, a]));
+
+/**
+ * ⚠️ ENABLEMENT IS DERIVED, AND THAT IS THE POINT.
+ *
+ * An earlier draft made `enabled` a declared boolean with a gate asserting that
+ * no Token-2022 row was true. That makes early enablement DETECTABLE but not
+ * IMPOSSIBLE: someone flips the boolean, the gate goes red, and the pressure
+ * lands on the gate rather than on the missing program work.
+ *
+ * Deriving it inverts that. To enable a Token-2022 quote you must first flip
+ * `TRANSPORT_SUPPORT[chain].token2022` — a claim about deployed code — and that
+ * flip enables NOTHING on its own, because the calibration and feed
+ * preconditions still hold. There is no single edit that turns a market on.
+ */
+export function disabledReasons(a: QuoteAsset): string[] {
+  const out: string[] = [];
+  const cap = TRANSPORT_SUPPORT[a.chain];
+  if (a.class !== "native" && !cap.nonNative) {
+    out.push(
+      `${a.chain} has no non-native quote transport yet — the curve holds only the ` +
+        `chain's own coin (plan Phase ${a.chain === "solana" ? "I" : "G"})`
+    );
+  }
+  if (a.tokenProgram === "token-2022" && !cap.token2022) {
+    out.push(
+      "Token-2022 is unholdable: every Sigma program binds the legacy SPL token " +
+        "program, so the mint fails to deserialize before any handler runs (plan Phase E)"
+    );
+  }
+  if (a.initVirtualQuoteRaw === null) {
+    out.push(
+      "no curve calibration — launching on a null scale is the permanently-wrong-trigger failure"
+    );
+  }
+  if (a.usdFeed === null) {
+    out.push("no USD feed — under the fail-closed rule the market would be unpriceable");
+  }
+  return out;
+}
+
+export function isEnabled(a: QuoteAsset): boolean {
+  return disabledReasons(a).length === 0;
+}
+
+export function quoteAssetsFor(chain: QuoteChain): readonly QuoteAsset[] {
+  return QUOTE_ASSETS.filter((a) => a.chain === chain);
+}
+
+export function enabledQuoteAssets(chain: QuoteChain): readonly QuoteAsset[] {
+  return quoteAssetsFor(chain).filter(isEnabled);
+}
+
+/** Resolve a CLASS to that chain's entry — the D2 mechanism. */
+export function resolveQuoteClass(chain: QuoteChain, cls: QuoteClass): QuoteAsset | null {
+  const matches = quoteAssetsFor(chain).filter((a) => a.class === cls);
+  if (matches.length === 0) return null;
+  const live = matches.filter(isEnabled);
+  if (live.length === 1) return live[0];
+  if (live.length > 1) {
+    throw new Error(
+      `quoteAssets: class "${cls}" on ${chain} resolves to ${live.length} enabled ` +
+        `assets (${live.map((a) => a.key).join(", ")}). A class must name exactly one.`
+    );
+  }
+  return null;
+}
+
+export function quoteAssetByKey(key: string): QuoteAsset | null {
+  return byKey.get(key) ?? null;
+}
+
+/**
+ * THE ADMISSION CHECK — the one question a creation path asks.
+ *
+ * Refuses rather than dropping: a creation flow that silently ignores an
+ * unsupported quote is the `pairUsdc` defect (docs/custom-pairs.md §3), where a
+ * live toggle wrote a flag no contract ever read.
+ */
+export function quoteAdmissionError(chain: QuoteChain, key: string): string | null {
+  const a = byKey.get(key);
+  if (!a) return `Unknown quote asset "${key}".`;
+  if (a.chain !== chain) {
+    return `${a.symbol} is a ${a.chain} quote asset and cannot be used on ${chain}.`;
+  }
+  const why = disabledReasons(a);
+  if (why.length > 0) {
+    return `${a.symbol} cannot be used as a quote asset yet: ${why.join("; ")}.`;
+  }
+  return null;
+}
+
+export function needsToken2022Support(a: QuoteAsset): boolean {
+  return a.tokenProgram === "token-2022";
+}
