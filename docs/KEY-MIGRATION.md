@@ -66,9 +66,9 @@ Generated 2026-09-13 with `solana-keygen new --no-bip39-passphrase --silent`.
 | `prediction_escrow-keypair.json` | Deploy keypair — prediction markets escrow |
 | `bounty_escrow-keypair.json` | Deploy keypair — Bag Work bounty escrow |
 | `sigma_dex-keypair.json` | Deploy keypair — Sigma DEX (AMM, graduation target) |
-| `sigma_dex_testonly-keypair.json` | **Byte-identical copy of `sigma_dex-keypair.json`.** The test-only twin deliberately loads at the real DEX's address (`tests/big-red.ts:17`, `Anchor.toml`). **Never deploy this program.** |
+| `sigma_dex_testonly-keypair.json` | **Byte-identical copy of `sigma_dex-keypair.json`** — same sha256, same pubkey `3bEepHPctbuJ…`. ⚠️ **ORPHANED 2026-09-21:** the crate it belonged to was deleted in Phase C. No key material is at stake (the file it copies remains), but a keypair whose name says "testonly" and whose bytes load at the LIVE DEX address is a foot-gun with no remaining purpose. Delete it from `~/.sigma-keys/` at your convenience; the repo's copy under `target/deploy/` is already gone. |
 | `sigma_launchpad-keypair.json` | Deploy keypair — bonding-curve launchpad |
-| `sigma_launchpad_bigred-keypair.json` | Deploy keypair — Big Red V2 launchpad fork |
+| `sigma_launchpad_bigred-keypair.json` | Deploy keypair — Big Red V2 launchpad fork. ⚠️ **ORPHANED 2026-09-21:** the fork crate was deleted in Phase C and Big Red now ships inside `sigma_launchpad`. Unlike the testonly copy above this is a UNIQUE key (`Ax1eYH4pVkvv…`), never deployed to any cluster. **Keep it backed up, do not delete it** — if anything ever did land at that id, this is the only key that could touch it. |
 | `diamonds_settlement-keypair.json` | Deploy keypair — diamonds settlement (separate Anchor workspace) |
 | `diamonds-treasury-devnet.json` | Diamonds fee/proceeds recipient |
 | `diamonds-dispenser-devnet.json` | Server-side hot wallet delivering won cNFTs |
@@ -181,25 +181,41 @@ diamonds `README.md`.
 
 ---
 
-## 6. The IDL trap — `sigma_dex.json`
+## 6. The IDL trap — `sigma_dex.json` — **CLOSED 2026-09-21 (Phase C)**
 
-`sigma-dex-testonly` declares `#[program] pub mod sigma_dex`, the same module
-name as the real crate. Anchor names the IDL after the module, so **every
-`anchor build` overwrites `target/idl/sigma_dex.json` with the test-only twin's
-IDL**, which is missing `initialize_config`'s `program_data` account (the
-upgrade-authority gate) and embeds bigred's ID as a PDA seed.
+> ⚠️ This section described a live hazard from 2026-09-13 to 2026-09-21. The
+> hazard is gone, and the workaround below it is no longer needed. It is kept
+> because the trap is easy to recreate and this is the only record of its shape.
 
-`scripts/devnet-smoke.ts:84` and `scripts/launchpad-e2e.ts:66` read that file
-against the **real** DEX. After any `anchor build`, regenerate it:
+**What it was.** `sigma-dex-testonly` declared `#[program] pub mod sigma_dex` —
+the same module name as the real crate. Anchor names the IDL after the MODULE,
+not the crate, so **every `anchor build` overwrote `target/idl/sigma_dex.json`
+with the test-only twin's IDL**, which was missing `initialize_config`'s
+`program_data` account (the upgrade-authority gate) and embedded bigred's ID as
+a PDA seed. `scripts/devnet-smoke.ts:84` and `scripts/launchpad-e2e.ts:66` read
+that file against the **real** DEX, so a routine build silently swapped the
+interface they validated against.
+
+**Why it is closed.** Phase C merged Big Red into `sigma-launchpad` and deleted
+both `programs/sigma-launchpad-bigred` and `programs/sigma-dex-testonly`. Only
+one crate now declares `pub mod sigma_dex`, so `anchor build` emits the real
+IDL and there is nothing to regenerate afterwards. The on-disk file was verified
+correct at closure: description "Sigma DEX — own constant-product AMM", and
+`initialize_config` listing `config, payer, program_data, system_program`.
+
+**The generalisation, which still applies.** Two crates that share a `#[program]`
+module name share one IDL path, and the last build wins. If a duplicate crate is
+ever reintroduced — for any reason — give it a distinct module name, or it will
+quietly overwrite its twin's IDL again. `scripts/mainnet-deploy.sh` keeps both
+dead crate names in `FORBIDDEN` as a guard against exactly that recreation.
+
+If you ever need the manual regeneration again:
 
 ```bash
 anchor idl build -p sigma_dex --skip-lint -o target/idl/sigma_dex.json -t target/types/sigma_dex.ts
 ```
 
-Verify with: the description should read "Sigma DEX — own constant-product AMM",
-not "TEST-ONLY duplicate", and `initialize_config` must list `program_data`.
-
-Also: **workspace-root `cargo build-sbf` produces an empty 896-byte
+Still true, unrelated to the trap: **workspace-root `cargo build-sbf` produces an empty 896-byte
 `sigma_dex.so`** because the launchpads depend on sigma-dex with the `cpi`
 feature, which implies `no-entrypoint`. Always build via `anchor build`, which
 builds each program separately.

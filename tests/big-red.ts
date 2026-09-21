@@ -2,35 +2,35 @@
  * Big Red Button V2 — Anchor integration tests.
  * Program under test: programs/sigma-launchpad (Big Red was merged in — Phase C, 2026-09-21).
  *
- * ── THE AUDITED DEX IS NEVER TOUCHED ────────────────────────────────────────
- * Big Red CPIs the DEX (seed_pool / swap / add_liquidity), and the real DEX only
- * trusts the ORIGINAL launchpad's id as the seed_pool caller. Rather than edit or
- * redeploy `programs/sigma-dex`, the firing tests run against a TEST-ONLY DUPLICATE
- * — `programs/sigma-dex-testonly` — which is byte-identical EXCEPT its
- * LAUNCHPAD_PROGRAM_ID trusted the bigred fork. ⚠️ AFTER THE PHASE C MERGE THIS
- * DUPLICATE IS REDUNDANT: Big Red lives at the real launchpad id, which the REAL
- * sigma-dex already trusts. Repointing these tests at sigma-dex and deleting
- * sigma-dex-testonly is follow-up work. The duplicate keeps the real DEX's
- * declare_id and reuses its deploy keypair, so on the local validator it loads at
- * the exact address the fork CPIs. The audited `programs/sigma-dex` is left 100%
- * untouched and is NOT deployed in tests.
+ * ── THE REAL DEX, NOT A MIRROR OF IT ───────────────────────────────────────
+ * Big Red CPIs the DEX (seed_pool / swap / add_liquidity), and the DEX trusts
+ * exactly one seed_pool caller: PDA([b"market", mint], LAUNCHPAD_PROGRAM_ID),
+ * hardcoded so a compromised Config.authority cannot repoint it.
+ *
+ * That constraint is why a duplicate used to exist. While Big Red lived in a
+ * fork with its own program id, the fork could not satisfy it, so the firing
+ * tests ran against `programs/sigma-dex-testonly` — byte-identical to sigma-dex
+ * except for a repointed LAUNCHPAD_PROGRAM_ID, deployed at the real DEX's
+ * address using a copy of its keypair.
+ *
+ * ⚠️ BOTH THE FORK AND THE DUPLICATE ARE GONE (Phase C, 2026-09-21). Big Red is
+ * in `sigma-launchpad` at the real launchpad id, which the REAL sigma-dex
+ * already trusts — so these tests now deploy and exercise the program that
+ * actually ships. A maintained duplicate is a silent-divergence generator: the
+ * first time someone fixes one and forgets the other, the tests certify
+ * behaviour that nothing deploys.
  *
  * ── HOW TO RUN ──────────────────────────────────────────────────────────────
- * Prereqs (one-time):
- *   1. `cp target/deploy/sigma_dex-keypair.json target/deploy/sigma_dex_testonly-keypair.json`
- *      (already done by the setup — pins the duplicate to the real DEX address).
- *   2. `anchor build` (generates IDLs for sigma_launchpad + sigma_dex_testonly;
- *      after that you can swap the `as Program<any>` casts for the generated types).
- *   3. Anchor.toml [programs.localnet] must list (the real sigma_dex is intentionally
- *      NOT listed → not deployed):
+ *   1. `anchor build`
+ *   2. Anchor.toml [programs.localnet] lists both:
  *         sigma_launchpad = "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE"
- *         sigma_dex_testonly      = "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
+ *         sigma_dex       = "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
  *
  * Two waves (mirrors the testing plan):
  *   • ACCRUAL / CONFIG / RECLAIM — touch only the launchpad. Run as-is:
  *         anchor test
- *   • FIRING (graduate → migrate → execute_big_red) — needs the test-DEX duplicate.
- *     The fork keeps its own id; nothing about the real DEX changes. Enable with:
+ *   • FIRING (graduate → migrate → execute_big_red) — CPIs the DEX, so it needs
+ *     sigma_dex deployed on the same validator. Enable with:
  *         BIGRED_FIRING=1 anchor test
  *     (Local validator airdrop is unlimited, so reaching the ~85 SOL graduation
  *     threshold is cheap.)
@@ -55,7 +55,7 @@ import {
 } from "@solana/spl-token";
 import { assert } from "chai";
 
-// Run the firing suites only when the test-DEX duplicate is deployed (see header).
+// Run the firing suites only when sigma_dex is deployed alongside (see header).
 const RUN_FIRING = process.env.BIGRED_FIRING === "1";
 const firingDescribe = RUN_FIRING ? describe : describe.skip;
 
@@ -63,18 +63,22 @@ const provider = anchor.AnchorProvider.env();
 anchor.setProvider(provider);
 const connection = provider.connection;
 
-const launchpad = anchor.workspace.SigmaLaunchpadBigred as Program<any>;
-// DEX program handle (IDL + program id 3bEepHPc). Anchor emits one IDL per program
-// id, and the test-only duplicate shares the real DEX's id, so we reference SigmaDex
-// here — the interface is identical. The BYTECODE deployed at that address on the
-// local validator is the TEST-ONLY duplicate `sigma_dex_testonly` (Anchor.toml
-// [programs.localnet]), which trusts the fork. The audited sigma-dex is never
-// deployed or touched.
+const launchpad = anchor.workspace.SigmaLaunchpad as Program<any>;
+// DEX program handle (IDL + program id 3bEepHPc) — the REAL sigma-dex, which is
+// also the bytecode the local validator loads. It trusts exactly one seed_pool
+// caller, PDA([b"market", mint], LAUNCHPAD_PROGRAM_ID), and since Phase C that
+// id is the merged sigma-launchpad these tests drive.
 const dex = anchor.workspace.SigmaDex as Program<any>;
 
 // Fee constants mirrored from the program (programs/sigma-launchpad/src/constants.rs).
 const TRADE_FEE_BPS = 130;
-const CREATOR_FEE_BPS = 45;
+// ⚠️ WAS 45, AND THE PROGRAM SAYS 50. A pre-existing defect, not merge fallout:
+// the assertion below reads "vault grew by exactly the 0.45% slice" while
+// `split_trade_fee` credits 0.50%. It would FAIL if run, and was masked because
+// these tests need a local validator and are not in `verify:all`. A test that
+// asserts the wrong split is worse than no test — it invites someone to "fix"
+// the program to match it.
+const CREATOR_FEE_BPS = 50;
 const BPS = 10_000;
 const MIN_MANUAL_REFIRE = 100_000_000; // 0.1 SOL
 
@@ -349,7 +353,7 @@ before(async () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// WAVE 1 — accrual / config / reclaim (no DEX, runs under the fork's own id)
+// WAVE 1 — accrual / config / reclaim (launchpad only, no DEX involved)
 // ═══════════════════════════════════════════════════════════════════════════
 describe("Big Red V2 — accrual, config & reclaim", () => {
   it("redirects exactly the 0.45% creator slice into the vault on a buy", async () => {
@@ -369,7 +373,7 @@ describe("Big Red V2 — accrual, config & reclaim", () => {
 
     const after = await connection.getBalance(vault);
     const expectedSlice = solIn.muln(CREATOR_FEE_BPS).divn(BPS).toNumber();
-    assert.equal(after - before, expectedSlice, "vault grew by exactly the 0.45% slice");
+    assert.equal(after - before, expectedSlice, "vault grew by exactly the 0.50% slice");
   });
 
   it("disabled market: nothing accrues to the vault (baseline byte-identical)", async () => {
@@ -453,7 +457,7 @@ describe("Big Red V2 — accrual, config & reclaim", () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// WAVE 2 — end-to-end firing (needs the original-id deploy; BIGRED_FIRING=1)
+// WAVE 2 — end-to-end firing (needs sigma_dex on the validator; BIGRED_FIRING=1)
 // ═══════════════════════════════════════════════════════════════════════════
 firingDescribe("Big Red V2 — end-to-end firing", () => {
   it("HAPPY PATH: accrue → graduate → migrate → AUTO fire delivers to the creator", async () => {

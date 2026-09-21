@@ -7,6 +7,26 @@ register of **open questions** that refuses to answer them, because every one ha
 a default that gets chosen silently by whoever writes the first line of code. One
 has now been answered by the founder; the other fourteen have not.
 
+> ⚠️ **CODE-STATE ADDENDUM, 2026-09-21.** §2 below records what the code did on
+> 2026-09-20, and three of its premises have since changed. The DECISIONS are
+> untouched; only the terrain they were surveyed on moved.
+>
+> * **The fork crate is gone.** Phase C merged `sigma-launchpad-bigred` into
+>   `sigma-launchpad` and deleted it, so every `programs/sigma-launchpad-bigred/…`
+>   path below is dangling — the same lines now live in `programs/sigma-launchpad/`.
+>   `verify-fork-parity.mjs` was retired with it.
+> * **`sigma-dex-testonly` is gone too**, deleted for the same reason: it was a
+>   byte-identical copy of `sigma-dex` whose only difference was a
+>   `LAUNCHPAD_PROGRAM_ID` pointing at the fork. `tests/big-red.ts` now exercises
+>   the real DEX.
+> * **The Squads strip is DONE** (Phase A) — all 29 occurrences across 12 files,
+>   both shipped IDL JSONs included. The ⚠️ note in §3 that sizes the strip is
+>   now a record of what was done, not work outstanding.
+>
+> Unchanged and still the point: the authority guarantee is **procedural, not
+> structural**, because the key that holds the authority role is also the BPF
+> upgrade authority. Deleting a crate did not change that.
+
 The feature: a creator picks what their token is priced and traded against —
 native coin, a stablecoin, or an approved tokenized stock/ETF — instead of the
 one asset the curve is deployed with. pump.fun calls this **Custom Pairs**

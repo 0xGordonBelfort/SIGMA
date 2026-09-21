@@ -18,17 +18,24 @@
 #   CU_PRICE                 micro-lamports per CU (default 1000)
 #
 # ── WHY THE WHITELIST IS A HARD FAIL, NOT A CONVENTION ──────────────────────
-# sigma_dex_testonly's keypair is a BYTE-IDENTICAL COPY of sigma_dex's (verified
-# 2026-09-13: both resolve to 3bEepHPctbuJ…). It exists so the Big Red tests can
-# load a modified DEX at the real DEX's address on localnet. Consequently a typo
-# selecting the wrong keypair path does not error — it silently targets the LIVE
-# DEX. Name-based exclusion alone is not enough, so this script also refuses if
-# any two program keypairs resolve to the same pubkey, which catches the whole
-# class rather than one instance.
+# Both FORBIDDEN crates were DELETED in Phase C (2026-09-21). Their entries stay
+# here on purpose: this list is no longer "do not deploy these", it is "do not
+# recreate these and then deploy them". The hazards that earned the entries are
+# properties of the SHAPE, not of the two dead directories.
 #
-# sigma_launchpad_bigred is likewise excluded: NEXT_PUBLIC_LAUNCHPAD_BIGRED stays
-# unset, nothing addresses the fork's own id, and its on-chain parity has never
-# been exercised. Deploying it would spend ~6.5 SOL of real rent on dead weight.
+# sigma_dex_testonly's keypair was a BYTE-IDENTICAL COPY of sigma_dex's (verified
+# 2026-09-13: both resolved to 3bEepHPctbuJ…). It existed so the Big Red tests
+# could load a modified DEX at the real DEX's address on localnet. Consequently a
+# typo selecting the wrong keypair path did not error — it silently targeted the
+# LIVE DEX. Name-based exclusion alone is not enough, so this script also refuses
+# if any two program keypairs resolve to the same pubkey, which catches the whole
+# class rather than one instance. That generic check (step 5) is the part that
+# still does real work.
+#
+# sigma_launchpad_bigred was the Big Red fork, deployed in place at the main
+# launchpad's id. Its own id was never addressed by anything and its on-chain
+# parity was never exercised; deploying it would have spent ~6.5 SOL of real rent
+# on dead weight. Big Red now ships inside sigma_launchpad, which IS whitelisted.
 #
 # ── WHAT THIS MUTATES ───────────────────────────────────────────────────────
 # Fresh mainnet ids mean declare_id! must change, because Anchor rejects every
@@ -193,7 +200,7 @@ for e in "${WHITELIST[@]}"; do
   fi
 done
 
-step "5 · keypair collision check (catches the testonly class generically)"
+step "5 · keypair collision check (catches the shared-keypair class generically)"
 if [ "$LIVE" = "1" ]; then
   SEEN=""
   for e in "${WHITELIST[@]}"; do
@@ -263,8 +270,8 @@ say "   $REPO/Anchor.toml"
 printf '     %s\n' "${ROOT_ENTRIES[@]}"
 say "   $DIAMONDS_WS/Anchor.toml"
 printf '     %s\n' "${DIA_ENTRIES[@]}"
-say "   sigma_dex_testonly and sigma_launchpad_bigred are deliberately ABSENT —"
-say "   neither is deployed to a real cluster, and testonly shares the DEX id."
+say "   sigma_dex_testonly and sigma_launchpad_bigred are ABSENT because both"
+say "   crates were DELETED (Phase C) — Big Red ships inside sigma_launchpad now."
 if [ "$LIVE" = "1" ]; then
   write_mainnet_section "$REPO/Anchor.toml" "${ROOT_ENTRIES[@]}"
   write_mainnet_section "$DIAMONDS_WS/Anchor.toml" "${DIA_ENTRIES[@]}"
@@ -361,12 +368,12 @@ if [ "$LIVE" = "1" ]; then
   sed 's/^/     /' "$VOUT"
   MATCHES=$(grep -c '✓ MATCHES' "$VOUT" || true)
   say ""
-  # launchpad_bigred keeps its devnet id and will read NOT DEPLOYED on mainnet.
-  # That is correct and expected — it is deliberately excluded from this deploy.
+  # Five whitelisted programs, five ✓ MATCHES. The verifier no longer emits a
+  # sixth "bigred / NOT DEPLOYED" line — that crate and its id are gone.
   [ "${MATCHES:-0}" -ge 5 ] || die "verifier reported ${MATCHES:-0} '✓ MATCHES', expected 5.
   Live mainnet bytecode does NOT match the local builds. Do NOT cut Vercel over.
   Full output: $VOUT"
-  say "   ✓ all five match local builds (bigred reads NOT DEPLOYED, as intended)"
+  say "   ✓ all five match local builds"
 else
   say "   [dry-run] would repoint PROGRAMS to the five mainnet ids, run the"
   say "   verifier against $RPC, and require 5 '✓ MATCHES' before continuing."

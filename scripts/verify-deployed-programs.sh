@@ -64,9 +64,20 @@ sha() { # sha256 of stdin → hex
 
 # id | human name | candidate .so files (space-separated) to compare against.
 #
-# Fzxqunrgot… (the launchpad id) is listed against BOTH launchpad builds so the
-# report tells you which bytecode is actually live there — the original, or the
-# in-place Big Red fork upgrade.
+# Fzxqunrgot… (the launchpad id) has ONE candidate build again. It used to have
+# two — `sigma_launchpad.so` and the fork's `sigma_launchpad_bigred.so` — because
+# the fork was deployed in place at the launchpad's own id, and the report had to
+# say which of the two was live. Phase C (2026-09-21) merged Big Red into
+# `sigma-launchpad`, deleted the fork crate, and `anchor build` no longer emits
+# `sigma_launchpad_bigred.so` at all. Leaving it listed would have been worse than
+# useless: a STALE pre-merge .so sitting in target/deploy from the last fork build
+# would still hash-match a pre-merge chain and report ✓ against a binary this repo
+# can no longer produce.
+#
+# The fork's OWN id (Ax1eYH4pVkvv…) is gone from this list for the same reason. It
+# was never deployed to any cluster — it read NOT DEPLOYED by design — so removing
+# it loses no coverage, and keeping it would have pointed at a build that no longer
+# exists.
 #
 # .so RESOLUTION: a bare filename resolves under $DEPLOY_DIR ($REPO/target/deploy).
 # A token containing "/" resolves against $REPO instead. That is what makes
@@ -74,13 +85,15 @@ sha() { # sha256 of stdin → hex
 # (src/lib/diamonds/onchain/program), not the root one, so it never appears in
 # $REPO/target/deploy and was silently unverifiable before.
 #
-# ⚠️ sigma_dex_testonly is deliberately ABSENT and must stay absent. It shares the
-# real DEX's keypair by design (tests/big-red.ts), so it loads at the DEX's own
-# address. It is a localnet-only fixture; verifying or deploying it against a real
-# cluster would target the live DEX id.
+# ⚠️ sigma_dex_testonly WAS deliberately absent here, and is now deleted outright
+# (Phase C). It was a byte-identical copy of sigma-dex differing only in its
+# LAUNCHPAD_PROGRAM_ID, and it carried a COPY OF THE REAL DEX'S KEYPAIR so it
+# would load at the DEX's own address on localnet. That is why it was never
+# allowed near a real cluster: a wrong path did not error, it targeted the live
+# DEX. The merge removed its reason to exist; `scripts/mainnet-deploy.sh` still
+# names it in FORBIDDEN, which is now a guard against RECREATING it.
 PROGRAMS=(
-  "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE|launchpad (original id)|sigma_launchpad.so sigma_launchpad_bigred.so"
-  "Ax1eYH4pVkvv27wVWJd3UWvHZ1Bazd35QoGmrd7UDxYC|launchpad bigred (own keypair id)|sigma_launchpad_bigred.so"
+  "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE|launchpad (Big Red merged in)|sigma_launchpad.so"
   "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg|sigma_dex|sigma_dex.so"
   "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz|prediction_escrow|prediction_escrow.so"
   "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD|bounty_escrow|bounty_escrow.so"
@@ -160,15 +173,13 @@ done
 cat <<'NOTE'
 Next:
   • Any id showing NOT DEPLOYED  → deploy that program from HEAD.
-  • Fzxqunrgot… MATCHES sigma_launchpad.so        → the ORIGINAL launchpad; the
-    in-place Big Red upgrade has not happened. NEXT_PUBLIC_LAUNCHPAD_BIGRED must
-    stay UNSET. This is the expected devnet state as of 2026-09-13.
-  • Fzxqunrgot… MATCHES sigma_launchpad_bigred.so → the fork is live at the
-    launchpad id; set NEXT_PUBLIC_LAUNCHPAD_BIGRED=1 in lockstep. Never set that
-    flag on the strength of Ax1eYH… being deployed — the client addresses the
-    launchpad id, not the fork's own id.
+  • Fzxqunrgot… MATCHES sigma_launchpad.so        → the live launchpad is HEAD.
+    Since Phase C that single build CONTAINS Big Red, so this no longer tells you
+    whether Big Red is live — one binary is now both answers. To check that, read
+    the IDL (`configure_big_red` / `execute_big_red` present?) or probe for a
+    BigRedState PDA; `NEXT_PUBLIC_LAUNCHPAD_BIGRED` is a UI flag, not evidence.
   • Any "MATCHES NONE"            → live code is stale vs HEAD (possibly a
-    pre-audit build). Redeploy from HEAD and re-run this.
+    pre-audit, or pre-Phase-C-merge, build). Redeploy from HEAD and re-run this.
   • Check the Authority line is the upgrade key you control before any upgrade.
     Post-migration that is 2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp; the old
     authority HmvhvxnusrwAuFUu3CDL2cZfbFedsVWC8v5Y3ta8prbp is LOST, and anything

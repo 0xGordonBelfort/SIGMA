@@ -1,7 +1,27 @@
 # The Market account layout is shared, and stays shared
 
-**Status: resolved.** Option A is implemented. There is nothing to migrate,
-because the fields that would have needed migrating never live on `Market`.
+**Status: resolved, and since 2026-09-21 unfalsifiable by construction.**
+Option A is implemented. There is nothing to migrate, because the fields that
+would have needed migrating never live on `Market`.
+
+> ⚠️ **PHASE C (2026-09-21): THERE IS NO LONGER A SECOND PROGRAM.**
+> `programs/sigma-launchpad-bigred` was merged into `programs/sigma-launchpad`
+> and deleted. Everything below describes a TWO-PROGRAM world and every path it
+> cites into the fork crate is dangling — read those as history.
+>
+> The invariant itself did not weaken; it stopped being a risk. It used to say
+> "two programs deployed at one id agree on `Market`'s bytes", which had to be
+> asserted by a gate (`verify-fork-parity.mjs`, now retired) because two crates
+> can drift. One crate cannot disagree with itself.
+>
+> What still matters, and is the reason this file is kept: `BigRedState` remains
+> a SIBLING PDA (`["bigred_state", mint]`), NOT fields appended to `Market`. That
+> was the design choice that made in-place deployment safe, and it is still the
+> reason markets created before Big Red are readable today. Appending those four
+> fields to `Market` would be an account-layout break wearing a refactor's
+> clothes — as true with one program as with two. See
+> `programs/sigma-launchpad/src/constants.rs` (`BIG_RED_STATE_SEED`,
+> `MARKET_LAYOUT_VERSION`).
 
 ## The invariant
 

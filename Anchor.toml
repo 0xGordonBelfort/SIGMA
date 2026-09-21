@@ -18,14 +18,20 @@ skip-lint = false
 
 [programs.localnet]
 prediction_escrow = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
-# ⚠️ `sigma_launchpad_bigred` was REMOVED here in the Phase C merge (2026-09-21):
-# Big Red now lives in `sigma-launchpad` itself and the fork crate is deleted.
-# `sigma_dex_testonly` remains listed but its reason for existing has dissolved —
-# it is a byte-identical copy of sigma-dex whose ONLY difference is that
-# LAUNCHPAD_PROGRAM_ID pointed at the fork. Big Red is now at the real launchpad
-# id, which the REAL sigma-dex already trusts. Repointing tests/big-red.ts at
-# sigma-dex and deleting the duplicate is follow-up work, not part of the merge.
-sigma_dex_testonly = "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
+# ⚠️ TWO CRATES WERE DELETED HERE (Phase C, 2026-09-21).
+#   `sigma_launchpad_bigred` — Big Red now lives in `sigma-launchpad` itself.
+#   `sigma_dex_testonly`     — a byte-identical copy of sigma-dex whose ONLY
+#                              difference was that LAUNCHPAD_PROGRAM_ID pointed
+#                              at the fork. That reason died with the merge:
+#                              Big Red is at the real launchpad id, which the
+#                              REAL sigma-dex already trusts.
+#
+# So the real `sigma_dex` is now listed and DEPLOYED in tests, where it used to
+# be deliberately withheld. That is the better outcome — the firing tests now
+# exercise the program that actually ships rather than a mirror of it, and there
+# is no second copy to drift out of sync when one is fixed and the other is not.
+sigma_dex = "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
+sigma_launchpad = "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE"
 bounty_escrow = "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"
 
 [programs.devnet]
