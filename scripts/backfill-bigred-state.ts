@@ -233,11 +233,25 @@ async function main() {
   // keeps that key out of a routine, repeatable operation.
   const UPGRADE_AUTHORITY = "2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp";
   if (payer.publicKey.toBase58() === UPGRADE_AUTHORITY) {
+    const mainnet = /mainnet/i.test(RPC);
     console.log(
       "⚠️  WARNING: this payer is ALSO the BPF upgrade authority for every program.\n" +
         "    `init_big_red_state` grants nothing and anyone can send it — fund a\n" +
-        "    throwaway keypair and set BACKFILL_SECRET_KEY instead. Continuing."
+        "    throwaway keypair and set BACKFILL_SECRET_KEY instead."
     );
+    // ⚠️ A NOTE ON DEVNET, A STOP ON MAINNET (founder, 2026-09-21). The key that
+    // can REPLACE THE PROGRAM has no business signing a routine, repeatable,
+    // permissionless instruction. On devnet that is ceremony; on mainnet it is
+    // the whole point of having a throwaway path at all — and "we will use it
+    // next time" is how it never gets used.
+    if (mainnet) {
+      console.log(
+        "\n    REFUSED: this is MAINNET. Set BACKFILL_SECRET_KEY to a throwaway\n" +
+          "    keypair. The upgrade authority does not sign backfills here.\n"
+      );
+      process.exit(1);
+    }
+    console.log("    Continuing — this is not mainnet.");
   }
   const bal = await conn.getBalance(payer.publicKey);
   console.log(`balance   ${(bal / 1e9).toFixed(6)} SOL`);
