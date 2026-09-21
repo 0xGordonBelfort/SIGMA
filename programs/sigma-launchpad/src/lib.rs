@@ -1513,11 +1513,22 @@ pub struct Buy<'info> {
     /// `address =` constraint on the next line, not in the handler.
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
-    /// CHECK: creator fee recipient, pinned to `market.creator`. Present so the
-    /// fork's account ORDINALS match programs/sigma-launchpad exactly — the two
-    /// share one client (buildBuyInstruction), and Anchor matches accounts
-    /// POSITIONALLY, so a fork missing this slot would push every later account
-    /// one position left and fail the `contribution` seed check on every buy.
+    /// CHECK: creator fee recipient, pinned to `market.creator` by the
+    /// `address =` constraint below, so it cannot be redirected by a caller.
+    ///
+    /// ⚠️ ORDINAL 7, AND THE ORDINAL IS THE ABI. Anchor matches accounts
+    /// POSITIONALLY: drop this slot and every later account shifts one position
+    /// left, which surfaces as the `contribution` SEED CHECK failing on every
+    /// buy — an error naming an account that is not the problem. This docblock
+    /// used to justify the slot by fork/main parity; the fork is gone (Phase C
+    /// merged it in) and the reason is now simpler and stronger — it is a live
+    /// instruction's wire format.
+    ///
+    /// `address =` is a PINNED ADDRESS, NOT A PDA, so no client can derive it.
+    /// `accountsPartial` throws "Account `creator` not provided" if it is
+    /// omitted, which is exactly how four tests in tests/big-red.ts failed the
+    /// first time that suite was ever executed. Callers must read it off the
+    /// Market. Anything appended for Token-2022 goes AFTER system_program.
     #[account(mut, address = market.creator)]
     pub creator: AccountInfo<'info>,
     /// Per-contributor record — WRITTEN by PRESALE_FIXED only, but CREATED on

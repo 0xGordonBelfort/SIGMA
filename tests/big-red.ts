@@ -21,10 +21,34 @@
  * behaviour that nothing deploys.
  *
  * ── HOW TO RUN ──────────────────────────────────────────────────────────────
- *   1. `anchor build`
- *   2. Anchor.toml [programs.localnet] lists both:
- *         sigma_launchpad = "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE"
- *         sigma_dex       = "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
+ *       npm run test:anchor            # accrual / config / reclaim
+ *       npm run test:anchor:firing     # + graduate → migrate → execute_big_red
+ *       npm run test:anchor:types      # tsc (tsx transpiles, it does not check)
+ *
+ * ⚠️ NOT `anchor test`. It starts the validator with `--bpf-program`, which
+ * loads programs with NO upgrade authority, and `initialize_config` is gated on
+ * `program_data.upgrade_authority_address == Some(payer.key())`. Every suite
+ * then dies in its `before` hook with `Unauthorized` and ZERO tests run.
+ * `scripts/test-localnet.sh` uses `--upgradeable-program <id> <so> <authority>`
+ * instead and asserts the authority actually landed before running anything.
+ *
+ * ── WHAT RUNNING THIS SUITE FOR THE FIRST TIME FOUND ────────────────────────
+ * Until 2026-09-21 mocha, chai and ts-mocha were not installed in this checkout
+ * at all, so these tests had never once executed. Four defects were sitting in
+ * them, each of which looks exactly like working code in a diff:
+ *
+ *   1. `CREATOR_FEE_BPS = 45` against a program that says 50 — the assertion
+ *      would have FAILED. Now pinned by scripts/verify-test-constants.ts, which
+ *      runs in `verify:all` and needs no validator.
+ *   2. `anchor.workspace.SigmaLaunchpadBigred` — a crate deleted in Phase C.
+ *   3. The `buy` helper omitted `creator` (Buy ordinal 7, a pinned address, not
+ *      a PDA, so Anchor cannot derive it). Four tests could not run.
+ *   4. `market.bigRedAutoFired` — `Market` HAS NO BIG RED FIELDS. The read
+ *      returned `undefined`, so `assert.isTrue(undefined)` could never pass.
+ *      A fossil of the abandoned MARKET_LAYOUT_VERSION = 2 design.
+ *
+ * (2) was merge fallout. (1), (3) and (4) pre-dated it. None were visible to
+ * a compiler, a linter, or `verify:all`.
  *
  * Two waves (mirrors the testing plan):
  *   • ACCRUAL / CONFIG / RECLAIM — touch only the launchpad. Run as-is:
@@ -70,6 +94,16 @@ const launchpad = anchor.workspace.SigmaLaunchpad as Program<any>;
 // id is the merged sigma-launchpad these tests drive.
 const dex = anchor.workspace.SigmaDex as Program<any>;
 
+// Anchor's `AccountNamespace<any>` is not indexable by name — with an `any` IDL
+// there is nothing for TS to map over, so `launchpad.account.market` is a type
+// error even though it resolves fine at runtime. Route decoded-account reads
+// through one narrow cast instead of sprinkling `as any` at five call sites.
+// The `fetch` argument stays typed; only the DECODED SHAPE is `any`, which is
+// honest — an `any` IDL cannot describe it.
+type Fetchable = Record<string, { fetch(addr: PublicKey): Promise<any> }>;
+const lpAccount = launchpad.account as unknown as Fetchable;
+const dexAccount = dex.account as unknown as Fetchable;
+
 // Fee constants mirrored from the program (programs/sigma-launchpad/src/constants.rs).
 const TRADE_FEE_BPS = 130;
 // ⚠️ WAS 45, AND THE PROGRAM SAYS 50. A pre-existing defect, not merge fallout:
@@ -79,8 +113,12 @@ const TRADE_FEE_BPS = 130;
 // asserts the wrong split is worse than no test — it invites someone to "fix"
 // the program to match it.
 const CREATOR_FEE_BPS = 50;
-const BPS = 10_000;
-const MIN_MANUAL_REFIRE = 100_000_000; // 0.1 SOL
+// `scripts/verify-test-constants.ts` pins each of these to its Rust source and
+// fails `verify:all` if either side moves. BPS_DENOMINATOR is declared by three
+// crates, so that one must be qualified — an unqualified mirror of a shared name
+// would resolve to whichever file was walked last.
+const BPS = 10_000; // mirrors sigma-launchpad::BPS_DENOMINATOR
+const MIN_MANUAL_REFIRE = 100_000_000; // 0.1 SOL — mirrors MIN_BIGRED_MANUAL_REFIRE_LAMPORTS
 
 // Shared actors.
 const keeper = Keypair.generate(); // == launchpad config.authority (keeper path)
@@ -98,6 +136,12 @@ const vaultTokenPda = (mint: PublicKey) => pda([seed("vault"), mint.toBuffer()],
 const vaultAuthPda = (mint: PublicKey) =>
   pda([seed("vault"), mint.toBuffer(), seed("auth")], launchpad.programId);
 const bigRedVaultPda = (mint: PublicKey) => pda([seed("bigred"), mint.toBuffer()], launchpad.programId);
+// ⚠️ THE BIG RED FIELDS ARE NOT ON `Market`, AND THAT IS THE DESIGN.
+// They live in this sibling PDA so a Market written by either program stays
+// byte-identical — see docs/market-layout-migration.md and the note on
+// MARKET_LAYOUT_VERSION in constants.rs. `Market` has twenty fields and not one
+// of them matches /big_red/.
+const bigRedStatePda = (mint: PublicKey) => pda([seed("bigred_state"), mint.toBuffer()], launchpad.programId);
 const contributionPda = (market: PublicKey, user: PublicKey) =>
   pda([seed("contribution"), market.toBuffer(), user.toBuffer()], launchpad.programId);
 
@@ -166,10 +210,24 @@ async function configureBigRed(
     .rpc();
 }
 
-/** One curve buy. Creates the buyer's token ATA if needed, passes the Big Red vault. */
+/** One curve buy. Creates the buyer's token ATA if needed, passes the Big Red vault.
+ *
+ *  ⚠️ `creator` WAS MISSING HERE, and it is not optional. Buy ordinal 7 is
+ *  `creator`, pinned by `address = market.creator` — a pinned address is NOT a
+ *  PDA, so Anchor's client cannot derive it and `accountsPartial` threw
+ *  "Account `creator` not provided" on every buy. That took out four tests: the
+ *  two accrual cases, both reclaim cases, and (through `buyUntilGraduatable`)
+ *  every firing test downstream. A third pre-existing defect in this file,
+ *  found the first time the suite was ever executed — see the note on
+ *  CREATOR_FEE_BPS above and the runner note in the header.
+ *
+ *  It is read off the Market rather than passed in, so it cannot drift from the
+ *  launch it belongs to. `big_red_state` (ordinal 10) is left to Anchor: it IS
+ *  a PDA over ["bigred_state", market.mint] and resolves from account data. */
 async function buy(buyer: Keypair, mint: PublicKey, solIn: BN) {
   const userToken = await createAssociatedTokenAccountIdempotent(connection, buyer, mint, buyer.publicKey);
   const market = marketPda(mint);
+  const { creator } = await lpAccount.market.fetch(market);
   return launchpad.methods
     .buy(solIn, new BN(0), [])
     .accountsPartial({
@@ -180,6 +238,7 @@ async function buy(buyer: Keypair, mint: PublicKey, solIn: BN) {
       user: buyer.publicKey,
       userToken,
       treasury,
+      creator,
       contribution: contributionPda(market, buyer.publicKey),
       bigRedVault: bigRedVaultPda(mint),
       tokenProgram: TOKEN_PROGRAM_ID,
@@ -191,10 +250,10 @@ async function buy(buyer: Keypair, mint: PublicKey, solIn: BN) {
 
 /** Buy in 10-SOL steps until the curve reaches the graduation threshold. */
 async function buyUntilGraduatable(buyer: Keypair, mint: PublicKey) {
-  const cfg = await launchpad.account.config.fetch(lpConfig());
+  const cfg = await lpAccount.config.fetch(lpConfig());
   const threshold = new BN(cfg.graduationSolThreshold);
   for (let i = 0; i < 12; i++) {
-    const m = await launchpad.account.market.fetch(marketPda(mint));
+    const m = await lpAccount.market.fetch(marketPda(mint));
     if (new BN(m.realSolReserves).gte(threshold)) return;
     await buy(buyer, mint, sol(10));
   }
@@ -356,7 +415,7 @@ before(async () => {
 // WAVE 1 — accrual / config / reclaim (launchpad only, no DEX involved)
 // ═══════════════════════════════════════════════════════════════════════════
 describe("Big Red V2 — accrual, config & reclaim", () => {
-  it("redirects exactly the 0.45% creator slice into the vault on a buy", async () => {
+  it("redirects exactly the 0.50% creator slice into the vault on a buy", async () => {
     const creator = Keypair.generate();
     const buyer = Keypair.generate();
     await airdrop(creator.publicKey, 5);
@@ -479,7 +538,7 @@ firingDescribe("Big Red V2 — end-to-end firing", () => {
 
     // 3. graduate + seed the DEX pool
     await graduateAndMigrate(cranker, mint);
-    const pool = await dex.account.pool.fetch(poolPda(mint));
+    const pool = await dexAccount.pool.fetch(poolPda(mint));
     assert.isTrue(pool.graduated, "pool graduated");
     assert.isTrue(new PublicKey(pool.creator).equals(creator.publicKey), "pool.creator == launch creator");
 
@@ -491,8 +550,15 @@ firingDescribe("Big Red V2 — end-to-end firing", () => {
     // 5. assert the split landed with the CREATOR, and the one-shot latched
     assert.isAbove(Number(await tokenBal(creatorTok)), 0, "LEG A bought tokens → creator");
     assert.isAbove(Number(await tokenBal(creatorLp)), 0, "LEG B LP → creator");
-    const m = await launchpad.account.market.fetch(marketPda(mint));
-    assert.isTrue(m.bigRedAutoFired, "AUTO one-shot latch set");
+    // ⚠️ WAS `market.bigRedAutoFired`, WHICH DOES NOT EXIST. `Market` carries no
+    // Big Red fields at all, so this read returned `undefined` and
+    // `assert.isTrue(undefined)` could never have passed — the assertion was
+    // structurally incapable of succeeding, not merely wrong. It is a fossil of
+    // the layout that was briefly tried (MARKET_LAYOUT_VERSION = 2, Market
+    // 190 → 202 bytes) and reverted to the sibling-PDA design; the test was
+    // never moved back. Fourth pre-existing defect found by running this suite.
+    const brs = await lpAccount.bigRedState.fetch(bigRedStatePda(mint));
+    assert.isTrue(brs.autoFired, "AUTO one-shot latch set on BigRedState");
   });
 
   it("AUTO fires at most once — a second permissionless crank is rejected", async () => {
@@ -563,7 +629,7 @@ firingDescribe("Big Red V2 — end-to-end firing", () => {
     const before = await connection.getBalance(vault);
     await executeBigRed(cranker, mint, creator.publicKey);
     const after = await connection.getBalance(vault);
-    const pool = await dex.account.pool.fetch(poolPda(mint));
+    const pool = await dexAccount.pool.fetch(poolPda(mint));
     const cap = new BN(pool.solReserves).muln(50).divn(BPS).toNumber(); // 0.5%
     assert.isAtMost(before - after, cap + 50_000, "fire deployed at most the depth cap");
     assert.isAbove(after, 0, "remainder carried forward in the vault");

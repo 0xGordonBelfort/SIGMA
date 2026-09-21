@@ -46,8 +46,15 @@ cluster = "devnet"
 wallet = "~/.config/solana/id.json"
 
 [scripts]
-# yarn isn't installed → use npx; dedicated CommonJS tsconfig (root is Next.js config).
-test = "npx ts-mocha -p ./tsconfig.test.json -t 1000000 tests/**/*.ts"
+# ⚠️ NOT ts-mocha. It registers `ts-node/register`, which patches `require` only,
+# and mocha 11 loads test files through `import()` — so every .ts file died with
+# ERR_UNKNOWN_FILE_EXTENSION before a single test ran. `tsx/cjs` patches both
+# paths, and `tsx` is already this repo's TypeScript runner for every script in
+# package.json, so this is one runner instead of two.
+#
+# Type checking is NOT done here (tsx transpiles without checking). Run it
+# separately: `npm run test:anchor:types` (tsc -p tsconfig.test.json).
+test = "npx mocha --require tsx/cjs -t 1000000 'tests/**/*.ts'"
 
 # NOTE: the program id above is a PLACEHOLDER. Generate the real keypair with
 #   anchor keys sync   (after `anchor build` creates target/deploy/*.json)
