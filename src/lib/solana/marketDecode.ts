@@ -182,7 +182,8 @@ export function decodeMarketAccount(
     bump: bytes[181]!,
     // APPENDED after bump, so every offset above is unchanged. The fork's Big
     // Red fields sit after THIS one, which is what keeps one decoder valid for
-    // both programs — see verify-fork-parity.mjs.
+    // both programs — asserted by verify-fork-parity.mjs until Phase C merged
+    // them into one; the layout claim now stands on the single crate itself.
     lastActivityAt: bytes.readBigInt64LE(182),
     protocolFeeReserve: bytes.readBigUInt64LE(190),
   };

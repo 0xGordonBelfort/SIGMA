@@ -46,6 +46,11 @@ pub fn buy_tokens_out(
     u64::try_from(out).map_err(|_| LaunchpadError::MathOverflow.into())
 }
 
+// ── PORTED FROM programs/sigma-launchpad/src/curve.rs ──
+// The fork was branched before the curve-exhaustion overcharge fix and
+// never received these two helpers, so its buy() clamped tokens_out
+// without re-deriving what to charge. Kept byte-identical to the
+// original so the two curves cannot drift.
 /// Minimum `sol_for_curve` that buys AT LEAST `tokens_out` on this curve.
 ///
 /// The exact inverse of `buy_tokens_out`, which computes

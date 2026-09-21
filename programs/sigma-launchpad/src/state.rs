@@ -17,8 +17,21 @@ pub enum MarketStatus {
     Graduated,
 }
 
-/// Global singleton — PDA ["config"]. Authority is a Squads multisig and can
-/// only tune params; it can NEVER move user/curve funds.
+/// Global singleton — PDA ["config"]. The authority can only tune params: no
+/// instruction in this program moves user or curve funds.
+///
+/// ⚠️ NOT A MULTISIG TODAY — FUTURE WORK, NOT A CURRENT CONTROL.
+/// This said "Authority is a Squads multisig". It is not: the recorded
+/// authority is System-Program-owned with zero data (a plain keypair), and the
+/// same key is the BPF upgrade authority on every program. Multisig is deferred
+/// by founder decision (solo operator); see docs/custom-pairs.md §5.7e-f.
+///
+/// ⚠️ AND THE SECOND HALF NEEDED THE SAME TREATMENT. "It can NEVER move
+/// user/curve funds" is true of the ROLE and false of the KEYHOLDER: no
+/// instruction here lets the authority move user or curve funds, but the holder
+/// of this key can deploy one, because it is also the upgrade authority. The
+/// guarantee is PROCEDURAL, not structural — it holds exactly as long as that
+/// key is not used to change the program.
 #[account]
 #[derive(InitSpace)]
 pub struct Config {
@@ -72,22 +85,17 @@ pub struct Market {
     /// SOL reserved for the LP at graduation (set in `graduate`, moved into the
     /// DEX pool by `migrate`).
     pub lp_reserved_sol: u64,
-    /// ⚠️ NEW FIELD — Market's layout GREW. Every existing on-chain Market
-    /// account is sized for the old struct and will fail to deserialize against
-    /// this build. That is acceptable only because this program is devnet-only
-    /// (Anchor.toml:27, and programIds.ts:15-21 records all four programs as
-    /// absent on mainnet); it REQUIRES a fresh deploy plus fresh markets, and it
-    /// must never be shipped as an in-place upgrade over live markets.
+    /// ⚠️ ADDED TO MATCH programs/sigma-launchpad. The fork MUST carry the same
+    /// Market layout as the program it forks: src/lib/solana/marketDecode.ts is
+    /// one decoder shared by both, and NEXT_PUBLIC_LAUNCHPAD_BIGRED only swaps
+    /// which bytecode sits at the launchpad id. A fork whose Market is 8 bytes
+    /// shorter would fail that decoder's length check on every read.
     ///
-    /// The 0.20% LP leg, accrued across bonding. It is NOT transferred out on
-    /// each trade: it simply stays in the Market PDA, because during bonding the
-    /// curve IS the liquidity and there is no pool to pay yet. `graduate` folds
-    /// it into `lp_reserved_sol` and `migrate` moves it into the pool.
-    ///
-    /// Deliberately tracked SEPARATELY from `real_sol_reserves`: the graduation
-    /// trigger must keep meaning "85 SOL of curve principal". Counting LP fees
-    /// toward it would let a market graduate on fee volume rather than on the
-    /// curve being bought out, which is a different product.
+    /// The 0.20% LP leg, accrued across bonding. Not transferred per trade —
+    /// during bonding the curve IS the liquidity — and folded into
+    /// lp_reserved_sol by `graduate`. Tracked apart from real_sol_reserves so
+    /// the graduation trigger keeps meaning "curve principal", not "principal
+    /// plus fees".
     pub lp_fee_reserve: u64,
     pub vault_bump: u8,
     pub bump: u8,
@@ -122,6 +130,53 @@ pub struct Market {
     /// this would be a second bucket with no path out of a market that never
     /// graduates.
     pub protocol_fee_reserve: u64,
+
+    // ── NO BIG RED FIELDS HERE, DELIBERATELY. ──
+    // They used to be four appended fields, taking Market from 190 bytes to 202.
+    // This fork is designed to deploy AT THE MAIN LAUNCHPAD'S PROGRAM ID, and
+    // Anchor Borsh-deserializes the EXACT struct on every read — no partial
+    // read, no default for a missing trailing field. So a Market allocated at
+    // 198 bytes by the main program could not be read by this one: it failed
+    // AccountDidNotDeserialize and every buy, sell, graduate and migrate on that
+    // market stopped working, permanently, with no way for the account to grow
+    // itself. Markets like that already exist on devnet.
+    //
+    // They live in the sibling BigRedState PDA below. Market's layout is now
+    // BYTE-IDENTICAL between the two programs, so the break is not merely fixed
+    // — it is unrepresentable. It also matches how big_red_vault was already
+    // modelled: a PDA keyed by mint, not a field.
+}
+
+/// Big Red V2 configuration and latch — PDA ["bigred_state", mint].
+///
+/// ⚠️ A SIBLING ACCOUNT, NOT FIELDS ON `Market`. See the note above.
+/// Created by `create_launch` for every launch (Big Red on or off) so that
+/// `buy` and `sell` can REQUIRE it with a seed constraint. If it were optional,
+/// a caller could omit it and change where the creator's fee slice goes — their
+/// buyback vault versus their wallet — which is not a trader's decision to make.
+#[account]
+#[derive(InitSpace)]
+pub struct BigRedState {
+    /// The launch this belongs to. Redundant with the seed, and kept so a
+    /// decoded account is self-describing.
+    pub mint: Pubkey,
+    /// Creator opted this launch into Big Red. When true, each buy/sell
+    /// redirects the creator slice into the ["bigred", mint] vault and the
+    /// buyback is armed. Disabled => byte-identical to the original fee routing.
+    pub enabled: bool,
+    /// Slider (bps, 0..=10_000): share of each fire spent on a pure buyback
+    /// delivered to the creator as tokens. The complement (10_000 - this) does
+    /// buy + two-sided LP, with the LP delivered to the creator.
+    pub buyback_bps: u16,
+    /// AUTO trigger: fire once when the DEX pool's SOL reserves cross this
+    /// (on-chain market-cap proxy). 0 = AUTO disabled (manual only).
+    pub target_sol: u64,
+    /// Terminal one-shot latch for the AUTO trigger — set on the first auto fire
+    /// and NEVER reset (configure_big_red cannot clear it). Manual fires don't
+    /// touch it; they are freely repeatable, gated by a minimum re-accumulated
+    /// pot.
+    pub auto_fired: bool,
+    pub bump: u8,
 }
 
 /// PRESALE_FIXED per-contributor record — PDA

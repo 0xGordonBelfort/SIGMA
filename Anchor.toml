@@ -18,10 +18,13 @@ skip-lint = false
 
 [programs.localnet]
 prediction_escrow = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
-# Big Red V2 tests. The real `sigma_dex` is intentionally NOT listed here so it is
-# never deployed — the firing tests use the test-only duplicate `sigma_dex_testonly`,
-# which loads at the real DEX's address (reusing its keypair) and trusts the fork.
-sigma_launchpad_bigred = "Ax1eYH4pVkvv27wVWJd3UWvHZ1Bazd35QoGmrd7UDxYC"
+# ⚠️ `sigma_launchpad_bigred` was REMOVED here in the Phase C merge (2026-09-21):
+# Big Red now lives in `sigma-launchpad` itself and the fork crate is deleted.
+# `sigma_dex_testonly` remains listed but its reason for existing has dissolved —
+# it is a byte-identical copy of sigma-dex whose ONLY difference is that
+# LAUNCHPAD_PROGRAM_ID pointed at the fork. Big Red is now at the real launchpad
+# id, which the REAL sigma-dex already trusts. Repointing tests/big-red.ts at
+# sigma-dex and deleting the duplicate is follow-up work, not part of the merge.
 sigma_dex_testonly = "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
 bounty_escrow = "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"
 

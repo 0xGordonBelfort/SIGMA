@@ -43,6 +43,35 @@ pub struct Graduated {
     pub lp_tokens: u64,
 }
 
+// ── Big Red V2 ──
+
+#[event]
+pub struct BigRedConfigured {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+    pub enabled: bool,
+    /// Slider (bps): buyback share; liquidity share = 10_000 - this.
+    pub buyback_bps: u16,
+    /// AUTO trigger pool-SOL threshold (0 = auto disabled, manual only).
+    pub target_sol: u64,
+}
+
+#[event]
+pub struct BigRedFired {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+    /// false = AUTO (threshold, one-shot per token); true = MANUAL (repeatable).
+    pub manual: bool,
+    /// SOL deployed this fire (after the depth-cap clamp).
+    pub pot_spent: u64,
+    /// SOL routed to the pure buyback (delivered to the creator as tokens).
+    pub buyback_sol: u64,
+    /// SOL routed to the buy + two-sided LP leg.
+    pub liquidity_sol: u64,
+    /// LP tokens transferred to the creator from the liquidity leg.
+    pub lp_to_creator: u64,
+}
+
 /// Emitted when a stalled market's accrued LP reserve is swept to the treasury.
 #[event]
 pub struct StalledReserveSwept {

@@ -156,17 +156,17 @@ function loadIdl(file: string, envName: string): { idl: any; programId: PublicKe
 
 async function main() {
   const payer = loadKeeper();
-  // Use the IDL that matches the DEPLOYED launchpad: the Big Red fork only when
-  // NEXT_PUBLIC_LAUNCHPAD_BIGRED=1 (same seam as the client), otherwise the
-  // original. graduate/init_pool/migrate are identical between them, but the
-  // IDL's `address` differs (the fork declares its own id), so picking the
-  // wrong one derives PDAs under the wrong program unless an env id overrides.
-  const useBigred =
-    process.env.NEXT_PUBLIC_LAUNCHPAD_BIGRED === "1" &&
-    fs.existsSync(path.join(repo, "target/idl/sigma_launchpad_bigred.json"));
-  const launchpadIdlFile = useBigred
-    ? "sigma_launchpad_bigred.json"
-    : "sigma_launchpad.json";
+  // ⚠️ THE FORK IS GONE — Phase C merged Big Red into sigma-launchpad itself
+  // (2026-09-21). There is ONE launchpad IDL now, at ONE program id, so the
+  // fork-vs-original selection this block used to do has no subject.
+  //
+  // It mattered while two crates existed: `graduate`/`init_pool`/`migrate` were
+  // identical between them but the IDL's `address` differed, so picking the
+  // wrong one derived PDAs under the wrong program. After the merge there is
+  // nothing to pick and a stale `sigma_launchpad_bigred.json` left in target/
+  // from a pre-merge build must NOT be preferred — it would point this keeper
+  // at an id nothing is deployed at.
+  const launchpadIdlFile = "sigma_launchpad.json";
   const { idl: launchpadIdl, programId: LAUNCHPAD_ID } = loadIdl(
     launchpadIdlFile,
     "NEXT_PUBLIC_SIGMA_PROGRAM_ID"

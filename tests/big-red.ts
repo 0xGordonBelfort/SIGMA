@@ -1,13 +1,16 @@
 /**
  * Big Red Button V2 — Anchor integration tests.
- * Program under test: programs/sigma-launchpad-bigred (a fork of sigma-launchpad).
+ * Program under test: programs/sigma-launchpad (Big Red was merged in — Phase C, 2026-09-21).
  *
  * ── THE AUDITED DEX IS NEVER TOUCHED ────────────────────────────────────────
  * Big Red CPIs the DEX (seed_pool / swap / add_liquidity), and the real DEX only
  * trusts the ORIGINAL launchpad's id as the seed_pool caller. Rather than edit or
  * redeploy `programs/sigma-dex`, the firing tests run against a TEST-ONLY DUPLICATE
  * — `programs/sigma-dex-testonly` — which is byte-identical EXCEPT its
- * LAUNCHPAD_PROGRAM_ID trusts the bigred fork. The duplicate keeps the real DEX's
+ * LAUNCHPAD_PROGRAM_ID trusted the bigred fork. ⚠️ AFTER THE PHASE C MERGE THIS
+ * DUPLICATE IS REDUNDANT: Big Red lives at the real launchpad id, which the REAL
+ * sigma-dex already trusts. Repointing these tests at sigma-dex and deleting
+ * sigma-dex-testonly is follow-up work. The duplicate keeps the real DEX's
  * declare_id and reuses its deploy keypair, so on the local validator it loads at
  * the exact address the fork CPIs. The audited `programs/sigma-dex` is left 100%
  * untouched and is NOT deployed in tests.
@@ -16,11 +19,11 @@
  * Prereqs (one-time):
  *   1. `cp target/deploy/sigma_dex-keypair.json target/deploy/sigma_dex_testonly-keypair.json`
  *      (already done by the setup — pins the duplicate to the real DEX address).
- *   2. `anchor build` (generates IDLs for sigma_launchpad_bigred + sigma_dex_testonly;
+ *   2. `anchor build` (generates IDLs for sigma_launchpad + sigma_dex_testonly;
  *      after that you can swap the `as Program<any>` casts for the generated types).
  *   3. Anchor.toml [programs.localnet] must list (the real sigma_dex is intentionally
  *      NOT listed → not deployed):
- *         sigma_launchpad_bigred = "Ax1eYH4pVkvv27wVWJd3UWvHZ1Bazd35QoGmrd7UDxYC"
+ *         sigma_launchpad = "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE"
  *         sigma_dex_testonly      = "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
  *
  * Two waves (mirrors the testing plan):
@@ -69,7 +72,7 @@ const launchpad = anchor.workspace.SigmaLaunchpadBigred as Program<any>;
 // deployed or touched.
 const dex = anchor.workspace.SigmaDex as Program<any>;
 
-// Fee constants mirrored from the program (programs/sigma-launchpad-bigred/src/constants.rs).
+// Fee constants mirrored from the program (programs/sigma-launchpad/src/constants.rs).
 const TRADE_FEE_BPS = 130;
 const CREATOR_FEE_BPS = 45;
 const BPS = 10_000;

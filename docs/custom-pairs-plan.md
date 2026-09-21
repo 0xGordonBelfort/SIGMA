@@ -583,6 +583,55 @@ in Phase 0** — it closes the window structurally for all three upgrades at the
 cost of rent on the hot path, and deciding it per-upgrade means relitigating it
 under pressure with markets already bricked.
 
+### ⚠️ THE EXTEND / UPGRADE SEQUENCE — two transactions, in this order
+
+**Founder decision 2026-09-21.** `solana program extend` and the upgrade that
+adds a required account are **separate transactions and must stay separate**.
+Extend, **verify the space**, then upgrade. If the upgrade fails after a bundled
+extend you have spent the rent and gained nothing — and **a program cannot be
+shrunk**, on devnet or mainnet.
+
+⚠️ **And extend ONCE, sized for all three upgrades — not three times.** Phase C
+is not the only upgrade that grows the binary: Phase I adds the sibling quote
+PDA and Phase J the freshness state. Sizing the extend to exactly fit Phase C
+means paying an **irreversible** operation twice more, and each repetition is
+another chance to get it wrong. One generous extend is cheaper in total rent and
+removes two irreversible steps.
+
+**The full order, and each step gates the next:**
+
+0. ⚠️ **`anchor build` FIRST — the pre-merge artifacts are a silent revert.**
+   `target/deploy/sigma_launchpad.so` was the 472 KB **pre-merge** binary, and
+   `scripts/mainnet-deploy.sh`, `dex-localnet-e2e.sh` and
+   `verify-deployed-programs.sh --SKIP_BUILD=1` all deploy that exact path.
+   Deploying it **reverts the entire merge and nothing says so.** The
+   pre-merge `target/idl/sigma_launchpad.json` was equally wrong — 9
+   instructions, with `init_big_red_state`, `execute_big_red`,
+   `configure_big_red` and `reclaim_big_red` all **absent** — and six scripts
+   read it, including `graduation-keeper`. Both were moved aside on 2026-09-21
+   so a stale deploy is impossible rather than merely discouraged. **Program
+   keypairs were NOT touched** — they hold the program ids.
+
+1. `solana program extend <id> <bytes>` — sized for C + I + J, not just C.
+
+   ⚠️ **MEASURE THE DEFICIT, DO NOT INHERIT THE ESTIMATE.** The 172,336-byte
+   figure in §1.0 B2 was derived from artifacts that are now stale and have been
+   removed. Get the real number from a fresh build:
+   `ls -l target/deploy/sigma_launchpad.so` against the on-chain programdata
+   capacity. On devnet a wrong estimate costs another extend; on mainnet it
+   costs an **irreversible** one, and a program cannot be shrunk.
+2. **Verify** the programdata capacity actually grew. `--max-len` silently did
+   nothing on all six original deploys; do not assume this one took either.
+3. Deploy the upgrade.
+4. `tsx scripts/backfill-bigred-state.ts --proof` → must read **NO**, then
+   `--execute` until failed is 0.
+5. `--proof` again → must read **YES** before the follow-up upgrade that makes
+   the account *required* is signed. That upgrade is signed **on evidence**, not
+   on belief.
+
+ℹ️ Devnet costs are not the constraint (founder, 2026-09-21) — the sequencing is.
+Doing it correctly here is the rehearsal for the id that matters.
+
 **Phase C — Solana upgrade #1: the fork merge, alone, with no quote asset in
 it.** Preconditions in order: back up `~/.sigma-keys/` off-machine (B4);
 `solana program extend` (B2); **build the market enumerator and the backfill
