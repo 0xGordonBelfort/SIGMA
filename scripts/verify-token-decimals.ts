@@ -28,7 +28,7 @@
 //
 // Usage:
 //   npx tsx scripts/verify-token-decimals.ts
-//   npx tsx scripts/verify-token-decimals.ts --online [--mint <pubkey>]
+//   RPC=https://api.devnet.solana.com npx tsx scripts/verify-token-decimals.ts --online
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -162,24 +162,70 @@ console.log(
 
 if (ONLINE) {
   (async () => {
-    console.log("── 4. What a real launch mint actually declares (RPC authority) ──");
+    console.log("── 4. What real launch mints actually declare (RPC authority) ──");
+    // ── WHY THIS DISCOVERS THE MINT INSTEAD OF TAKING ONE ──
+    // An earlier version required `--mint <pubkey>`. That is not chain authority,
+    // it is a constant that moved: whoever runs the gate picks which mint it
+    // asks, and picking a 6-decimal one proves nothing about the rest. This
+    // enumerates Market accounts under the launchpad, reads `mint` out of each
+    // (field 0, so offset 8 past the discriminator), and asks the MINT ITSELF
+    // what it declares. The source of truth is the thing that cannot be talked
+    // into agreeing.
     const { Connection, PublicKey } = await import("@solana/web3.js");
-    const argMint = process.argv[process.argv.indexOf("--mint") + 1];
     const conn = new Connection(RPC, "confirmed");
+
+    const idlPath = path.join(ROOT, "target/idl/sigma_launchpad.json");
+    if (!fs.existsSync(idlPath)) { check(false, "target/idl/sigma_launchpad.json is present", "run `anchor build`"); return finish(); }
+    const idl = JSON.parse(fs.readFileSync(idlPath, "utf8"));
+    const disc: number[] = idl.accounts.find((a: any) => a.name === "Market").discriminator;
+    const programId = new PublicKey(idl.address);
+
+    // `PublicKey` here is the runtime value from the dynamic import, not a type,
+    // so it cannot annotate this local. The shape is asserted by use below.
+    let rows: { account: { data: Buffer } }[];
     try {
-      if (!argMint || argMint.startsWith("--")) {
-        console.log(`  ····  no --mint given; pass one from a devnet launch to check on chain`);
-      } else {
-        const ai = await conn.getAccountInfo(new PublicKey(argMint));
-        // SPL Mint layout: decimals is byte 44.
-        const dec = ai ? ai.data[44] : null;
-        check(dec === RUST, `mint ${argMint.slice(0, 12)}… declares ${dec} decimals`,
-          dec === RUST ? undefined : `the constant says ${RUST}. A deployed mint disagreeing with HEAD ` +
-          `means the constant moved after that launch was created.`);
-      }
+      rows = (await conn.getProgramAccounts(programId, {
+        filters: [{ memcmp: { offset: 0, bytes: Buffer.from(disc).toString("base64"), encoding: "base64" } as any }],
+        // Only field 0 (`mint`) is needed; do not pull whole Market accounts.
+        dataSlice: { offset: 8, length: 32 },
+      })) as unknown as { account: { data: Buffer } }[];
     } catch (e) {
-      check(false, "could not read the mint", String((e as Error).message).slice(0, 160));
+      check(false, `could not enumerate Market accounts at ${programId.toBase58()}`,
+        String((e as Error).message).slice(0, 180));
+      return finish();
     }
+
+    // Zero markets is a FAILURE to verify, never a pass. A gate that goes green
+    // because it found nothing to check is the vacuity this repo keeps finding.
+    check(rows.length > 0, `${rows.length} Market account(s) found on ${RPC}`,
+      rows.length > 0 ? undefined :
+      "nothing to sample, so nothing was proved. Create a launch on this cluster, or point RPC= elsewhere.");
+    if (!rows.length) return finish();
+
+    const MAX = 25;
+    const sample = rows.slice(0, MAX);
+    const mints = sample.map((r) => new PublicKey(r.account.data));
+    const infos = await conn.getMultipleAccountsInfo(mints);
+
+    let checked = 0, bad: string[] = [];
+    infos.forEach((ai, i) => {
+      if (!ai) return;
+      // SPL Mint layout: decimals is byte 44. Token-2022 keeps the base layout.
+      const dec = ai.data[44];
+      checked += 1;
+      if (dec !== RUST) bad.push(`${mints[i].toBase58()} declares ${dec}`);
+    });
+
+    check(checked > 0, `and ${checked} of them resolved to a readable mint account`);
+    check(bad.length === 0,
+      bad.length === 0
+        ? `and every one declares ${RUST} decimals — the constant matches the chain`
+        : `${bad.length} mint(s) disagree with TOKEN_DECIMALS = ${RUST}`,
+      bad.slice(0, 5).join("\n        ") +
+      (bad.length ? `\n        A deployed mint disagreeing with HEAD means the constant moved AFTER ` +
+      `that launch was created. Existing markets keep the decimals they were minted with; ` +
+      `changing the constant does not migrate them.` : ""));
+    if (rows.length > MAX) console.log(`        (sampled ${MAX} of ${rows.length}; raise MAX to widen)`);
     finish();
   })();
 } else {
