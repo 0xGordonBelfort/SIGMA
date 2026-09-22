@@ -950,6 +950,7 @@ pub struct InitPool<'info> {
         payer = payer,
         associated_token::mint = token_mint,
         associated_token::authority = pool,
+        associated_token::token_program = token_program,
     )]
     pub pool_token: InterfaceAccount<'info, TokenAccount>,
     #[account(mut)]
@@ -979,6 +980,7 @@ pub struct ModifyLiquidity<'info> {
         mut,
         associated_token::mint = token_mint,
         associated_token::authority = pool,
+        associated_token::token_program = token_program,
     )]
     pub pool_token: InterfaceAccount<'info, TokenAccount>,
     #[account(mut)]
@@ -990,6 +992,7 @@ pub struct ModifyLiquidity<'info> {
         payer = user,
         associated_token::mint = lp_mint,
         associated_token::authority = user,
+        associated_token::token_program = token_program,
     )]
     pub user_lp: InterfaceAccount<'info, TokenAccount>,
     pub token_program: Interface<'info, TokenInterface>,
@@ -1013,6 +1016,7 @@ pub struct Swap<'info> {
         mut,
         associated_token::mint = token_mint,
         associated_token::authority = pool,
+        associated_token::token_program = token_program,
     )]
     pub pool_token: InterfaceAccount<'info, TokenAccount>,
     #[account(mut)]
@@ -1067,6 +1071,7 @@ pub struct SeedPool<'info> {
         mut,
         associated_token::mint = token_mint,
         associated_token::authority = pool,
+        associated_token::token_program = token_program,
     )]
     pub pool_token: InterfaceAccount<'info, TokenAccount>,
     /// The migrator — MUST be the launchpad's market PDA for this mint, signing
@@ -1081,6 +1086,18 @@ pub struct SeedPool<'info> {
         seeds::program = LAUNCHPAD_PROGRAM_ID,
     )]
     pub authority: Signer<'info>,
+    /// ── APPENDED AND REQUIRED — THIS IS WHAT MAKES THE DEPLOY ORDERED ─────
+    /// `associated_token::token_program` above needs a field to point at, and an
+    /// `Option<>` cannot be referenced from a constraint, so this is required.
+    /// Safe ONLY because `authority` is PDA-constrained to the launchpad's
+    /// market: the launchpad's `migrate` CPI is the single possible caller, and
+    /// it moves in this same commit.
+    ///
+    /// ⚠️ DEPLOY THE LAUNCHPAD BEFORE THE DEX. Extra trailing accounts are
+    /// IGNORED — measured, a 14-key buy succeeded against 13-account bytecode —
+    /// but MISSING ones are not. New launchpad → old DEX works; old launchpad →
+    /// new DEX fails every graduation.
+    pub token_program: Interface<'info, TokenInterface>,
 }
 
 /* ── Unit tests: fee-split arithmetic (host `cargo test -p sigma-dex`) ────── */

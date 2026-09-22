@@ -54,65 +54,7 @@ use anchor_spl::token_interface::{
 use anchor_spl::token_interface::spl_token_2022::instruction::AuthorityType;
 use sigma_dex::program::SigmaDex;
 
-/// ── THE STAGED TOKEN-2022 TRANSFER ──────────────────────────────────────────
-/// `transfer_checked` when the caller passed the mint; the legacy unchecked
-/// `transfer` when they did not.
-///
-/// This is the whole of the staged migration. Token-2022 needs the mint account
-/// and its decimals for every transfer, and four instructions here — buy, sell,
-/// claim_presale and reclaim_big_red's LP leg — had no mint in their account
-/// lists. Appending one as REQUIRED would return AccountNotEnoughKeys (3005) to
-/// every client that has not been redeployed, bricking the live app for the
-/// length of the deploy race. So the slot is appended as `Option<>` and this
-/// helper decides per call.
-///
-/// ⚠️ THE `None` BRANCH IS NOT A SILENT FALLBACK. Token-2022 REJECTS the
-/// unchecked Transfer instruction for mints carrying extensions
-/// (spl-token-2022 processor.rs, process_transfer), so "no mint passed" is only
-/// safe when the token program is legacy SPL. That is asserted, not assumed:
-/// an old client meeting a Token-2022 mint gets `MintAccountRequired`, which
-/// names the fix, rather than an opaque failure inside the CPI.
-///
-/// Stage 2 makes the slot required and deletes this function. Until then the
-/// contract is exactly: old client + legacy mint behaves as before; old client
-/// + Token-2022 mint fails loudly; new client works for both.
-fn staged_transfer<'info>(
-    token_program: &AccountInfo<'info>,
-    mint: Option<&InterfaceAccount<'info, Mint>>,
-    from: AccountInfo<'info>,
-    to: AccountInfo<'info>,
-    authority: AccountInfo<'info>,
-    signer_seeds: &[&[&[u8]]],
-    amount: u64,
-) -> Result<()> {
-    match mint {
-        Some(m) => token_interface::transfer_checked(
-            CpiContext::new_with_signer(
-                token_program.clone(),
-                TransferChecked { from, mint: m.to_account_info(), to, authority },
-                signer_seeds,
-            ),
-            amount,
-            m.decimals,
-        ),
-        None => {
-            require_keys_eq!(
-                *token_program.key,
-                anchor_spl::token::ID,
-                LaunchpadError::MintAccountRequired
-            );
-            #[allow(deprecated)]
-            token_interface::transfer(
-                CpiContext::new_with_signer(
-                    token_program.clone(),
-                    SplTransfer { from, to, authority },
-                    signer_seeds,
-                ),
-                amount,
-            )
-        }
-    }
-}
+
 
 pub mod big_red;
 pub mod constants;
@@ -559,14 +501,19 @@ pub mod sigma_launchpad {
         // Tokens out: vault_token → user, signed by the vault PDA.
         let mint_key = ctx.accounts.market.mint;
         let vault_seeds: &[&[u8]] = &[VAULT_SEED, mint_key.as_ref(), b"auth", &[ctx.accounts.market.vault_bump]];
-        staged_transfer(
-            &ctx.accounts.token_program.to_account_info(),
-            ctx.accounts.mint.as_ref(),
-            ctx.accounts.vault_token.to_account_info(),
-            ctx.accounts.user_token.to_account_info(),
-            ctx.accounts.vault.to_account_info(),
-            &[vault_seeds],
+        token_interface::transfer_checked(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                TransferChecked {
+                    from: ctx.accounts.vault_token.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.user_token.to_account_info(),
+                    authority: ctx.accounts.vault.to_account_info(),
+                },
+                &[vault_seeds],
+            ),
             tokens_out,
+            ctx.accounts.mint.decimals,
         )?;
 
         let m = &mut ctx.accounts.market;
@@ -658,14 +605,19 @@ pub mod sigma_launchpad {
         require!(sol_out >= min_sol_out, LaunchpadError::SlippageExceeded);
 
         // Tokens in: user → vault_token (signed by user).
-        staged_transfer(
-            &ctx.accounts.token_program.to_account_info(),
-            ctx.accounts.mint.as_ref(),
-            ctx.accounts.user_token.to_account_info(),
-            ctx.accounts.vault_token.to_account_info(),
-            ctx.accounts.user.to_account_info(),
-            &[],
+        token_interface::transfer_checked(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                TransferChecked {
+                    from: ctx.accounts.user_token.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.vault_token.to_account_info(),
+                    authority: ctx.accounts.user.to_account_info(),
+                },
+                &[],
+            ),
             tokens_in,
+            ctx.accounts.mint.decimals,
         )?;
 
         // SOL out: market PDA → user, fee → treasury (direct lamport debit).
@@ -812,14 +764,19 @@ pub mod sigma_launchpad {
 
         let mint_key = ctx.accounts.market.mint;
         let vault_seeds: &[&[u8]] = &[VAULT_SEED, mint_key.as_ref(), b"auth", &[ctx.accounts.market.vault_bump]];
-        staged_transfer(
-            &ctx.accounts.token_program.to_account_info(),
-            ctx.accounts.mint.as_ref(),
-            ctx.accounts.vault_token.to_account_info(),
-            ctx.accounts.user_token.to_account_info(),
-            ctx.accounts.vault.to_account_info(),
-            &[vault_seeds],
+        token_interface::transfer_checked(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                TransferChecked {
+                    from: ctx.accounts.vault_token.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.user_token.to_account_info(),
+                    authority: ctx.accounts.vault.to_account_info(),
+                },
+                &[vault_seeds],
+            ),
             allocation,
+            ctx.accounts.mint.decimals,
         )?;
         ctx.accounts.contribution.claimed = true;
         Ok(())
@@ -879,6 +836,9 @@ pub mod sigma_launchpad {
                     token_mint: ctx.accounts.mint.to_account_info(),
                     pool_token: ctx.accounts.pool_token.to_account_info(),
                     authority: ctx.accounts.market.to_account_info(),
+                    // Forwarded so the DEX derives pool_token's ATA with the
+                    // program that owns the mint. Migrate already holds it.
+                    token_program: ctx.accounts.token_program.to_account_info(),
                 },
                 &[market_seeds],
             ),
@@ -1343,14 +1303,34 @@ pub mod sigma_launchpad {
         {
             require!(dest.owner == ctx.accounts.creator.key(), LaunchpadError::WrongTokenAccounts);
             if vl.amount > 0 {
-                staged_transfer(
-                    &ctx.accounts.token_program.to_account_info(),
-                    ctx.accounts.lp_mint.as_ref(),
-                    vl.to_account_info(),
-                    dest.to_account_info(),
-                    vault_ai.clone(),
-                    &[seeds],
+                // ⚠️ lp_mint IS OPTIONAL AND MUST STAY SO, unlike the three mint
+                // slots stage 2 made required. Those sit on buy / sell /
+                // claim_presale, whose transfers ALWAYS run. This one does not:
+                // reclaim is reachable on a launch that never graduated, and the
+                // LP mint is created by the DEX's init_pool — so on a
+                // non-graduated launch there is no account to pass and requiring
+                // it fails with AccountNotInitialized (3012) on a legitimate
+                // call. It is optional for exactly the reason vault_lp and
+                // creator_lp are, and it is required only in here, where the LP
+                // leg actually runs.
+                let lp_mint = ctx
+                    .accounts
+                    .lp_mint
+                    .as_ref()
+                    .ok_or(LaunchpadError::LpMintRequired)?;
+                token_interface::transfer_checked(
+                    CpiContext::new_with_signer(
+                        ctx.accounts.token_program.to_account_info(),
+                        TransferChecked {
+                            from: vl.to_account_info(),
+                            mint: lp_mint.to_account_info(),
+                            to: dest.to_account_info(),
+                            authority: vault_ai.clone(),
+                        },
+                        &[seeds],
+                    ),
                     vl.amount,
+                    lp_mint.decimals,
                 )?;
             }
         }
@@ -1635,22 +1615,16 @@ pub struct Buy<'info> {
     pub big_red_state: Account<'info, BigRedState>,
     pub token_program: Interface<'info, TokenInterface>,
     pub system_program: Program<'info, System>,
-    /// ── APPENDED FOR TOKEN-2022, AND APPENDED IS THE WHOLE POINT ──────────
-    /// `transfer_checked` needs the mint account and its decimals; this
-    /// instruction had neither. INSERTING a slot would renumber every account
-    /// after it and break every live client instantly, because Anchor matches
-    /// POSITIONALLY. Appending at the very end plus `Option<>` plus the
-    /// crate's `allow-missing-optionals` feature makes it invisible to a client
-    /// that does not send it (anchor-lang accounts/option.rs:29-41 returns
-    /// `Ok(None)` on an exhausted slice instead of AccountNotEnoughKeys).
-    ///
-    /// `address = market.mint` pins it, so a caller cannot pass a different
-    /// mint to make `transfer_checked` measure the wrong decimals.
-    ///
-    /// Stage 2 drops the `Option<>` once every client emits it. Until then see
-    /// `staged_transfer`: omitting this is only honoured for legacy SPL mints.
+    /// ── REQUIRED SINCE STAGE 2 ──────────────────────────────────────────
+    /// `transfer_checked` needs the mint and its decimals, and every client now
+    /// sends it (shipped to production in the same release as the stage-1
+    /// program). Stage 1 carried this as `Option<>` plus the crate's
+    /// `allow-missing-optionals` feature so unredeployed clients kept working;
+    /// both are gone. THE ACCOUNT COUNT IS UNCHANGED — this was already the
+    /// last slot, so making it required moves no ordinal and breaks no caller
+    /// that was already sending it.
     #[account(address = market.mint @ LaunchpadError::WrongTokenAccounts)]
-    pub mint: Option<InterfaceAccount<'info, Mint>>,
+    pub mint: InterfaceAccount<'info, Mint>,
 }
 
 #[derive(Accounts)]
@@ -1683,22 +1657,16 @@ pub struct Sell<'info> {
     #[account(mut, seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()], bump = big_red_state.bump)]
     pub big_red_state: Account<'info, BigRedState>,
     pub token_program: Interface<'info, TokenInterface>,
-    /// ── APPENDED FOR TOKEN-2022, AND APPENDED IS THE WHOLE POINT ──────────
-    /// `transfer_checked` needs the mint account and its decimals; this
-    /// instruction had neither. INSERTING a slot would renumber every account
-    /// after it and break every live client instantly, because Anchor matches
-    /// POSITIONALLY. Appending at the very end plus `Option<>` plus the
-    /// crate's `allow-missing-optionals` feature makes it invisible to a client
-    /// that does not send it (anchor-lang accounts/option.rs:29-41 returns
-    /// `Ok(None)` on an exhausted slice instead of AccountNotEnoughKeys).
-    ///
-    /// `address = market.mint` pins it, so a caller cannot pass a different
-    /// mint to make `transfer_checked` measure the wrong decimals.
-    ///
-    /// Stage 2 drops the `Option<>` once every client emits it. Until then see
-    /// `staged_transfer`: omitting this is only honoured for legacy SPL mints.
+    /// ── REQUIRED SINCE STAGE 2 ──────────────────────────────────────────
+    /// `transfer_checked` needs the mint and its decimals, and every client now
+    /// sends it (shipped to production in the same release as the stage-1
+    /// program). Stage 1 carried this as `Option<>` plus the crate's
+    /// `allow-missing-optionals` feature so unredeployed clients kept working;
+    /// both are gone. THE ACCOUNT COUNT IS UNCHANGED — this was already the
+    /// last slot, so making it required moves no ordinal and breaks no caller
+    /// that was already sending it.
     #[account(address = market.mint @ LaunchpadError::WrongTokenAccounts)]
-    pub mint: Option<InterfaceAccount<'info, Mint>>,
+    pub mint: InterfaceAccount<'info, Mint>,
 }
 
 #[derive(Accounts)]
@@ -1748,22 +1716,16 @@ pub struct ClaimPresale<'info> {
     #[account(mut)]
     pub user_token: InterfaceAccount<'info, TokenAccount>,
     pub token_program: Interface<'info, TokenInterface>,
-    /// ── APPENDED FOR TOKEN-2022, AND APPENDED IS THE WHOLE POINT ──────────
-    /// `transfer_checked` needs the mint account and its decimals; this
-    /// instruction had neither. INSERTING a slot would renumber every account
-    /// after it and break every live client instantly, because Anchor matches
-    /// POSITIONALLY. Appending at the very end plus `Option<>` plus the
-    /// crate's `allow-missing-optionals` feature makes it invisible to a client
-    /// that does not send it (anchor-lang accounts/option.rs:29-41 returns
-    /// `Ok(None)` on an exhausted slice instead of AccountNotEnoughKeys).
-    ///
-    /// `address = market.mint` pins it, so a caller cannot pass a different
-    /// mint to make `transfer_checked` measure the wrong decimals.
-    ///
-    /// Stage 2 drops the `Option<>` once every client emits it. Until then see
-    /// `staged_transfer`: omitting this is only honoured for legacy SPL mints.
+    /// ── REQUIRED SINCE STAGE 2 ──────────────────────────────────────────
+    /// `transfer_checked` needs the mint and its decimals, and every client now
+    /// sends it (shipped to production in the same release as the stage-1
+    /// program). Stage 1 carried this as `Option<>` plus the crate's
+    /// `allow-missing-optionals` feature so unredeployed clients kept working;
+    /// both are gone. THE ACCOUNT COUNT IS UNCHANGED — this was already the
+    /// last slot, so making it required moves no ordinal and breaks no caller
+    /// that was already sending it.
     #[account(address = market.mint @ LaunchpadError::WrongTokenAccounts)]
-    pub mint: Option<InterfaceAccount<'info, Mint>>,
+    pub mint: InterfaceAccount<'info, Mint>,
 }
 
 #[derive(Accounts)]
@@ -1902,6 +1864,7 @@ pub struct ExecuteBigRed<'info> {
         mut,
         associated_token::mint = mint,
         associated_token::authority = pool,
+        associated_token::token_program = token_program,
     )]
     pub pool_token: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(
@@ -1923,6 +1886,7 @@ pub struct ExecuteBigRed<'info> {
         payer = cranker,
         associated_token::mint = mint,
         associated_token::authority = creator,
+        associated_token::token_program = token_program,
     )]
     pub creator_token: Box<InterfaceAccount<'info, TokenAccount>>,
     /// LEG B working token account — the vault's token ATA (lp-buy dest + the
@@ -1932,6 +1896,7 @@ pub struct ExecuteBigRed<'info> {
         payer = cranker,
         associated_token::mint = mint,
         associated_token::authority = big_red_vault,
+        associated_token::token_program = token_program,
     )]
     pub vault_token: Box<InterfaceAccount<'info, TokenAccount>>,
     /// LEG B LP — add_liquidity mints here (pre-created so the DEX init_if_needed
@@ -1941,6 +1906,7 @@ pub struct ExecuteBigRed<'info> {
         payer = cranker,
         associated_token::mint = lp_mint,
         associated_token::authority = big_red_vault,
+        associated_token::token_program = token_program,
     )]
     pub vault_lp: Box<InterfaceAccount<'info, TokenAccount>>,
     /// LEG B final destination — the creator's LP ATA.
@@ -1949,6 +1915,7 @@ pub struct ExecuteBigRed<'info> {
         payer = cranker,
         associated_token::mint = lp_mint,
         associated_token::authority = creator,
+        associated_token::token_program = token_program,
     )]
     pub creator_lp: Box<InterfaceAccount<'info, TokenAccount>>,
 
@@ -1978,7 +1945,7 @@ pub struct ReclaimBigRed<'info> {
 
     // ── Optional SPL residue sweep (post-fire). Omit all when there is none. ──
     /// Vault's token ATA — surplus tokens from LEG B buys not consumed by add_liquidity.
-    #[account(mut, associated_token::mint = mint, associated_token::authority = big_red_vault)]
+    #[account(mut, associated_token::mint = mint, associated_token::authority = big_red_vault, associated_token::token_program = token_program)]
     pub vault_token: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
     /// Creator's token ATA — residue destination (created on demand at creator's expense).
     #[account(
@@ -1986,6 +1953,7 @@ pub struct ReclaimBigRed<'info> {
         payer = creator,
         associated_token::mint = mint,
         associated_token::authority = creator,
+        associated_token::token_program = token_program,
     )]
     pub creator_token: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
     /// Vault's LP ATA — LP residue from a partial add_liquidity (rare). LP mint is
@@ -2007,8 +1975,11 @@ pub struct ReclaimBigRed<'info> {
     ///
     /// Deliberately NOT pinned with `address =`: the LP mint is the DEX's
     /// PDA-derived mint and this program does not model the DEX's seeds.
-    /// `staged_transfer` reads decimals off whatever is passed, so a wrong mint
+    /// `transfer_checked` reads decimals off whatever is passed, so a wrong mint
     /// fails inside Token-2022 rather than misrouting — the LP token account is
     /// still seed-bound to the vault.
+    ///
+    /// STAYS OPTIONAL — see the note at the LP sweep. reclaim is reachable on a
+    /// launch that never graduated, where the DEX has created no LP mint at all.
     pub lp_mint: Option<InterfaceAccount<'info, Mint>>,
 }

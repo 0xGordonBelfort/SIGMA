@@ -1,19 +1,35 @@
-# Token-2022 stage 2 — what must land together, and why
+# Token-2022 stage 2 — SHIPPED
 
-**Status: not built. Stage 1 shipped AND DEPLOYED to devnet 2026-09-21
-(`2c2d2351`; upgrades `24T65Hbq…` launchpad, `2VnZgZFM…` dex).**
+**Status: BUILT AND DEPLOYED to devnet 2026-09-22.** One commit, launchpad-first.
+Upgrades `5MNusNXC…` (launchpad) and `2q9ZRKKQ…` (dex). No extend was needed —
+measured, not assumed: launchpad 664,104 of 772,096; dex 437,000 of 527,264.
 
-> Devnet now runs stage 1. Source and production agree — verified by
-> `npm run verify:client-ordinals -- --deployed` and by a live
-> `npm run smoke:client` (create_launch → buy → sell through the web app's own
-> builders, slippage guards at the exact client quote, so client curve math and
-> on-chain math are proven identical). `sigma_dex`'s programdata was extended by
-> 100,000 bytes to fit (deficit was 9,416); it now has ~90,584 bytes of headroom
-> and the launchpad ~102,112, so **stage 2 should not need another extend** —
-> confirm before assuming it, an extend is irreversible and costs real SOL.
-This is a checklist, not a design. It exists because stage 1 deliberately left
-three things unfinished in ways that are safe *only while they stay together*,
-and the failure mode of doing them piecemeal is not obvious from any one diff.
+> The compatibility window is CLOSED. `tests/big-red.ts` no longer proves an old
+> client still works — it proves the opposite, asserting `AccountNotEnoughKeys`
+> (3005) specifically, so a buy failing for any *other* reason cannot be misread
+> as the window having closed.
+
+## What actually shipped, vs what was planned
+
+| # | planned | shipped |
+| --- | --- | --- |
+| 1 | drop four `Option<>` mint slots | **three**, on buy / sell / claim_presale |
+| 2 | delete `staged_transfer` | done, with its error |
+| 3 | remove `allow-missing-optionals` | done, both crates |
+| 4 | close the `SeedPool` gap | done — **and eleven more like it** |
+
+**`ReclaimBigRed.lp_mint` STAYS OPTIONAL.** Making it required looked consistent
+and was wrong: reclaim is reachable on a launch that never graduated, and the LP
+mint is created by the DEX's `init_pool`, so there is no account to pass. It
+failed with `AccountNotInitialized` (3012) on a legitimate call. It is optional
+for exactly the reason `vault_lp` and `creator_lp` are, and is now required only
+inside the branch where the LP leg runs (`LpMintRequired`).
+
+**The gap was twelve sites, not one.** Every `associated_token::` constraint in
+both programs derived the ATA with the legacy program id. `SeedPool` was merely
+the one with no `token_program` field to point at; `Swap`, `InitPool`,
+`ModifyLiquidity`, `ExecuteBigRed` and `ReclaimBigRed` had the same defect and a
+field sitting right there. Closing one and leaving eleven would have been theatre.
 
 ## The one-sentence version
 

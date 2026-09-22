@@ -110,6 +110,6 @@ pub enum LaunchpadError {
     BigRedWrongMode,
     #[msg("Big Red vault is not reclaimable: it is enabled and has a live (migrated) DEX pool — fire execute_big_red, or call configure_big_red(enabled=false) first")]
     BigRedNotReclaimable,
-    #[msg("this mint is not legacy SPL Token, so the mint account must be passed: append it to the instruction's accounts (Token-2022 requires transfer_checked)")]
-    MintAccountRequired,
+    #[msg("sweeping the LP leg needs the lp_mint account: pass it whenever vault_lp and creator_lp are passed")]
+    LpMintRequired,
 }

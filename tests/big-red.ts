@@ -508,19 +508,14 @@ describe("Big Red V2 — accrual, config & reclaim", () => {
     assert.isAbove(await connection.getBalance(creator.publicKey), before, "reclaimed without the disable dance");
   });
 
-  // ── THE STAGED-MIGRATION PROOF ──────────────────────────────────────────
-  // The Token-2022 surgery appends an OPTIONAL `mint` to buy/sell/claim_presale
-  // so that clients which have not been redeployed keep working. That claim is
-  // worthless unless something actually exercises it, so this test IS an old
-  // client: it builds the instruction and then TRUNCATES the account list to
-  // the 13 keys that existed before the append, leaving the slice exhausted
-  // exactly as a pre-upgrade client would.
-  //
-  // This is the `allow-missing-optionals` path (anchor-lang accounts/option.rs),
-  // which is different from passing `null` — null encodes the PROGRAM ID at that
-  // position, so the slice is never exhausted and a different branch runs.
-  // Both must work; only this one is what a stale client actually sends.
-  it("STAGED: a pre-upgrade client that omits the appended mint still buys", async () => {
+  // ── STAGE 2: THE COMPATIBILITY WINDOW IS CLOSED, AND THAT IS ASSERTED ────
+  // In stage 1 this test proved the OPPOSITE: a client that omitted the appended
+  // mint still bought, via `allow-missing-optionals`. Stage 2 made the slot
+  // required and removed that feature, so the same transaction must now be
+  // REJECTED. Inverting the assertion rather than deleting the test is the
+  // point — it is the only thing that proves the window actually closed, rather
+  // than that nobody happens to be sending the old shape any more.
+  it("STAGE 2: a pre-upgrade client that omits the mint is now REJECTED", async () => {
     const creator = Keypair.generate();
     await airdrop(creator.publicKey, 20);
     const mint = await createLaunch(creator);
@@ -550,14 +545,24 @@ describe("Big Red V2 — accrual, config & reclaim", () => {
       })
       .instruction();
 
-    assert.equal(ix.keys.length, 14, "the upgraded client sends 14 accounts");
-    ix.keys = ix.keys.slice(0, 13); // ← become the old client
+    assert.equal(ix.keys.length, 14, "the current client sends 14 accounts");
+    ix.keys = ix.keys.slice(0, 13); // ← the pre-upgrade wire format
 
-    const before = Number(await tokenBal(userToken));
-    const tx = new anchor.web3.Transaction().add(ix);
-    await provider.sendAndConfirm!(tx, [buyer]);
-    const after = Number(await tokenBal(userToken));
-    assert.isAbove(after, before, "the 13-account buy still delivered tokens");
+    let err: any = null;
+    try {
+      await provider.sendAndConfirm!(new anchor.web3.Transaction().add(ix), [buyer]);
+    } catch (e) {
+      err = e;
+    }
+    assert.isNotNull(err, "a 13-account buy must no longer succeed");
+    // 3005 = AccountNotEnoughKeys. Asserting the CODE, not just that it threw:
+    // any bug that made buy fail for an unrelated reason would otherwise pass
+    // this test and be read as proof the window closed.
+    assert.match(
+      String(err),
+      /AccountNotEnoughKeys|3005|0xbbd/,
+      "must fail specifically because the mint account is missing"
+    );
   });
 
   it("update_config rejects trade_fee_bps below the creator slice (#5)", async () => {
@@ -806,8 +811,11 @@ async function reclaimBigRed(creator: Keypair, mint: PublicKey, withSpl: boolean
       associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
       // The LP-mint slot the original plan missed: reclaim sweeps TWO mints.
-      // `null` is Anchor's "None" — correct here, because the LP leg only runs
-      // when vaultLp/creatorLp are passed, and these calls pass neither.
+      // STILL OPTIONAL after stage 2, deliberately — these calls pass neither
+      // vaultLp nor creatorLp, so the LP leg does not run and there is nothing
+      // to check decimals against. On a launch that never graduated the DEX has
+      // not created an LP mint at all, so passing its PDA would fail with
+      // AccountNotInitialized on a perfectly legitimate reclaim.
       lpMint: null,
     })
     .signers([creator])
