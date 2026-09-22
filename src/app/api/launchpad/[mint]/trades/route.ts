@@ -34,7 +34,7 @@ export const dynamic = "force-dynamic";
 const MAX_LIMIT = 200;
 const DEFAULT_LIMIT = 50;
 /** Matches the on-chain mint init (src/lib/launchpad/aggregateSweep.ts:30). */
-const TOKEN_DECIMALS = 6;
+const TOKEN_DECIMALS = 6; // mirrors sigma-launchpad::TOKEN_DECIMALS
 
 /** Windows the Stats card's 5m/1h/6h/24h selector can request. */
 const STATS_WINDOWS: Record<string, number> = {

@@ -2,7 +2,7 @@
 // components (no server/RPC imports; keep it that way). Sigma launch tokens
 // are minted with 6 decimals on-chain (see launchpad TOKEN_DECIMALS), so raw
 // base units convert to a human $TICKER amount by 10^6.
-export const COMMUNITY_TOKEN_DECIMALS = 6;
+export const COMMUNITY_TOKEN_DECIMALS = 6; // mirrors sigma-launchpad::TOKEN_DECIMALS
 
 /**
  * Raw base units (string or bigint) → human token amount. 0 on bad input.

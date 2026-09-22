@@ -10,7 +10,7 @@ export const LAMPORTS_PER_SOL = 1_000_000_000;
 export const USDC_UNITS = 1_000_000;
 export const SOL_DECIMALS = 9;
 export const USDC_DECIMALS = 6;
-export const PLATFORM_TOKEN_DECIMALS = 6;
+export const PLATFORM_TOKEN_DECIMALS = 6; // mirrors sigma-launchpad::TOKEN_DECIMALS
 
 export function decimalsForCurrency(currency: BountyCurrency, tokenDecimals?: number): number {
   if (currency === "SOL") return SOL_DECIMALS;

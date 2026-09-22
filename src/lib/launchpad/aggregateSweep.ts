@@ -42,7 +42,7 @@ import { decodePoolAccount } from "@/lib/solana/dexPoolDecode";
 import { fetchSolUsd, SolOracleError } from "./solUsdOracle";
 
 const LAMPORTS_PER_SOL = 1_000_000_000n;
-const TOKEN_DECIMALS = 6; // matches the on-chain mint init
+const TOKEN_DECIMALS = 6; // mirrors sigma-launchpad::TOKEN_DECIMALS
 
 export interface SweepStats {
   launchesScanned: number;

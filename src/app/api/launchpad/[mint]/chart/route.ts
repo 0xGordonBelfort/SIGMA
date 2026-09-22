@@ -29,7 +29,7 @@ const MAX_POINTS = 200;
 // real fix is SQL-side bucketing (time_bucket / width_bucket).
 const MAX_TRADE_ROWS = 20_000;
 /** Matches the on-chain mint init (src/lib/launchpad/aggregateSweep.ts:30). */
-const TOKEN_DECIMALS = 6;
+const TOKEN_DECIMALS = 6; // mirrors sigma-launchpad::TOKEN_DECIMALS
 const DAY = 24 * 60 * 60_000;
 const VALID_RANGES: Record<string, number> = {
   "1m": 60_000,
