@@ -47,14 +47,30 @@ const check = (ok: boolean, msg: string, detail?: string) => {
   if (!ok) { failures += 1; if (detail) console.log(`        ${detail}`); }
 };
 
+/** ⚠️ NORMALISATION AND REDACTION DETECTION APPLY TO BOTH SOURCES, DELIBERATELY.
+ *  They used to live only in the `--file` branch, and the documented workflow is
+ *  `vercel env pull` then grep the value into the ENVIRONMENT — which skipped
+ *  both. The result was this gate reporting "Non-base58 character" for a value
+ *  Vercel had redacted: precisely the opaque, unactionable error it exists to
+ *  replace. A check whose own failure mode is the bug it hunts is worse than
+ *  useless, because it is trusted. */
+function normalise(raw: string | null): { value: string | null; redacted: boolean } {
+  if (raw === null) return { value: null, redacted: false };
+  // `vercel env pull` writes values quoted; a shell grep|cut carries the quotes
+  // through verbatim, so strip them regardless of where the value came from.
+  const v = raw.trim().replace(/^["']|["']$/g, "");
+  if (!v) return { value: null, redacted: false };
+  // Vercel writes this literal for any value marked Secret in the target
+  // environment. It is not a value and must never be parsed as one.
+  return { value: v, redacted: /^\[?SENSITIVE\]?$/i.test(v) };
+}
+
 function readEnv(key: string): { value: string | null; redacted: boolean } {
-  if (!ENV_FILE) return { value: process.env[key] ?? null, redacted: false };
+  if (!ENV_FILE) return normalise(process.env[key] ?? null);
   const p = path.join(ROOT, ENV_FILE);
   if (!fs.existsSync(p)) { console.log(`\n✗ no such file: ${ENV_FILE}\n`); process.exit(1); }
   const line = fs.readFileSync(p, "utf8").split("\n").find((l) => l.startsWith(`${key}=`));
-  if (!line) return { value: null, redacted: false };
-  const raw = line.slice(key.length + 1).trim().replace(/^["']|["']$/g, "");
-  return { value: raw, redacted: /^\[?SENSITIVE\]?$/i.test(raw) };
+  return normalise(line ? line.slice(key.length + 1) : null);
 }
 
 function solanaBin(): string {
@@ -72,10 +88,17 @@ function solanaBin(): string {
   console.log("── 1. Both values are present and readable ──");
   for (const [k, v] of [["NEXT_PUBLIC_SIGMA_PROGRAM_ID", pid], ["NEXT_PUBLIC_PLATFORM_TREASURY", tre]] as const) {
     if (v.redacted) {
-      check(false, `${k} is redacted in this file`,
-        `The file stores "[SENSITIVE]" rather than the value, so it cannot be checked from here.\n` +
-        `        Read the real value from the Vercel dashboard and re-run with it in the environment:\n` +
-        `        ${k}=<value> RPC=${RPC} npx tsx scripts/verify-launchpad-env.ts`);
+      check(false, `${k} is REDACTED — Vercel wrote "[SENSITIVE]", not a value`,
+        `This variable is marked Secret in that environment, so \`vercel env pull\` CANNOT\n` +
+        `        reveal it — the placeholder is all the API returns. Nothing about the real value\n` +
+        `        is knowable from the pulled file, so this gate refuses rather than guessing.\n` +
+        `        Two ways to get a real answer:\n` +
+        `          1. Read it from the Vercel dashboard and pass it directly:\n` +
+        `               ${k}=<value> RPC=${RPC} npm run verify:env\n` +
+        `          2. Read what SHIPPED instead of what is configured. NEXT_PUBLIC_* vars are\n` +
+        `             inlined into the client bundle at build time, so the live deployment is\n` +
+        `             stronger evidence than the dashboard:\n` +
+        `               curl -s <deployment-url> | grep -oE '[1-9A-HJ-NP-Za-km-z]{43,44}'`);
     } else {
       check(!!v.value, `${k} is set${v.value ? ` (${v.value.slice(0, 12)}…)` : ""}`,
         v.value ? undefined :
