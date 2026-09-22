@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { X, ArrowUpRight, Check, Loader2, Trophy } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
-import { CircleAvatar } from "./CircleAvatar";
+import { Avatar } from "@/components/ui/Avatar";
 import { cn } from "@/lib/utils";
 import { ixApproveClaim, sendBountyTx } from "@/lib/bagwork/escrow";
 import type { BountyVM, BountyClaimStatus } from "@/lib/bagwork/types";
@@ -221,7 +221,7 @@ export function SubmissionsModal({
             <div className="divide-y divide-ink-700/50">
               {[...submitted, ...others].map((c) => (
                 <div key={c.id} className="flex items-start gap-3 px-5 py-3.5 transition-colors hover:bg-white/[0.02]">
-                  <CircleAvatar src={c.claimer.avatarUrl} alt={c.claimer.username} size={34} className="mt-0.5 shrink-0" />
+                  <Avatar src={c.claimer.avatarUrl} alt={c.claimer.username} size={34} className="mt-0.5 shrink-0" />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="min-w-0 truncate text-[13px] font-bold text-white">@{c.claimer.username}</span>

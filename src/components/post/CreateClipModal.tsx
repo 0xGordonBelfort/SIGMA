@@ -1700,28 +1700,31 @@ function ClipPreview({
               transformOrigin: "center",
             }}
           >
-            {/* Circular PFP with a colored ring matching the
-                selected wave accent.
-                Note: the shared `<Avatar>` primitive renders as a
-                rounded *square* via an inline `borderRadius`, which
-                Tailwind's `rounded-full` can't override. We render
-                the image directly here so the centered host PFP
-                lands as a clean circle with the colored ring
-                wrapping it. The colored padding ring + the inner
-                rounded-full image both take their shape from
-                `borderRadius: 9999px`, so the ring tracks the
-                circle perfectly. */}
+            {/* SQUARE host PFP with a colored ring matching the selected wave
+                accent.
+                ⚠️ This was a CIRCLE, and the comment here used to explain how to
+                escape the shared `<Avatar>` primitive — which renders a rounded
+                SQUARE via an inline `borderRadius` that Tailwind's
+                `rounded-full` cannot override. That escape was the bug, not the
+                primitive: profile pictures are square (branding pass
+                2026-09-22), so this now matches `<Avatar>` instead of working
+                around it. The image is still rendered directly because the
+                colored padding ring must track the same shape — the outer
+                radius is the inner radius plus the 4px padding, so the ring
+                stays concentric. Radii follow Avatar's own formula,
+                max(8, size * 0.18). */}
             <div
-              className="rounded-full shadow-2xl"
+              className="shadow-2xl"
               style={{
                 padding: 4,
+                borderRadius: Math.max(8, 140 * 0.18) + 4,
                 backgroundColor: waveColorPreset.base,
                 boxShadow: `0 0 36px ${waveColorPreset.glow}, 0 18px 48px rgba(0, 0, 0, 0.55)`,
               }}
             >
               <div
-                className="rounded-full overflow-hidden bg-ink-700 ring-2 ring-black flex items-center justify-center"
-                style={{ width: 140, height: 140 }}
+                className="overflow-hidden bg-ink-700 ring-2 ring-black flex items-center justify-center"
+                style={{ width: 140, height: 140, borderRadius: Math.max(8, 140 * 0.18) }}
               >
                 {host.avatarUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element

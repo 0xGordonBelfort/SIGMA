@@ -7,7 +7,7 @@
 
 import Link from "next/link";
 import { Trophy, Lock, ArrowUpRight, ShieldCheck, Flame, Coins } from "lucide-react";
-import { CircleAvatar } from "./CircleAvatar";
+import { Avatar } from "@/components/ui/Avatar";
 import { formatCompactAmount, formatUsd } from "@/lib/bagwork/format";
 import { UserShareMenu } from "./UserShareMenu";
 import type { BagWorkEligibility, HighestOpenVM, RecentPayoutVM, TopEarnerVM } from "@/lib/bagwork/types";
@@ -209,7 +209,7 @@ export function BagWorkRightRail({
                   username={p.username}
                   className="group flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-green-500/[0.04]"
                 >
-                  <CircleAvatar src={p.avatarUrl} alt={p.username} size={28} className="shrink-0" />
+                  <Avatar src={p.avatarUrl} alt={p.username} size={28} className="shrink-0" />
                   <span className="min-w-0 flex-1 truncate text-[13px] font-bold text-white">@{p.username}</span>
                   <span
                     className="shrink-0 font-mono text-[12.5px] font-extrabold tabular-nums text-green-300"
@@ -263,7 +263,7 @@ export function BagWorkRightRail({
                   >
                     {e.rank}
                   </span>
-                  <CircleAvatar src={e.avatarUrl} alt={e.username} size={30} className="shrink-0" />
+                  <Avatar src={e.avatarUrl} alt={e.username} size={30} className="shrink-0" />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] font-bold leading-tight text-white">@{e.username}</span>
                     <span className="block text-[10px] leading-tight text-ink-500">

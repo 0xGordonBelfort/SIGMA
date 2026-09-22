@@ -1,7 +1,13 @@
 // Bag Work — square-rounded profile picture, the creator-token cue-card
-// grammar (CreatorRow's `rounded-[5px]` square pfp). A rounded-SQUARE twin of
-// CircleAvatar, which stays a clean circle for auctions / submissions / the
-// right rail. Used on the BountyCard graphic's bottom-left corner.
+// grammar (CreatorRow's `rounded-[5px]` square pfp). Used on the BountyCard
+// graphic's bottom-left corner.
+//
+// ⚠️ This used to describe itself as "a rounded-SQUARE twin of CircleAvatar,
+// which stays a clean circle for auctions / submissions / the right rail."
+// CircleAvatar is GONE (branding pass 2026-09-22) — profile pictures, token
+// logos and pool graphics are square everywhere, so a circular twin had nothing
+// left to be a twin of. Its three call sites now use the house <Avatar>
+// primitive, which was already square (src/components/ui/Avatar.tsx:1).
 import Image from "next/image";
 import { cn } from "@/lib/utils";
 
