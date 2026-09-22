@@ -9,6 +9,7 @@
 
 import { TileAvatar, PoolPairGraphic } from "@/components/brand/TileAvatar";
 import { readDevnetStatus, type HealthCheck, type MarketRow } from "@/lib/devnet/chainStatus";
+import { PairPickerSection } from "./PairPickerSection";
 
 // Always read the chain on request; never serve a cached claim about liveness.
 export const dynamic = "force-dynamic";
@@ -187,6 +188,13 @@ export default async function DevnetPage() {
             ))}
           </div>
         )}
+      </section>
+
+      <section className="mt-10">
+        <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-ink-400">
+          Pairing — what a creator picks at launch
+        </h2>
+        <PairPickerSection />
       </section>
 
       <footer className="mt-10 border-t border-ink-700 pt-4 text-xs text-ink-500">

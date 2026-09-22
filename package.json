@@ -53,7 +53,7 @@
     "deploy:evm:pool": "tsx scripts/evm/deploy-pool.ts",
     "harness:evm": "node scripts/evm/harness-fee-split.mjs",
     "verify:usd-surfaces": "node scripts/verify-usd-surfaces.mjs",
-    "verify:all": "npm run verify:lock && npm run verify:stripper && npm run verify:fees && npm run verify:test-constants && npm run verify:token-decimals && npm run verify:square-branding && npm run verify:client-ordinals && npm run verify:dex-sdk && npm run verify:referral && npm run verify:robinhood-nft && npm run verify:usd-surfaces && npm run verify:bigred && npm run verify:curve-parity && npm run verify:price-cache && npm run verify:janitor && npm run verify:sweep-desync && npm run verify:community-gate && npm run verify:wallet-selection && npm run verify:indexer && npm run verify:attestation && npm run harness:evm && npm run harness:bigred && npm run test:evm && npm run verify:cron-honesty && npm run verify:quote-registry",
+    "verify:all": "npm run verify:lock && npm run verify:stripper && npm run verify:fees && npm run verify:test-constants && npm run verify:token-decimals && npm run verify:square-branding && npm run verify:client-ordinals && npm run verify:dex-sdk && npm run verify:referral && npm run verify:robinhood-nft && npm run verify:usd-surfaces && npm run verify:bigred && npm run verify:curve-parity && npm run verify:price-cache && npm run verify:janitor && npm run verify:sweep-desync && npm run verify:community-gate && npm run verify:wallet-selection && npm run verify:indexer && npm run verify:attestation && npm run harness:evm && npm run harness:bigred && npm run test:evm && npm run verify:cron-honesty && npm run verify:quote-registry && npm run verify:pump-pairs",
     "verify:bigred": "node scripts/verify-bigred.mjs",
     "verify:test-constants": "tsx scripts/verify-test-constants.ts",
     "verify:token-decimals": "tsx scripts/verify-token-decimals.ts",
@@ -76,7 +76,8 @@
     "verify:price-cache": "tsx scripts/verify-price-cache.ts",
     "verify:lock": "node scripts/verify-lock.mjs",
     "verify:cron-honesty": "tsx scripts/verify-cron-db-honesty.ts",
-    "verify:quote-registry": "tsx scripts/verify-quote-registry.ts"
+    "verify:quote-registry": "tsx scripts/verify-quote-registry.ts",
+    "verify:pump-pairs": "tsx scripts/verify-pump-pairs.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
