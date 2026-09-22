@@ -32,6 +32,7 @@ const CLASS_LABEL: Record<PumpPairClass, string> = {
   equity: "Stocks & ETFs",
   metal: "Metals",
   crypto: "Crypto",
+  meme: "Memecoins",
 };
 
 export type PairAvailability = {
@@ -88,7 +89,7 @@ export function PairPicker({
         <input
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="Search 93 pairs — symbol, name, issuer or mint"
+          placeholder={`Search ${PUMP_PAIRS.length} pairs — symbol, name, issuer or mint`}
           className="min-w-0 flex-1 rounded-avatar border border-ink-600 bg-ink-900 px-3 py-2 text-sm text-white placeholder:text-ink-500 focus:border-ink-500 focus:outline-none"
           aria-label="Search pairs"
         />

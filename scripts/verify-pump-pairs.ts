@@ -13,17 +13,27 @@
 // mint and compares the DECIMALS and OWNER PROGRAM this file claims. That split
 // is deliberate — an RPC-dependent gate in a fail-fast chain produces false reds.
 
-import { PUMP_PAIRS, PUMP_PAIRS_CHECKED_ON, type PumpPair } from "../src/lib/launchpad/pumpPairs";
+import { PUMP_PAIRS, PUMP_PAIR_CLASSES, PUMP_PAIRS_CHECKED_ON, type PumpPair } from "../src/lib/launchpad/pumpPairs";
 import { QUOTE_ASSETS } from "../src/lib/launchpad/quoteAssets";
 
 const ONLINE = process.argv.includes("--online");
 const RPC = process.env.RPC ?? "https://api.mainnet-beta.solana.com";
 
-/** pump.fun's published non-memecoin pair count. The docs page lists 237 assets;
- *  144 are memecoins. If this number changes, the list changed — and a pairing
- *  catalogue that quietly shrinks is the failure this constant exists to make
- *  loud. Update it deliberately, with the source date, never to make a red go. */
-const PUBLISHED_COUNT = 93;
+/** ⚠️ THIS IS THE VERIFIED COUNT, NOT THE PUBLISHED ONE, AND THE DIFFERENCE MATTERS.
+ *  pump.fun's page states a total of 237 assets. That total could NOT be
+ *  reproduced: two independent fetches returned ~160 and 121 rows, overlapping
+ *  heavily, and deduping by mint yields 155 — every one of which was confirmed on
+ *  chain to be a real, initialised token mint.
+ *
+ *  Setting this to 237 would make the gate assert a number nothing substantiates,
+ *  and the only ways to go green would be to pad the registry with unverified
+ *  rows or to lower the constant later — both of which are the placeholder
+ *  failure this file exists to prevent. It is 155 because 155 is what was read
+ *  from the chain.
+ *
+ *  Move it ONLY alongside a re-fetch that substantiates the new rows, never to
+ *  clear a red. A catalogue shrinking silently is the failure it guards. */
+const PUBLISHED_COUNT = 155;
 
 let failures = 0;
 const check = (ok: boolean, msg: string, detail?: string) => {
@@ -37,7 +47,7 @@ console.log(`\npump.fun pairing catalogue · read from chain ${PUMP_PAIRS_CHECKE
 
 console.log("── 1. The list has not silently shrunk ──");
 check(PUMP_PAIRS.length === PUBLISHED_COUNT,
-  `${PUMP_PAIRS.length} pairs, matching pump.fun's published ${PUBLISHED_COUNT}`,
+  `${PUMP_PAIRS.length} pairs, matching the ${PUBLISHED_COUNT} verified on chain`,
   `expected ${PUBLISHED_COUNT}. A picker rendering fewer rows still renders — that is why this is a count and not a smoke test.`);
 
 console.log("\n── 2. Every mint address is real base58 ──");
@@ -107,9 +117,19 @@ console.log("\n── 6. Listing is not enablement ──");
 }
 
 console.log("\n════ PAIRING CATALOGUE ════\n");
-for (const c of ["native", "stable", "equity", "metal", "crypto"] as const) {
+// Iterate the exported class list, not a literal — a hardcoded list here would
+// silently omit a newly added class (it did: "meme" was invisible for one run).
+for (const c of PUMP_PAIR_CLASSES) {
   const rows = PUMP_PAIRS.filter((p) => p.class === c);
   console.log(`  ${c.padEnd(7)} ${String(rows.length).padStart(3)}  ${rows.slice(0, 8).map((r) => r.symbol).join(" ")}${rows.length > 8 ? " …" : ""}`);
+}
+{
+  const inData = new Set(PUMP_PAIRS.map((p) => p.class));
+  const listed = new Set<string>(PUMP_PAIR_CLASSES);
+  const missing = [...inData].filter((c) => !listed.has(c));
+  check(missing.length === 0,
+    `and every class present in the data is in PUMP_PAIR_CLASSES (${[...inData].length} classes)`,
+    `${missing.join(", ")} appear in rows but not in the exported list — the picker's category chips would omit them silently`);
 }
 console.log(`\n  source: ${PUMP_PAIRS.length} pairs, mints read on ${PUMP_PAIRS_CHECKED_ON}`);
 console.log(`  ⚠ decimals and token program came from the MINT ACCOUNTS, not the docs page.\n`);
