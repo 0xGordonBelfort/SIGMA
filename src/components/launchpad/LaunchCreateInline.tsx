@@ -36,7 +36,8 @@
 //                        the agent config: name / personality /
 //                        skills + .md upload / revenue share %)
 //   • Cashback         — Creator rewards go to traders
-//   • Pair with USDC   — Create your coin with USDC liquidity
+//   • Pairing          — 155 chain-verified quote assets (PairPicker). Was a
+//                        "Pair with USDC" toggle that reached no instruction.
 //   • Big Red Button   — Massive buyback at a target market cap, paid
 //                        from creator rewards
 //   • Golden Hour      — One hour per day where creator rewards are 0
@@ -75,6 +76,9 @@ import {
 import { cn } from "@/lib/utils";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { useSigma } from "@/lib/solana/useSigma";
+import { PairPicker } from "@/components/launchpad/PairPicker";
+import { PUMP_PAIRS } from "@/lib/launchpad/pumpPairs";
+import { availabilityForPair } from "@/lib/launchpad/pairAvailability";
 import {
   describeStep,
   PipelineError,
@@ -292,7 +296,21 @@ export function LaunchCreateInline({
   const DEGEN_COMING_SOON = true;
   const degen = false;
   const [cashback, setCashback] = useState(false);
-  const [pairUsdc, setPairUsdc] = useState(false);
+  // ── THE QUOTE ASSET, AS A KEY RATHER THAN A BOOLEAN ──────────────────────
+  // This was `useState(false)` behind a toggle captioned "Launches your coin
+  // paired against USDC instead of SOL, so its price is quoted in dollars". It
+  // did no such thing: `create_launch` takes (mode, whitelist_root) and ten
+  // accounts, NONE of which is a quote mint, and `Market` has no quote field.
+  // The flag rode in the metadata payload and never reached the chain — the
+  // defect docs/custom-pairs.md §3 records.
+  //
+  // A boolean also cannot express the catalogue: 155 verified pairs, not two.
+  const [quoteAssetKey, setQuoteAssetKey] = useState("solana:sol");
+  // Kept so the metadata payload's shape is unchanged — `pairUsdc` is a column
+  // on the launches table and this pass does not touch the schema. It is now
+  // DERIVED from the real selection rather than being a creator-toggled claim:
+  // false because USDC is not selectable, not because a switch was left alone.
+  const pairUsdc = quoteAssetKey === "solana:usdc";
   const [bigRedButton, setBigRedButton] = useState(false);
   // Big Red sub-config (only used when bigRedButton is on).
   const [bigRedMode, setBigRedMode] = useState<"TARGET_MCAP" | "MANUAL">(
@@ -642,6 +660,29 @@ export function LaunchCreateInline({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!valid) return;
+
+    // ── THE QUOTE ASSET MUST BE ONE THE PROGRAM CAN HOLD ────────────────────
+    // The picker disables unselectable rows, but a `disabled` attribute is a
+    // DOM affordance, not a gate: it is absent from a replayed submit, a
+    // scripted click, or any future caller that sets this state directly. The
+    // authority for "can this be the quote" is the same derivation the picker
+    // renders from, so ask it again here rather than trusting the button.
+    {
+      const picked = PUMP_PAIRS.find((p) => p.key === quoteAssetKey);
+      if (!picked) {
+        setError(`Unknown quote asset "${quoteAssetKey}". Pick a pair to continue.`);
+        return;
+      }
+      const avail = availabilityForPair(picked);
+      if (!avail.selectable) {
+        // The registry's own words, never a message invented here — so the
+        // reason a creator reads is the reason the chain would give.
+        setError(
+          `${picked.symbol} cannot be the quote asset yet: ${avail.reasons.join("; ")}.`
+        );
+        return;
+      }
+    }
     // ⚠️ CHAIN BRANCH BEFORE THE SOLANA GATES. `sigma.configured` and
     // `sigma.ready` are about the SOLANA program id and a connected Solana
     // wallet; a Robinhood launch needs neither. Leaving the branch below them
@@ -1076,16 +1117,16 @@ export function LaunchCreateInline({
               </>
             )}
 
-            {/* Pair with USDC — both flows. */}
-            <FeatureToggleCard
-              icon={<CircleDollarSign size={18} />}
-              tone="blue"
-              title="Pair with USDC"
-              subtitle="Create your coin with USDC liquidity."
-              info="Launches your coin paired against USDC instead of SOL, so its price is quoted in dollars and isn't affected by SOL's volatility."
-              on={pairUsdc}
-              onToggle={() => setPairUsdc((v) => !v)}
-              accent={A}
+            {/* ── PAIRING ────────────────────────────────────────────────
+                Was a "Pair with USDC" toggle that changed nothing on chain.
+                Now the real catalogue: 155 chain-verified quote assets, only
+                what the deployed program can hold selectable, and the derived
+                reason shown on everything else. Same registry the /devnet
+                status page reads — one source, so the two cannot drift. */}
+            <PairPicker
+              value={quoteAssetKey}
+              onChange={setQuoteAssetKey}
+              availabilityFor={availabilityForPair}
             />
 
             {/* Degen Mode — Fair Launch only, and "Coming soon". */}
@@ -1157,6 +1198,12 @@ export function LaunchCreateInline({
       whitelistHandles,
       whitelistInput,
       customGradDate,
+      // The picker's selected quote. Omitting it froze the readout: the rail is
+      // a useMemo, so without this dep the PairPicker kept rendering the first
+      // value forever and selecting a pair did nothing on screen. Caught by
+      // verify:bigred's "no frozen readouts" check, not by looking at it — the
+      // rail is xl-only and portalled, so a local render never showed it.
+      quoteAssetKey,
     ]
   );
   useEffect(() => {
