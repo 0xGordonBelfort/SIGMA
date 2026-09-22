@@ -34,8 +34,12 @@
 #
 # sigma_launchpad_bigred was the Big Red fork, deployed in place at the main
 # launchpad's id. Its own id was never addressed by anything and its on-chain
-# parity was never exercised; deploying it would have spent ~6.5 SOL of real rent
-# on dead weight. Big Red now ships inside sigma_launchpad, which IS whitelisted.
+# parity was never exercised. Big Red now ships inside sigma_launchpad, which IS
+# whitelisted.
+#
+# NOTE: that id IS live on DEVNET (Ax1eYH4pVkvv…, ~3.27 SOL of rent) — an orphan
+# nothing addresses. It has never been on mainnet, which is what this FORBIDDEN
+# entry protects, and deploying it there would spend real rent on dead weight.
 #
 # ── WHAT THIS MUTATES ───────────────────────────────────────────────────────
 # Fresh mainnet ids mean declare_id! must change, because Anchor rejects every

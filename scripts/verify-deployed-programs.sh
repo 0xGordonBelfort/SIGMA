@@ -74,10 +74,16 @@ sha() { # sha256 of stdin → hex
 # would still hash-match a pre-merge chain and report ✓ against a binary this repo
 # can no longer produce.
 #
-# The fork's OWN id (Ax1eYH4pVkvv…) is gone from this list for the same reason. It
-# was never deployed to any cluster — it read NOT DEPLOYED by design — so removing
-# it loses no coverage, and keeping it would have pointed at a build that no longer
-# exists.
+# The fork's OWN id (Ax1eYH4pVkvv…) is gone from this list for the same reason:
+# `anchor build` can no longer produce the binary it would be compared against.
+#
+# ⚠️ CORRECTED 2026-09-22: an earlier version of this comment said that id "was
+# never deployed to any cluster". That is true of MAINNET and false of DEVNET —
+# it is live there (644,376 bytes, slot 497860224, ~3.27 SOL of rent, upgrade
+# authority 2hBKiR6Rxw…). It is an orphan running retired fork bytecode that
+# nothing addresses, not an absence. Dropping it from this list is still right —
+# there is no local build to hash it against — but do not read its absence here
+# as evidence it does not exist.
 #
 # .so RESOLUTION: a bare filename resolves under $DEPLOY_DIR ($REPO/target/deploy).
 # A token containing "/" resolves against $REPO instead. That is what makes
