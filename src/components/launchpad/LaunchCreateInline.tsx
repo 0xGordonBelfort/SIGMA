@@ -1117,17 +1117,10 @@ export function LaunchCreateInline({
               </>
             )}
 
-            {/* ── PAIRING ────────────────────────────────────────────────
-                Was a "Pair with USDC" toggle that changed nothing on chain.
-                Now the real catalogue: 155 chain-verified quote assets, only
-                what the deployed program can hold selectable, and the derived
-                reason shown on everything else. Same registry the /devnet
-                status page reads — one source, so the two cannot drift. */}
-            <PairPicker
-              value={quoteAssetKey}
-              onChange={setQuoteAssetKey}
-              availabilityFor={availabilityForPair}
-            />
+            {/* Pairing is NOT here. It moved to the main form column as
+                Step 3 — this rail is `hidden xl:block`, so anything in it
+                simply does not exist below 1280px. A preview may be
+                desktop-only; a DECISION the creator has to make may not. */}
 
             {/* Degen Mode — Fair Launch only, and "Coming soon". */}
             {!isPresale && (
@@ -1198,12 +1191,6 @@ export function LaunchCreateInline({
       whitelistHandles,
       whitelistInput,
       customGradDate,
-      // The picker's selected quote. Omitting it froze the readout: the rail is
-      // a useMemo, so without this dep the PairPicker kept rendering the first
-      // value forever and selecting a pair did nothing on screen. Caught by
-      // verify:bigred's "no frozen readouts" check, not by looking at it — the
-      // rail is xl-only and portalled, so a local render never showed it.
-      quoteAssetKey,
     ]
   );
   useEffect(() => {
@@ -1855,6 +1842,29 @@ export function LaunchCreateInline({
             blocked launches over a charge that never happens. The creator
             still pays Solana rent for the market/mint/vault accounts, which
             is what this now says. */}
+        {/* ── Step 3 · Pairing ────────────────────────────────────────────
+            IN THE MAIN COLUMN, DELIBERATELY. This began in the xl-only preview
+            rail, where it rendered on desktop and silently did not exist below
+            1280px — the same place the old "Pair with USDC" toggle lived, which
+            is why nobody noticed it was missing on a laptop. A preview can be
+            desktop-only. The step where a creator chooses what their coin is
+            denominated in cannot.
+
+            The registry is the same one /devnet reads; availability is derived,
+            not decided here. */}
+        <FormSection
+          step={3}
+          title="Pairing"
+          subtitle="What your coin is priced and traded against. Permanent."
+          accent={A}
+        >
+          <PairPicker
+            value={quoteAssetKey}
+            onChange={setQuoteAssetKey}
+            availabilityFor={availabilityForPair}
+          />
+        </FormSection>
+
         {isPresale && (
           <div className="flex items-start gap-3 px-4 py-3 rounded-2xl bg-ink-800 border border-ink-700">
             <Info size={14} className="mt-0.5 shrink-0 text-ink-400" />
