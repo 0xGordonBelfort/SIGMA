@@ -330,7 +330,7 @@ export function PanelDashboardTab({
                 <img
                   src={t.imageUrl}
                   alt=""
-                  className="h-7 w-7 shrink-0 rounded-full object-cover"
+                  className="h-7 w-7 shrink-0 rounded-avatar object-cover"
                 />
               ) : (
                 <span

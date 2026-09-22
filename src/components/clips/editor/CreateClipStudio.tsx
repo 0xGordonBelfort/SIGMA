@@ -2423,6 +2423,10 @@ function ReactionCamLayer({
 
   const shape =
     layout === "bubble"
+      // circle-ok: a webcam LAYOUT shape the creator picks, one of three
+      // (bubble / card / square) — not a profile picture, token logo or pool
+      // graphic. Squaring it would delete a composition option rather than
+      // enforce branding. See scripts/verify-square-branding.ts.
       ? { width: 110, height: 110, borderRadius: 9999 }
       : layout === "card"
         ? { width: 168, height: 94, borderRadius: 14 }

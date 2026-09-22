@@ -1051,7 +1051,7 @@ function MockHomeTimeline() {
             <img
               src={p.avatarUrl}
               alt={p.displayName}
-              className="h-10 w-10 rounded-full object-cover bg-ink-700 shrink-0 ring-1 ring-white/15"
+              className="h-10 w-10 rounded-avatar object-cover bg-ink-700 shrink-0 ring-1 ring-white/15"
             />
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-1.5 text-[13px] leading-tight">

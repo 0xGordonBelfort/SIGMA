@@ -11,9 +11,23 @@ import { PRESET_OPTIONS } from "@/lib/bagwork/reward";
 import { formatUsd } from "@/lib/bagwork/format";
 import type { RewardTokenOption } from "@/lib/bagwork/types";
 
+// TOKEN LOGO — square, like every other logo/avatar/pool graphic. Both branches
+// used to be circles (`rounded-full`), which is how a token logo ends up looking
+// like a different design system to the cue cards it sits beside. Radius follows
+// <Avatar>'s own formula, max(8, size * 0.18), so a 24px glyph matches a 24px
+// avatar exactly. See src/components/ui/Avatar.tsx:19.
+const glyphRadius = (size: number) => Math.max(8, size * 0.18);
+
 function TokenGlyph({ opt, size = 24 }: { opt: RewardTokenOption; size?: number }) {
   if (opt.imageUrl) {
-    return <img src={opt.imageUrl} alt="" className="rounded-full object-cover" style={{ width: size, height: size }} />;
+    return (
+      <img
+        src={opt.imageUrl}
+        alt=""
+        className="object-cover"
+        style={{ width: size, height: size, borderRadius: glyphRadius(size) }}
+      />
+    );
   }
   const bg =
     opt.currency === "SOL"
@@ -24,8 +38,8 @@ function TokenGlyph({ opt, size = 24 }: { opt: RewardTokenOption; size?: number 
   const glyph = opt.currency === "SOL" ? "◎" : opt.currency === "USDC" ? "$" : opt.symbol.slice(0, 1).toUpperCase();
   return (
     <span
-      className="inline-flex shrink-0 items-center justify-center rounded-full font-black text-black/80"
-      style={{ width: size, height: size, background: bg, fontSize: size * 0.5 }}
+      className="inline-flex shrink-0 items-center justify-center font-black text-black/80"
+      style={{ width: size, height: size, background: bg, fontSize: size * 0.5, borderRadius: glyphRadius(size) }}
     >
       {glyph}
     </span>

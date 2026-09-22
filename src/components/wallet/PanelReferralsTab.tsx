@@ -221,7 +221,7 @@ export function PanelReferralsTab() {
                   <img
                     src={r.avatarUrl}
                     alt=""
-                    className="h-7 w-7 shrink-0 rounded-full object-cover"
+                    className="h-7 w-7 shrink-0 rounded-avatar object-cover"
                   />
                 ) : (
                   <span

@@ -9150,7 +9150,7 @@ function SpeakRequestBanner({
             <img
               src={visible.avatarUrl}
               alt={visible.username}
-              className="h-9 w-9 rounded-full object-cover bg-ink-800 ring-1 ring-white/20 shrink-0"
+              className="h-9 w-9 rounded-avatar object-cover bg-ink-800 ring-1 ring-white/20 shrink-0"
             />
           ) : (
             <div className="h-9 w-9 rounded-full bg-ink-700 inline-flex items-center justify-center text-white font-bold text-sm shrink-0">
@@ -9502,7 +9502,7 @@ export function RequestsPanel({
                         alt={r.username}
                         loading="lazy"
                         decoding="async"
-                        className="h-9 w-9 rounded-full object-cover bg-ink-800 ring-1 ring-white/20 shrink-0"
+                        className="h-9 w-9 rounded-avatar object-cover bg-ink-800 ring-1 ring-white/20 shrink-0"
                       />
                     ) : (
                       <div className="h-9 w-9 rounded-full bg-ink-700 inline-flex items-center justify-center text-white font-bold text-sm shrink-0">

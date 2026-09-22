@@ -65,7 +65,7 @@ function TokenAvatar({
         alt=""
         width={size}
         height={size}
-        className="shrink-0 rounded-full object-cover"
+        className="shrink-0 rounded-avatar object-cover"
       />
     );
   }

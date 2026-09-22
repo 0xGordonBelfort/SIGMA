@@ -451,7 +451,7 @@ function TokenGlyph({ token }: { token: LinkedToken }) {
       <img
         src={token.imageUrl}
         alt=""
-        className="h-[22px] w-[22px] shrink-0 rounded-full object-cover"
+        className="h-[22px] w-[22px] shrink-0 rounded-avatar object-cover"
       />
     );
   }
