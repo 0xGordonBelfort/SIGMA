@@ -223,9 +223,17 @@ export const QUOTE_ASSETS: readonly QuoteAsset[] = [
     },
     note:
       "⚠️ NOT the same shape as Solana USDC: Token-2022 with a permanent delegate, " +
-      "an armed transfer hook, and a SWITCHABLE transfer fee (0 bps now, authority " +
+      "a transfer hook, and a SWITCHABLE transfer fee (0 bps now, authority " +
       "2apBGMsS6ti9RyF5TwQTDswXBWskiJP2LD4cUEDqYJjk). Recorded so the comparison " +
-      "against USDC is on the record rather than in someone's memory.",
+      "against USDC is on the record rather than in someone's memory. " +
+      "⚠️ CORRECTED 2026-09-22: this line said \"an ARMED transfer hook\". It was " +
+      "written before anyone read the extension's programId. Measured across all " +
+      "68 hook-bearing mints in the catalogue, ZERO are armed — every programId is " +
+      "the default pubkey, so no hook program runs on transfer. But no hook " +
+      "AUTHORITY has been revoked either, so all 68 stay arm-able at will. Inert is " +
+      "a state, not a guarantee; scripts/verify-pump-pairs.ts --online watches it. " +
+      "That same authority key turns up again as PAXG's permanent delegate — one " +
+      "counterparty, two assets, three powers.",
   },
   {
     key: "solana:strcx",

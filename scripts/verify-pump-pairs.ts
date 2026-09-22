@@ -14,6 +14,31 @@
 // is deliberate — an RPC-dependent gate in a fail-fast chain produces false reds.
 
 import { PUMP_PAIRS, PUMP_PAIR_CLASSES, PUMP_PAIRS_CHECKED_ON, type PumpPair } from "../src/lib/launchpad/pumpPairs";
+
+/** ── THE KEYS THAT CAN STILL ACT ON A LIVE POOL ─────────────────────────────
+ *  Read from mainnet 2026-09-22. Three counterparties hold every permanent
+ *  delegate and every transfer-hook authority across the catalogue's 68
+ *  Token-2022 mints — so the diligence surface is three terms documents, not
+ *  sixty-five issuers.
+ *
+ *  ⚠️ PINNED BY KEY, NOT BY COUNT, DELIBERATELY. A count-only check passes when
+ *  one authority is SWAPPED for another, which is precisely the change that
+ *  matters: the party you did diligence on is no longer the party holding the
+ *  power. Counts catch additions; keys catch substitutions.
+ *
+ *  Hooks are currently INERT — every programId is the default pubkey, so no
+ *  hook program runs on transfer and transfer_checked needs no extra accounts.
+ *  But no hook authority has been revoked, so all 68 remain ARM-ABLE at will.
+ *  Inert is a state, not a guarantee; this is the watch on it. */
+const PINNED_AUTHORITIES: Readonly<Record<string, string>> = {
+  "5aMNNLQJwAEeoemTEMkv5NVjqKwvvefRYCQ5Z67HFvEq": "Backed Finance (xStocks)",
+  "2cVYpagTt7ZGc3mmTXBa7fAznUtx5DUu6aCq8uVDaf4a": "Backpack Securities",
+  // Same key quoteAssets.ts already records as USDG's switchable transfer-fee
+  // authority — the one the signed USDC-over-USDG decision turned on. It holds
+  // PAXG's permanent delegate too: one counterparty, two assets, three powers.
+  "2apBGMsS6ti9RyF5TwQTDswXBWskiJP2LD4cUEDqYJjk": "Paxos",
+  "DMdBa812dBW1CHVhmTyUyVcrBnSbZbfoFC7U14k4riH1": "hook authority only (1 mint)",
+};
 import { QUOTE_ASSETS } from "../src/lib/launchpad/quoteAssets";
 
 const ONLINE = process.argv.includes("--online");
@@ -157,6 +182,76 @@ if (ONLINE) {
     check(read > 0, `${read} mint account(s) read`, "zero reads proves nothing — not a pass");
     check(mism.length === 0, "and every decimals + token program matches this file",
       mism.slice(0, 10).join("\n        "));
+
+    // ── 8. Who can still act on a pool holding these assets ────────────────
+    console.log("\n── 8. Transfer hooks and permanent delegates ──");
+    const { unpackMint, getTransferHook, getPermanentDelegate, TOKEN_2022_PROGRAM_ID } =
+      await import("@solana/spl-token");
+    const ZERO = PublicKey.default.toBase58();
+    const t22 = PUMP_PAIRS.filter((p): p is PumpPair & { address: string } =>
+      !!p.address && p.tokenProgram === "token-2022");
+
+    const armed: string[] = [];
+    // authority -> the SET of mints it has power over. A Set, not an array: a key
+    // that is BOTH hook authority and permanent delegate on one mint must count it
+    // once, or the report inflates every counterparty's reach by ~2x.
+    const seenAuth = new Map<string, Set<string>>();
+    let hookCount = 0, delegateCount = 0, inspected = 0;
+
+    for (let i = 0; i < t22.length; i += 80) {
+      const slice = t22.slice(i, i + 80);
+      const infos = await conn.getMultipleAccountsInfo(slice.map((p) => new PublicKey(p.address)));
+      infos.forEach((ai, j) => {
+        const p = slice[j]!;
+        if (!ai) return;
+        inspected += 1;
+        const m = unpackMint(new PublicKey(p.address), ai, TOKEN_2022_PROGRAM_ID);
+        const h = getTransferHook(m);
+        if (h) {
+          hookCount += 1;
+          if (h.programId.toBase58() !== ZERO) armed.push(`${p.symbol} → ${h.programId.toBase58()}`);
+          const a = h.authority?.toBase58() ?? ZERO;
+          if (a !== ZERO) seenAuth.set(a, (seenAuth.get(a) ?? new Set()).add(p.symbol));
+        }
+        const d = getPermanentDelegate(m);
+        if (d && d.delegate.toBase58() !== ZERO) {
+          delegateCount += 1;
+          const a = d.delegate.toBase58();
+          seenAuth.set(a, (seenAuth.get(a) ?? new Set()).add(p.symbol));
+        }
+      });
+    }
+
+    check(inspected > 0, `${inspected} Token-2022 mint(s) inspected`, "zero reads proves nothing — not a pass");
+
+    // The load-bearing assertion: no hook is running today.
+    check(armed.length === 0,
+      `no transfer hook is ARMED (${hookCount} extensions present, all programId = 0)`,
+      `ARMED HOOK(S):\n        ${armed.join("\n        ")}\n` +
+      `        A live hook makes every transfer require extra accounts. This program's\n` +
+      `        transfer_checked calls pass none, so transfers against these mints will revert.`);
+
+    // Pinned by key. Additions AND substitutions both fail.
+    const pinned = new Set(Object.keys(PINNED_AUTHORITIES));
+    const found = new Set(seenAuth.keys());
+    const added = [...found].filter((k) => !pinned.has(k));
+    const gone = [...pinned].filter((k) => !found.has(k));
+    check(added.length === 0,
+      `no authority outside the ${pinned.size} pinned keys holds a delegate or hook`,
+      added.map((k) => `NEW AUTHORITY ${k}\n        over: ${[...seenAuth.get(k)!].slice(0, 8).join(", ")}\n` +
+        `        Diligence was done on the pinned keys. This one is unreviewed.`).join("\n        "));
+    check(gone.length === 0,
+      `and every pinned key is still the one holding its assets (no substitution)`,
+      gone.map((k) => `${PINNED_AUTHORITIES[k]} (${k}) NO LONGER APPEARS — swapped or revoked. ` +
+        `If swapped, the party you reviewed is not the party with the power.`).join("\n        "));
+
+    console.log(`\n  authorities holding a delegate or hook over this catalogue:`);
+    for (const [k, syms] of [...seenAuth].sort((a, b) => b[1].size - a[1].size))
+      console.log(`    ${(PINNED_AUTHORITIES[k] ?? "⚠ UNPINNED").padEnd(30)} ${String(syms.size).padStart(3)} mint(s)  ${k.slice(0, 12)}…`);
+    console.log(`\n  ${delegateCount} permanent delegate(s) set — the drain vector: an issuer can move or`);
+    console.log(`  burn from a pool vault with no signature from it. That is a counterparty`);
+    console.log(`  question (their terms), not a code question — but it is watched here so a`);
+    console.log(`  CHANGE is loud, which is the part code can do.\n`);
     finish();
   })();
 } else {
