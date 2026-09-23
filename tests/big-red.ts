@@ -1028,3 +1028,101 @@ describe("Phase I — quote markets: the creator fee accrues in the PAIR ASSET",
     // the quote asset is the MARKET'S, never the caller's.
   });
 });
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PHASE I — DEX QUOTE POOLS  (FAILING BY DESIGN until sigma-dex is changed)
+//
+// This is the round's specification, written as assertions before the code
+// exists. Every check below states a capability the implementation must
+// provide and FAILS WITH THAT SENTENCE if it does not — deliberately, rather
+// than crashing on an undefined method, because a crash tells you the test is
+// broken and an assertion tells you the feature is.
+//
+// ── WHAT THIS UNBLOCKS ──
+// The launchpad round proved ACCRUAL: on a quote market the creator's fee
+// lands in ["bigred_vault", mint] denominated in the pair asset. It could not
+// prove SPENDING, because execute_big_red's LEG A pays
+// sigma_dex::cpi::swap(amount_in, min_out, sol_to_token) — SOL/TOKEN by
+// construction. Big Red cannot fire on a DOGE/STRCx market until a
+// DOGE/STRCx POOL can exist. That is this round.
+//
+// ── WHAT IT DOES NOT ASK FOR ──
+// Not a general multi-quote AMM, and not a SOL/USDC routing venue. There is
+// nothing to route: the fee is ALREADY in the pool's quote asset, so LEG A
+// spends STRCx directly into a STRCx-denominated pool. One branch, keyed off
+// the pool's own config, the same shape as buy_v2.
+// ═══════════════════════════════════════════════════════════════════════════
+describe("Phase I — DEX quote pools (failing until implemented)", () => {
+  const dexIdl = require("../target/idl/sigma_dex.json");
+  const poolFields: string[] =
+    dexIdl.types?.find((t: any) => t.name.toLowerCase() === "pool")?.type?.fields?.map(
+      (f: any) => f.name
+    ) ?? [];
+  const instructionNames: string[] = (dexIdl.instructions ?? []).map((i: any) => i.name);
+  const accountsOf = (ix: string): string[] =>
+    (dexIdl.instructions ?? []).find((i: any) => i.name === ix)?.accounts?.map((a: any) => a.name) ?? [];
+
+  it("Pool names its quote asset, so a pool can be denominated in something other than SOL", () => {
+    assert.isAbove(poolFields.length, 0, "could not read Pool's fields from the DEX IDL");
+    assert.isTrue(
+      poolFields.some((f) => /quote.*mint/i.test(f)),
+      "Pool carries no quote mint. Today its two sides are `sol_reserves` (lamports " +
+        "on the Pool PDA) and `token_reserves`, so every pool is TOKEN/SOL by " +
+        "construction and there is nothing to derive a quote vault from. " +
+        `Pool fields today: ${poolFields.join(", ")}`
+    );
+  });
+
+  it("Pool holds its quote side in a vault, not as lamports on the PDA", () => {
+    const hasQuoteVault =
+      poolFields.some((f) => /quote.*vault/i.test(f)) ||
+      instructionNames.some((n) => accountsOf(n).some((a) => /quote.*vault/i.test(a)));
+    assert.isTrue(
+      hasQuoteVault,
+      "no quote vault anywhere in the DEX. `sol_reserves` is documented as " +
+        "'lamports tracked as the SOL side (mirrors the Pool PDA lamports)', which " +
+        "cannot hold an SPL token — a quote-denominated pool needs a token account."
+    );
+  });
+
+  it("seed_pool can hand the pool quote tokens, so a quote market can graduate", () => {
+    const seedAccounts = accountsOf("seed_pool");
+    assert.isAbove(seedAccounts.length, 0, "seed_pool not found in the DEX IDL");
+    assert.isTrue(
+      seedAccounts.some((a) => /quote/i.test(a)),
+      "seed_pool takes no quote account. The launchpad's `migrate` CPIs it with " +
+        "lamports (lp_sol), so a quote market would graduate into a SOL-denominated " +
+        "pool and the mismatch would be permanent — migrate is one-shot. " +
+        `seed_pool accounts today: ${seedAccounts.join(", ")}`
+    );
+  });
+
+  it("swap moves the pool's quote asset, not lamports, when the pool is quote-denominated", () => {
+    const swapAccounts = accountsOf("swap");
+    assert.isAbove(swapAccounts.length, 0, "swap not found in the DEX IDL");
+    assert.isTrue(
+      swapAccounts.some((a) => /quote/i.test(a)),
+      "swap takes no quote account. Its SOL leg is system_program::transfer and its " +
+        "direction flag is literally `sol_to_token`, so Big Red's LEG A cannot pay a " +
+        "quote-denominated pool with the STRCx sitting in its quote vault. " +
+        `swap accounts today: ${swapAccounts.join(", ")}`
+    );
+  });
+
+  it("execute_big_red can spend the quote vault, so Big Red fires on a quote market", () => {
+    const lpIdl = require("../target/idl/sigma_launchpad.json");
+    const fire = (lpIdl.instructions ?? []).find((i: any) => i.name === "execute_big_red");
+    assert.isOk(fire, "execute_big_red not found in the launchpad IDL");
+    const names: string[] = fire.accounts.map((a: any) => a.name);
+    assert.isTrue(
+      names.some((a) => /quote/i.test(a)),
+      "execute_big_red takes no quote account, so it cannot see the pot. `raw_pot` " +
+        "reads big_red_vault.lamports() — the SystemAccount — which is EMPTY on a " +
+        "quote market because buy_v2 routed the creator leg to the token vault. " +
+        "Big Red would compute pot = 0 and fail BigRedUnderfunded on a market that " +
+        "has been accruing fees the whole time. " +
+        `execute_big_red accounts today: ${names.join(", ")}`
+    );
+  });
+});
