@@ -112,4 +112,15 @@ pub enum LaunchpadError {
     BigRedNotReclaimable,
     #[msg("sweeping the LP leg needs the lp_mint account: pass it whenever vault_lp and creator_lp are passed")]
     LpMintRequired,
+    // ── Phase I — non-native quote assets ──
+    #[msg("quote config already exists for this market")]
+    QuoteConfigExists,
+    #[msg("a quote asset can only be set before the curve has taken any funds")]
+    QuoteConfigTooLate,
+    #[msg("the quote mint charges a transfer fee: stored reserves would drift from the vault every transfer")]
+    QuoteMintHasTransferFee,
+    #[msg("the quote mint has a transfer hook: arbitrary code on the value path is not auditable from here")]
+    QuoteMintHasTransferHook,
+    #[msg("the quote vault does not belong to this market")]
+    QuoteVaultMismatch,
 }

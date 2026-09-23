@@ -1400,6 +1400,86 @@ pub mod sigma_launchpad {
         emit!(StalledReserveSwept { mint: m.mint, amount });
         Ok(())
     }
+
+    /// PHASE I — name this market's quote asset. ["quote", mint].
+    ///
+    /// Creates three accounts in one instruction, and that bundling is the
+    /// point: `QuoteConfig`, the curve's quote vault, and BIG RED's quote
+    /// vault. A quote market therefore cannot exist in a state where Big Red
+    /// has nowhere to accrue the creator's fee leg — the failure mode that
+    /// would have silently deleted a creator revenue mechanism on every
+    /// non-SOL market.
+    ///
+    /// ⚠️ BEFORE ANY FUNDS, OR NOT AT ALL. Switching denomination mid-curve
+    /// would reinterpret reserves already collected: 30_000_000_000 lamports
+    /// silently becoming 30_000_000_000 USDC base units is a 100,000x
+    /// revaluation of a live market. Refused unless the curve is untouched.
+    pub fn init_quote_config(ctx: Context<InitQuoteConfig>) -> Result<()> {
+        let m = &ctx.accounts.market;
+        require!(m.status == MarketStatus::Active && !m.finalized, LaunchpadError::NotActive);
+        // "Untouched" measured on every accumulator that can hold value, not
+        // just the headline one. A presale contribution is funds too.
+        require!(
+            m.real_sol_reserves == 0
+                && m.total_contributed == 0
+                && m.lp_fee_reserve == 0
+                && m.protocol_fee_reserve == 0,
+            LaunchpadError::QuoteConfigTooLate
+        );
+        reject_hazardous_quote_mint(&ctx.accounts.quote_mint.to_account_info())?;
+
+        let qc = &mut ctx.accounts.quote_config;
+        qc.mint = m.mint;
+        qc.quote_mint = ctx.accounts.quote_mint.key();
+        // READ FROM THE MINT AND STORED. Re-deriving decimals per trade from a
+        // passed account is a decimals value the caller chooses.
+        qc.quote_decimals = ctx.accounts.quote_mint.decimals;
+        // Likewise the token program: a CPI's dispatch target must be pinned by
+        // the market, never by whoever builds the transaction.
+        qc.quote_token_program = ctx.accounts.quote_token_program.key();
+        qc.vault_bump = ctx.bumps.quote_vault;
+        qc.big_red_vault_bump = ctx.bumps.big_red_quote_vault;
+        qc.bump = ctx.bumps.quote_config;
+
+        emit!(QuoteConfigInitialised {
+            mint: qc.mint,
+            quote_mint: qc.quote_mint,
+            quote_decimals: qc.quote_decimals,
+            quote_token_program: qc.quote_token_program,
+        });
+        Ok(())
+    }
+}
+
+/// The quote asset's mint must not be able to move value behind the curve's
+/// back. Mirrors sigma-dex's `reject_hazardous_mint_extensions`, applied to the
+/// QUOTE side — a transfer fee makes the stored reserve disagree with the vault
+/// on every single transfer, and a transfer hook puts arbitrary code on the
+/// value path.
+fn reject_hazardous_quote_mint(mint: &AccountInfo) -> Result<()> {
+    use anchor_spl::token_interface::spl_token_2022::extension::{
+        BaseStateWithExtensions, ExtensionType, StateWithExtensions,
+    };
+    if *mint.owner == anchor_spl::token::ID {
+        return Ok(());
+    }
+    let data = mint.try_borrow_data()?;
+    let state =
+        StateWithExtensions::<anchor_spl::token_interface::spl_token_2022::state::Mint>::unpack(
+            &data,
+        )?;
+    for ext in state.get_extension_types()? {
+        match ext {
+            ExtensionType::TransferFeeConfig => {
+                return Err(LaunchpadError::QuoteMintHasTransferFee.into())
+            }
+            ExtensionType::TransferHook => {
+                return Err(LaunchpadError::QuoteMintHasTransferHook.into())
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /* ── Helper: debit curve SOL from the program-owned Market PDA ───────────── */
@@ -1773,6 +1853,56 @@ pub struct InitBigRedState<'info> {
     /// Anyone. They pay the rent and receive nothing.
     #[account(mut)]
     pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct InitQuoteConfig<'info> {
+    #[account(
+        seeds = [MARKET_SEED, market.mint.as_ref()],
+        bump = market.bump,
+        has_one = creator,
+    )]
+    pub market: Account<'info, Market>,
+    pub quote_mint: InterfaceAccount<'info, Mint>,
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + QuoteConfig::INIT_SPACE,
+        seeds = [QUOTE_SEED, market.mint.as_ref()],
+        bump,
+    )]
+    pub quote_config: Account<'info, QuoteConfig>,
+    /// The CURVE's quote vault. Authority is the Market PDA, which is what lets
+    /// the curve sign its own payouts with the seeds it already has.
+    #[account(
+        init,
+        payer = creator,
+        seeds = [QUOTE_VAULT_SEED, market.mint.as_ref()],
+        bump,
+        token::mint = quote_mint,
+        token::authority = market,
+        token::token_program = quote_token_program,
+    )]
+    pub quote_vault: InterfaceAccount<'info, TokenAccount>,
+    /// BIG RED's quote vault. Authority is the ["bigred", mint] PDA — the same
+    /// identity that custodies lamports on a SOL market, so Big Red signs with
+    /// one set of seeds either way.
+    #[account(
+        init,
+        payer = creator,
+        seeds = [BIG_RED_VAULT_SEED, market.mint.as_ref()],
+        bump,
+        token::mint = quote_mint,
+        token::authority = big_red_vault,
+        token::token_program = quote_token_program,
+    )]
+    pub big_red_quote_vault: InterfaceAccount<'info, TokenAccount>,
+    #[account(seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
+    pub big_red_vault: SystemAccount<'info>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    pub quote_token_program: Interface<'info, TokenInterface>,
     pub system_program: Program<'info, System>,
 }
 

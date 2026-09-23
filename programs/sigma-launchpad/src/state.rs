@@ -190,3 +190,38 @@ pub struct Contribution {
     pub claimed: bool,
     pub bump: u8,
 }
+
+/// A market's quote asset — PDA ["quote", mint]. ABSENT MEANS SOL.
+///
+/// ⚠️ THIS ACCOUNT IS WHAT REINTERPRETS `Market`'s u64s, AND IT ADDS NO BYTES
+/// TO IT. On a market that has a QuoteConfig, `virtual_sol`, `real_sol_reserves`,
+/// `lp_reserved_sol` and `lp_fee_reserve` count QUOTE BASE UNITS rather than
+/// lamports. A u64 is a u64; only the unit changes, and this account names the
+/// unit. `Market` keeps all 190 of its bytes, marketDecode.ts keeps working, and
+/// the four live devnet markets keep decoding.
+///
+/// The curve MATH needs no change at all: `buy_tokens_out(virtual_sol, ...)` is
+/// constant-product arithmetic that does not care whether the number counts
+/// lamports or USDC base units. Only the names are SOL-flavoured.
+#[account]
+#[derive(InitSpace)]
+pub struct QuoteConfig {
+    /// The launch mint this belongs to. Redundant with the seed and kept so a
+    /// decoded account is self-describing, matching BigRedState.
+    pub mint: Pubkey,
+    /// The quote asset's mint.
+    pub quote_mint: Pubkey,
+    /// Read from the quote mint at init and STORED, not re-derived per trade —
+    /// a decimals value the program re-reads from a passed account is a decimals
+    /// value an attacker chooses.
+    pub quote_decimals: u8,
+    /// spl-token or token-2022. Stored for the same reason: the token program a
+    /// CPI dispatches to must be pinned by the market, never by the caller.
+    pub quote_token_program: Pubkey,
+    /// ["quote_vault", mint] — the curve's own quote token account.
+    pub vault_bump: u8,
+    /// ["bigred_vault", mint] — Big Red's quote token account, created with this
+    /// config so a quote market can never exist with Big Red unable to accrue.
+    pub big_red_vault_bump: u8,
+    pub bump: u8,
+}

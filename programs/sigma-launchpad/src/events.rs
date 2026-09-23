@@ -78,3 +78,12 @@ pub struct StalledReserveSwept {
     pub mint: Pubkey,
     pub amount: u64,
 }
+
+/// Emitted when a market is given a non-native quote asset.
+#[event]
+pub struct QuoteConfigInitialised {
+    pub mint: Pubkey,
+    pub quote_mint: Pubkey,
+    pub quote_decimals: u8,
+    pub quote_token_program: Pubkey,
+}

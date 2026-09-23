@@ -158,3 +158,43 @@ pub const MARKET_LAYOUT_VERSION: u8 = 1; // 190 bytes payload, 198 allocated
 /// Byte-layout version of the `BigRedState` account. Independent of Market's:
 /// this account is fork-only, so growing it breaks nothing in the main program.
 pub const BIG_RED_STATE_LAYOUT_VERSION: u8 = 1;
+
+// ──────────────────────────────────────────────────────────────────────────
+// Phase I — non-native quote assets. See docs/quote-vault-phase-i.md.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// PDA seed for `QuoteConfig` — the SIBLING account that names a market's quote
+/// asset. ["quote", mint].
+///
+/// ⚠️ A SIBLING, EXACTLY LIKE BigRedState, AND FOR THE SAME REASON.
+/// Appending quote fields to `Market` would change its byte layout, and
+/// src/lib/solana/marketDecode.ts pins MARKET_ACCOUNT_LEN = 8 + 190 and returns
+/// null rather than mis-reading a different length. Four live devnet markets are
+/// encoded at that length. `Market` therefore keeps all 190 of its bytes and
+/// none of its fields move.
+///
+/// ABSENCE MEANS SOL. A market with no QuoteConfig is lamport-denominated and
+/// behaves byte-for-byte as before — which is every market that exists today,
+/// so there is nothing to migrate.
+pub const QUOTE_SEED: &[u8] = b"quote";
+
+/// PDA seed for the CURVE's quote token account — ["quote_vault", mint], a
+/// token account whose authority is the Market PDA. This is the account whose
+/// absence the picker reports as "the curve has no quote vault".
+pub const QUOTE_VAULT_SEED: &[u8] = b"quote_vault";
+
+/// PDA seed for BIG RED's quote token account — ["bigred_vault", mint].
+///
+/// ⚠️ BIG RED IS NOT SWITCHED OFF ON A QUOTE MARKET, IT GROWS A SECOND VAULT.
+/// Big Red spends the CREATOR'S fee leg, and that leg exists on every market
+/// whatever the quote asset is. On a quote market the fee is denominated in the
+/// quote token, so it cannot land in ["bigred", mint] — that vault is a
+/// SystemAccount, system-owned and dataless, and holds lamports only.
+///
+/// The system-owned requirement is narrower than it looks: it exists because the
+/// DEX pulls its SOL side with `system_program::transfer(from = user)`, whose
+/// source must be system-owned, and Big Red signs as that user. Token transfers
+/// take an AUTHORITY instead, and a PDA can be an authority — so on a quote
+/// market the requirement never arises. The ["bigred", mint] PDA stays the
+/// identity in both cases; only what it custodies changes.
+pub const BIG_RED_VAULT_SEED: &[u8] = b"bigred_vault";
