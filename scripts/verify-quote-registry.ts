@@ -33,6 +33,7 @@ import {
   type QuoteChain,
 } from "../src/lib/launchpad/quoteAssets";
 import { PUMP_PAIRS } from "../src/lib/launchpad/pumpPairs";
+import { calibrationFor, ONE_DOLLAR_MICROS } from "../src/lib/launchpad/quoteAssets";
 import { availabilityForPair } from "../src/lib/launchpad/pairAvailability";
 
 /** `--online` re-runs every solana-rpc probe against mainnet. Off by default:
@@ -203,6 +204,54 @@ console.log("\n── 3. Calibration — the permanently-wrong-trigger guard ─
         `(all ${g[0].decimals}dp, basis ${g[0].usdFeed ?? "none"})`
     );
   }
+}
+
+console.log("\n── 3b. Every calibration DERIVES from the rule ──");
+{
+  // initVirtualQuoteRaw = 30 x (SOL_USD / asset_USD) x 10^decimals, one
+  // function (calibrationFor) rather than a literal per row. A hand-typed
+  // number that happens to look plausible is the failure this catches: it
+  // type-checks, it is positive, it is unique, and it is still wrong.
+  //
+  // ⚠️ NATIVE COINS ARE EXEMPT, ENUMERATED RATHER THAN SKIPPED SILENTLY.
+  // A chain's own reserve is FIXED and mirrors that chain's reference venue —
+  // 30 SOL for pump.fun, 4.2 ETH x 30/85 for Pons. Running the dollar rule over
+  // robinhood:native reproduces its shipped value only by back-solving
+  // ETH = $1,821.43, which is precisely the USD basis deploy-launchpad.ts
+  // forbids. Exempting them is the rule, not a loophole in it.
+  const exempt = QUOTE_ASSETS.filter((a) => a.class === "native").map((a) => a.key);
+  check(
+    exempt.length === 2,
+    `${exempt.length} native row(s) exempt from the dollar rule: ${exempt.join(", ")}`,
+    "the exemption list changed — a non-native row must never land in it"
+  );
+
+  // Rows whose basis is a dollar peg: the rule is computable for them today.
+  const dollarBasis = QUOTE_ASSETS.filter(
+    (a) => a.class !== "native" && a.usdFeed === "assumed-dollar" && a.initVirtualQuoteRaw !== null
+  );
+  const wrong = dollarBasis.filter(
+    (a) => a.initVirtualQuoteRaw !== calibrationFor(ONE_DOLLAR_MICROS, a.decimals)
+  );
+  check(
+    wrong.length === 0,
+    "every $1-basis row equals calibrationFor(ONE_DOLLAR_MICROS, decimals)",
+    wrong
+      .map((a) => `${a.key}: ${a.initVirtualQuoteRaw} != ${calibrationFor(ONE_DOLLAR_MICROS, a.decimals)}`)
+      .join("; ")
+  );
+  // Non-vacuity as an assertion: zero dollar-basis rows would satisfy the above.
+  check(
+    dollarBasis.length >= 2,
+    `and it checked ${dollarBasis.length} dollar-basis row(s) — not vacuous`,
+    `only ${dollarBasis.length} found`
+  );
+
+  // The rule must actually discriminate, or equality above proves nothing.
+  check(
+    calibrationFor(ONE_DOLLAR_MICROS, 6) !== calibrationFor(ONE_DOLLAR_MICROS, 8),
+    "and the rule distinguishes decimals — 6dp and 8dp do not share a scale"
+  );
 }
 
 console.log("\n── 4. Class resolution is unambiguous ──");

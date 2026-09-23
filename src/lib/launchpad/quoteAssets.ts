@@ -179,8 +179,47 @@ export const TRANSPORT_SUPPORT: Readonly<
  */
 export const SOL_USD_POLICY_REFERENCE = 90;
 
+/**
+ * THE calibration rule, executable rather than described:
+ *
+ *     initVirtualQuoteRaw = 30 x (SOL_USD / asset_USD) x 10^decimals
+ *
+ * 30 is INIT_VIRTUAL_SOL, the shipped virtual reserve. Every dollar-basis row
+ * derives from this one function so the scale cannot drift between rows, and a
+ * hand-typed literal that disagrees with the rule fails verify-quote-registry.
+ *
+ * `assetUsdMicros` is the asset's USD price x 1e6, as an INTEGER. Micro-dollars
+ * because a float basis reintroduces the rounding this repo already fixed once
+ * in the EVM deploy script ("a float round-trip through parseEther is how a 4.2
+ * becomes a 4.1999999999999996"), and because memecoin prices are small enough
+ * that cents are not enough resolution.
+ *
+ * ⚠️ THIS IS A POLICY SCALE, NOT A PRICE READ, AND IT MUST STAY ONE.
+ * Nothing here fetches anything. `initVirtualQuoteRaw` becomes an immutable
+ * constructor argument, so a live price baked in at build time is wrong by the
+ * next block and wrong forever after.
+ *
+ * ⚠️ AND IT DOES NOT APPLY TO A CHAIN'S NATIVE COIN.
+ * `robinhood:native` is 4.2 ETH x 30/85 — a FIXED native reserve mirroring Pons
+ * exactly as Solana's 30 mirrors pump.fun. The rule reproduces its shipped value
+ * only by back-solving ETH = $1,821.43, i.e. by treating it as a USD target —
+ * which scripts/evm/deploy-launchpad.ts forbids in terms ("IT IS NOT A USD
+ * TARGET, AND MUST NOT BECOME ONE AGAIN") and which ddc87ccf locked. Native
+ * reserves are fixed per chain and exempt; see verify-quote-registry.
+ */
+export function calibrationFor(assetUsdMicros: bigint, decimals: number): bigint {
+  if (assetUsdMicros <= 0n) throw new Error("assetUsdMicros must be positive");
+  return (
+    (30n * BigInt(SOL_USD_POLICY_REFERENCE) * 10n ** BigInt(decimals) * 1_000_000n) /
+    assetUsdMicros
+  );
+}
+
+/** A dollar, in the micro-dollar integer basis `calibrationFor` takes. */
+export const ONE_DOLLAR_MICROS = 1_000_000n;
+
 /** 30 SOL — INIT_VIRTUAL_SOL — expressed in a $1-pegged quote's base units. */
-const DOLLAR_PEGGED_30_SOL_RAW = BigInt(30 * SOL_USD_POLICY_REFERENCE) * 1_000_000n; // $2,700 at 6dp
+const DOLLAR_PEGGED_30_SOL_RAW = calibrationFor(ONE_DOLLAR_MICROS, 6); // $2,700 at 6dp
 
 export const QUOTE_ASSETS: readonly QuoteAsset[] = [
   // ── Solana ───────────────────────────────────────────────────────────────
