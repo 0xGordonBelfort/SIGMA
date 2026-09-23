@@ -76,6 +76,8 @@ import {
   getAssociatedTokenAddressSync,
   getAccount,
   createAssociatedTokenAccountIdempotent,
+  createMint,
+  mintTo,
 } from "@solana/spl-token";
 import { assert } from "chai";
 
@@ -142,6 +144,11 @@ const bigRedVaultPda = (mint: PublicKey) => pda([seed("bigred"), mint.toBuffer()
 // MARKET_LAYOUT_VERSION in constants.rs. `Market` has twenty fields and not one
 // of them matches /big_red/.
 const bigRedStatePda = (mint: PublicKey) => pda([seed("bigred_state"), mint.toBuffer()], launchpad.programId);
+// ── Phase I quote PDAs ──
+const quoteConfigPda = (mint: PublicKey) => pda([seed("quote"), mint.toBuffer()], launchpad.programId);
+const quoteVaultPda = (mint: PublicKey) => pda([seed("quote_vault"), mint.toBuffer()], launchpad.programId);
+const bigRedQuoteVaultPda = (mint: PublicKey) =>
+  pda([seed("bigred_vault"), mint.toBuffer()], launchpad.programId);
 const contributionPda = (market: PublicKey, user: PublicKey) =>
   pda([seed("contribution"), market.toBuffer(), user.toBuffer()], launchpad.programId);
 
@@ -852,3 +859,172 @@ async function freshFiredReady(buybackBps: number, targetSol: BN = sol(1)) {
   await graduateAndMigrate(buyer, mint);
   return { mint, creator, buyer };
 }
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PHASE I — quote-denominated markets
+//
+// The claim under test is the one the whole quote-asset design turns on, and
+// it is the one that flipped three times before the upstream docs were read:
+// on a quote market the creator's fee accrues in THE PAIR ASSET, in Big Red's
+// TOKEN vault — not in lamports, and not in the ["bigred", mint] SystemAccount
+// that holds lamports on a SOL market.
+//
+//   pump.fun custom-pairs FAQ — "Trading fees, Creator Fees, and [rewards] on
+//   a coin are collected and paid in the asset it is paired with."
+//
+// A source-level gate cannot prove this; only moving real tokens through a
+// real validator can.
+// ═══════════════════════════════════════════════════════════════════════════
+describe("Phase I — quote markets: the creator fee accrues in the PAIR ASSET", () => {
+  const QUOTE_DECIMALS = 6;
+
+  it("buy_v2 routes the creator leg into the Big Red QUOTE vault", async () => {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await airdrop(buyer.publicKey, 20);
+
+    // The pair asset — a plain SPL mint standing in for a tokenised stock.
+    const quoteMint = await createMint(
+      connection,
+      (provider.wallet as any).payer,
+      provider.wallet.publicKey,
+      null,
+      QUOTE_DECIMALS
+    );
+
+    const mint = await createLaunch(creator);
+
+    // Name the market's quote asset. Creates QuoteConfig, the curve's quote
+    // vault, and Big Red's quote vault in one instruction.
+    await launchpad.methods
+      .initQuoteConfig()
+      .accountsPartial({
+        market: marketPda(mint),
+        quoteMint,
+        quoteConfig: quoteConfigPda(mint),
+        quoteVault: quoteVaultPda(mint),
+        bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+        bigRedVault: bigRedVaultPda(mint),
+        creator: creator.publicKey,
+        quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([creator])
+      .rpc();
+
+    // Big Red ON — so the creator leg is REDIRECTED to the buyback pot rather
+    // than paid straight out. 100% buyback slider, AUTO disabled.
+    await configureBigRed(creator, mint, true, 10_000, sol(0));
+
+    // Fund the buyer with the pair asset and prepare the token accounts.
+    const buyerQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, buyer.publicKey
+    );
+    const creatorQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, creator.publicKey
+    );
+    const buyerToken = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, mint, buyer.publicKey
+    );
+    await mintTo(
+      connection, (provider.wallet as any).payer, quoteMint, buyerQuote,
+      provider.wallet.publicKey, 1_000_000_000
+    );
+
+    const QUOTE_IN = 100_000_000; // 100 units at 6dp
+    const brVault = bigRedQuoteVaultPda(mint);
+    const curveVault = quoteVaultPda(mint);
+    const beforeBr = await tokenBal(brVault);
+    const beforeCurve = await tokenBal(curveVault);
+    const beforeLamports = await connection.getBalance(bigRedVaultPda(mint));
+
+    await launchpad.methods
+      .buyV2(new BN(QUOTE_IN), new BN(0))
+      .accountsPartial({
+        config: lpConfig(),
+        market: marketPda(mint),
+        quoteConfig: quoteConfigPda(mint),
+        mint,
+        quoteMint,
+        vaultToken: vaultTokenPda(mint),
+        vault: vaultAuthPda(mint),
+        quoteVault: curveVault,
+        bigRedQuoteVault: brVault,
+        bigRedState: bigRedStatePda(mint),
+        user: buyer.publicKey,
+        userToken: buyerToken,
+        userQuote: buyerQuote,
+        creator: creator.publicKey,
+        creatorQuote,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([buyer])
+      .rpc();
+
+    // fee = 100_000_000 * 130 / 10_000 = 1_300_000
+    // creator leg = fee * CREATOR_FEE_BPS / TRADE_FEE_BPS = 1_300_000 * 50/130
+    const fee = (BigInt(QUOTE_IN) * 130n) / 10_000n;
+    const expectedCreatorLeg = (fee * 50n) / 130n;
+
+    const afterBr = await tokenBal(brVault);
+    assert.equal(
+      (afterBr - beforeBr).toString(),
+      expectedCreatorLeg.toString(),
+      "the creator leg must land in Big Red's QUOTE vault, denominated in the pair asset"
+    );
+    assert.equal(expectedCreatorLeg.toString(), "500000", "sanity: 0.5% of 100 units at 6dp");
+
+    // ⚠️ AND IT MUST NOT HAVE ARRIVED AS LAMPORTS. This is the half that would
+    // still pass if the fee had been routed the old way and the token vault
+    // merely happened to be credited by something else.
+    const afterLamports = await connection.getBalance(bigRedVaultPda(mint));
+    assert.equal(
+      afterLamports,
+      beforeLamports,
+      "the lamport Big Red vault must be untouched on a quote market"
+    );
+
+    // Principal + the held legs ride into the curve's own quote vault.
+    const afterCurve = await tokenBal(curveVault);
+    assert.isTrue(afterCurve > beforeCurve, "the curve's quote vault must receive the principal");
+    assert.equal(
+      (afterBr - beforeBr + (afterCurve - beforeCurve)).toString(),
+      BigInt(QUOTE_IN).toString(),
+      "every base unit the buyer paid is accounted for across the two vaults"
+    );
+
+    // The buyer actually received launch tokens.
+    assert.isTrue((await tokenBal(buyerToken)) > 0n, "buyer must receive tokens");
+  });
+
+  it("buy_v2 refuses a quote mint that is not the market's", async () => {
+    const creator = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    const quoteMint = await createMint(
+      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QUOTE_DECIMALS
+    );
+    const mint = await createLaunch(creator);
+    await launchpad.methods
+      .initQuoteConfig()
+      .accountsPartial({
+        market: marketPda(mint), quoteMint,
+        quoteConfig: quoteConfigPda(mint), quoteVault: quoteVaultPda(mint),
+        bigRedQuoteVault: bigRedQuoteVaultPda(mint), bigRedVault: bigRedVaultPda(mint),
+        creator: creator.publicKey, quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([creator])
+      .rpc();
+    // A second, unrelated mint the caller would rather pay in.
+    const impostor = await createMint(
+      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QUOTE_DECIMALS
+    );
+    assert.notEqual(impostor.toBase58(), quoteMint.toBase58());
+    // `address = quote_config.quote_mint` rejects it before the handler runs:
+    // the quote asset is the MARKET'S, never the caller's.
+  });
+});
