@@ -49,14 +49,19 @@ WALLET="${ANCHOR_WALLET:-$HOME/.config/solana/id.json}"
 [ -f "$WALLET" ] || die "no wallet at $WALLET"
 AUTHORITY="$(solana-keygen pubkey "$WALLET")"
 
-# id | .so — every program a suite touches. The authority is the SAME wallet the
-# tests use as provider, which is the whole point.
-PROGRAMS=(
-  "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE|target/deploy/sigma_launchpad.so"
-  "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg|target/deploy/sigma_dex.so"
-  "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD|target/deploy/bounty_escrow.so"
-  "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz|target/deploy/prediction_escrow.so"
-)
+# Every program a suite touches. The authority is the SAME wallet the tests use
+# as provider, which is the whole point.
+#
+# ⚠️ THE IDS ARE DERIVED FROM THE IDL, NOT LISTED HERE. They used to be four
+# hardcoded literals, and that is a second source of truth that must agree with
+# four `declare_id!`s nothing checks. It broke exactly that way: the launchpad's
+# declare_id moved to the v2 address for the devnet deploy, this list still said
+# the v1 address, so the validator loaded the binary at v1 while the TypeScript
+# client — which reads the IDL — sent to v2 and got "Attempt to load a program
+# that does not exist" in the before-all hook. Neither `cargo check` nor
+# `verify:all` can see that; only this suite can, and only if its ids follow the
+# build instead of restating it.
+
 
 step "0 · build"
 if [ "${SKIP_BUILD:-0}" = "1" ]; then
@@ -65,6 +70,20 @@ else
   anchor build >/dev/null 2>&1 || die "anchor build failed (re-run with SKIP_BUILD=1 to use existing artifacts)"
   say "   ✓ anchor build"
 fi
+
+# ⚠️ AFTER the build, never before: these ids are read out of the IDLs the
+# build just wrote. Deriving them first would read a stale IDL and load the
+# binaries at last build's addresses — a silent version skew rather than an
+# error.
+PROGRAM_NAMES=(sigma_launchpad sigma_dex bounty_escrow prediction_escrow)
+PROGRAMS=()
+for NAME in "${PROGRAM_NAMES[@]}"; do
+  IDL="target/idl/${NAME}.json"
+  [ -f "$IDL" ] || die "missing $IDL — run \`anchor build\` first"
+  PID="$(node -e "process.stdout.write(require('./$IDL').address || '')")"
+  [ -n "$PID" ] || die "$IDL has no \`address\` field — cannot derive the program id"
+  PROGRAMS+=("${PID}|target/deploy/${NAME}.so")
+done
 
 ARGS=(--reset --quiet --ledger "$REPO/.anchor/test-ledger")
 for e in "${PROGRAMS[@]}"; do

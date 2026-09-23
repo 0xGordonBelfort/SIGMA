@@ -14,8 +14,16 @@ pub const LP_MINT_SEED: &[u8] = b"lp_mint";
 /// for. Hardcoded (not a Config field) so a compromised Config.authority cannot
 /// repoint it. MUST match the launchpad's declare_id for the target cluster
 /// (devnet id below — update for mainnet, exactly like `declare_id`).
+/// ⚠️ THIS DRIFTED ONCE, SILENTLY, AND NOTHING CAUGHT IT.
+/// The launchpad's `declare_id!` moved to the v2 address for the Phase I devnet
+/// deploy and this constant stayed on v1. Nothing failed at build time: it is a
+/// different crate, `cargo check` is happy, and `verify:all` does not compare
+/// them. The only symptom would have been a v2 market reaching graduation and
+/// `migrate` being rejected by `seeds::program` — months later, on the one code
+/// path that cannot be retried, with the market already finalized.
+/// scripts/verify-launchpad-id-parity.ts now asserts the two agree.
 pub const LAUNCHPAD_PROGRAM_ID: Pubkey =
-    pubkey!("FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE");
+    pubkey!("G9EfRXpp8vioiwqPffEfYaiMggr4F2CAB2iAwrMUzc8c");
 /// Mirror of the launchpad's `MARKET_SEED` — used to re-derive its market PDA
 /// when authenticating the `seed_pool` caller. Keep in lockstep with
 /// sigma-launchpad/src/constants.rs (`MARKET_SEED = b"market"`).
