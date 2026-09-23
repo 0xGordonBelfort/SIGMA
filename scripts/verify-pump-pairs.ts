@@ -14,6 +14,8 @@
 // is deliberate — an RPC-dependent gate in a fail-fast chain produces false reds.
 
 import { PUMP_PAIRS, PUMP_PAIR_CLASSES, PUMP_PAIRS_CHECKED_ON, type PumpPair } from "../src/lib/launchpad/pumpPairs";
+import { availabilityForPair } from "../src/lib/launchpad/pairAvailability";
+import { TRANSPORT_SUPPORT } from "../src/lib/launchpad/quoteAssets";
 
 /** ── THE KEYS THAT CAN STILL ACT ON A LIVE POOL ─────────────────────────────
  *  Read from mainnet 2026-09-22. Three counterparties hold every permanent
@@ -129,14 +131,60 @@ console.log("\n── 5. STRCx agrees with the hand-curated registry ──");
 
 console.log("\n── 6. Listing is not enablement ──");
 {
-  // The picker lists all 93. None may be ENABLED by that fact: enablement is
-  // derived in quoteAssets.ts from transport + calibration + feed, and this
-  // catalogue carries none of those. Assert the two stay separate structures.
-  const regKeys = new Set(QUOTE_ASSETS.map((a) => a.key));
-  const leaked = PUMP_PAIRS.filter((p) => regKeys.has(p.key) && p.key !== "solana:strcx" && p.key !== "solana:sol" && p.key !== "solana:usdc");
-  check(leaked.length === 0,
-    "the catalogue has not been merged into QUOTE_ASSETS (listing stays separate from gating)",
-    leaked.map((p) => p.key).join(", "));
+  // ⚠️ THE MECHANISM CHANGED HERE. READ THIS BEFORE "FIXING" IT.
+  //
+  // This used to assert that no PUMP_PAIRS key appears in QUOTE_ASSETS, with a
+  // three-key allowlist. That was a PROXY for the real rule — listing a pair
+  // must not enable it — and the proxy expires the moment the registry is
+  // populated legitimately. scripts/pull-pyth-calibrations.ts will add up to 66
+  // rows whose keys are catalogue keys BY DESIGN, and the old check would have
+  // gone red on correct work, which is the fastest way to get a gate deleted.
+  //
+  // So the assertion is now the rule itself, stated directly: while the
+  // deployed program has no non-native quote transport, NO PAIR CARRYING AN
+  // ADDRESS IS SELECTABLE — however many registry rows exist, however well
+  // calibrated they are, however many feeds they carry.
+  //
+  // That is strictly stronger than key-overlap. Key-overlap could only catch a
+  // structural merge; this catches ANY route to selectability that does not go
+  // through TRANSPORT_SUPPORT — a hardcoded exception in the picker, a bypass
+  // in availabilityForPair, a row that declares itself enabled. It is derived
+  // through availabilityForPair, the same function the UI calls, so the gate
+  // and the product cannot disagree about what "selectable" means.
+  const addressed = PUMP_PAIRS.filter((p) => p.address !== null);
+  // Non-vacuity, OUTSIDE the branch on purpose. Both arms below iterate
+  // `addressed`, so an empty catalogue would satisfy either one silently. This
+  // first version guarded only the nonNative-false arm, which would have gone
+  // quietly vacuous on the very day transport flips — the moment the check
+  // matters most.
+  check(
+    addressed.length >= 150,
+    `it checked ${addressed.length} addressed pair(s) — neither arm below is vacuous`,
+    `only ${addressed.length} addressed pairs found; the catalogue shrank`
+  );
+  if (!TRANSPORT_SUPPORT.solana.nonNative) {
+    const selectableAnyway = addressed.filter((p) => availabilityForPair(p).selectable);
+    check(
+      selectableAnyway.length === 0,
+      "with nonNative false, NO pair carrying an address is selectable — whatever the registry holds",
+      `selectable without transport: ${selectableAnyway.map((p) => p.key).join(", ")}`
+    );
+  } else {
+    // Once transport lands this branch takes over: the rule is no longer
+    // "nothing is selectable" but "nothing is selectable WITHOUT a calibration
+    // and a feed". Stated now so the gate does not simply fall silent on the
+    // day the flag flips.
+    const selectableUnbacked = addressed.filter((p) => {
+      if (!availabilityForPair(p).selectable) return false;
+      const reg = QUOTE_ASSETS.find((a) => a.key === p.key);
+      return !reg || reg.initVirtualQuoteRaw === null || reg.usdFeed === null;
+    });
+    check(
+      selectableUnbacked.length === 0,
+      "with nonNative true, every selectable addressed pair has a calibration AND a feed",
+      selectableUnbacked.map((p) => p.key).join(", ")
+    );
+  }
   const t22 = PUMP_PAIRS.filter((p) => p.tokenProgram === "token-2022").length;
   check(true, `${t22} of ${PUMP_PAIRS.length} are Token-2022 — gated twice while transport token2022 is false`);
 }
