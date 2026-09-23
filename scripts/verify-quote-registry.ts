@@ -32,6 +32,7 @@ import {
   type QuoteAsset,
   type QuoteChain,
 } from "../src/lib/launchpad/quoteAssets";
+import { PUMP_PAIRS } from "../src/lib/launchpad/pumpPairs";
 
 /** `--online` re-runs every solana-rpc probe against mainnet. Off by default:
  *  a build gate that needs an RPC endpoint fails for reasons that are not the
@@ -94,7 +95,7 @@ console.log("\n── 2. Decimals and the native sentinel ──");
   // an unchecked table invites.
   const strcx = QUOTE_ASSETS.find((a) => a.key === "solana:strcx");
   check(strcx?.decimals === 8, "and STRCx is 8 decimals — not 6, not 9", `got ${strcx?.decimals}`);
-  const sol = QUOTE_ASSETS.find((a) => a.key === "solana:native");
+  const sol = QUOTE_ASSETS.find((a) => a.key === "solana:sol");
   const eth = QUOTE_ASSETS.find((a) => a.key === "robinhood:native");
   check(sol?.decimals === 9 && eth?.decimals === 18, "and the two native coins are 9 and 18");
 }
@@ -266,8 +267,87 @@ console.log("\n── 7. Hazards are declared where the chain says they exist �
   );
 }
 
+console.log("\n── 8. Registry keys reconcile with the catalogue by ASSET IDENTITY ──");
+{
+  // ⚠️ THIS IS A LOOKUP CORRECTNESS CHECK, NOT A NAMING NIT.
+  // `availabilityForPair` resolves the registry BY KEY:
+  //     QUOTE_ASSETS.find((a) => a.key === p.key)
+  // so a registry row whose key disagrees with the catalogue's key for the SAME
+  // asset does not fail loudly — it returns `undefined`, and the calibration and
+  // USD-feed checks for that asset never run at all. SOL shipped exactly that
+  // way: the registry called it `solana:native`, the catalogue calls it
+  // `solana:sol`, and SOL still passed the picker's gate — but only because
+  // `address === null` skips the `else if` branch that would have flagged it.
+  // Right answer, wrong reason. It would have kept passing with the calibration
+  // nulled out, which is the whole failure mode this file exists to prevent.
+  //
+  // MATCHED ON ADDRESS, NOT ON KEY. Matching on key is circular: it can only
+  // find the rows that already agree, so it would go green on precisely the
+  // defect it is meant to catch. `address` is the asset's identity — the mint,
+  // or `null` for the chain's native coin — so this compares two INDEPENDENT
+  // namings of one thing, which is the only arrangement in which the check can
+  // disagree with itself.
+  //
+  // SOLANA ROWS ONLY, and only where the catalogue actually lists the asset.
+  // PUMP_PAIRS is pump.fun's Solana list: every key is `solana:*`, `address` is
+  // a Solana mint, and it holds no EVM row. `robinhood:native` and
+  // `robinhood:usdg` are a different chain and can never appear in it;
+  // `solana:usdg` is a Solana asset pump.fun simply does not list. None of the
+  // three is reachable by this by-key lookup, so none is a defect — and
+  // demanding they exist in the catalogue would mean padding a file whose
+  // header states it holds only what was read from the chain.
+  const solRegistry = QUOTE_ASSETS.filter((a) => a.chain === "solana");
+  const catalogueFor = (addr: string | null) => PUMP_PAIRS.filter((p) => p.address === addr);
+
+  // Identity must be unambiguous on both sides, or the comparison below is
+  // silently comparing nothing. A second null-address row would make the native
+  // coin unmatchable and this whole section vacuous.
+  const catNative = PUMP_PAIRS.filter((p) => p.address === null);
+  check(
+    catNative.length === 1,
+    "the catalogue names exactly one native (null-address) coin",
+    `got ${catNative.length}: ${catNative.map((p) => p.key).join(", ")}`
+  );
+  const regNative = solRegistry.filter((a) => a.address === null);
+  check(
+    regNative.length === 1,
+    "and the solana registry names exactly one",
+    `got ${regNative.length}: ${regNative.map((a) => a.key).join(", ")}`
+  );
+
+  const mismatched = solRegistry.flatMap((a) => {
+    const hits = catalogueFor(a.address);
+    if (hits.length !== 1 || hits[0].key === a.key) return [];
+    return [`registry "${a.key}" vs catalogue "${hits[0].key}" (${hits[0].symbol}, address=${a.address ?? "null/native"})`];
+  });
+  check(
+    mismatched.length === 0,
+    "every solana registry row the catalogue also lists uses the CATALOGUE's key",
+    mismatched.join("; ")
+  );
+
+  // Non-vacuity, stated as a floor and not as "whatever we matched". A check
+  // that compares zero rows reports OK and is indistinguishable from one that
+  // works, so the count is asserted rather than merely printed.
+  const compared = solRegistry.filter((a) => catalogueFor(a.address).length === 1);
+  check(
+    compared.length >= 3,
+    `and it compared ${compared.length} row(s) against the catalogue — not vacuous`,
+    `only ${compared.length} registry row(s) resolved to a catalogue asset: ${compared.map((a) => a.key).join(", ")}`
+  );
+
+  // The three rows the catalogue cannot hold, named explicitly so a future
+  // reader does not "fix" them into it. This asserts they stay UNMATCHED.
+  const offCatalogue = QUOTE_ASSETS.filter((a) => catalogueFor(a.address).length === 0 || a.chain !== "solana");
+  check(
+    offCatalogue.every((a) => a.chain === "robinhood" || a.key === "solana:usdg"),
+    "and the only registry rows with no catalogue counterpart are the EVM pair plus solana:usdg",
+    offCatalogue.map((a) => a.key).join(", ")
+  );
+}
+
 (async () => {
-  console.log("\n── 8. Verification probes are runnable, not prose ──");
+  console.log("\n── 9. Verification probes are runnable, not prose ──");
   {
     // The reproducing command must be DATA, or it rots into a comment nobody can
     // execute — and `initVirtualQuoteRaw`'s only defence is that its inputs stay

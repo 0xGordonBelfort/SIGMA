@@ -133,7 +133,7 @@ console.log("\n── 6. Listing is not enablement ──");
   // derived in quoteAssets.ts from transport + calibration + feed, and this
   // catalogue carries none of those. Assert the two stay separate structures.
   const regKeys = new Set(QUOTE_ASSETS.map((a) => a.key));
-  const leaked = PUMP_PAIRS.filter((p) => regKeys.has(p.key) && p.key !== "solana:strcx" && p.key !== "solana:native" && p.key !== "solana:usdc");
+  const leaked = PUMP_PAIRS.filter((p) => regKeys.has(p.key) && p.key !== "solana:strcx" && p.key !== "solana:sol" && p.key !== "solana:usdc");
   check(leaked.length === 0,
     "the catalogue has not been merged into QUOTE_ASSETS (listing stays separate from gating)",
     leaked.map((p) => p.key).join(", "));

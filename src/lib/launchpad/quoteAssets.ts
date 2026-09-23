@@ -148,7 +148,15 @@ export const TRANSPORT_SUPPORT: Readonly<
 export const QUOTE_ASSETS: readonly QuoteAsset[] = [
   // ── Solana ───────────────────────────────────────────────────────────────
   {
-    key: "solana:native",
+    // ⚠️ MUST MATCH pumpPairs.ts's key for this mint, not a prettier name.
+    // `availabilityForPair` resolves this registry with
+    // `QUOTE_ASSETS.find((a) => a.key === p.key)`, so a key the catalogue does
+    // not use makes that lookup return undefined and silently skips this row's
+    // calibration and feed checks. This read `solana:native` and the catalogue
+    // reads `solana:sol`; SOL passed the picker anyway, but only because
+    // `address === null` skips the branch that would have caught it.
+    // verify-quote-registry §8 now matches the two BY ADDRESS and fails on drift.
+    key: "solana:sol",
     chain: "solana",
     class: "native",
     symbol: "SOL",
