@@ -1127,9 +1127,13 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
   const max = 750; // \$750 ceiling per contribution (≈ the old 5 SOL cap)
   const sliderPct = Math.max(0, Math.min(100, (numeric / max) * 100));
   const presets: Array<{ label: string; value: number }> = [
-    { label: "$25", value: 25 },
+    // $10 / $100 / $500 / Max — the house preset ladder. ⚠️ THE FOURTH RUNG IS
+    // "Max", NOT $1,000: `max` above is the $750 per-contribution ceiling, so a
+    // $1,000 preset would render a button that cannot be submitted. A preset
+    // the form rejects is worse than one fewer preset.
+    { label: "$10", value: 10 },
     { label: "$100", value: 100 },
-    { label: "$250", value: 250 },
+    { label: "$500", value: 500 },
     { label: "Max", value: max },
   ];
   const creatorAvatar =

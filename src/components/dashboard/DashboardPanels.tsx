@@ -358,7 +358,17 @@ export function BigRedPanel({
   /** True when the figures (e.g. accrued pot) are demo rather than real. */
   preview?: boolean;
 }) {
-  const usd = useUsdDisplay();
+  // ⚠️ launch.chain, NOT "solana". This feeds usd.compact(launch.bigRed.potSol)
+  // below, and CreatorLaunchVM is multi-chain (chain: FeeChain) — a Robinhood
+  // launch's pot converted at the SOL rate is a fabricated figure, not a
+  // rounding error. See the note further down this file recording that
+  // usd.compact(85) once printed "$85" for eighty-five SOL on every chain.
+  // ⚠️ AND IF A ROBINHOOD POT EVER BECOMES REAL, CHECK THE FIELD NAME FIRST.
+  // potSol (dashboard/types.ts) says SOL in its name. Passing launch.chain is
+  // right only if the pot is NATIVE-denominated; if it stays literally SOL on
+  // every chain, the name is the truth and the chain is not. Inert today —
+  // the server fill hardcodes potSol: 0 and no DB column backs it.
+  const usd = useUsdDisplay(launch.chain);
   // Interactive local state — reflects the captured intent, but nothing here
   // persists or fires on-chain yet (program unwired; see "Wiring pending").
   const [enabled, setEnabled] = useState(launch.bigRed.enabled);
@@ -620,7 +630,9 @@ export function LiquidityPanel({
   /** True when pool / curve figures are demo rather than real. */
   preview?: boolean;
 }) {
-  const usd = useUsdDisplay();
+  // (No useUsdDisplay here: this component renders no converted figure. The
+  // binding that used to sit on this line was unused — the only `usd.` in its
+  // body is inside the comment below explaining why the raise is NOT printed.)
   if (launch.phase !== "graduated") {
     // Pre-graduation: no AMM pool yet — show curve progress.
     // NULL is "not measured", not zero. A bar pinned at 0% for a market that

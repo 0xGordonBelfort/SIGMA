@@ -72,7 +72,7 @@ const COLUMN_META: Record<
 const ORDER: TerminalBucket[] = ["new", "mid", "graduated"];
 
 // DOLLARS (USD-first 2026-08-23).
-const QUICK_BUY_PRESETS = [50, 100, 250, 500];
+const QUICK_BUY_PRESETS = [10, 100, 500, 1000];
 
 /** Column row filters (the sliders panel). Applied in BoardColumn's row
  *  list — thresholds mirror the safety popover's own warn cutoffs

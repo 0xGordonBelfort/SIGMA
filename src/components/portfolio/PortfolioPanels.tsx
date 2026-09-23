@@ -715,7 +715,10 @@ export function DiamondsPanel({ data }: { data: PortfolioData }) {
 }
 
 export function CollectiblesPanel({ data }: { data: PortfolioData }) {
-  const usd = useUsdDisplay();
+  // "solana" is a FACT here, not a default: collectiblesFloorSol is SOL by construction (portfolio/types.ts) and
+  // CollectibleVM carries no chain.
+  // If an EVM leg is ever added to this surface, it needs its OWN rate.
+  const usd = useUsdDisplay("solana");
   const [filter, setFilter] = useState<DiamondTier | "all">("all");
   const visible = useMemo(
     () =>

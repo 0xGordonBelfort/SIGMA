@@ -15,7 +15,8 @@
 //     amounts are untouched — this module is presentation only.
 
 import { useCallback } from "react";
-import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { useNativeUsd } from "@/lib/launchpad/useSolUsd";
+import type { FeeChain } from "@/lib/launchpad/fees";
 
 /** Compact USD: $1.23K / $45.6M — the house compact grammar. */
 export function usdCompact(usd: number): string {
@@ -34,47 +35,73 @@ export function usdPrecise(usd: number): string {
   })}`;
 }
 
-/** SOL → compact USD, or null when the oracle hasn't answered. */
-export function usdFromSol(
-  sol: number | null | undefined,
-  solUsd: number | null | undefined
+/** native amount → compact USD, or null when that chain's oracle is silent.
+ *  The RATE decides the chain; pass the rate for the amount's own chain. */
+export function usdFromNative(
+  amount: number | null | undefined,
+  nativeUsd: number | null | undefined
 ): string | null {
-  if (sol == null || !Number.isFinite(sol) || solUsd == null) return null;
-  return usdCompact(sol * solUsd);
+  if (amount == null || !Number.isFinite(amount) || nativeUsd == null) return null;
+  return usdCompact(amount * nativeUsd);
 }
 
-/** SOL → precise USD, or null when the oracle hasn't answered. */
-export function usdFromSolPrecise(
-  sol: number | null | undefined,
-  solUsd: number | null | undefined
+/** native amount → precise USD. See usdFromNative. */
+export function usdFromNativePrecise(
+  amount: number | null | undefined,
+  nativeUsd: number | null | undefined
 ): string | null {
-  if (sol == null || !Number.isFinite(sol) || solUsd == null) return null;
-  return usdPrecise(sol * solUsd);
+  if (amount == null || !Number.isFinite(amount) || nativeUsd == null) return null;
+  return usdPrecise(amount * nativeUsd);
 }
 
 /** The withheld figure — what renders when the oracle is down. */
 export const USD_WITHHELD = "—";
 
-/** Hook form: `const usd = useUsdDisplay()` →
- *    usd.compact(sol)  "$1.23K" | "—"
- *    usd.precise(sol)  "$1,234.56" | "—"
- *    usd.maybe(sol)    "$1.23K" | null   (for callers that omit the node)
- *    usd.ready         the oracle has answered
- *  All of them speak USD or withhold — never SOL. */
-export function useUsdDisplay() {
-  const { price: solUsd } = useSolUsd();
+/** Hook form: `const usd = useUsdDisplay(chain)` →
+ *    usd.compact(amount)  "$1.23K" | "—"
+ *    usd.precise(amount)  "$1,234.56" | "—"
+ *    usd.maybe(amount)    "$1.23K" | null   (for callers that omit the node)
+ *    usd.ready            that chain's oracle has answered
+ *  All of them speak USD or withhold — never a native unit.
+ *
+ * ⚠️ `chain` IS REQUIRED, AND THAT IS THE WHOLE POINT OF THIS SIGNATURE.
+ * This hook used to call `useSolUsd()` unconditionally, so every one of its
+ * consumers multiplied by the SOLANA rate no matter which chain the amount
+ * came from. That is not an approximation, it is a fabricated number on a
+ * money surface, and solUsdOracle.ts records what it looked like in practice:
+ * a 4.2 ETH raise rendered as "$840,000,000,000 in bonding curve".
+ *
+ * A DEFAULT WOULD HAVE PRESERVED THE BUG. `chain: FeeChain = "solana"` would
+ * compile every existing call site unchanged and keep every existing wrong
+ * conversion wrong — the change would look done and fix nothing. Required
+ * means the type checker names every site that has to be considered, and a
+ * new multi-chain surface cannot forget to pass it.
+ *
+ * Pass the amount's OWN chain, not the page's, not the viewer's. A row whose
+ * chain is a data field must pass that field.
+ */
+export function useUsdDisplay(chain: FeeChain) {
+  const { price: nativeUsd } = useNativeUsd(chain);
   const compact = useCallback(
-    (sol: number | null | undefined) => usdFromSol(sol, solUsd) ?? USD_WITHHELD,
-    [solUsd]
+    (amount: number | null | undefined) => usdFromNative(amount, nativeUsd) ?? USD_WITHHELD,
+    [nativeUsd]
   );
   const precise = useCallback(
-    (sol: number | null | undefined) =>
-      usdFromSolPrecise(sol, solUsd) ?? USD_WITHHELD,
-    [solUsd]
+    (amount: number | null | undefined) =>
+      usdFromNativePrecise(amount, nativeUsd) ?? USD_WITHHELD,
+    [nativeUsd]
   );
   const maybe = useCallback(
-    (sol: number | null | undefined) => usdFromSol(sol, solUsd),
-    [solUsd]
+    (amount: number | null | undefined) => usdFromNative(amount, nativeUsd),
+    [nativeUsd]
   );
-  return { solUsd: solUsd ?? null, ready: solUsd != null, compact, precise, maybe };
+  return {
+    nativeUsd: nativeUsd ?? null,
+    /** @deprecated reads the CHAIN'S rate, not necessarily SOL's. Use nativeUsd. */
+    solUsd: nativeUsd ?? null,
+    ready: nativeUsd != null,
+    compact,
+    precise,
+    maybe,
+  };
 }

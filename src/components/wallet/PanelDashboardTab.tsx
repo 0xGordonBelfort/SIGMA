@@ -218,7 +218,10 @@ export function PanelDashboardTab({
    *  we fall back to creator-summary's viewerWallet before reading LPs. */
   walletAddress: string | null;
 }) {
-  const usd = useUsdDisplay();
+  // "solana" is a FACT here, not a default: TokenTrade.solLamports / DexSwap.solLamports are 'SOL delta (lamports)'
+  // and neither table has a chain column (prisma/schema.prisma).
+  // If an EVM leg is ever added to this surface, it needs its OWN rate.
+  const usd = useUsdDisplay("solana");
   const [loading, setLoading] = useState(true);
   const [tokens, setTokens] = useState<CreatorToken[] | null>(null);
   const [tokensError, setTokensError] = useState(false);

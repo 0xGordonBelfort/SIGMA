@@ -86,7 +86,10 @@ function StatTile({
 }
 
 export function PanelReferralsTab() {
-  const usd = useUsdDisplay();
+  // "solana" is a FACT here, not a default: the referral ledger reads TokenTrade / DexSwap, both Solana-only by
+  // schema — no chain column, written only by scripts/sigma-indexer.ts.
+  // If an EVM leg is ever added to this surface, it needs its OWN rate.
+  const usd = useUsdDisplay("solana");
   const [data, setData] = useState<ReferralsSummary | null>(null);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
