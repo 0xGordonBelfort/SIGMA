@@ -32,7 +32,24 @@ export interface BigRedState {
   /** AUTO trigger target (USD market cap, the off-chain mirror). null = manual. */
   targetMcapUsd: number | null;
   /** Accrued buyback pot, in SOL (no real data source yet — demo). */
-  potSol: number;
+  /**
+   * Accrued buyback pot, in THIS LAUNCH'S OWN NATIVE COIN — SOL on Solana,
+   * ETH on Robinhood. Never both, never always SOL.
+   *
+   * ⚠️ IT WAS CALLED `potSol` AND THE NAME WAS WRONG, NOT THE VALUE.
+   * Both programs hold the pot as the chain's own coin:
+   *   Solana   programs/sigma-launchpad/src/lib.rs — the Big Red vault is a
+   *            system-owned PDA and the pot is `big_red_vault.lamports()`.
+   *   Robinhood contracts/evm/SigmaBigRed.sol — `receive() external payable`,
+   *            and the pot is `address(this).balance`, i.e. wei.
+   * A name asserting SOL on a field that carries ETH half the time is the
+   * kind of claim no compiler checks, and the reader who believes it converts
+   * an ETH pot at the SOL rate. That is the documented $840,000,000,000 bug.
+   *
+   * Consumers MUST convert at `chain`'s rate — useUsdDisplay(launch.chain),
+   * never useUsdDisplay("solana"). Asserted by scripts/verify-usd-chain.ts §5.
+   */
+  potNative: number;
 }
 
 /** Post-graduation AMM pool snapshot for a launch (null pre-graduation). */

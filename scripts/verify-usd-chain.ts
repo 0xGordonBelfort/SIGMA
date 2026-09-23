@@ -95,6 +95,42 @@ console.log("\n── 4. The historical failure is arithmetically impossible ─
     "and a silent oracle yields null (withheld), never a number");
 }
 
+console.log("\n── 5. The Big Red pot is NATIVE-denominated, and nothing claims otherwise ──");
+{
+  // Both programs hold the pot in the chain's own coin:
+  //   Solana    big_red_vault.lamports()            (programs/sigma-launchpad)
+  //   Robinhood address(this).balance, receive()    (contracts/evm/SigmaBigRed.sol)
+  // The VM field was called `potSol`, which asserted SOL on a value that is ETH
+  // half the time. Nothing checks a name, so the gate checks it here.
+  const types = read("src/lib/dashboard/types.ts");
+  const panels = read("src/components/dashboard/DashboardPanels.tsx");
+
+  check(/\bpotNative\b/.test(types), "CreatorLaunchVM carries potNative");
+  // The old name is banned as a FIELD, not as prose — the type's docblock
+  // explains the rename and must stay readable.
+  const potSolAsField = /(^|[^A-Za-z])potSol\s*[:.]/m.test(types.replace(/\/\*[\s\S]*?\*\//g, ""));
+  check(!potSolAsField, "and `potSol` survives nowhere as a field or access",
+    "a SOL-asserting name on a native-denominated value is the $840B bug's first step");
+
+  const panelsNoComments = panels.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  check(!/\bpotSol\b/.test(panelsNoComments), "and no consumer still reads potSol");
+
+  // The consumer must pass the ROW's chain, not a literal. A hardcoded
+  // "solana" here is exactly the defect, and it type-checks perfectly.
+  check(/useUsdDisplay\(\s*launch\.chain\s*\)/.test(panelsNoComments),
+    "and the panel reading the pot converts at useUsdDisplay(launch.chain)");
+  check(!/useUsdDisplay\(\s*"solana"\s*\)/.test(panelsNoComments),
+    "and never at a hardcoded \"solana\" — this panel is multi-chain",
+    "DashboardPanels renders Robinhood launches; Big Red runs there at 0.60%");
+
+  // Behavioural: the same pot on the two chains must not price the same.
+  const SOL = 90, ETH = 1821, POT = 4.2;
+  const asRobinhood = usdFromNative(POT, ETH);
+  const asSolana = usdFromNative(POT, SOL);
+  check(asRobinhood !== asSolana,
+    `a ${POT} pot renders ${asRobinhood} on Robinhood and ${asSolana} on Solana — not interchangeable`);
+}
+
 console.log(
   failures === 0
     ? "\nThe USD display layer converts at the amount's own chain rate.\n"

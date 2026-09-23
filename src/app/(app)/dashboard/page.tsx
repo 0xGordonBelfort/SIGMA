@@ -114,7 +114,7 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
       mode: row.bigRedMode === "TARGET_MCAP" ? "TARGET_MCAP" : "MANUAL",
       targetMcapUsd: row.bigRedTargetMcapUsd != null ? Number(row.bigRedTargetMcapUsd) : null,
       // No real pot data source yet.
-      potSol: 0,
+      potNative: 0,
     },
     // Live pool data (TVL / fee tier / LP) loads client-side via useSigmaDex; the
     // server shell leaves it null and the panel shows the pool view by phase.
