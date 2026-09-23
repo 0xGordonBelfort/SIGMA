@@ -77,8 +77,17 @@ const CURVE_GRADUATION_NUM = 85n;
  * liquidity locked permanently. Only the graduation point differs.
  */
 const GRADUATION_TARGET_WEI = 4_200_000_000_000_000_000n; // 4.2 ETH
-/** MIN_BUY_LAMPORTS is 0.001 SOL (programs/sigma-launchpad/src/constants.rs:80) — about $0.09. Expressed in
- *  USD so it means the same thing on a chain whose unit is worth 27x more. */
+/** MIN_BUY_LAMPORTS is 0.001 SOL (programs/sigma-launchpad/src/constants.rs:80). Expressed in USD so a
+ *  minimum buy means the same thing to a person on either chain.
+ *
+ *  ⚠️ THE ONLY PRICE-SENSITIVE NUMBER IN THIS FILE, AND IT STOPS HERE.
+ *  A dollar figure is used because a minimum buy is a claim about what a human
+ *  can afford, which is denominated in dollars — hence `--eth-usd`, required
+ *  for THIS and nothing else. Any ratio between SOL and ETH quoted nearby is
+ *  spot at time of writing and irrelevant to the curve: GRADUATION_TARGET_WEI
+ *  above is fixed at 4.2 ETH forever, exactly as Solana's is fixed at 85 SOL,
+ *  and neither moves when its chain's unit reprices. Do not read a price
+ *  comparison here as saying anything about either graduation point. */
 const DEFAULT_MIN_BUY_USD = 0.1;
 
 function arg(name: string): string | undefined {

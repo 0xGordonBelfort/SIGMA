@@ -159,14 +159,23 @@ export const TRANSPORT_SUPPORT: Readonly<
  * "MIN_BUY_LAMPORTS is 0.001 SOL — about $0.09", which is SOL = $90. That is
  * the only USD anchor recorded anywhere in this repo.
  *
- * ⚠️ AND IT DISAGREES WITH THE LINE BELOW IT. The next comment in that file
- * calls the EVM unit "worth 27x more", i.e. ETH = $2430 — but the shipped
- * `robinhood:native` calibration (4.2 ETH * 30/85) puts ETH at 20.24x SOL, or
- * $1821 at this reference. Both cannot be right. The 27x figure is prose and
- * calibrates nothing; the ETH row is a shipped number the curve actually uses,
- * so the ratio is taken from the row. Recorded here rather than quietly
- * averaged, because a valuation axis that disagrees with itself is exactly the
- * thing this registry exists to make visible.
+ * ⚠️ IT APPLIES TO DOLLAR-PEGGED QUOTES ONLY. IT SAYS NOTHING ABOUT ETH.
+ * An earlier version of this docblock claimed the repo contradicted itself —
+ * that deploy-launchpad.ts's "worth 27x more" aside (ETH = $2430) disagreed
+ * with the shipped `robinhood:native` calibration, which it read as implying
+ * ETH = $1821. That was wrong, and wrong in the specific way this file warns
+ * about: it converted one chain's virtual reserve into the other's to compare
+ * them. The reserves are not conversions of each other and never were. 85 SOL
+ * mirrors pump.fun; 4.2 ETH mirrors Pons. deploy-launchpad.ts says so in terms
+ * — "the two numbers differ because the reference venues differ, not because
+ * either was converted into the other" — and forbids the USD basis outright.
+ * Dividing one by the other manufactures an exchange rate neither number
+ * contains, which is how a comparison invents a contradiction out of two
+ * correct values. The 27x aside is a spot-price observation sizing the MINIMUM
+ * BUY, a genuinely USD-denominated parameter; it is not a curve claim.
+ *
+ * So this reference governs USDC and USDG — assets with no reference venue of
+ * their own, whose scale has to come from somewhere — and nothing else.
  */
 export const SOL_USD_POLICY_REFERENCE = 90;
 
@@ -313,8 +322,15 @@ export const QUOTE_ASSETS: readonly QuoteAsset[] = [
     decimals: 18,
     tokenProgram: "native",
     hazards: [],
-    // 4.2 ETH graduation target * 30 / 85. ⚠️ PRICE-CALIBRATED, not merely
-    // decimals-scaled — see the two axes in the header.
+    // ⚠️ VIRTUAL RESERVE FIXED AT 4.2 ETH; DO NOT REPRICE AGAINST SPOT.
+    // 4.2 ETH graduation target * 30 / 85, exactly as SOL's 30 is 85 * 30 / 85.
+    // NATIVE and founder-locked, mirroring Pons the way 85 SOL mirrors
+    // pump.fun (scripts/evm/deploy-launchpad.ts). It is not a USD target and
+    // must not become one: the curve is deterministic in the chain's own unit,
+    // so where ETH trades is irrelevant to it. Do not divide this by SOL's 30
+    // to infer an exchange rate — the two are independent reference points,
+    // not conversions, and treating them as comparable is what produced the
+    // false "the repo disagrees with itself" note corrected in this commit.
     initVirtualQuoteRaw: 1_482_352_941_176_470_588n,
     minBuyQuoteRaw: null,
     usdFeed: "oracle:eth-usd",
