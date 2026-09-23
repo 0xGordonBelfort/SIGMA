@@ -96,6 +96,49 @@ console.log("\n── 4. Non-vacuity: the markers would actually fire ──");
   );
 }
 
+console.log("\n── 5. Big Red survives the quote vault ──");
+{
+  // Big Red operates on the CREATOR FEE STREAM — the creator's cut of the 1.3%
+  // trade tax — which exists on every market whatever the quote asset is. On a
+  // quote market that fee is denominated in the QUOTE token, so it cannot land
+  // in the ["bigred", mint] SystemAccount (system-owned, dataless: lamports
+  // only). Big Red therefore needs a token vault on quote markets.
+  //
+  // The failure this prevents: shipping quote support that quietly drops Big
+  // Red, deleting a creator revenue mechanism on 73 of 155 pairs. It would
+  // compile, every other gate would stay green, and nothing would say so.
+  const BIGRED_QUOTE = /BIG_RED_VAULT_SEED|bigred_vault|big_red_quote_vault/;
+  const hasBigRedQuote = BIGRED_QUOTE.test(launchpad);
+
+  console.log(`        quote vault in launchpad     : ${lpHasQuote ? "present" : "ABSENT"}`);
+  console.log(`        Big Red quote route          : ${hasBigRedQuote ? "present" : "ABSENT"}`);
+
+  check(
+    !lpHasQuote || hasBigRedQuote,
+    "a quote vault never ships without a Big Red quote route alongside it",
+    "QuoteConfig/quote_vault exists but no Big Red token vault does. The creator " +
+      "fee on a quote market is quote-denominated and cannot reach a SystemAccount, " +
+      "so Big Red would be silently dead on every quote market. " +
+      "See docs/quote-vault-phase-i.md §1."
+  );
+
+  // ⚠️ DORMANT TODAY, AND IT SAYS SO RATHER THAN REPORTING A CLEAN PASS.
+  // With no quote vault in the source the implication above is vacuously true.
+  // An OK line that cannot fail yet is exactly the shape this repo has been
+  // burned by, so the state is printed rather than dressed up as a result.
+  if (!lpHasQuote) {
+    console.log(
+      "  ····  DORMANT: no quote vault exists yet, so the check above is vacuously\n" +
+        "        true. It arms itself the moment Phase I lands."
+    );
+  }
+  // The pattern is proven to fire, so a negative means "absent" not "dead".
+  check(
+    BIGRED_QUOTE.test("pub const BIG_RED_VAULT_SEED: &[u8] = b\"bigred_vault\";"),
+    "and the Big Red quote-route pattern matches a real declaration"
+  );
+}
+
 console.log(
   "\n  ⚠ SOURCE-PRESENCE ONLY. A green run means the code exists in this repo,\n" +
     "    NOT that it is deployed. Deployment is checked by an RPC read, which is\n" +

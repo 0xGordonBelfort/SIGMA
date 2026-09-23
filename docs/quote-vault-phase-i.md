@@ -26,12 +26,53 @@ different length. Four live devnet markets are encoded at that length. So
 **Market's byte layout is frozen by live data and one client decoder**, not by
 a second program.
 
-**"Big Red requires a system-owned vault."** True, and it stays true — the DEX
-pulls SOL with `system_program::transfer(from = user)`, whose source cannot be
-a program-owned data account. But Big Red is **conditional per market**
-(`if ctx.accounts.big_red_state.enabled`, lib.rs:468 and :644), so a
-quote-denominated market can simply run with it disabled. It is a feature gap
-in v1, not a blocker on selectability.
+**"Big Red requires a system-owned vault."** True today, and it is NOT a reason
+to switch Big Red off on a quote market. Big Red operates on the CREATOR FEE
+STREAM — the creator's cut of the 1.3% trade tax (0.5% on Solana, 0.7% on EVM)
+— and that stream exists on every market whatever the quote asset is. Turning
+it off for quote markets would silently delete a creator's revenue mechanism on
+73 of the 155 pairs.
+
+What actually changes is the fee's DENOMINATION, and that is a real finding:
+
+```
+creator leg today   system_program::transfer(from: user, to: big_red_vault)   lib.rs:475
+the vault           Option<SystemAccount<'info>>                              lib.rs:1608
+```
+
+`SystemAccount` is system-owned and dataless: lamports only, never SPL tokens.
+On a USDC-quoted market the buyer pays USDC, so the creator's 0.5% IS USDC —
+`system_program::transfer` cannot move it and that vault cannot hold it. So on
+a quote market **the creator fee lands in a token account**, and Big Red's
+existing path does not work unchanged.
+
+The constraint that made the vault system-owned is narrower than it reads. It
+exists because the DEX pulls its QUOTE side with
+`system_program::transfer(from = user)` (sigma-dex/src/lib.rs:188) and Big Red
+signs as that user — a source that must be system-owned. The DEX's TOKEN side
+already moves by `token_interface::transfer_checked`, which takes an AUTHORITY,
+and a PDA can be an authority. On a quote-denominated pool the system-owned
+requirement simply does not arise.
+
+So Big Red generalises rather than branches away:
+
+```
+SOL market     vault ["bigred", mint]         SystemAccount      UNCHANGED
+quote market   vault ["bigred_vault", mint]   token account,     NEW
+                                              authority = the
+                                              ["bigred", mint] PDA
+```
+
+Accrual uses `transfer_checked` into the token vault; the buyback spends it
+with the same PDA seeds as signer. The `["bigred", mint]` PDA stays the
+identity in both cases — only what it custodies changes, which is the same
+"absence means SOL" rule the rest of this design uses.
+
+⚠️ THE FEE LEG AND THE QUOTE MUST SHARE ONE DENOMINATION, ALWAYS. The creator
+slice is derived from `fee`, which is derived from the amount the buyer paid.
+If a future change ever routes the fee in a different asset from the trade,
+the 0.5% stops being 0.5% of anything the buyer recognises. Whatever the quote
+is, the fee is in it.
 
 ## 2. The design: a sibling PDA, not a wider Market
 
