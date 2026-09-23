@@ -96,6 +96,18 @@ export type Verification =
       readonly checkedOn: string;
     }
   | {
+      /** Written by scripts/pull-pyth-calibrations.ts. The feed id is the
+       *  asset's IDENTITY — never its ticker, which is not unique (resolvers.ts
+       *  records two rows symbolled "SOL" at $0.0000002886 and $101.73, neither
+       *  of them Solana). `priceUsd` is the reading the calibration was derived
+       *  from, recorded so a future reader can re-run the rule and get the same
+       *  number rather than having to trust it. */
+      readonly method: "pyth-hermes";
+      readonly feedId: string;
+      readonly priceUsd: number;
+      readonly checkedOn: string;
+    }
+  | {
       readonly method: "ledger-registry";
       /** Already verified on chain by src/lib/ledger/assets.ts, whose deposit
        *  watcher asserts decimals() at boot and refuses to start on a mismatch. */
@@ -407,6 +419,23 @@ export const QUOTE_ASSETS: readonly QuoteAsset[] = [
 
   // ⚠️ NO EVM EQUITY ROW, AND THE ABSENCE IS THE DECISION. STRC does not exist
   // on 4663 and bridging either wrapper is unverified — see plan §0.1a.
+
+  // ── GENERATED: BEGIN ─────────────────────────────────────────────────────
+  // scripts/pull-pyth-calibrations.ts rewrites everything between these two
+  // markers from Pyth Hermes. Empty until a key AND a populated PYTH_FEEDS map
+  // exist — the map is a second required input, because a key does not tell
+  // you which feed is APPLX and resolving by ticker is how you settle against
+  // an impostor (see resolvers.ts).
+  //
+  // ⚠️ IN THIS FILE ON PURPOSE, NOT IN A GENERATED MODULE. This registry has
+  // ZERO imports by design — it is a source of truth, and a source of truth
+  // that imports a build artifact is two sources of truth with a load order.
+  // Generated rows obey the same calibration rule as hand-written ones and are
+  // checked by verify-quote-registry §3b identically; being generated buys a
+  // row no exemption.
+  //
+  // Anything typed between these markers WILL BE OVERWRITTEN on the next pull.
+  // ── GENERATED: END ───────────────────────────────────────────────────────
 ];
 
 const byKey = new Map(QUOTE_ASSETS.map((a) => [a.key, a]));
