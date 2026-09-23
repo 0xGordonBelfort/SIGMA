@@ -68,7 +68,7 @@ use errors::LaunchpadError;
 use events::*;
 use state::*;
 
-declare_id!("FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE"); // devnet deploy keypair
+declare_id!("G9EfRXpp8vioiwqPffEfYaiMggr4F2CAB2iAwrMUzc8c"); // devnet deploy keypair
 
 /// The trade fee, split into its four legs.
 ///
