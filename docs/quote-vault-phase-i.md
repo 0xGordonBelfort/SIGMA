@@ -74,6 +74,36 @@ If a future change ever routes the fee in a different asset from the trade,
 the 0.5% stops being 0.5% of anything the buyer recognises. Whatever the quote
 is, the fee is in it.
 
+## 1b. Big Red semantics — locked, and verified against the shipped code
+
+Three rules. All three ALREADY HOLD in `execute_big_red` today; they are
+written down here because nothing was asserting them, and a one-word edit
+would have broken any of them silently.
+
+**1. Custody never leaves the creator.** A buyback buys tokens and they land in
+the creator's own account. Verified: the DEX swap passes
+`user: big_red_vault` (who pays) and `user_token: ctx.accounts.creator_token`
+(who receives) — lib.rs LEG A. The protocol is the AGENT of this spend and
+never its beneficiary. No path may route buyback output to the protocol, the
+treasury, or anyone else.
+
+**2. Liquidity is the creator's too.** Funds the slider sends to liquidity are
+the creator depositing into our DEX pool, withdrawable whenever like any LP
+position. Verified: minted LP is swept `to: ctx.accounts.creator_lp`, and the
+sweep takes `vault_lp.amount` in full so no creator-funded LP is left sitting
+in a protocol PDA.
+
+**3. Big Red works on every market, quote markets included.** It operates on
+the creator's fee share, which exists on every market whatever the quote asset
+is. The slider is the creator's alone: `buyback_bps` is bounded only by
+`<= 10_000`, so 100/0, 0/100 and every ratio between are all valid settings.
+
+`scripts/verify-bigred-custody.ts` asserts all of it. Before it existed, the
+1,266 lines of `verify-bigred.mjs` checked sizing, latches and slippage and
+never once asked where the output went — so changing `creator_token` to
+`vault_token` would have turned a creator buyback into a protocol-owned
+position with every gate still green.
+
 ## 2. The design: a sibling PDA, not a wider Market
 
 The precedent is already in this repo. `BigRedState` exists as a sibling
