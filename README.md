@@ -106,6 +106,29 @@ Backed by Postgres + broadcast over Supabase Realtime channels (`chat:{streamId}
 
 ## Deployment
 
+### ⚠️ Two Vercel projects build from this repo — one of them is dead
+
+`sigmasocial/sigma-beta` is the live site (aliased `sigma-beta-orcin.vercel.app`).
+
+`sigmasocial/sigma` is a **known-broken empty shell**. It is still wired to this
+repo's `main`, so every push triggers a Production build there and every one of
+them fails — the visible history is 100% Error, going back well past
+2026-09-23. The cause is that the project has essentially no environment
+configured: no Supabase URL/anon key, so the build dies prerendering `/login`
+with *"@supabase/ssr: Your project's URL and API key are required"*, plus unset
+`NEXT_PUBLIC_SIGMA_PROGRAM_ID`, `NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID`,
+`NEXT_PUBLIC_PLATFORM_TREASURY` and `NEXT_PUBLIC_PREDICTION_ADMIN`.
+
+**Nothing is broken in this repo when that project goes red.** Read failures
+there as noise, and judge a push by `sigma-beta`.
+
+That is exactly why it is worth fixing rather than tolerating: a channel that
+always fails cannot warn you when something real breaks, which is the same
+failure mode as an API returning `DB_UNAVAILABLE` at HTTP 200. The permanent
+fix is one of two things, and both are Vercel dashboard changes rather than
+code — disconnect `sigmasocial/sigma`'s git integration so it stops building,
+or configure it properly if it is meant to be a second environment.
+
 ### Next.js → Vercel
 - Connect repo → set env vars from `.env.example`
 - Add `STRIPE_WEBHOOK_SECRET` and configure the Stripe webhook endpoint to `https://your-domain/api/webhooks/stripe`
