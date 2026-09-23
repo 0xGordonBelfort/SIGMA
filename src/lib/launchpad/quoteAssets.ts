@@ -145,6 +145,34 @@ export const TRANSPORT_SUPPORT: Readonly<
   robinhood: { nonNative: false, token2022: false },
 };
 
+/**
+ * SOL/USD used to express a 30-SOL curve scale in a DOLLAR-PEGGED quote.
+ *
+ * ⚠️ THIS IS FOUNDER POLICY, NOT A PRICE READ. Nothing fetches it and nothing
+ * should: `initVirtualQuoteRaw` is written into an immutable constructor
+ * argument, so a live price baked in at build time would be wrong by the next
+ * block and wrong forever after. It is a chosen SCALE, declared once, and every
+ * dollar-pegged calibration below is derived from it — change this line and the
+ * derivation moves with it.
+ *
+ * Sourced rather than invented: scripts/evm/deploy-launchpad.ts:80 states
+ * "MIN_BUY_LAMPORTS is 0.001 SOL — about $0.09", which is SOL = $90. That is
+ * the only USD anchor recorded anywhere in this repo.
+ *
+ * ⚠️ AND IT DISAGREES WITH THE LINE BELOW IT. The next comment in that file
+ * calls the EVM unit "worth 27x more", i.e. ETH = $2430 — but the shipped
+ * `robinhood:native` calibration (4.2 ETH * 30/85) puts ETH at 20.24x SOL, or
+ * $1821 at this reference. Both cannot be right. The 27x figure is prose and
+ * calibrates nothing; the ETH row is a shipped number the curve actually uses,
+ * so the ratio is taken from the row. Recorded here rather than quietly
+ * averaged, because a valuation axis that disagrees with itself is exactly the
+ * thing this registry exists to make visible.
+ */
+export const SOL_USD_POLICY_REFERENCE = 90;
+
+/** 30 SOL — INIT_VIRTUAL_SOL — expressed in a $1-pegged quote's base units. */
+const DOLLAR_PEGGED_30_SOL_RAW = BigInt(30 * SOL_USD_POLICY_REFERENCE) * 1_000_000n; // $2,700 at 6dp
+
 export const QUOTE_ASSETS: readonly QuoteAsset[] = [
   // ── Solana ───────────────────────────────────────────────────────────────
   {
@@ -184,7 +212,7 @@ export const QUOTE_ASSETS: readonly QuoteAsset[] = [
     decimals: 6,
     tokenProgram: "spl-token",
     hazards: ["freezable", "mintable"],
-    initVirtualQuoteRaw: null,
+    initVirtualQuoteRaw: DOLLAR_PEGGED_30_SOL_RAW, // $1-pegged: 30 SOL at SOL_USD_POLICY_REFERENCE
     minBuyQuoteRaw: null,
     usdFeed: "assumed-dollar",
     verification: {
@@ -212,7 +240,7 @@ export const QUOTE_ASSETS: readonly QuoteAsset[] = [
       "transfer-hook",
       "mintable",
     ],
-    initVirtualQuoteRaw: null,
+    initVirtualQuoteRaw: DOLLAR_PEGGED_30_SOL_RAW, // $1-pegged: 30 SOL at SOL_USD_POLICY_REFERENCE
     minBuyQuoteRaw: null,
     usdFeed: "assumed-dollar",
     verification: {
@@ -309,7 +337,7 @@ export const QUOTE_ASSETS: readonly QuoteAsset[] = [
     decimals: 6,
     tokenProgram: "erc20",
     hazards: ["freezable", "mintable"],
-    initVirtualQuoteRaw: null,
+    initVirtualQuoteRaw: DOLLAR_PEGGED_30_SOL_RAW, // $1-pegged: 30 SOL at SOL_USD_POLICY_REFERENCE
     minBuyQuoteRaw: null,
     usdFeed: "assumed-dollar",
     verification: {

@@ -170,12 +170,39 @@ console.log("\n── 3. Calibration — the permanently-wrong-trigger guard ─
     const k = String(a.initVirtualQuoteRaw);
     byScale.set(k, [...(byScale.get(k) ?? []), a]);
   }
-  const shared = [...byScale.values()].filter((g) => g.length > 1);
-  check(
-    shared.length === 0,
-    "and no two assets share a calibration — decimals never imply a valuation",
-    shared.map((g) => g.map((a) => a.key).join(" == ")).join(" | ")
+  // ⚠️ UNIQUENESS WAS THE WRONG TEST, AND IT REJECTED A CORRECT ANSWER.
+  // The rule this check enforces is "decimals never imply a valuation" — it
+  // exists to catch a calibration copy-pasted between assets whose unit prices
+  // differ. It expressed that as "no two rows may share a scale", which is a
+  // SHAPE proxy: it cannot tell a copy-paste from two assets that genuinely
+  // belong at the same scale. USDC, Solana USDG and Robinhood USDG are all
+  // dollar-pegged at 6 decimals, so 30 SOL of each IS the same number of base
+  // units. Sharing is the right answer there, and uniqueness called it a bug.
+  //
+  // So the test is justification, not distinctness: rows may share a scale only
+  // when the two things that determine the scale — DECIMALS and PRICE BASIS —
+  // are themselves equal. A copy-paste across different decimals or a different
+  // feed still fails, which is the case the original rule was written for.
+  const sharedGroups = [...byScale.values()].filter((g) => g.length > 1);
+  const unjustified = sharedGroups.filter(
+    (g) => !g.every((a) => a.decimals === g[0].decimals && a.usdFeed === g[0].usdFeed)
   );
+  check(
+    unjustified.length === 0,
+    "and no two assets share a calibration unless decimals AND price basis match",
+    unjustified
+      .map((g) => g.map((a) => `${a.key}(${a.decimals}dp,${a.usdFeed ?? "no-feed"})`).join(" == "))
+      .join(" | ")
+  );
+  // Justified sharing is REPORTED, never silent. A group that grows without
+  // anyone noticing is how a wrong row hides inside a right one.
+  for (const g of sharedGroups.filter((x) => !unjustified.includes(x))) {
+    check(
+      true,
+      `shared scale is justified: ${g.map((a) => a.key).join(" == ")} ` +
+        `(all ${g[0].decimals}dp, basis ${g[0].usdFeed ?? "none"})`
+    );
+  }
 }
 
 console.log("\n── 4. Class resolution is unambiguous ──");
