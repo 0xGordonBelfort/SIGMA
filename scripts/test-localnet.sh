@@ -134,11 +134,43 @@ done
 
 step "3 · suite"
 TARGET=("$@")
-[ ${#TARGET[@]} -eq 0 ] && TARGET=('tests/**/*.ts')
+FULL_RUN=0
+[ ${#TARGET[@]} -eq 0 ] && { TARGET=('tests/**/*.ts'); FULL_RUN=1; }
 [ "${BIGRED_FIRING:-0}" = "1" ] && say "   BIGRED_FIRING=1 — firing suites ENABLED (graduate → migrate → execute_big_red)"
 ANCHOR_PROVIDER_URL="http://127.0.0.1:8899" ANCHOR_WALLET="$WALLET" \
   npx mocha --require tsx/cjs -t 1000000 "${TARGET[@]}"
 RC=$?
+
+# ── Record WHICH IDS THIS RUN VALIDATED ──────────────────────────────────────
+# verify-localnet-freshness.ts compares the current declare_id!s against this
+# stamp and goes red when they differ. That is the permanent fix for the gap
+# that produced two regressions in one deploy: `declare_id!` moved, neither
+# `cargo check` nor `verify:all` could see it, and the only suite that could was
+# not re-run.
+#
+# ⚠️ ONLY ON SUCCESS, AND ONLY ON A FULL RUN. A stamp from a failing suite would
+# certify nothing, and a stamp from `test-localnet.sh tests/one-file.ts` would
+# claim the whole suite validated those ids when one file did. FULL_RUN is set
+# above from whether any target was passed.
+if [ "$RC" = "0" ] && [ "$FULL_RUN" = "1" ]; then
+  {
+    printf '{\n'
+    printf '  "validatedAt": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf '  "fullSuite": true,\n'
+    printf '  "programs": {\n'
+    LAST=$(( ${#PROGRAM_NAMES[@]} - 1 ))
+    for i in "${!PROGRAM_NAMES[@]}"; do
+      N="${PROGRAM_NAMES[$i]}"
+      PID="$(node -e "process.stdout.write(require('./target/idl/${N}.json').address||'')")"
+      if [ "$i" -eq "$LAST" ]; then printf '    "%s": "%s"\n' "$N" "$PID"
+      else printf '    "%s": "%s",\n' "$N" "$PID"; fi
+    done
+    printf '  }\n}\n'
+  } > "$REPO/scripts/localnet-validated.json"
+  say "   ✓ stamped scripts/localnet-validated.json"
+elif [ "$RC" = "0" ]; then
+  say "   ····  partial run — NOT stamping (verify:localnet-freshness still reads the last full run)"
+fi
 
 say ""
 [ "$RC" = "0" ] && say "✓ suite passed" || say "✗ suite failed (exit $RC) — validator log: .anchor/validator.log"
