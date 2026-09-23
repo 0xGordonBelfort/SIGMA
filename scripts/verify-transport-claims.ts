@@ -98,33 +98,37 @@ console.log("\n── 4. Non-vacuity: the markers would actually fire ──");
 
 console.log("\n── 5. Big Red survives the quote vault ──");
 {
-  // ⚠️ THE MECHANISM CHANGED HERE. STATING IT, AS WITH verify-pump-pairs §6.
+  // ⚠️ THIS CHECK HAS NOW BEEN WRITTEN TWICE AND REVERSED ONCE. THE ROUND TRIP
+  // IS THE POINT, SO IT IS RECORDED RATHER THAN TIDIED AWAY.
+  //   v1  a quote vault may not ship without a Big Red TOKEN VAULT beside it
+  //   v2  replaced with a SOL-only guard, on the premise that buyers always
+  //       pay SOL so the creator fee is always lamports
+  //   v3  back to v1, because the premise was false and the upstream docs say
+  //       so outright:
+  //         custom-pairs FAQ — "Trading fees, Creator Fees, and Cashback
+  //         Rewards on a coin are collected and paid in the asset it is
+  //         paired with."
+  //         BUY.md — buy_v2 takes a `quote_mint`; `max_sol_cost` is the
+  //         "Maximum QUOTE amount ... including fees to the protocol and
+  //         creator"; SOL pairs pass wrapped SOL.
+  // The lesson worth keeping: v2 was reasoned from the code we had rather than
+  // from what the product has to do, and a gate written that way encodes the
+  // mistake and then certifies it.
   //
-  // This used to assert that a quote vault may not ship without a Big Red
-  // TOKEN VAULT beside it. That encoded an assumption that turned out false:
-  // that the creator's fee leg would be quote-denominated on a quote market.
-  // It is not. Buyers always pay SOL on Solana, so the creator's 0.5% is
-  // lamports and accrues in the existing ["bigred", mint] SystemAccount
-  // exactly as it does today. There is nothing to branch and no token vault to
-  // require — the old assertion would have forced an unused account to exist.
-  //
-  // The INTENT survives unchanged: quote support must never silently break Big
-  // Red. The mechanism is now the guard that carries the founder decision —
-  // Big Red is SOL-native on Solana, so if a market can have a QuoteConfig,
-  // execute_big_red must REFUSE to fire against it. Silently firing at a pool
-  // it cannot pay is the failure this stands in the way of.
-  const lp = fs.readFileSync(path.join(ROOT, "programs/sigma-launchpad/src/lib.rs"), "utf8");
-  const guarded =
-    /quote_config\s*\.\s*data_is_empty\(\)/.test(lp) &&
-    /pub quote_config:\s*UncheckedAccount<'info>/.test(lp);
+  // The creator fee is denominated in the PAIR ASSET. On a quote market it
+  // cannot reach ["bigred", mint] — a SystemAccount holds lamports only — so
+  // shipping quote support without a Big Red token vault deletes the creator's
+  // buyback on every quote market, silently.
+  const BIGRED_QUOTE = /BIG_RED_VAULT_SEED|bigred_vault|big_red_quote_vault/;
+  const hasBigRedQuote = BIGRED_QUOTE.test(launchpad);
   console.log(`        quote vault in launchpad     : ${lpHasQuote ? "present" : "ABSENT"}`);
-  console.log(`        execute_big_red SOL-only guard: ${guarded ? "present" : "ABSENT"}`);
+  console.log(`        Big Red quote route          : ${hasBigRedQuote ? "present" : "ABSENT"}`);
   check(
-    !lpHasQuote || guarded,
-    "a quote vault never ships without execute_big_red guarded against quote pools",
-    "QuoteConfig/quote_vault exists but execute_big_red has no SOL-only guard, so " +
-      "Big Red would fire against a pool whose quote asset lamports cannot pay. " +
-      "See docs/quote-vault-phase-i.md and verify-bigred-custody §4b."
+    !lpHasQuote || hasBigRedQuote,
+    "a quote vault never ships without a Big Red quote route alongside it",
+    "QuoteConfig/quote_vault exists but no Big Red token vault does. The creator " +
+      "fee on a quote market is quote-denominated (pump.fun custom-pairs FAQ), so " +
+      "Big Red would be silently dead on every quote market."
   );
   if (!lpHasQuote) {
     console.log(
@@ -133,8 +137,8 @@ console.log("\n── 5. Big Red survives the quote vault ──");
     );
   }
   check(
-    /data_is_empty\(\)/.test("require!(ctx.accounts.quote_config.data_is_empty(), E);"),
-    "and the guard pattern matches a real declaration"
+    BIGRED_QUOTE.test("pub const BIG_RED_VAULT_SEED: &[u8] = b\"bigred_vault\";"),
+    "and the Big Red quote-route pattern matches a real declaration"
   );
 }
 

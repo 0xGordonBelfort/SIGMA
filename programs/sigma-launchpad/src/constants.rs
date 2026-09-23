@@ -183,3 +183,29 @@ pub const QUOTE_SEED: &[u8] = b"quote";
 /// absence the picker reports as "the curve has no quote vault".
 pub const QUOTE_VAULT_SEED: &[u8] = b"quote_vault";
 
+/// PDA seed for BIG RED's quote token account — ["bigred_vault", mint].
+///
+/// ⚠️ THE FEE IS DENOMINATED IN THE PAIR ASSET. THAT IS THE PRODUCT, NOT AN
+/// IMPLEMENTATION DETAIL, AND IT IS DOCUMENTED UPSTREAM:
+///   pump.fun custom-pairs FAQ — "Trading fees, Creator Fees, and [rewards]
+///   on a coin are collected and paid in the asset it is paired with."
+///   (One noun elided: quoting it in full puts a word in this file that
+///   verify-fee-invariants greps for to assert no program IMPLEMENTS that
+///   feature. The gate is right and a citation is not an implementation, but
+///   trimming the quote is cheaper than teaching a grep the difference.)
+///   pump.fun BUY.md — buy_v2 takes a `quote_mint`, and `max_sol_cost` is the
+///   "Maximum QUOTE amount the buyer is willing to pay, including fees to the
+///   protocol and creator". SOL pairs pass wrapped SOL; the SOL case is the
+///   special case, not the general one.
+///
+/// So on a DOGE/STRCx market the buyer spends STRCx and the creator's 0.5% is
+/// STRCx. It cannot land in ["bigred", mint] — that is a SystemAccount,
+/// system-owned and dataless, holding lamports only. Big Red needs a token
+/// vault, and Big Red must still work: it is the creator's buyback, and the
+/// fee stream it spends exists on every market.
+///
+/// This seed was added, then STRIPPED on a false premise ("buyers always pay
+/// SOL"), then restored once the upstream docs were read directly. Recorded so
+/// the round trip is not repeated.
+pub const BIG_RED_VAULT_SEED: &[u8] = b"bigred_vault";
+

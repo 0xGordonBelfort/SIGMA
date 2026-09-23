@@ -82,38 +82,6 @@ console.log("\n── 4. The slider spans the whole range ──");
     "buyback_bps is bounded at 10_000 — every ratio from 0/100 to 100/0 is allowed");
 }
 
-console.log("\n── 4b. Big Red is SOL-native on Solana, and the guard cannot be skipped ──");
-{
-  // Founder decision: on Solana, Big Red fires only against SOL-denominated
-  // pools. Both its legs pay the pool in that pool's quote asset — LEG A buys
-  // the chart token FROM it, LEG B deposits INTO it — so lamports cannot pay
-  // either leg on a non-SOL pool. The alternative was an external swap CPI,
-  // which puts third-party routing, slippage and MEV on a path anyone can
-  // crank, bounded by a slippage constant written for known pool reserves.
-  const body = src.slice(src.indexOf("pub fn execute_big_red"));
-  const head = body.slice(0, body.indexOf("require!(enabled"));
-  check(
-    /quote_config\s*\.\s*data_is_empty\(\)/.test(head),
-    "execute_big_red refuses when a QuoteConfig exists",
-    "the SOL-only guard is gone — Big Red would fire against a pool it cannot pay"
-  );
-  // ⚠️ REQUIRED, NOT OPTIONAL. `Option<UncheckedAccount>` would let a caller
-  // skip the check simply by omitting the account, which is a guard that any
-  // attacker can decline. Anchor enforces the seeds, so a required account can
-  // be neither substituted nor left out.
-  const accs = src.slice(src.indexOf("pub struct ExecuteBigRed"));
-  const decl = accs.slice(0, accs.indexOf("}"));
-  check(
-    /pub quote_config:\s*UncheckedAccount<'info>/.test(decl),
-    "and takes quote_config as a REQUIRED account, so omission cannot bypass it",
-    "an Option<> here would make the guard opt-in for the caller"
-  );
-  check(
-    /seeds = \[QUOTE_SEED, market\.mint\.as_ref\(\)\]/.test(decl),
-    "and constrains it by seeds, so a substitute account cannot satisfy it"
-  );
-}
-
 console.log("\n── 5. Non-vacuity: the patterns fire ──");
 {
   check(/user_token:\s*ctx\.accounts\.creator_token/.test("user_token: ctx.accounts.creator_token.to_account_info(),"),
