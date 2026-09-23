@@ -8,6 +8,14 @@ Multi-faceted DEX trading: Hyperliquid, Mainnet Ethereum, Robinhood, Solana, Bas
 ## Launchpad
 Meme token launchpad on Solana and Ethereum/Robinhood. We own the liquidity pools — core product, not an afterthought. Tiered fees: different rates depending on whether a token launched with us or didn't. Custom pairs are the flagship mechanic: a meme token paired against a stock token (e.g. DOGE/STRCX), buyers pay the paired asset, creator fees accrue in the paired asset. Big Red is the flagship smart contract — the creator's fee stream routed to a buyback or liquidity diversion. It must work on every pool, including stock-paired pools.
 
+## Smart contracts
+Big Red is the flagship, not the only contract. The contract layer also includes:
+- **Golden Hour** — timed launch mechanic
+- **Cashback** — fee rebate to holders
+- More contracts incoming as the backend is built out
+
+When scoping any diff, check whether it touches or conflicts with these before assuming Big Red is the only thing in play. One contract's design must not silently break another's assumptions.
+
 ## Social layer
 - For You page — social trading feed
 - @ handle system — our own social identity
@@ -21,10 +29,20 @@ Meme token launchpad on Solana and Ethereum/Robinhood. We own the liquidity pool
 Diamonds points system. Earn diamonds, then scan or roll with certain odds in the vault to win diamond NFTs that correlate to a future airdrop.
 
 ## NFT markets
-Buy, sell, list, and create your own NFT projects on Solana or Robinhood.
+Buy, sell, list, and create your own NFT projects on Solana or Robinhood. Listings support **auctions**, not just fixed-price sales.
 
 ## Predictions
 Binary prediction markets — standalone and inside live rooms.
+
+## Bag Work
+A Web3 hiring platform inside Sigma. Jobs are denominated in USD but payable in any SPL token.
+
+## Competitors and the display fiction
+FOMO is a direct competitor. We mimic their front-end USD display and aim to outgun them everywhere else.
+
+**That display is a fiction.** The real asset is USDC. Whatever the user holds is silently swapped and bridged in the backend before the on-chain instruction fires — the user never holds the intermediate asset.
+
+Gas coverage is **margin-driven**: we absorb it at some times and not at others. That is a business decision, not a protocol one — **never hardcode gas policy into a contract.** An immutable constructor argument cannot be repriced when the margin changes.
 
 ## Status
 Design is 98% done. We are refining and fleshing out the backend. Scope was brought in deliberately to compete with larger launchpads as a social launchpad.
@@ -32,4 +50,5 @@ Design is 98% done. We are refining and fleshing out the backend. Scope was brou
 ## Working rules
 - 0XG refines prompts with Grok first, then hands them to Claude. The back-and-forth is intentional — assume intent survived scrutiny before it arrives.
 - Keep scope in mind: Big Red is one flagship mechanic, not the whole company. Don't let one feature swallow the project.
+- Before changing a contract, check the other contracts and the gates that encode their assumptions. `scripts/verify-fee-invariants.ts` asserts no program implements cashback and treats that as the premise of every check below it — so shipping Cashback makes that gate fail by design, and it needs updating deliberately rather than being read as a break.
 - No Secrets, no migrations, no Phase B unless explicitly asked. Commit it. From now on every session starts knowing the whole product, not just the file it's editing.
