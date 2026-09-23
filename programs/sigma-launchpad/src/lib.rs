@@ -1401,6 +1401,173 @@ pub mod sigma_launchpad {
         Ok(())
     }
 
+    /// PHASE I — buy on a QUOTE-DENOMINATED market. The buyer spends the pair
+    /// asset, not SOL.
+    ///
+    /// ⚠️ A NEW INSTRUCTION, NOT A BRANCH IN `buy`. This mirrors the upstream
+    /// shape we are copying — pump.fun kept legacy `buy` and added `buy_v2`,
+    /// "a single unified interface for both SOL-paired and non-SOL-paired
+    /// coins" — and it means the SOL path is not modified by quote support at
+    /// all: zero changed transfer sites, zero changed ordinals, nothing to
+    /// re-audit on the instruction that currently holds live markets.
+    ///
+    /// ⚠️ THE FEE POLICY IS NOT DUPLICATED HERE. `split_trade_fee` and
+    /// `curve::*` are the same functions `buy` calls. Only the PLUMBING differs
+    /// — transfer_checked instead of system_program::transfer — because only
+    /// the plumbing genuinely differs. Copying the four-leg split into a second
+    /// instruction would be a second source of truth about fees, which is the
+    /// drift this repo has already paid for more than once.
+    ///
+    /// Amounts are QUOTE BASE UNITS throughout, and the Market's u64s count
+    /// them: `virtual_sol`, `real_sol_reserves`, `lp_fee_reserve` and
+    /// `protocol_fee_reserve` are reinterpreted, not redefined. Market keeps
+    /// all 190 of its bytes; QuoteConfig names the unit.
+    ///
+    /// FAIRLAUNCH ONLY, DELIBERATELY. Presale modes carry a lamport-denominated
+    /// hard cap and a per-contributor record, and whether a quote-denominated
+    /// presale should exist is a product decision nobody has made. Refused
+    /// loudly rather than half-supported.
+    pub fn buy_v2(
+        ctx: Context<BuyV2>,
+        quote_in: u64,
+        min_tokens_out: u64,
+    ) -> Result<()> {
+        require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
+        require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
+        {
+            let m = &ctx.accounts.market;
+            require!(
+                m.status == MarketStatus::Active && !m.finalized,
+                LaunchpadError::NotActive
+            );
+            require!(
+                matches!(m.launch_mode, LaunchMode::FairLaunch),
+                LaunchpadError::QuoteBuyFairLaunchOnly
+            );
+        }
+        // The quote asset is the MARKET'S, never the caller's: QuoteConfig is
+        // seeds-bound to this market and the mint is checked against it, so a
+        // caller cannot pay in an asset of their choosing.
+        require!(
+            ctx.accounts.quote_config.quote_mint == ctx.accounts.quote_mint.key(),
+            LaunchpadError::QuoteVaultMismatch
+        );
+        require!(quote_in > 0, LaunchpadError::TradeTooSmall);
+
+        let (virtual_quote, virtual_token, real_token_reserves) = {
+            let m = &ctx.accounts.market;
+            (m.virtual_sol, m.virtual_token, m.real_token_reserves)
+        };
+
+        let fee = curve::fee_cut(quote_in, trade_fee_bps)?;
+        let quote_for_curve = quote_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+        let tokens_out = curve::buy_tokens_out(virtual_quote, virtual_token, quote_for_curve)?;
+        require!(tokens_out > 0, LaunchpadError::TradeTooSmall);
+        require!(tokens_out <= real_token_reserves, LaunchpadError::InsufficientCurveTokens);
+        require!(tokens_out >= min_tokens_out, LaunchpadError::SlippageExceeded);
+
+        // ONE formula, the same one `buy` uses. See split_trade_fee.
+        let legs = split_trade_fee(fee)?;
+        let lp_cut = legs.lp;
+        let creator_slice = legs.creator;
+        let treasury_cut = legs
+            .referral
+            .checked_add(legs.treasury)
+            .ok_or(LaunchpadError::MathOverflow)?;
+        let to_vault = quote_for_curve
+            .checked_add(lp_cut)
+            .and_then(|v| v.checked_add(treasury_cut))
+            .ok_or(LaunchpadError::MathOverflow)?;
+
+        let qdec = ctx.accounts.quote_config.quote_decimals;
+
+        // Principal + the HELD legs ride into the curve's quote vault, exactly
+        // as they ride into the Market PDA's lamports on a SOL market.
+        token_interface::transfer_checked(
+            CpiContext::new(
+                ctx.accounts.quote_token_program.to_account_info(),
+                TransferChecked {
+                    from: ctx.accounts.user_quote.to_account_info(),
+                    mint: ctx.accounts.quote_mint.to_account_info(),
+                    to: ctx.accounts.quote_vault.to_account_info(),
+                    authority: ctx.accounts.user.to_account_info(),
+                },
+            ),
+            to_vault,
+            qdec,
+        )?;
+
+        // ── The creator leg. THE ONLY LEG THAT LEAVES DURING BONDING. ──
+        // Big Red enabled: into ["bigred_vault", mint], the creator's buyback
+        // pot in the pair asset. Disabled: straight to the creator's own quote
+        // account. Custody never leaves the creator either way.
+        if creator_slice > 0 {
+            let dest = if ctx.accounts.big_red_state.enabled {
+                ctx.accounts.big_red_quote_vault.to_account_info()
+            } else {
+                ctx.accounts.creator_quote.to_account_info()
+            };
+            token_interface::transfer_checked(
+                CpiContext::new(
+                    ctx.accounts.quote_token_program.to_account_info(),
+                    TransferChecked {
+                        from: ctx.accounts.user_quote.to_account_info(),
+                        mint: ctx.accounts.quote_mint.to_account_info(),
+                        to: dest,
+                        authority: ctx.accounts.user.to_account_info(),
+                    },
+                ),
+                creator_slice,
+                qdec,
+            )?;
+        }
+
+        // Tokens out: identical to `buy` — the launch token side does not care
+        // what the quote asset is.
+        let mint_key = ctx.accounts.market.mint;
+        let vault_seeds: &[&[u8]] = &[
+            VAULT_SEED,
+            mint_key.as_ref(),
+            b"auth",
+            &[ctx.accounts.market.vault_bump],
+        ];
+        token_interface::transfer_checked(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                TransferChecked {
+                    from: ctx.accounts.vault_token.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.user_token.to_account_info(),
+                    authority: ctx.accounts.vault.to_account_info(),
+                },
+                &[vault_seeds],
+            ),
+            tokens_out,
+            ctx.accounts.mint.decimals,
+        )?;
+
+        let m = &mut ctx.accounts.market;
+        m.virtual_sol = m.virtual_sol.checked_add(quote_for_curve).ok_or(LaunchpadError::MathOverflow)?;
+        m.virtual_token = m.virtual_token.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
+        m.real_sol_reserves = m.real_sol_reserves.checked_add(quote_for_curve).ok_or(LaunchpadError::MathOverflow)?;
+        m.real_token_reserves = m.real_token_reserves.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
+        m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+        m.protocol_fee_reserve = m.protocol_fee_reserve.checked_add(treasury_cut).ok_or(LaunchpadError::MathOverflow)?;
+        m.last_activity_at = Clock::get()?.unix_timestamp;
+        emit!(TradeEvent {
+            mint: m.mint,
+            trader: ctx.accounts.user.key(),
+            is_buy: true,
+            sol_amount: quote_for_curve.checked_add(fee).ok_or(LaunchpadError::MathOverflow)?,
+            token_amount: tokens_out,
+            virtual_sol: m.virtual_sol,
+            virtual_token: m.virtual_token,
+            real_sol_reserves: m.real_sol_reserves,
+        });
+        Ok(())
+    }
+
     /// PHASE I — name this market's quote asset. ["quote", mint].
     ///
     /// Creates three accounts in ONE instruction, and the bundling is the
@@ -1852,6 +2019,51 @@ pub struct InitBigRedState<'info> {
     /// Anyone. They pay the rent and receive nothing.
     #[account(mut)]
     pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct BuyV2<'info> {
+    // Boxed for the same reason ExecuteBigRed boxes: typed accounts land on the
+    // 4 KB BPF frame in the generated `try_accounts`.
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, Config>>,
+    #[account(mut, seeds = [MARKET_SEED, market.mint.as_ref()], bump = market.bump, has_one = mint, has_one = creator)]
+    pub market: Box<Account<'info, Market>>,
+    /// Seeds-bound to this market, so the quote asset is the MARKET'S.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump = quote_config.bump)]
+    pub quote_config: Box<Account<'info, QuoteConfig>>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(address = quote_config.quote_mint)]
+    pub quote_mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(mut, seeds = [VAULT_SEED, market.mint.as_ref()], bump)]
+    pub vault_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: Vault PDA authority (signer seeds).
+    #[account(seeds = [VAULT_SEED, market.mint.as_ref(), b"auth"], bump = market.vault_bump)]
+    pub vault: UncheckedAccount<'info>,
+    /// The curve's quote vault — principal and the HELD legs land here.
+    #[account(mut, seeds = [QUOTE_VAULT_SEED, market.mint.as_ref()], bump = quote_config.vault_bump)]
+    pub quote_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// Big Red's quote vault — the creator's leg when Big Red is enabled.
+    #[account(mut, seeds = [BIG_RED_VAULT_SEED, market.mint.as_ref()], bump = quote_config.big_red_vault_bump)]
+    pub big_red_quote_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()], bump = big_red_state.bump)]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
+    #[account(mut)]
+    pub user: Signer<'info>,
+    #[account(mut)]
+    pub user_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(mut)]
+    pub user_quote: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: pinned to market.creator by `has_one = creator` above, so a
+    /// caller cannot redirect the creator leg.
+    pub creator: AccountInfo<'info>,
+    /// The creator's own quote account — destination when Big Red is OFF.
+    /// Custody never leaves the creator on either branch.
+    #[account(mut, token::mint = quote_mint, token::authority = creator)]
+    pub creator_quote: Box<InterfaceAccount<'info, TokenAccount>>,
+    pub token_program: Interface<'info, TokenInterface>,
+    pub quote_token_program: Interface<'info, TokenInterface>,
     pub system_program: Program<'info, System>,
 }
 

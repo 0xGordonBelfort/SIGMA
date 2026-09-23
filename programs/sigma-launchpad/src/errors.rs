@@ -125,4 +125,6 @@ pub enum LaunchpadError {
     QuoteVaultMismatch,
     #[msg("Big Red is SOL-native on Solana: this market has a non-SOL quote asset, so its pool is not SOL-denominated and Big Red cannot fire against it")]
     BigRedSolOnly,
+    #[msg("buy_v2 is FairLaunch-only: a quote-denominated presale is a separate product decision")]
+    QuoteBuyFairLaunchOnly,
 }
