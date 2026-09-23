@@ -123,4 +123,6 @@ pub enum LaunchpadError {
     QuoteMintHasTransferHook,
     #[msg("the quote vault does not belong to this market")]
     QuoteVaultMismatch,
+    #[msg("Big Red is SOL-native on Solana: this market has a non-SOL quote asset, so its pool is not SOL-denominated and Big Red cannot fire against it")]
+    BigRedSolOnly,
 }

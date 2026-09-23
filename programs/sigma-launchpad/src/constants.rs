@@ -183,18 +183,3 @@ pub const QUOTE_SEED: &[u8] = b"quote";
 /// absence the picker reports as "the curve has no quote vault".
 pub const QUOTE_VAULT_SEED: &[u8] = b"quote_vault";
 
-/// PDA seed for BIG RED's quote token account — ["bigred_vault", mint].
-///
-/// ⚠️ BIG RED IS NOT SWITCHED OFF ON A QUOTE MARKET, IT GROWS A SECOND VAULT.
-/// Big Red spends the CREATOR'S fee leg, and that leg exists on every market
-/// whatever the quote asset is. On a quote market the fee is denominated in the
-/// quote token, so it cannot land in ["bigred", mint] — that vault is a
-/// SystemAccount, system-owned and dataless, and holds lamports only.
-///
-/// The system-owned requirement is narrower than it looks: it exists because the
-/// DEX pulls its SOL side with `system_program::transfer(from = user)`, whose
-/// source must be system-owned, and Big Red signs as that user. Token transfers
-/// take an AUTHORITY instead, and a PDA can be an authority — so on a quote
-/// market the requirement never arises. The ["bigred", mint] PDA stays the
-/// identity in both cases; only what it custodies changes.
-pub const BIG_RED_VAULT_SEED: &[u8] = b"bigred_vault";

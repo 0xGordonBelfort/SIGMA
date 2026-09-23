@@ -1006,6 +1006,24 @@ pub mod sigma_launchpad {
                 m.mint,
             )
         };
+        // ⚠️ BIG RED IS SOL-NATIVE ON SOLANA. FOUNDER DECISION, ENFORCED HERE.
+        // Both of its legs pay the DEX pool in that pool's quote asset: LEG A
+        // buys the chart token FROM the pool, LEG B deposits INTO it. A market
+        // with a QuoteConfig is destined for a non-SOL-denominated pool, and
+        // lamports cannot pay either leg there. The alternative was an external
+        // swap CPI for SOL->quote, which puts third-party routing, slippage and
+        // MEV on a path execute_big_red lets ANYONE crank — and
+        // MAX_BIGRED_SLIPPAGE_BPS was written to bound a quote taken from known
+        // pool reserves, not an external route. Refused instead.
+        //
+        // NOT BYPASSABLE BY OMISSION. `quote_config` is a REQUIRED account
+        // constrained by its seeds, so a caller can neither substitute a
+        // different account nor leave it out to skip the check. An
+        // uninitialised PDA arrives with empty data, which is the SOL case.
+        require!(
+            ctx.accounts.quote_config.data_is_empty(),
+            LaunchpadError::BigRedSolOnly
+        );
         require!(enabled, LaunchpadError::BigRedDisabled);
 
         // Typed snapshot of the DEX pool (consumed as UncheckedAccount; see read_pool).
@@ -1403,12 +1421,11 @@ pub mod sigma_launchpad {
 
     /// PHASE I — name this market's quote asset. ["quote", mint].
     ///
-    /// Creates three accounts in one instruction, and that bundling is the
-    /// point: `QuoteConfig`, the curve's quote vault, and BIG RED's quote
-    /// vault. A quote market therefore cannot exist in a state where Big Red
-    /// has nowhere to accrue the creator's fee leg — the failure mode that
-    /// would have silently deleted a creator revenue mechanism on every
-    /// non-SOL market.
+    /// Creates `QuoteConfig` and the curve's quote vault. It does NOT create a
+    /// Big Red vault: on Solana the buyer always pays SOL, so the creator's fee
+    /// leg is lamports and accrues in the existing ["bigred", mint]
+    /// SystemAccount exactly as it does today. Big Red needs nothing from this
+    /// instruction — see the SOL-only guard on execute_big_red.
     ///
     /// ⚠️ BEFORE ANY FUNDS, OR NOT AT ALL. Switching denomination mid-curve
     /// would reinterpret reserves already collected: 30_000_000_000 lamports
@@ -1438,7 +1455,6 @@ pub mod sigma_launchpad {
         // the market, never by whoever builds the transaction.
         qc.quote_token_program = ctx.accounts.quote_token_program.key();
         qc.vault_bump = ctx.bumps.quote_vault;
-        qc.big_red_vault_bump = ctx.bumps.big_red_quote_vault;
         qc.bump = ctx.bumps.quote_config;
 
         emit!(QuoteConfigInitialised {
@@ -1885,21 +1901,6 @@ pub struct InitQuoteConfig<'info> {
         token::token_program = quote_token_program,
     )]
     pub quote_vault: InterfaceAccount<'info, TokenAccount>,
-    /// BIG RED's quote vault. Authority is the ["bigred", mint] PDA — the same
-    /// identity that custodies lamports on a SOL market, so Big Red signs with
-    /// one set of seeds either way.
-    #[account(
-        init,
-        payer = creator,
-        seeds = [BIG_RED_VAULT_SEED, market.mint.as_ref()],
-        bump,
-        token::mint = quote_mint,
-        token::authority = big_red_vault,
-        token::token_program = quote_token_program,
-    )]
-    pub big_red_quote_vault: InterfaceAccount<'info, TokenAccount>,
-    #[account(seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
-    pub big_red_vault: SystemAccount<'info>,
     #[account(mut)]
     pub creator: Signer<'info>,
     pub quote_token_program: Interface<'info, TokenInterface>,
@@ -1953,6 +1954,11 @@ pub struct ExecuteBigRed<'info> {
     pub market: Box<Account<'info, Market>>,
     /// The launch mint — bound to market via has_one; derives all DEX PDAs.
     pub mint: Box<InterfaceAccount<'info, Mint>>,
+    /// CHECK: the ["quote", mint] PDA. Read for EXISTENCE ONLY — never
+    /// deserialized, so it adds no typed account to the 4 KB BPF frame the
+    /// comment above is about. Empty => SOL-denominated => Big Red may fire.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
     /// CHECK: creator wallet — swap creator-fee recipient + ATA authority,
     /// bound to market.creator via the market `has_one = creator`.
     #[account(mut)]

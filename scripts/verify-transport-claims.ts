@@ -98,44 +98,43 @@ console.log("\n── 4. Non-vacuity: the markers would actually fire ──");
 
 console.log("\n── 5. Big Red survives the quote vault ──");
 {
-  // Big Red operates on the CREATOR FEE STREAM — the creator's cut of the 1.3%
-  // trade tax — which exists on every market whatever the quote asset is. On a
-  // quote market that fee is denominated in the QUOTE token, so it cannot land
-  // in the ["bigred", mint] SystemAccount (system-owned, dataless: lamports
-  // only). Big Red therefore needs a token vault on quote markets.
+  // ⚠️ THE MECHANISM CHANGED HERE. STATING IT, AS WITH verify-pump-pairs §6.
   //
-  // The failure this prevents: shipping quote support that quietly drops Big
-  // Red, deleting a creator revenue mechanism on 73 of 155 pairs. It would
-  // compile, every other gate would stay green, and nothing would say so.
-  const BIGRED_QUOTE = /BIG_RED_VAULT_SEED|bigred_vault|big_red_quote_vault/;
-  const hasBigRedQuote = BIGRED_QUOTE.test(launchpad);
-
+  // This used to assert that a quote vault may not ship without a Big Red
+  // TOKEN VAULT beside it. That encoded an assumption that turned out false:
+  // that the creator's fee leg would be quote-denominated on a quote market.
+  // It is not. Buyers always pay SOL on Solana, so the creator's 0.5% is
+  // lamports and accrues in the existing ["bigred", mint] SystemAccount
+  // exactly as it does today. There is nothing to branch and no token vault to
+  // require — the old assertion would have forced an unused account to exist.
+  //
+  // The INTENT survives unchanged: quote support must never silently break Big
+  // Red. The mechanism is now the guard that carries the founder decision —
+  // Big Red is SOL-native on Solana, so if a market can have a QuoteConfig,
+  // execute_big_red must REFUSE to fire against it. Silently firing at a pool
+  // it cannot pay is the failure this stands in the way of.
+  const lp = fs.readFileSync(path.join(ROOT, "programs/sigma-launchpad/src/lib.rs"), "utf8");
+  const guarded =
+    /quote_config\s*\.\s*data_is_empty\(\)/.test(lp) &&
+    /pub quote_config:\s*UncheckedAccount<'info>/.test(lp);
   console.log(`        quote vault in launchpad     : ${lpHasQuote ? "present" : "ABSENT"}`);
-  console.log(`        Big Red quote route          : ${hasBigRedQuote ? "present" : "ABSENT"}`);
-
+  console.log(`        execute_big_red SOL-only guard: ${guarded ? "present" : "ABSENT"}`);
   check(
-    !lpHasQuote || hasBigRedQuote,
-    "a quote vault never ships without a Big Red quote route alongside it",
-    "QuoteConfig/quote_vault exists but no Big Red token vault does. The creator " +
-      "fee on a quote market is quote-denominated and cannot reach a SystemAccount, " +
-      "so Big Red would be silently dead on every quote market. " +
-      "See docs/quote-vault-phase-i.md §1."
+    !lpHasQuote || guarded,
+    "a quote vault never ships without execute_big_red guarded against quote pools",
+    "QuoteConfig/quote_vault exists but execute_big_red has no SOL-only guard, so " +
+      "Big Red would fire against a pool whose quote asset lamports cannot pay. " +
+      "See docs/quote-vault-phase-i.md and verify-bigred-custody §4b."
   );
-
-  // ⚠️ DORMANT TODAY, AND IT SAYS SO RATHER THAN REPORTING A CLEAN PASS.
-  // With no quote vault in the source the implication above is vacuously true.
-  // An OK line that cannot fail yet is exactly the shape this repo has been
-  // burned by, so the state is printed rather than dressed up as a result.
   if (!lpHasQuote) {
     console.log(
       "  ····  DORMANT: no quote vault exists yet, so the check above is vacuously\n" +
         "        true. It arms itself the moment Phase I lands."
     );
   }
-  // The pattern is proven to fire, so a negative means "absent" not "dead".
   check(
-    BIGRED_QUOTE.test("pub const BIG_RED_VAULT_SEED: &[u8] = b\"bigred_vault\";"),
-    "and the Big Red quote-route pattern matches a real declaration"
+    /data_is_empty\(\)/.test("require!(ctx.accounts.quote_config.data_is_empty(), E);"),
+    "and the guard pattern matches a real declaration"
   );
 }
 

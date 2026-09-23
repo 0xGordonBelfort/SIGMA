@@ -220,8 +220,5 @@ pub struct QuoteConfig {
     pub quote_token_program: Pubkey,
     /// ["quote_vault", mint] — the curve's own quote token account.
     pub vault_bump: u8,
-    /// ["bigred_vault", mint] — Big Red's quote token account, created with this
-    /// config so a quote market can never exist with Big Red unable to accrue.
-    pub big_red_vault_bump: u8,
     pub bump: u8,
 }
