@@ -33,6 +33,7 @@ import {
   type QuoteChain,
 } from "../src/lib/launchpad/quoteAssets";
 import { PUMP_PAIRS } from "../src/lib/launchpad/pumpPairs";
+import { availabilityForPair } from "../src/lib/launchpad/pairAvailability";
 
 /** `--online` re-runs every solana-rpc probe against mainnet. Off by default:
  *  a build gate that needs an RPC endpoint fails for reasons that are not the
@@ -105,13 +106,56 @@ console.log("\n── 3. Calibration — the permanently-wrong-trigger guard ─
   // This is the check the file exists for. `autoTriggerMarketCap` is an
   // immutable constructor argument on a vault deployed INLINE by createLaunch,
   // so a market created against an uncalibrated quote is wrong forever.
-  const enabledUncalibrated = QUOTE_ASSETS.filter(
-    (a) => isEnabled(a) && a.initVirtualQuoteRaw === null
-  );
+  // ⚠️ THE PREDICATE THAT USED TO LIVE HERE COULD NOT FAIL.
+  // It read `isEnabled(a) && a.initVirtualQuoteRaw === null`. But `isEnabled`
+  // is `disabledReasons(a).length === 0`, and `disabledReasons` PUSHES a reason
+  // when `initVirtualQuoteRaw` is null — so the left side is false exactly when
+  // the right side is true. The conjunction is unsatisfiable: no asset, real or
+  // constructed, could ever land in that filter. The check labelled "the check
+  // this file exists for" reported OK against every possible registry, which is
+  // indistinguishable from a check that works and is worth nothing.
+  //
+  // Replaced with the question that can actually be answered wrong: of the
+  // pairs the PICKER will offer a creator, does each one resolve to a registry
+  // row that carries a calibration and a feed? That is derived through
+  // `availabilityForPair` — the same function the UI calls — so the gate and
+  // the product cannot disagree about what "offered" means.
+  const offered = PUMP_PAIRS.filter((p) => availabilityForPair(p).selectable);
+
+  // Non-vacuity FIRST, and as an assertion rather than a printed number. If the
+  // catalogue ever offers nothing, every per-offer check below is trivially
+  // satisfied and this section goes green while the product is dead.
   check(
-    enabledUncalibrated.length === 0,
-    "no ENABLED asset lacks a curve calibration",
-    enabledUncalibrated.map((a) => a.key).join(", ")
+    offered.length >= 1,
+    `the picker offers ${offered.length} pair(s) — the per-offer checks below are not vacuous`,
+    "NO pair is selectable: the checks below assert nothing"
+  );
+
+  const offeredUnbacked = offered.filter((p) => !QUOTE_ASSETS.some((a) => a.key === p.key));
+  check(
+    offeredUnbacked.length === 0,
+    "and every offered pair resolves to a registry row",
+    `offered but absent from QUOTE_ASSETS: ${offeredUnbacked.map((p) => p.key).join(", ")}`
+  );
+
+  const offeredUncalibrated = offered.filter((p) => {
+    const reg = QUOTE_ASSETS.find((a) => a.key === p.key);
+    return !reg || reg.initVirtualQuoteRaw === null;
+  });
+  check(
+    offeredUncalibrated.length === 0,
+    "and every offered pair carries a non-null curve calibration",
+    offeredUncalibrated.map((p) => p.key).join(", ")
+  );
+
+  const offeredUnpriced = offered.filter((p) => {
+    const reg = QUOTE_ASSETS.find((a) => a.key === p.key);
+    return !reg || reg.usdFeed === null;
+  });
+  check(
+    offeredUnpriced.length === 0,
+    "and every offered pair carries a USD feed",
+    offeredUnpriced.map((p) => p.key).join(", ")
   );
   check(
     QUOTE_ASSETS.every((a) => a.initVirtualQuoteRaw === null || a.initVirtualQuoteRaw > 0n),
