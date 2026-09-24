@@ -1082,8 +1082,22 @@ pub mod sigma_launchpad {
         // fee, so an atomic sandwich is not profitable. LARGE-tier pools (thin
         // fee) are NOT protected by the cap and are keeper-gated below. Excess
         // over the cap carries forward in the vault for the next fire.
-        let rent_min = Rent::get()?.minimum_balance(0);
-        let raw_pot = ctx.accounts.big_red_vault.lamports().saturating_sub(rent_min);
+        // ⚠️ THE POT LIVES WHERE buy_v2 PUT IT.
+        // On a quote market the creator's fee leg accrued into
+        // ["bigred_vault", mint] as TOKENS; the ["bigred", mint] SystemAccount
+        // holds only its rent. Reading lamports there would compute pot = 0 and
+        // fail BigRedUnderfunded on a market that has been accruing all along.
+        let is_quote_mkt = !ctx.accounts.quote_config.data_is_empty();
+        let raw_pot = if is_quote_mkt {
+            ctx.accounts
+                .big_red_quote_vault
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?
+                .amount
+        } else {
+            let rent_min = Rent::get()?.minimum_balance(0);
+            ctx.accounts.big_red_vault.lamports().saturating_sub(rent_min)
+        };
         let depth_cap = big_red::mul_div(
             pool0.sol_reserves,
             MAX_BIGRED_POOL_FRACTION_BPS as u64,
@@ -1169,13 +1183,15 @@ pub mod sigma_launchpad {
                         // being REQUIRED means a quote pool cannot be paid by
                         // accident: swap would reject the None quote accounts.
                         pool_quote: ctx.accounts.pool_quote.to_account_info(),
-                        pool_quote_vault: None,
-                        quote_mint: None,
-                        user_quote: None,
-                        treasury_quote: None,
-                        creator_quote: None,
-                        referrer_quote: None,
-                        quote_token_program: None,
+                        pool_quote_vault: ctx.accounts.pool_quote_vault.as_ref().map(|a| a.to_account_info()),
+                        quote_mint: ctx.accounts.quote_mint.as_ref().map(|a| a.to_account_info()),
+                        // THE POT IS THE PAYER. On a quote market Big Red spends
+                        // its token vault, not the user's account.
+                        user_quote: ctx.accounts.big_red_quote_vault.as_ref().map(|a| a.to_account_info()),
+                        treasury_quote: ctx.accounts.dex_treasury_quote.as_ref().map(|a| a.to_account_info()),
+                        creator_quote: ctx.accounts.creator_quote.as_ref().map(|a| a.to_account_info()),
+                        referrer_quote: ctx.accounts.referrer_quote.as_ref().map(|a| a.to_account_info()),
+                        quote_token_program: ctx.accounts.quote_token_program.as_ref().map(|a| a.to_account_info()),
                         token_program: ctx.accounts.token_program.to_account_info(),
                         system_program: ctx.accounts.system_program.to_account_info(),
                     },
@@ -1221,13 +1237,15 @@ pub mod sigma_launchpad {
                         // being REQUIRED means a quote pool cannot be paid by
                         // accident: swap would reject the None quote accounts.
                         pool_quote: ctx.accounts.pool_quote.to_account_info(),
-                        pool_quote_vault: None,
-                        quote_mint: None,
-                        user_quote: None,
-                        treasury_quote: None,
-                        creator_quote: None,
-                        referrer_quote: None,
-                        quote_token_program: None,
+                        pool_quote_vault: ctx.accounts.pool_quote_vault.as_ref().map(|a| a.to_account_info()),
+                        quote_mint: ctx.accounts.quote_mint.as_ref().map(|a| a.to_account_info()),
+                        // THE POT IS THE PAYER. On a quote market Big Red spends
+                        // its token vault, not the user's account.
+                        user_quote: ctx.accounts.big_red_quote_vault.as_ref().map(|a| a.to_account_info()),
+                        treasury_quote: ctx.accounts.dex_treasury_quote.as_ref().map(|a| a.to_account_info()),
+                        creator_quote: ctx.accounts.creator_quote.as_ref().map(|a| a.to_account_info()),
+                        referrer_quote: ctx.accounts.referrer_quote.as_ref().map(|a| a.to_account_info()),
+                        quote_token_program: ctx.accounts.quote_token_program.as_ref().map(|a| a.to_account_info()),
                             token_program: ctx.accounts.token_program.to_account_info(),
                             system_program: ctx.accounts.system_program.to_account_info(),
                         },
@@ -1282,6 +1300,14 @@ pub mod sigma_launchpad {
                                         .associated_token_program
                                         .to_account_info(),
                                     system_program: ctx.accounts.system_program.to_account_info(),
+                                    // LEG B on a quote pool deposits the pot's
+                                    // own asset. `user` above is the Big Red
+                                    // PDA, so `user_quote` is its token vault.
+                                    pool_quote: ctx.accounts.pool_quote.to_account_info(),
+                                    pool_quote_vault: ctx.accounts.pool_quote_vault.as_ref().map(|a| a.to_account_info()),
+                                    quote_mint: ctx.accounts.quote_mint.as_ref().map(|a| a.to_account_info()),
+                                    user_quote: ctx.accounts.big_red_quote_vault.as_ref().map(|a| a.to_account_info()),
+                                    quote_token_program: ctx.accounts.quote_token_program.as_ref().map(|a| a.to_account_info()),
                                 },
                                 &[seeds],
                             ),
@@ -2568,6 +2594,27 @@ pub struct ExecuteBigRed<'info> {
         seeds::program = sigma_dex::ID,
     )]
     pub pool_quote: UncheckedAccount<'info>,
+    /// CHECK: ["quote", mint] on THIS program. Existence only — empty means
+    /// the market is SOL-denominated and the pot is lamports as before.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
+    /// THE POT on a quote market. Boxed with everything else typed here.
+    #[account(mut, seeds = [BIG_RED_VAULT_SEED, market.mint.as_ref()], bump)]
+    pub big_red_quote_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    /// CHECK: the DEX pool's quote vault — destination for both legs.
+    #[account(mut)]
+    pub pool_quote_vault: Option<UncheckedAccount<'info>>,
+    pub quote_mint: Option<Box<InterfaceAccount<'info, Mint>>>,
+    /// CHECK: fee-leg quote accounts, verified by the DEX, passed through.
+    #[account(mut)]
+    pub dex_treasury_quote: Option<UncheckedAccount<'info>>,
+    /// CHECK: as above.
+    #[account(mut)]
+    pub creator_quote: Option<UncheckedAccount<'info>>,
+    /// CHECK: as above.
+    #[account(mut)]
+    pub referrer_quote: Option<UncheckedAccount<'info>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
 
 }
 

@@ -185,16 +185,39 @@ pub mod sigma_dex {
         require!(lp_out > 0 && lp_out >= min_lp_out, DexError::SlippageExceeded);
 
         // SOL in: provider → pool PDA.
-        system_program::transfer(
-            CpiContext::new(
-                ctx.accounts.system_program.to_account_info(),
-                system_program::Transfer {
-                    from: ctx.accounts.user.to_account_info(),
-                    to: ctx.accounts.pool.to_account_info(),
-                },
-            ),
-            sol_in,
-        )?;
+        // Quote pools deposit tokens; SOL pools move lamports. `pool_quote` is
+        // required and seeds-bound, so this cannot be forced onto the lamport
+        // path by omitting an account.
+        if !ctx.accounts.pool_quote.data_is_empty() {
+            let qm = ctx.accounts.quote_mint.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            let uq = ctx.accounts.user_quote.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            let pv = ctx.accounts.pool_quote_vault.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            let qp = ctx.accounts.quote_token_program.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            token_interface::transfer_checked(
+                CpiContext::new(
+                    qp.to_account_info(),
+                    TransferChecked {
+                        from: uq.to_account_info(),
+                        mint: qm.to_account_info(),
+                        to: pv.to_account_info(),
+                        authority: ctx.accounts.user.to_account_info(),
+                    },
+                ),
+                sol_in,
+                qm.decimals,
+            )?;
+        } else {
+            system_program::transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.to_account_info(),
+                    system_program::Transfer {
+                        from: ctx.accounts.user.to_account_info(),
+                        to: ctx.accounts.pool.to_account_info(),
+                    },
+                ),
+                sol_in,
+            )?;
+        }
         // Token in: provider → pool token vault.
         token_interface::transfer_checked(
             CpiContext::new(
@@ -1151,7 +1174,7 @@ pub struct InitPool<'info> {
 #[derive(Accounts)]
 pub struct ModifyLiquidity<'info> {
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
     #[account(
         mut,
         seeds = [POOL_SEED, token_mint.key().as_ref()],
@@ -1159,21 +1182,21 @@ pub struct ModifyLiquidity<'info> {
         has_one = token_mint,
         has_one = lp_mint,
     )]
-    pub pool: Account<'info, Pool>,
-    pub token_mint: InterfaceAccount<'info, Mint>,
+    pub pool: Box<Account<'info, Pool>>,
+    pub token_mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(mut, seeds = [LP_MINT_SEED, token_mint.key().as_ref()], bump)]
-    pub lp_mint: InterfaceAccount<'info, Mint>,
+    pub lp_mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(
         mut,
         associated_token::mint = token_mint,
         associated_token::authority = pool,
         associated_token::token_program = token_program,
     )]
-    pub pool_token: InterfaceAccount<'info, TokenAccount>,
+    pub pool_token: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut)]
     pub user: Signer<'info>,
     #[account(mut)]
-    pub user_token: InterfaceAccount<'info, TokenAccount>,
+    pub user_token: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(
         init_if_needed,
         payer = user,
@@ -1181,10 +1204,23 @@ pub struct ModifyLiquidity<'info> {
         associated_token::authority = user,
         associated_token::token_program = token_program,
     )]
-    pub user_lp: InterfaceAccount<'info, TokenAccount>,
+    pub user_lp: Box<InterfaceAccount<'info, TokenAccount>>,
     pub token_program: Interface<'info, TokenInterface>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
+    // ── Phase I quote side, APPENDED (Anchor matches positionally) ──
+    // LEG B of a Big Red fire calls add_liquidity, so this branches for the
+    // same reason swap does: on a quote pool the deposit is quote tokens, and
+    // `sol_reserves` mirrors LAMPORTS on the Pool PDA which cannot hold one.
+    /// CHECK: ["pool_quote", token_mint]. Existence only — empty means SOL.
+    #[account(seeds = [POOL_QUOTE_SEED, token_mint.key().as_ref()], bump)]
+    pub pool_quote: UncheckedAccount<'info>,
+    #[account(mut, seeds = [POOL_QUOTE_VAULT_SEED, token_mint.key().as_ref()], bump)]
+    pub pool_quote_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub quote_mint: Option<Box<InterfaceAccount<'info, Mint>>>,
+    #[account(mut, token::mint = quote_mint, token::authority = user)]
+    pub user_quote: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
 }
 
 #[derive(Accounts)]

@@ -352,6 +352,18 @@ function execAccounts(
     tokenProgram: TOKEN_PROGRAM_ID,
     associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
     systemProgram: SystemProgram.programId,
+    // Phase I quote accounts. NULL on a SOL market: `poolQuote` and
+    // `quoteConfig` are required-and-seeds-bound so Anchor derives them, but
+    // these seven are Optional and Anchor's client needs them STATED — a
+    // missing optional is "Account `poolQuoteVault` not provided", not a
+    // silent default. Same caller cost migrate paid.
+    bigRedQuoteVault: null,
+    poolQuoteVault: null,
+    quoteMint: null,
+    dexTreasuryQuote: null,
+    creatorQuote: null,
+    referrerQuote: null,
+    quoteTokenProgram: null,
     ...overrides,
   };
 }

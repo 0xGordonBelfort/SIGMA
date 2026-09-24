@@ -146,7 +146,10 @@ console.log("\n[4] add_liquidity builder shape");
 const addIx = buildAddLiquidityInstruction({
   mint: mintPk, user: userPk, userToken: userTok, solIn: 10n, maxTokenIn: 20n, minLpOut: 1n,
 });
-ok("11 accounts (ModifyLiquidity)", addIx.keys.length === 11);
+// 11 -> 16: ModifyLiquidity gained the quote side (slots 11-15). Stated, not
+// bumped: slot 11 pool_quote always present, 12-15 sentinel on a SOL pool.
+ok("16 accounts (ModifyLiquidity: 11 + 5 quote)", addIx.keys.length === 16);
+ok("slot 11 is pool_quote and always present", !!addIx.keys[11]);
 ok("data length 32 (disc + u64x3)", addIx.data.length === 32);
 ok("disc == global:add_liquidity", Buffer.from(instructionDiscriminator("add_liquidity")).equals(addIx.data.subarray(0, 8)));
 

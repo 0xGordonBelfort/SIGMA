@@ -237,6 +237,19 @@ function modifyLiquidityKeys(args: {
     { pubkey: tokenProgram, isSigner: false, isWritable: false },
     { pubkey: ASSOCIATED_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
     { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    // ── Phase I quote side (slots 11-15) ──
+    // `pool_quote` is REQUIRED and derivable; the program reads its EMPTINESS
+    // to choose the lamport or token path. 12-15 are optional, sent as the
+    // program-id sentinel on a SOL pool.
+    //
+    // remove_liquidity shares ModifyLiquidity and carries these too, even
+    // though it never moves the quote side: the account LIST is shared, so the
+    // slots must line up whether or not the handler reads them.
+    { pubkey: poolQuotePda(args.mint), isSigner: false, isWritable: false },
+    OPTIONAL_NONE(),
+    OPTIONAL_NONE(),
+    OPTIONAL_NONE(),
+    OPTIONAL_NONE(),
   ];
 }
 
