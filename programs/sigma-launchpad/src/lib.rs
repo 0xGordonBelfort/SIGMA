@@ -301,6 +301,29 @@ pub mod sigma_launchpad {
         proof: Vec<[u8; 32]>,
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        // ⚠️ THE V1 LAMPORT PATH IS CLOSED ON A QUOTE MARKET.
+        // Everything below moves LAMPORTS and mutates `virtual_sol`,
+        // `real_sol_reserves` and the fee reserves — the same u64s `buy_v2` and
+        // `sell_v2` denominate in QUOTE BASE UNITS once a QuoteConfig exists.
+        // Left open, this instruction prices lamports as if they were the pair
+        // asset (1 SOL read as 1,000 units of a 6-decimal quote) and the
+        // attacker exits through sell_v2 against the honest buyers' quote
+        // vault. With no attacker it is still terminal: `graduate` sets
+        // lp_reserved_sol from these counters and `migrate` transfers exactly
+        // that out of the quote vault, so ONE lamport buy leaves migrate owing
+        // more than the vault holds — permanently, because migrate is ONE-SHOT.
+        //
+        // Measured, not argued: with the gate removed, `buy(1 SOL)` on a quote
+        // market SUCCEEDED and credited 987,000,000 to `real_sol_reserves`.
+        //
+        // FIRST, before any transfer or token CPI. A revert that lands after
+        // the token program has already refused for its own reasons is
+        // indistinguishable from no gate at all, which is why the test asserts
+        // on THIS error and not merely on failure.
+        require!(
+            ctx.accounts.quote_config.data_is_empty(),
+            LaunchpadError::QuoteMarketUseV2
+        );
         let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
         // The split legs are ABSOLUTE bps against a fee taken at the CONFIG
         // rate, so the two must be equal or every leg is scaled by
@@ -552,6 +575,29 @@ pub mod sigma_launchpad {
     /// Sell tokens back to the curve (FairLaunch / PresaleWhitelist only).
     pub fn sell(ctx: Context<Sell>, tokens_in: u64, min_sol_out: u64) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        // ⚠️ THE V1 LAMPORT PATH IS CLOSED ON A QUOTE MARKET.
+        // Everything below moves LAMPORTS and mutates `virtual_sol`,
+        // `real_sol_reserves` and the fee reserves — the same u64s `buy_v2` and
+        // `sell_v2` denominate in QUOTE BASE UNITS once a QuoteConfig exists.
+        // Left open, this instruction prices lamports as if they were the pair
+        // asset (1 SOL read as 1,000 units of a 6-decimal quote) and the
+        // attacker exits through sell_v2 against the honest buyers' quote
+        // vault. With no attacker it is still terminal: `graduate` sets
+        // lp_reserved_sol from these counters and `migrate` transfers exactly
+        // that out of the quote vault, so ONE lamport buy leaves migrate owing
+        // more than the vault holds — permanently, because migrate is ONE-SHOT.
+        //
+        // Measured, not argued: with the gate removed, `buy(1 SOL)` on a quote
+        // market SUCCEEDED and credited 987,000,000 to `real_sol_reserves`.
+        //
+        // FIRST, before any transfer or token CPI. A revert that lands after
+        // the token program has already refused for its own reasons is
+        // indistinguishable from no gate at all, which is why the test asserts
+        // on THIS error and not merely on failure.
+        require!(
+            ctx.accounts.quote_config.data_is_empty(),
+            LaunchpadError::QuoteMarketUseV2
+        );
         let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
         // The split legs are ABSOLUTE bps against a fee taken at the CONFIG
         // rate, so the two must be equal or every leg is scaled by
@@ -2272,6 +2318,21 @@ pub struct Buy<'info> {
     /// that was already sending it.
     #[account(address = market.mint @ LaunchpadError::WrongTokenAccounts)]
     pub mint: InterfaceAccount<'info, Mint>,
+    // ── APPENDED, AND REQUIRED. ──────────────────────────────────────────
+    /// CHECK: ["quote", mint] on THIS program. Existence only — empty means
+    /// the market is SOL-denominated and this instruction is the right one.
+    ///
+    /// ⚠️ NOT `Option<>`, AND THAT IS THE ENTIRE GATE.
+    /// An optional slot is one the caller closes by passing null, which is the
+    /// exact bypass it exists to stop — the same reasoning already written on
+    /// `big_red_state` a few slots up. Seeds-bound, so Anchor DERIVES the
+    /// address from `market.mint`; a caller cannot substitute an unrelated
+    /// empty account to pose as a SOL market.
+    ///
+    /// Appended after `mint`, which was already the last slot: no existing
+    /// ordinal moves.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -2314,6 +2375,21 @@ pub struct Sell<'info> {
     /// that was already sending it.
     #[account(address = market.mint @ LaunchpadError::WrongTokenAccounts)]
     pub mint: InterfaceAccount<'info, Mint>,
+    // ── APPENDED, AND REQUIRED. ──────────────────────────────────────────
+    /// CHECK: ["quote", mint] on THIS program. Existence only — empty means
+    /// the market is SOL-denominated and this instruction is the right one.
+    ///
+    /// ⚠️ NOT `Option<>`, AND THAT IS THE ENTIRE GATE.
+    /// An optional slot is one the caller closes by passing null, which is the
+    /// exact bypass it exists to stop — the same reasoning already written on
+    /// `big_red_state` a few slots up. Seeds-bound, so Anchor DERIVES the
+    /// address from `market.mint`; a caller cannot substitute an unrelated
+    /// empty account to pose as a SOL market.
+    ///
+    /// Appended after `mint`, which was already the last slot: no existing
+    /// ordinal moves.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]

@@ -53,6 +53,16 @@ const connection = new Connection(RPC, "confirmed");
 // Real beta treasury (NEXT_PUBLIC_PLATFORM_TREASURY). Fees land here.
 const TREASURY = new PublicKey("3ZjdGtXAhygDtqgkK21bbbScjV7QRGsEGJifM298ukDa");
 const LAUNCHPAD_ID = new PublicKey("FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE");
+
+/** ["quote", mint] — the market's QuoteConfig sibling.
+ *
+ *  `buy` and `sell` REQUIRE it as an existence probe: a market that has one is
+ *  quote-denominated and the v1 lamport path refuses it (QuoteMarketUseV2).
+ *  Always sent — a PDA is a valid address whether or not an account lives at
+ *  it, and omitting it is the bypass the gate exists to prevent. */
+const quoteConfigPda = (m: PublicKey) =>
+  PublicKey.findProgramAddressSync([Buffer.from("quote"), m.toBuffer()], LAUNCHPAD_ID)[0];
+
 const DEX_ID = new PublicKey("3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg");
 
 /** Failed-check counter. The exit code is derived from it at the end of main() —
@@ -179,7 +189,10 @@ async function main() {
       contribution,
       tokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
-    })
+      // Existence probe: a market with a QuoteConfig is quote-denominated and
+      // the v1 lamport path refuses it. Always sent; omitting it is the bypass.
+      quoteConfig: quoteConfigPda(mint),
+    } as any)
     .signers([buyer])
     .rpc();
   m = await lpAccounts.market.fetch(market);
@@ -239,7 +252,8 @@ async function main() {
       // Pinned on chain to market.creator; this script created the launch.
       creator: payer.publicKey,
       tokenProgram: TOKEN_PROGRAM_ID,
-    })
+      quoteConfig: quoteConfigPda(mint),
+    } as any)
     .signers([buyer])
     .rpc();
   m = await lpAccounts.market.fetch(market);

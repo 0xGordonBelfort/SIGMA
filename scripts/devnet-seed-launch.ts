@@ -35,6 +35,16 @@ const connection = new Connection(RPC, "confirmed");
 const prisma = new PrismaClient();
 const TREASURY = new PublicKey("3ZjdGtXAhygDtqgkK21bbbScjV7QRGsEGJifM298ukDa");
 const LAUNCHPAD_ID = new PublicKey("FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE");
+
+/** ["quote", mint] — the market's QuoteConfig sibling.
+ *
+ *  `buy` and `sell` REQUIRE it as an existence probe: a market that has one is
+ *  quote-denominated and the v1 lamport path refuses it (QuoteMarketUseV2).
+ *  Always sent — a PDA is a valid address whether or not an account lives at
+ *  it, and omitting it is the bypass the gate exists to prevent. */
+const quoteConfigPda = (m: PublicKey) =>
+  PublicKey.findProgramAddressSync([Buffer.from("quote"), m.toBuffer()], LAUNCHPAD_ID)[0];
+
 const sol = (n: number) => Math.round(n * LAMPORTS_PER_SOL);
 
 // The launch to seed.
@@ -109,7 +119,9 @@ async function main() {
       .accounts({
         config: lpConfig, market, vaultToken, vault: vaultAuth, user: payer.publicKey, userToken: buyerToken,
         treasury: TREASURY, creator: payer.publicKey, contribution, tokenProgram: TOKEN_PROGRAM_ID, systemProgram: SystemProgram.programId,
-      })
+        // Existence probe — see quoteConfigPda. The v1 path refuses a quote market.
+        quoteConfig: quoteConfigPda(mint),
+      } as any)
       .rpc();
     console.log(`  ✓ buy ${amtSol} SOL`);
   };
@@ -123,7 +135,8 @@ async function main() {
     .accounts({
       config: lpConfig, market, vaultToken, user: payer.publicKey, userToken: buyerToken,
       treasury: TREASURY, creator: payer.publicKey, tokenProgram: TOKEN_PROGRAM_ID,
-    })
+      quoteConfig: quoteConfigPda(mint),
+    } as any)
     .rpc();
   console.log("  ✓ sell 20%");
 

@@ -594,24 +594,48 @@ describe("Big Red V2 — accrual, config & reclaim", () => {
       })
       .instruction();
 
-    assert.equal(ix.keys.length, 14, "the current client sends 14 accounts");
-    ix.keys = ix.keys.slice(0, 13); // ← the pre-upgrade wire format
+    // 15 since the quote_config gate was appended: ... token_program,
+    // system_program, mint, quote_config.
+    assert.equal(ix.keys.length, 15, "the current client sends 15 accounts");
 
-    let err: any = null;
-    try {
-      await provider.sendAndConfirm!(new anchor.web3.Transaction().add(ix), [buyer]);
-    } catch (e) {
-      err = e;
-    }
-    assert.isNotNull(err, "a 13-account buy must no longer succeed");
     // 3005 = AccountNotEnoughKeys. Asserting the CODE, not just that it threw:
     // any bug that made buy fail for an unrelated reason would otherwise pass
     // this test and be read as proof the window closed.
-    assert.match(
-      String(err),
-      /AccountNotEnoughKeys|3005|0xbbd/,
-      "must fail specifically because the mint account is missing"
-    );
+    const truncatedMustFail = async (n: number, what: string) => {
+      const short = await launchpad.methods
+        .buy(sol(1), new BN(0), [])
+        .accountsPartial({
+          config: lpConfig(), market, vaultToken: vaultTokenPda(mint),
+          vault: vaultAuthPda(mint), user: buyer.publicKey, userToken,
+          treasury, creator: mktCreator,
+          contribution: contributionPda(market, buyer.publicKey),
+          bigRedVault: bigRedVaultPda(mint), tokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId, mint,
+        })
+        .instruction();
+      short.keys = short.keys.slice(0, n);
+      let err: any = null;
+      try {
+        await provider.sendAndConfirm!(new anchor.web3.Transaction().add(short), [buyer]);
+      } catch (e) {
+        err = e;
+      }
+      assert.isNotNull(err, `a ${n}-account buy must not succeed (${what})`);
+      assert.match(
+        String(err),
+        /AccountNotEnoughKeys|3005|0xbbd/,
+        `must fail specifically because ${what}`
+      );
+    };
+
+    // ⚠️ THE 14-CASE IS THE GATE'S OWN BYPASS TEST.
+    // `quote_config` is what stops `buy` crediting lamports to a
+    // quote-denominated curve. A caller who simply stops sending the last
+    // account would walk straight past it — so Anchor rejecting the short
+    // account list is not incidental, it is the reason the slot can be
+    // REQUIRED rather than Option<>. Proven here, not assumed.
+    await truncatedMustFail(14, "the quote_config gate is missing");
+    await truncatedMustFail(13, "the mint account is missing");
   });
 
   it("update_config rejects trade_fee_bps below the creator slice (#5)", async () => {
@@ -1095,6 +1119,159 @@ describe("Phase I — quote markets: the creator fee accrues in the PAIR ASSET",
 // spends STRCx directly into a STRCx-denominated pool. One branch, keyed off
 // the pool's own config, the same shape as buy_v2.
 // ═══════════════════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════════════════════
+// CRITICAL #1 — THE V1 LAMPORT PATH MUST BE CLOSED ON A QUOTE MARKET.
+//
+// `buy`/`sell` predate quote markets and know nothing about them. They move
+// LAMPORTS onto the Market PDA and mutate `virtual_sol` / `real_sol_reserves` /
+// `lp_fee_reserve` / `protocol_fee_reserve` — the SAME u64s `buy_v2`/`sell_v2`
+// denominate in quote base units. Nothing stops them being called on a market
+// that has a QuoteConfig, so those counters become a mixture of two assets:
+//
+//   • MIS-PRICING. The curve prices lamports as if they were quote base units.
+//     Against a 6-decimal pair asset, 1 SOL (1e9 lamports) is read as 1,000
+//     units of the pair. Buy with SOL, exit through sell_v2, and the quote
+//     vault — funded by honest buyers — pays out.
+//   • A GRADUATION BRICK, with no attacker at all. `graduate` sets
+//     lp_reserved_sol = real_sol_reserves + lp_fee_reserve, and `migrate`
+//     transfers exactly that out of `market_quote_vault`. One lamport buy makes
+//     the figure exceed what the vault holds, so the transfer fails — and
+//     migrate is ONE-SHOT on a finalized market. The pool is unmigratable
+//     forever.
+//
+// A revert is the only correct answer. Silently mis-pricing is the failure.
+// ═══════════════════════════════════════════════════════════════════════════
+describe("Phase I — a quote market REFUSES the v1 lamport path", () => {
+  const QDEC = 6;
+
+  async function quoteMkt(creator: Keypair) {
+    const quoteMint = await createMint(
+      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QDEC
+    );
+    const mint = await createLaunch(creator);
+    await launchpad.methods
+      .initQuoteConfig()
+      .accountsPartial({
+        market: marketPda(mint), quoteMint,
+        quoteConfig: quoteConfigPda(mint), quoteVault: quoteVaultPda(mint),
+        bigRedQuoteVault: bigRedQuoteVaultPda(mint), bigRedVault: bigRedVaultPda(mint),
+        creator: creator.publicKey, quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([creator])
+      .rpc();
+    return { mint, quoteMint };
+  }
+
+  it("buy (v1) reverts on a quote market instead of crediting lamports to it", async () => {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await airdrop(buyer.publicKey, 20);
+    const { mint } = await quoteMkt(creator);
+
+    const before = await lpAccount.market.fetch(marketPda(mint));
+    let threw: unknown = null;
+    try {
+      await buy(buyer, mint, sol(1));
+    } catch (e) {
+      threw = e;
+    }
+
+    const after = await lpAccount.market.fetch(marketPda(mint));
+    assert.isNotNull(
+      threw,
+      "`buy` SUCCEEDED on a quote market. It credited " +
+        `${Number(after.realSolReserves) - Number(before.realSolReserves)} ` +
+        "LAMPORTS to real_sol_reserves, a counter this market denominates in " +
+        "quote base units. Buy in SOL, get priced as the pair asset, exit " +
+        "through sell_v2 against the honest buyers' quote vault. And with no " +
+        "attacker at all: graduate now owes more than market_quote_vault holds, " +
+        "so migrate — which is ONE-SHOT — can never complete."
+    );
+    assert.match(
+      String(threw),
+      /QuoteMarketUseV2/,
+      `\`buy\` reverted, but not with the gate's error. Got: ${String(threw).slice(0, 300)}`
+    );
+    // And it moved nothing.
+    assert.equal(
+      after.realSolReserves.toString(), before.realSolReserves.toString(),
+      "the revert still left real_sol_reserves changed"
+    );
+    assert.equal(
+      after.virtualSol.toString(), before.virtualSol.toString(),
+      "the revert still left virtual_sol changed"
+    );
+  });
+
+  it("sell (v1) reverts on a quote market too — the symmetric hole", async () => {
+    const creator = Keypair.generate();
+    const seller = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await airdrop(seller.publicKey, 20);
+    const { mint } = await quoteMkt(creator);
+
+    const sellerToken = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, mint, seller.publicKey);
+    const market = marketPda(mint);
+    const { creator: mktCreator } = await lpAccount.market.fetch(market);
+
+    let threw: unknown = null;
+    try {
+      await launchpad.methods
+        .sell(new BN(1_000_000), new BN(0))
+        .accountsPartial({
+          config: lpConfig(), market,
+          vaultToken: vaultTokenPda(mint), vault: vaultAuthPda(mint),
+          user: seller.publicKey, userToken: sellerToken,
+          treasury, creator: mktCreator,
+          bigRedVault: bigRedVaultPda(mint),
+          tokenProgram: TOKEN_PROGRAM_ID,
+          mint,
+        })
+        .signers([seller])
+        .rpc();
+    } catch (e) {
+      threw = e;
+    }
+    assert.isNotNull(threw, "`sell` did not revert on a quote market");
+    assert.match(
+      String(threw),
+      /QuoteMarketUseV2/,
+      "`sell` reverted for some other reason — an empty token balance or a " +
+        "missing account, not the quote gate. That is not proof the gate exists: " +
+        `it would read the same with no gate at all. Got: ${String(threw).slice(0, 300)}`
+    );
+  });
+
+  it("the gate is an ACCOUNT the caller cannot omit, not a flag", () => {
+    const lpIdl = require("../target/idl/sigma_launchpad.json");
+    // Provenance, not shape. If `quote_config` were Option<>, a caller would
+    // re-open the hole by passing null — the same failure mode big_red_state
+    // is REQUIRED to avoid, for the same reason.
+    const ix = (lpIdl.instructions ?? []).find((i: any) => i.name === "buy");
+    assert.isDefined(ix, "no `buy` instruction in the launchpad IDL");
+    const qc = (ix!.accounts ?? []).find((a: any) => /^quote_?config$/i.test(a.name));
+    assert.isDefined(
+      qc,
+      "`buy` has no quote_config account, so nothing on chain can tell a quote " +
+        "market from a SOL one on the v1 path. IDL accounts: " +
+        (ix!.accounts ?? []).map((a: any) => a.name).join(", ")
+    );
+    assert.notOk(
+      (qc as any).optional,
+      "`buy`'s quote_config is OPTIONAL. An optional gate is one a caller closes " +
+        "by omitting the account — exactly the bypass it exists to prevent."
+    );
+    const sellIx = (lpIdl.instructions ?? []).find((i: any) => i.name === "sell");
+    const sqc = (sellIx?.accounts ?? []).find((a: any) => /^quote_?config$/i.test(a.name));
+    assert.isDefined(sqc, "`sell` has no quote_config account");
+    assert.notOk((sqc as any).optional, "`sell`'s quote_config is OPTIONAL");
+  });
+});
+
+
 describe("Phase I — DEX quote pools (failing until implemented)", () => {
   const dexIdl = require("../target/idl/sigma_dex.json");
   const poolFields: string[] =

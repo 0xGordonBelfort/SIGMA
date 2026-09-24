@@ -247,6 +247,19 @@ export function deriveSigmaVaultAuthority(
   );
 }
 
+/** ["quote", mint] — the market's QuoteConfig sibling PDA.
+ *
+ *  Passed to `buy` and `sell` as an EXISTENCE probe: the program reads only
+ *  whether it is empty. A market with one is quote-denominated and the v1
+ *  lamport path must refuse it, so this address is always sent — it is a valid
+ *  address whether or not an account lives at it. */
+export function deriveSigmaQuoteConfig(mint: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("quote"), mint.toBuffer()],
+    SIGMA_PROGRAM_ID
+  );
+}
+
 /** Derive the global Config PDA. Seeds = ["config"]. */
 export function deriveSigmaConfig(): [PublicKey, number] {
   return PublicKey.findProgramAddressSync(
@@ -621,6 +634,14 @@ export function buildBuyInstruction(args: {
       // Emitting it is what puts this client on `transfer_checked`. It goes
       // after every pre-existing account, so the ordinals above are unmoved.
       { pubkey: args.mint, isSigner: false, isWritable: false },
+      // ── QUOTE-CONFIG PROBE, APPENDED LAST ────────────────────────────────
+      // REQUIRED on chain, existence-only. A market with a QuoteConfig is
+      // quote-denominated: `buy` would credit LAMPORTS to counters the curve
+      // reads as quote base units, so the program refuses with
+      // QuoteMarketUseV2. Always emitted — the PDA is a valid address whether
+      // or not an account exists there, and omitting it is precisely the
+      // bypass the gate exists to prevent.
+      { pubkey: deriveSigmaQuoteConfig(args.mint)[0], isSigner: false, isWritable: false },
     ],
     data: Buffer.from(
       concatBytes(
@@ -672,6 +693,11 @@ export function buildSellInstruction(args: {
       // Emitting it is what puts this client on `transfer_checked`. It goes
       // after every pre-existing account, so the ordinals above are unmoved.
       { pubkey: args.mint, isSigner: false, isWritable: false },
+      // ── QUOTE-CONFIG PROBE, APPENDED LAST ────────────────────────────────
+      // See buildBuyInstruction. `sell` is the symmetric hole: it pays out
+      // LAMPORTS against `real_sol_reserves`, which a quote market counts in
+      // pair-asset base units. Required, existence-only, always emitted.
+      { pubkey: deriveSigmaQuoteConfig(args.mint)[0], isSigner: false, isWritable: false },
     ],
     data: Buffer.from(
       concatBytes(

@@ -66,6 +66,16 @@ const repo = path.resolve(__dirname, "..");
 const launchpadIdl = JSON.parse(fs.readFileSync(path.join(repo, "target/idl/sigma_launchpad.json"), "utf8"));
 const dexIdl = JSON.parse(fs.readFileSync(path.join(repo, "target/idl/sigma_dex.json"), "utf8"));
 const LAUNCHPAD_ID = new PublicKey(launchpadIdl.address);
+
+/** ["quote", mint] — the market's QuoteConfig sibling.
+ *
+ *  `buy` and `sell` REQUIRE it as an existence probe: a market that has one is
+ *  quote-denominated and the v1 lamport path refuses it (QuoteMarketUseV2).
+ *  Always sent — a PDA is a valid address whether or not an account lives at
+ *  it, and omitting it is the bypass the gate exists to prevent. */
+const quoteConfigPda = (m: PublicKey) =>
+  PublicKey.findProgramAddressSync([Buffer.from("quote"), m.toBuffer()], LAUNCHPAD_ID)[0];
+
 const DEX_ID = new PublicKey(dexIdl.address);
 
 const sol = (n: number) => Math.round(n * LAMPORTS_PER_SOL);
@@ -217,7 +227,10 @@ async function main() {
       contribution,
       tokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
-    })
+      // Existence probe — a market with a QuoteConfig is quote-denominated and
+      // the v1 lamport path refuses it. Always sent; omitting it is the bypass.
+      quoteConfig: quoteConfigPda(mint),
+    } as any)
     .signers([buyer])
     .rpc();
   m = await lpAccounts.market.fetch(market);

@@ -127,4 +127,6 @@ pub enum LaunchpadError {
     BigRedSolOnly,
     #[msg("buy_v2 is FairLaunch-only: a quote-denominated presale is a separate product decision")]
     QuoteBuyFairLaunchOnly,
+    #[msg("this market is quote-denominated: use buy_v2 / sell_v2, the v1 lamport path would credit SOL to a quote-denominated curve")]
+    QuoteMarketUseV2,
 }
