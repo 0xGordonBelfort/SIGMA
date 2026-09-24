@@ -688,7 +688,7 @@ pub mod sigma_launchpad {
     /// met. Locks the curve, reserves LP SOL + tokens, emits `Graduated`.
     /// (Pool open = the Sigma DEX `migrate` CPI, wired once that program lands.)
     pub fn graduate(ctx: Context<Graduate>) -> Result<()> {
-        let (mode, real_sol, total_contrib, threshold, target, grad_fee_bps) = {
+        let (mode, real_sol, total_contrib, threshold, target, grad_fee_bps, mint_key, market_bump) = {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Active, LaunchpadError::AlreadyGraduated);
             (
@@ -698,6 +698,8 @@ pub mod sigma_launchpad {
                 ctx.accounts.config.graduation_sol_threshold,
                 m.fixed_raise_target,
                 ctx.accounts.config.graduation_fee_bps,
+                m.mint,
+                m.bump,
             )
         };
         let raised = if matches!(mode, LaunchMode::PresaleFixed) {
@@ -709,15 +711,86 @@ pub mod sigma_launchpad {
         };
 
         let grad_fee = curve::fee_cut(raised, grad_fee_bps)?;
-        if grad_fee > 0 {
-            debit_market(&ctx.accounts.market, &ctx.accounts.treasury, grad_fee)?;
-        }
         // The accrued LP leg joins the pool seed here, exactly as in the main
         // program. Without this the fork would strand it — the fund-trap shape
         // this branch has already had to fix once.
         let accrued_protocol = ctx.accounts.market.protocol_fee_reserve;
-        if accrued_protocol > 0 {
-            debit_market(&ctx.accounts.market, &ctx.accounts.treasury, accrued_protocol)?;
+
+        // ── THE TREASURY LEG, IN THE ASSET IT WAS COLLECTED IN ──────────────
+        // ⚠️ ON A QUOTE MARKET THIS USED TO BE TWO LAMPORT DEBITS AND
+        //    GRADUATION SIMPLY REVERTED.
+        // `protocol_fee_reserve` is a u64 of the MARKET'S asset — quote base
+        // units once a QuoteConfig exists, exactly as `real_sol_reserves` is.
+        // `debit_market` moves lamports off the Market PDA, which on a quote
+        // market holds nothing but rent. So `checked_sub` underflowed and every
+        // graduation of every quote market failed with MathOverflow. Not a
+        // partial payment, not a wrong number: no quote market could graduate.
+        //
+        // The two debits are merged into one because the quote branch pays one
+        // transfer, and because two sequential lamport debits against the same
+        // account are arithmetically identical to one of their sum — the
+        // intermediate rent check is never the binding one.
+        let treasury_leg = grad_fee
+            .checked_add(accrued_protocol)
+            .ok_or(LaunchpadError::MathOverflow)?;
+        if treasury_leg > 0 {
+            if !ctx.accounts.quote_config.data_is_empty() {
+                // Owned deserialize, not Account::try_from — the latter borrows
+                // an AccountInfo for 'info and this one is local. Same shape as
+                // `migrate`.
+                let qc: QuoteConfig = {
+                    let data = ctx.accounts.quote_config.try_borrow_data()?;
+                    let mut slice: &[u8] = &data;
+                    QuoteConfig::try_deserialize(&mut slice)?
+                };
+                let from = ctx
+                    .accounts
+                    .market_quote_vault
+                    .as_ref()
+                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+                let to = ctx
+                    .accounts
+                    .treasury_quote
+                    .as_ref()
+                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+                let qmint = ctx
+                    .accounts
+                    .quote_mint
+                    .as_ref()
+                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+                let qprog = ctx
+                    .accounts
+                    .quote_token_program
+                    .as_ref()
+                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+                require!(qmint.key() == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
+                // WHERE the money lands, checked against the treasury the config
+                // pins — not merely that the account is shaped like a token
+                // account. `treasury` is already `address = config.platform_treasury`,
+                // so pinning the destination's OWNER to it pins the destination.
+                require!(to.mint == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
+                require!(
+                    to.owner == ctx.accounts.treasury.key(),
+                    LaunchpadError::QuoteVaultMismatch
+                );
+                let seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[market_bump]];
+                token_interface::transfer_checked(
+                    CpiContext::new_with_signer(
+                        qprog.to_account_info(),
+                        TransferChecked {
+                            from: from.to_account_info(),
+                            mint: qmint.to_account_info(),
+                            to: to.to_account_info(),
+                            authority: ctx.accounts.market.to_account_info(),
+                        },
+                        &[seeds],
+                    ),
+                    treasury_leg,
+                    qc.quote_decimals,
+                )?;
+            } else {
+                debit_market(&ctx.accounts.market, &ctx.accounts.treasury, treasury_leg)?;
+            }
         }
         let accrued_lp = ctx.accounts.market.lp_fee_reserve;
         let lp_sol = raised
@@ -857,6 +930,45 @@ pub mod sigma_launchpad {
                     .as_ref()
                     .ok_or(LaunchpadError::QuoteVaultMismatch)?;
                 let seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[market_bump]];
+
+                // ── 2a. NAME THE POOL'S QUOTE ASSET, BEFORE ANYTHING MOVES ──
+                // ⚠️ THIS CPI IS WHY A QUOTE MARKET DOES NOT GRADUATE INTO A
+                //    SOL POOL, AND NOTHING ELSE CAN MAKE IT.
+                // `init_pool_quote` takes the launchpad's market PDA as a
+                // Signer — deliberately, so only a graduation can designate a
+                // pool's quote asset. That also means the DEX cannot create
+                // PoolQuote on its own and no client can call it: if `migrate`
+                // does not, nobody does. Then `pool_quote` is empty when
+                // seed_pool reads it, seed_pool takes the LAMPORT branch, and
+                // the pool is SOL-denominated for good — `migrate` is ONE-SHOT
+                // on a finalized market.
+                //
+                // Every source- and IDL-reading gate passed through that gap:
+                // the instruction existed, seed_pool's branch existed, the
+                // accounts were threaded. Only a market that actually graduated
+                // could tell that nothing reached it.
+                //
+                // BEFORE the transfer below, not after: the destination is
+                // `pool_quote_vault`, which this CPI creates. And before
+                // seed_pool, which snapshots what the vault holds.
+                sigma_dex::cpi::init_pool_quote(CpiContext::new_with_signer(
+                    ctx.accounts.dex_program.to_account_info(),
+                    sigma_dex::cpi::accounts::InitPoolQuote {
+                        config: ctx.accounts.dex_config.to_account_info(),
+                        pool: ctx.accounts.pool.to_account_info(),
+                        token_mint: ctx.accounts.mint.to_account_info(),
+                        quote_mint: qmint.to_account_info(),
+                        pool_quote: ctx.accounts.pool_quote.to_account_info(),
+                        pool_quote_vault: to.to_account_info(),
+                        authority: ctx.accounts.market.to_account_info(),
+                        payer: ctx.accounts.payer.to_account_info(),
+                        quote_token_program: qprog.to_account_info(),
+                        system_program: ctx.accounts.system_program.to_account_info(),
+                    },
+                    &[seeds],
+                ))?;
+
+                // ── 2b. Move the LP quote leg into the vault just created. ──
                 token_interface::transfer_checked(
                     CpiContext::new_with_signer(
                         qprog.to_account_info(),
@@ -1574,11 +1686,42 @@ pub mod sigma_launchpad {
             (m.virtual_sol, m.virtual_token, m.real_token_reserves)
         };
 
-        let fee = curve::fee_cut(quote_in, trade_fee_bps)?;
-        let quote_for_curve = quote_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
-        let tokens_out = curve::buy_tokens_out(virtual_quote, virtual_token, quote_for_curve)?;
-        require!(tokens_out > 0, LaunchpadError::TradeTooSmall);
-        require!(tokens_out <= real_token_reserves, LaunchpadError::InsufficientCurveTokens);
+        // The amount the fee is charged ON — `quote_in` on a normal buy, the
+        // CLAMPED total on a curve-exhausting one. Every leg derives from it.
+        let mut fee_base = quote_in;
+        let mut fee = curve::fee_cut(fee_base, trade_fee_bps)?;
+        let mut quote_for_curve = quote_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+        let mut tokens_out = curve::buy_tokens_out(virtual_quote, virtual_token, quote_for_curve)?;
+
+        // ── THE GRADUATING BUY. WITHOUT THIS CLAMP A QUOTE MARKET CANNOT
+        //    GRADUATE AT ALL. ──
+        // This began life as `require!(tokens_out <= real_token_reserves,
+        // InsufficientCurveTokens)` — the strict half of the hazard `buy`
+        // documents at length a thousand lines up. `buy` clamps the tokens AND
+        // re-bases the charge; buy_v2 did neither, it simply refused.
+        //
+        // That is not a conservative choice, it is a dead end. The curve
+        // exhausts DETERMINISTICALLY at the graduation threshold, so the buy
+        // that would carry `real_sol_reserves` across the line is exactly the
+        // buy whose `tokens_out` exceeds what is left. Every such buy reverted,
+        // `graduate` requires `real_sol >= threshold`, and no sequence of buys
+        // reaches it except one that lands on the boundary to the base unit.
+        // A quote market was unbuyable-out and therefore ungraduatable — found
+        // by a runtime test, invisible to every source-reading gate, because
+        // the instruction is present and correct-looking.
+        //
+        // Same fix as `buy`: sell only what remains, invert the curve for that
+        // amount, and charge only that. `.min(quote_in)` because `gross_up`
+        // rounds up and must never exceed what the user authorised.
+        if tokens_out > real_token_reserves {
+            tokens_out = real_token_reserves; // never over-sell the curve
+            let needed = curve::sol_in_for_tokens(virtual_quote, virtual_token, tokens_out)?;
+            let charged = curve::gross_up(needed, trade_fee_bps)?.min(quote_in);
+            fee_base = charged;
+            fee = curve::fee_cut(fee_base, trade_fee_bps)?;
+            quote_for_curve = charged.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+        }
+        require!(tokens_out > 0, LaunchpadError::InsufficientCurveTokens);
         require!(tokens_out >= min_tokens_out, LaunchpadError::SlippageExceeded);
 
         // ONE formula, the same one `buy` uses. See split_trade_fee.
@@ -2183,6 +2326,26 @@ pub struct Graduate<'info> {
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
     pub signer: Signer<'info>,
+    // ── Phase I quote accounts (APPENDED — ordinals above are unchanged) ──
+    /// CHECK: ["quote", mint] on THIS program. Existence only: empty means the
+    /// market is SOL-denominated. REQUIRED, and seeds-bound so the client
+    /// DERIVES it — a caller cannot skip the quote branch by omitting it.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
+    /// The curve's quote vault — source of the treasury leg on a quote market.
+    #[account(mut, seeds = [QUOTE_VAULT_SEED, market.mint.as_ref()], bump)]
+    pub market_quote_vault: Option<InterfaceAccount<'info, TokenAccount>>,
+    /// A token account the PINNED treasury owns, in the market's quote asset.
+    /// Checked in the handler against `config.platform_treasury` and the
+    /// QuoteConfig's mint, not merely typed.
+    ///
+    /// NOT `init_if_needed`: `graduate` is retryable, so a missing destination
+    /// is a revert-and-retry, never a fund trap. The keeper creates it
+    /// idempotently before it cranks.
+    #[account(mut)]
+    pub treasury_quote: Option<InterfaceAccount<'info, TokenAccount>>,
+    pub quote_mint: Option<InterfaceAccount<'info, Mint>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
 }
 
 #[derive(Accounts)]
@@ -2279,6 +2442,13 @@ pub struct Migrate<'info> {
     pub quote_mint: Option<InterfaceAccount<'info, Mint>>,
     pub quote_token_program: Option<Interface<'info, TokenInterface>>,
     pub token_program: Interface<'info, TokenInterface>,
+    /// Rent for the PoolQuote + its vault on a quote market. Pays and receives
+    /// nothing else — `migrate` grants no authority to whoever signs it.
+    /// Required rather than Optional: every transaction already has a fee
+    /// payer, and a conditional ordinal is a worse trade than one account.
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 /* ── Big Red V2 accounts ────────────────────────────────────────────────── */

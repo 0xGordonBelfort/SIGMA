@@ -70,6 +70,7 @@ import {
 import {
   TOKEN_PROGRAM_ID,
   ASSOCIATED_TOKEN_PROGRAM_ID,
+  createAssociatedTokenAccountIdempotent,
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
 
@@ -269,6 +270,57 @@ async function main() {
     );
     const poolToken = getAssociatedTokenAddressSync(mint, pool, true);
 
+    // ── IS THIS A QUOTE MARKET? ───────────────────────────────────────────
+    // ⚠️ THE KEEPER IS THE ONLY THING THAT GRADUATES A MARKET IN PRODUCTION.
+    // `graduate` pays the protocol leg, and `migrate` moves the LP leg, in the
+    // asset the market was PAIRED in. Passing nulls for a market that has a
+    // QuoteConfig does not degrade gracefully — both instructions fail with
+    // QuoteVaultMismatch, and a market that cannot be cranked is a market
+    // whose curve proceeds are stuck. So resolve the quote leg from the chain,
+    // per market, rather than assuming SOL.
+    const [quoteConfigPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from("quote"), mint.toBuffer()],
+      LAUNCHPAD_ID
+    );
+    let quote: {
+      marketQuoteVault: PublicKey;
+      poolQuoteVault: PublicKey;
+      quoteMint: PublicKey;
+      quoteTokenProgram: PublicKey;
+      treasuryQuote: PublicKey;
+    } | null = null;
+    try {
+      const qc: any = await (lpAccounts as any).quoteConfig.fetch(quoteConfigPda);
+      const quoteMint: PublicKey = new PublicKey(qc.quoteMint);
+      const quoteTokenProgram: PublicKey = new PublicKey(qc.quoteTokenProgram);
+      const [marketQuoteVault] = PublicKey.findProgramAddressSync(
+        [Buffer.from("quote_vault"), mint.toBuffer()],
+        LAUNCHPAD_ID
+      );
+      const [poolQuoteVault] = PublicKey.findProgramAddressSync(
+        [Buffer.from("pool_quote_vault"), mint.toBuffer()],
+        DEX_ID
+      );
+      // `graduate` will not create this — it is retryable, so a missing
+      // destination is a revert, not a fund trap, and the on-chain surface
+      // stays free of an init the SOL path would never use. The keeper is
+      // where that liveness belongs. Idempotent: a no-op once it exists.
+      const treasuryQuote = EXECUTE
+        ? await createAssociatedTokenAccountIdempotent(
+            connection, payer, quoteMint, platformTreasury,
+            undefined, undefined, quoteTokenProgram
+          )
+        : getAssociatedTokenAddressSync(
+            quoteMint, platformTreasury, true, quoteTokenProgram
+          );
+      quote = {
+        marketQuoteVault, poolQuoteVault, quoteMint, quoteTokenProgram, treasuryQuote,
+      };
+      console.log(`  · ${short}: QUOTE market — pair ${qc.quoteMint.toString().slice(0, 8)}…`);
+    } catch {
+      // No QuoteConfig => SOL-denominated, the path every existing market takes.
+    }
+
     // Read on-chain market state — the authoritative signal (DB status lags).
     let m: any;
     try {
@@ -287,11 +339,17 @@ async function main() {
       skipped++;
       continue;
     }
+    // The threshold is the same u64 either way — `real_sol_reserves` counts
+    // the MARKET'S asset. Only the label changes, and it has to: printing
+    // "85.00 SOL" for 85,000 units of a 6-decimal pair asset is a made-up
+    // number on an operator surface.
+    const unit = quote ? "quote units" : "SOL";
+    const scale = quote ? 1 : LAMPORTS_PER_SOL;
     if (!isGraduated && reserves < THRESHOLD_LAMPORTS) {
       console.log(
-        `  · ${short}: not eligible (${(reserves / LAMPORTS_PER_SOL).toFixed(2)}/${
-          THRESHOLD_LAMPORTS / LAMPORTS_PER_SOL
-        } SOL)`
+        `  · ${short}: not eligible (${(reserves / scale).toFixed(2)}/${
+          THRESHOLD_LAMPORTS / scale
+        } ${unit})`
       );
       skipped++;
       continue;
@@ -303,7 +361,7 @@ async function main() {
       "migrate",
     ].filter(Boolean);
     console.log(
-      `  → ${short}: eligible (${(reserves / LAMPORTS_PER_SOL).toFixed(2)} SOL) — ${need.join(
+      `  → ${short}: eligible (${(reserves / scale).toFixed(2)} ${unit}) — ${need.join(
         " → "
       )}`
     );
@@ -317,12 +375,19 @@ async function main() {
       if (!isGraduated) {
         const sig = await launchpad.methods
           .graduate()
-          .accounts({
+          .accountsPartial({
             config: lpConfig,
             market,
             treasury: platformTreasury,
             signer: payer.publicKey,
-          })
+            // Phase I. `quote_config` is required and seeds-bound so Anchor
+            // derives it; these four are Optional and must be STATED — null on
+            // a SOL market, the market's own accounts on a quote market.
+            marketQuoteVault: quote?.marketQuoteVault ?? null,
+            treasuryQuote: quote?.treasuryQuote ?? null,
+            quoteMint: quote?.quoteMint ?? null,
+            quoteTokenProgram: quote?.quoteTokenProgram ?? null,
+          } as any)
           .rpc();
         console.log(`     ✓ graduate ${sig}`);
         graduated++;
@@ -364,13 +429,17 @@ async function main() {
           pool,
           poolToken,
           tokenProgram: TOKEN_PROGRAM_ID,
-        // Phase I quote accounts — NULL on a SOL market. `quote_config` and
-        // `pool_quote` are required and seeds-bound so Anchor derives them; these
-        // four are Optional and Anchor's client needs them stated explicitly.
-        marketQuoteVault: null,
-        poolQuoteVault: null,
-        quoteMint: null,
-        quoteTokenProgram: null,
+          // Phase I. `quote_config` and `pool_quote` are required and
+          // seeds-bound so Anchor derives them; these four are Optional and
+          // must be STATED.
+          marketQuoteVault: quote?.marketQuoteVault ?? null,
+          poolQuoteVault: quote?.poolQuoteVault ?? null,
+          quoteMint: quote?.quoteMint ?? null,
+          quoteTokenProgram: quote?.quoteTokenProgram ?? null,
+          // Rent for the PoolQuote + its vault, which `migrate` CPIs into
+          // existence on a quote market. Unused on the SOL path.
+          payer: payer.publicKey,
+          systemProgram: SystemProgram.programId,
         } as any)
         .rpc();
       console.log(`     ✓ migrate ${sig}`);

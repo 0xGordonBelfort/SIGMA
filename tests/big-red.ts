@@ -276,7 +276,16 @@ async function graduateAndMigrate(payer: Keypair, mint: PublicKey) {
   const market = marketPda(mint);
   await launchpad.methods
     .graduate()
-    .accountsPartial({ config: lpConfig(), market, treasury, signer: payer.publicKey })
+    .accountsPartial({
+      config: lpConfig(), market, treasury, signer: payer.publicKey,
+      // Phase I quote accounts — NULL on a SOL market. `quote_config` is
+      // required and seeds-bound so Anchor derives it; these four are Optional
+      // and Anchor's client needs them stated explicitly.
+      marketQuoteVault: null,
+      treasuryQuote: null,
+      quoteMint: null,
+      quoteTokenProgram: null,
+    })
     .signers([payer])
     .rpc();
 
@@ -320,7 +329,11 @@ async function graduateAndMigrate(payer: Keypair, mint: PublicKey) {
       poolQuoteVault: null,
       quoteMint: null,
       quoteTokenProgram: null,
-})
+      // Rent payer for the PoolQuote pair. Unused on the SOL path — nothing is
+      // initialised — but the ordinal is unconditional.
+      payer: provider.wallet.publicKey,
+      systemProgram: SystemProgram.programId,
+    })
     .rpc();
 }
 
@@ -525,7 +538,16 @@ describe("Big Red V2 — accrual, config & reclaim", () => {
     // graduate WITHOUT migrate → status=Graduated, migrated=false, still enabled.
     await launchpad.methods
       .graduate()
-      .accountsPartial({ config: lpConfig(), market: marketPda(mint), treasury, signer: buyer.publicKey })
+      .accountsPartial({
+        config: lpConfig(), market: marketPda(mint), treasury, signer: buyer.publicKey,
+      // Phase I quote accounts — NULL on a SOL market. `quote_config` is
+      // required and seeds-bound so Anchor derives it; these four are Optional
+      // and Anchor's client needs them stated explicitly.
+      marketQuoteVault: null,
+      treasuryQuote: null,
+      quoteMint: null,
+      quoteTokenProgram: null,
+      })
       .signers([buyer])
       .rpc();
 
@@ -1186,4 +1208,271 @@ describe("Phase I — DEX quote pools (failing until implemented)", () => {
   // fires, and ends with big_red_quote_vault DOWN and the creator's token
   // account UP. That needs quote variants of graduateAndMigrate and
   // executeBigRed, and it is the next piece of work — not a green yet.
+});
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PHASE I — RUNTIME PROOF (failing until init_pool_quote is wired into migrate)
+//
+// Every spec above reads SOURCE or IDL. They confirm init_pool_quote EXISTS and
+// that seed_pool CAN branch. None asks whether anything ever CALLS it — and
+// nothing does. `migrate` CPIs only seed_pool, so on a quote market
+// `pool_quote` is empty, seed_pool takes the LAMPORT branch, and the market
+// graduates into a SOL pool permanently. migrate is one-shot.
+//
+// That is the same shape-vs-provenance failure spec 5 had in its first
+// version: an assertion satisfied by code existing rather than being reachable.
+// Only a real graduation can tell the difference.
+// ═══════════════════════════════════════════════════════════════════════════
+describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () => {
+  const QDEC = 6;
+  const poolQuotePda = (mint: PublicKey) => pda([seed("pool_quote"), mint.toBuffer()], dex.programId);
+  const poolQuoteVaultPda = (mint: PublicKey) =>
+    pda([seed("pool_quote_vault"), mint.toBuffer()], dex.programId);
+
+  /** A launch whose pair asset is a 6-decimal SPL token, not SOL. */
+  async function quoteMarket(creator: Keypair) {
+    const quoteMint = await createMint(
+      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QDEC
+    );
+    const mint = await createLaunch(creator);
+    await launchpad.methods
+      .initQuoteConfig()
+      .accountsPartial({
+        market: marketPda(mint), quoteMint,
+        quoteConfig: quoteConfigPda(mint), quoteVault: quoteVaultPda(mint),
+        bigRedQuoteVault: bigRedQuoteVaultPda(mint), bigRedVault: bigRedVaultPda(mint),
+        creator: creator.publicKey, quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([creator])
+      .rpc();
+    return { mint, quoteMint };
+  }
+
+  async function buyV2(
+    buyer: Keypair, mint: PublicKey, quoteMint: PublicKey, creator: PublicKey,
+    buyerToken: PublicKey, buyerQuote: PublicKey, creatorQuote: PublicKey, amount: BN
+  ) {
+    await launchpad.methods
+      .buyV2(amount, new BN(0))
+      .accountsPartial({
+        config: lpConfig(), market: marketPda(mint), quoteConfig: quoteConfigPda(mint),
+        mint, quoteMint, vaultToken: vaultTokenPda(mint), vault: vaultAuthPda(mint),
+        quoteVault: quoteVaultPda(mint), bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+        bigRedState: bigRedStatePda(mint), user: buyer.publicKey, userToken: buyerToken,
+        userQuote: buyerQuote, creator, creatorQuote,
+        tokenProgram: TOKEN_PROGRAM_ID, quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([buyer])
+      .rpc();
+  }
+
+  /** graduate → init_pool → migrate, the QUOTE variant of graduateAndMigrate. */
+  async function graduateAndMigrateQuote(
+    payer: Keypair, mint: PublicKey, quoteMint: PublicKey
+  ): Promise<bigint> {
+    const market = marketPda(mint);
+    // The treasury's own account in the pair asset. `graduate` pays the
+    // protocol leg in the asset it was collected in, so this must exist.
+    const treasuryQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, treasury);
+    await launchpad.methods
+      .graduate()
+      .accountsPartial({
+        config: lpConfig(), market, treasury, signer: payer.publicKey,
+        marketQuoteVault: quoteVaultPda(mint),
+        treasuryQuote,
+        quoteMint,
+        quoteTokenProgram: TOKEN_PROGRAM_ID,
+      })
+      .signers([payer])
+      .rpc();
+
+    // THE authoritative LP leg, read between graduate and migrate: `graduate`
+    // folds the accrued LP fee reserve into it, and `migrate` zeroes it.
+    const lpLeg = BigInt(
+      (await lpAccount.market.fetch(market)).lpReservedSol.toString()
+    );
+
+    const pool = poolPda(mint);
+    const poolToken = ataOf(mint, pool, true);
+    await dex.methods
+      .initPool()
+      .accountsPartial({
+        config: dexConfig(), pool, tokenMint: mint, lpMint: lpMintPda(mint), poolToken,
+        payer: payer.publicKey, tokenProgram: TOKEN_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId, rent: SYSVAR_RENT_PUBKEY,
+      })
+      .signers([payer])
+      .rpc();
+
+    await launchpad.methods
+      .migrate()
+      .accountsPartial({
+        config: lpConfig(), market, mint,
+        vault: vaultAuthPda(mint), vaultToken: vaultTokenPda(mint),
+        dexProgram: dex.programId, dexConfig: dexConfig(), pool, poolToken,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        // The quote leg, stated in full — this is the path under test.
+        marketQuoteVault: quoteVaultPda(mint),
+        poolQuoteVault: poolQuoteVaultPda(mint),
+        quoteMint,
+        quoteTokenProgram: TOKEN_PROGRAM_ID,
+        payer: provider.wallet.publicKey,
+        systemProgram: SystemProgram.programId,
+      })
+      .rpc();
+    return lpLeg;
+  }
+
+  /** A quote market bought out across the curve and graduated into a pool. */
+  async function freshQuoteGraduated(buybackBps: number, targetSol: BN = sol(1)) {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 30);
+    await airdrop(buyer.publicKey, 30);
+    const { mint, quoteMint } = await quoteMarket(creator);
+    // A non-zero AUTO target so the fire is PERMISSIONLESS: `threshold_met`
+    // is `target_sol > 0 && pool.sol_reserves >= target_sol`, so a zero target
+    // silently forces the MANUAL (creator/keeper) path.
+    await configureBigRed(creator, mint, true, buybackBps, targetSol);
+
+    const buyerQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, buyer.publicKey);
+    const creatorQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, creator.publicKey);
+    const buyerToken = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, mint, buyer.publicKey);
+    // The curve axis is the config's INIT_VIRTUAL_SOL either way — a quote
+    // market counts BASE UNITS on the same numbers, so graduation is 85e9 of
+    // them. Mint comfortably past that.
+    await mintTo(connection, (provider.wallet as any).payer, quoteMint, buyerQuote,
+      provider.wallet.publicKey, 300_000_000_000);
+
+    // Accrue across the curve, in the same 10e9 steps the SOL helper uses.
+    const cfg = await lpAccount.config.fetch(lpConfig());
+    const threshold = new BN(cfg.graduationSolThreshold);
+    for (let i = 0; i < 12; i++) {
+      const m = await lpAccount.market.fetch(marketPda(mint));
+      if (new BN(m.realSolReserves).gte(threshold)) break;
+      await buyV2(buyer, mint, quoteMint, creator.publicKey,
+        buyerToken, buyerQuote, creatorQuote, new BN(10_000_000_000));
+    }
+    const pot = await tokenBal(bigRedQuoteVaultPda(mint));
+    assert.isTrue(pot > 0n, "precondition: the creator leg accrued in the QUOTE vault");
+
+    const lpLeg = await graduateAndMigrateQuote(buyer, mint, quoteMint);
+    return { mint, quoteMint, creator, buyer, creatorQuote, lpLeg, pot };
+  }
+
+  it("after migrate, PoolQuote is live and the pool holds QUOTE, not lamports", async () => {
+    const { mint, quoteMint, lpLeg } = await freshQuoteGraduated(10_000);
+
+    const pqInfo = await connection.getAccountInfo(poolQuotePda(mint));
+    assert.isNotNull(
+      pqInfo,
+      "PoolQuote does not exist after migrate. `migrate` CPIs only seed_pool, and " +
+        "nothing CPIs init_pool_quote — which requires the launchpad's market PDA " +
+        "as a Signer, so only the launchpad can create it. seed_pool therefore reads " +
+        "`pool_quote` as empty, takes the LAMPORT branch, and the market graduates " +
+        "into a SOL-denominated pool. migrate is ONE-SHOT: there is no second attempt."
+    );
+    const pq: any = await dexAccount.poolQuote.fetch(poolQuotePda(mint));
+    assert.isTrue(new PublicKey(pq.quoteMint).equals(quoteMint), "PoolQuote names the pair asset");
+    assert.equal(pq.quoteDecimals, QDEC, "PoolQuote stores the mint's decimals");
+
+    // The LP leg is QUOTE TOKENS in the pool's quote vault, and `sol_reserves`
+    // — the field the curve math reads — counts those base units, not lamports.
+    const vaultBal = await tokenBal(poolQuoteVaultPda(mint));
+    const pool: any = await dexAccount.pool.fetch(poolPda(mint));
+    assert.equal(
+      vaultBal.toString(), lpLeg.toString(),
+      "the market's quote LP leg did not land in the pool's quote vault"
+    );
+    assert.equal(
+      pool.solReserves.toString(), vaultBal.toString(),
+      "pool.sol_reserves does not match the quote vault it is supposed to be " +
+        "denominated in — the pool was seeded from the wrong balance"
+    );
+    assert.isTrue(pool.graduated, "pool graduated");
+
+    // And nothing rode in as lamports: the pool PDA holds rent, not a SOL leg.
+    const poolLamports = await connection.getBalance(poolPda(mint));
+    const rent = await connection.getMinimumBalanceForRentExemption(pqInfo!.data.length);
+    assert.isBelow(
+      poolLamports, Number(lpLeg),
+      `pool holds ${poolLamports} lamports — a quote market seeded a SOL pool ` +
+        `(rent for a PoolQuote is ${rent})`
+    );
+  });
+
+  // ── THE OWED RUNTIME PROOF ────────────────────────────────────────────────
+  // Every earlier quote spec reads SOURCE or IDL: they prove the instructions
+  // exist, that the branches are written, that the CPI passes the quote vault.
+  // None of them moves a token. This one does: a pot accrued in the pair asset,
+  // a fire, and the two legs landing with the CREATOR.
+  it("execute_big_red drains the QUOTE pot and pays the creator both legs", async () => {
+    // 70/30 so BOTH legs run — LEG A buys tokens for the creator, LEG B adds
+    // two-sided liquidity and forwards the LP. LEG B is the add_liquidity
+    // quote branch, which no source-reading gate can prove is reachable.
+    const { mint, quoteMint, creator, buyer, creatorQuote, pot } =
+      await freshQuoteGraduated(7_000);
+
+    const potVault = bigRedQuoteVaultPda(mint);
+    assert.isTrue(
+      (await tokenBal(potVault)) === pot,
+      "the pot is still in the quote vault after graduation"
+    );
+
+    // The swap's fee legs are paid in the pool's asset, so their destinations
+    // are quote accounts. The cranker funds them, as it funds every other ATA.
+    const dexTreasuryQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, dexTreasury);
+
+    const creatorToken = ataOf(mint, creator.publicKey);
+    const creatorLp = ataOf(lpMintPda(mint), creator.publicKey);
+
+    await launchpad.methods
+      .executeBigRed()
+      .accountsPartial(
+        execAccounts(mint, creator.publicKey, buyer.publicKey, {
+          bigRedQuoteVault: potVault,
+          poolQuoteVault: poolQuoteVaultPda(mint),
+          quoteMint,
+          dexTreasuryQuote,
+          creatorQuote,
+          quoteTokenProgram: TOKEN_PROGRAM_ID,
+        } as any)
+      )
+      .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 })])
+      .signers([buyer])
+      .rpc();
+
+    // THE POT MOVED, AND IT MOVED AS QUOTE TOKENS.
+    const potAfter = await tokenBal(potVault);
+    assert.isTrue(
+      potAfter < pot,
+      `the Big Red QUOTE vault did not drain: ${pot} → ${potAfter}. The fire ran ` +
+        `against lamports the vault does not hold, or took the SOL branch on a ` +
+        `quote market.`
+    );
+
+    // LEG A — bought tokens, with the creator.
+    assert.isTrue(
+      (await tokenBal(creatorToken)) > 0n,
+      "LEG A bought no tokens for the creator"
+    );
+    // LEG B — LP, with the creator. This is the add_liquidity quote branch.
+    assert.isTrue(
+      (await tokenBal(creatorLp)) > 0n,
+      "LEG B minted no LP to the creator — add_liquidity's quote branch did not run"
+    );
+
+    // And the one-shot latched.
+    const brs: any = await lpAccount.bigRedState.fetch(bigRedStatePda(mint));
+    assert.isTrue(brs.autoFired, "the one-shot latch did not set");
+  });
 });

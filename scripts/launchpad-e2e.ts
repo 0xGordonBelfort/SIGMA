@@ -229,7 +229,16 @@ async function main() {
   console.log("\n[4] graduate…");
   await launchpad.methods
     .graduate()
-    .accounts({ config: lpConfig, market, treasury: payer.publicKey, signer: payer.publicKey })
+    .accountsPartial({
+      config: lpConfig, market, treasury: payer.publicKey, signer: payer.publicKey,
+      // Phase I quote accounts — NULL on a SOL market. `quote_config` is
+      // required and seeds-bound so Anchor derives it; these four are Optional
+      // and Anchor's client needs them stated explicitly.
+      marketQuoteVault: null,
+      treasuryQuote: null,
+      quoteMint: null,
+      quoteTokenProgram: null,
+    } as any)
     .rpc();
   m = await lpAccounts.market.fetch(market);
   ok("market graduated", !!m.status.graduated, `lpSol=${Number(m.lpReservedSol) / LAMPORTS_PER_SOL} lpTokens=${m.lpReservedTokens}`);
@@ -278,6 +287,9 @@ async function main() {
     poolQuoteVault: null,
     quoteMint: null,
     quoteTokenProgram: null,
+    // Rent payer for the PoolQuote pair on a quote market. Unused here.
+    payer: payer.publicKey,
+    systemProgram: SystemProgram.programId,
     } as any)
     .rpc();
   const p: any = await dexAccounts.pool.fetch(pool);
