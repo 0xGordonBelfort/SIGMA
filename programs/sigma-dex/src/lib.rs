@@ -586,15 +586,34 @@ pub mod sigma_dex {
         // under a buggy caller, and any stray pre-graduation donation is folded
         // into the reserves rather than stranded. The SOL reserve is the Pool
         // PDA's lamports ABOVE its rent-exempt minimum (the SOL-reserve convention).
-        let rent_min =
-            Rent::get()?.minimum_balance(ctx.accounts.pool.to_account_info().data_len());
-        let actual_sol = ctx
-            .accounts
-            .pool
-            .to_account_info()
-            .lamports()
-            .checked_sub(rent_min)
-            .ok_or(DexError::InsufficientLiquidity)?;
+        // ── SNAPSHOT THE QUOTE SIDE FROM WHEREVER IT ACTUALLY IS ──────────
+        // seed_pool does not RECEIVE anything; it records what `migrate` has
+        // already pushed. On a SOL pool that is lamports sitting on the Pool
+        // PDA. On a quote pool it is tokens in ["pool_quote_vault", mint], and
+        // reading lamports there would snapshot 0.
+        //
+        // ⚠️ THE QUOTE PATH CANNOT BE DECLINED. `pool_quote` is a REQUIRED,
+        // seeds-bound account read for existence only, so a caller can neither
+        // substitute it nor omit it to force the lamport branch on a pool that
+        // is quote-denominated. If it exists, the vault must be passed too.
+        let is_quote = !ctx.accounts.pool_quote.data_is_empty();
+        let actual_sol = if is_quote {
+            let v = ctx
+                .accounts
+                .pool_quote_vault
+                .as_ref()
+                .ok_or(DexError::QuoteVaultMissing)?;
+            v.amount
+        } else {
+            let rent_min =
+                Rent::get()?.minimum_balance(ctx.accounts.pool.to_account_info().data_len());
+            ctx.accounts
+                .pool
+                .to_account_info()
+                .lamports()
+                .checked_sub(rent_min)
+                .ok_or(DexError::InsufficientLiquidity)?
+        };
         let actual_token = ctx.accounts.pool_token.amount;
         require!(actual_sol > 0 && actual_token > 0, DexError::ZeroAmount);
         // The caller must not claim MORE than is actually present (donations only
@@ -1159,6 +1178,19 @@ pub struct SeedPool<'info> {
     /// pool: a program can only sign for its own PDAs, and no unprivileged signer
     /// can forge a signature for this off-curve address. Closes the
     /// permissionless-seed exploit (creator hijack + graduation brick).
+    /// CHECK: ["pool_quote", token_mint]. Read for EXISTENCE ONLY — never
+    /// deserialized. Empty => SOL-denominated pool. REQUIRED so the quote path
+    /// cannot be skipped by omitting an account.
+    #[account(seeds = [POOL_QUOTE_SEED, token_mint.key().as_ref()], bump)]
+    pub pool_quote: UncheckedAccount<'info>,
+    /// The quote vault, required when `pool_quote` exists. Seeds-bound, so it
+    /// is this pool's vault or the instruction fails.
+    #[account(
+        mut,
+        seeds = [POOL_QUOTE_VAULT_SEED, token_mint.key().as_ref()],
+        bump,
+    )]
+    pub pool_quote_vault: Option<InterfaceAccount<'info, TokenAccount>>,
     #[account(
         seeds = [LAUNCHPAD_MARKET_SEED, token_mint.key().as_ref()],
         bump,

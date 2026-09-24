@@ -815,14 +815,72 @@ pub mod sigma_launchpad {
         // 2. Move LP SOL: market PDA → DEX pool PDA (direct lamport transfer;
         //    the launchpad owns the market PDA, crediting the pool is allowed).
         {
-            let market_ai = ctx.accounts.market.to_account_info();
-            let pool_ai = ctx.accounts.pool.to_account_info();
-            let m_after = market_ai.lamports().checked_sub(lp_sol).ok_or(LaunchpadError::MathOverflow)?;
-            **market_ai.try_borrow_mut_lamports()? = m_after;
-            **pool_ai.try_borrow_mut_lamports()? = pool_ai
-                .lamports()
-                .checked_add(lp_sol)
-                .ok_or(LaunchpadError::MathOverflow)?;
+            // ⚠️ THE QUOTE BRANCH AND seed_pool MUST MOVE TOGETHER. seed_pool
+            // does not receive — it SNAPSHOTS whatever is already in the pool.
+            // If this pushed lamports while seed_pool read the quote vault (or
+            // the reverse) the pool would be seeded from an empty account, and
+            // migrate is ONE-SHOT on a finalized market: there is no second
+            // attempt. The DEX's CPI struct now requires the quote accounts, so
+            // the compiler refuses to let the two sides diverge.
+            if !ctx.accounts.quote_config.data_is_empty() {
+                // QUOTE MARKET — the LP leg is quote tokens in the market's own
+                // quote vault, moved into the pool's, signed by the Market PDA.
+                // `lp_sol` counts quote base units here, exactly as the rest of
+                // Market's u64s do once a QuoteConfig exists.
+                // Owned deserialize, not Account::try_from: the latter borrows
+                // an AccountInfo for 'info and this one is local. Same shape as
+                // read_pool further down this file.
+                let qc: QuoteConfig = {
+                    let data = ctx.accounts.quote_config.try_borrow_data()?;
+                    let mut slice: &[u8] = &data;
+                    QuoteConfig::try_deserialize(&mut slice)?
+                };
+                let from = ctx
+                    .accounts
+                    .market_quote_vault
+                    .as_ref()
+                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+                let to = ctx
+                    .accounts
+                    .pool_quote_vault
+                    .as_ref()
+                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+                let qmint = ctx
+                    .accounts
+                    .quote_mint
+                    .as_ref()
+                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+                require!(qmint.key() == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
+                let qprog = ctx
+                    .accounts
+                    .quote_token_program
+                    .as_ref()
+                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+                let seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[market_bump]];
+                token_interface::transfer_checked(
+                    CpiContext::new_with_signer(
+                        qprog.to_account_info(),
+                        TransferChecked {
+                            from: from.to_account_info(),
+                            mint: qmint.to_account_info(),
+                            to: to.to_account_info(),
+                            authority: ctx.accounts.market.to_account_info(),
+                        },
+                        &[seeds],
+                    ),
+                    lp_sol,
+                    qc.quote_decimals,
+                )?;
+            } else {
+                let market_ai = ctx.accounts.market.to_account_info();
+                let pool_ai = ctx.accounts.pool.to_account_info();
+                let m_after = market_ai.lamports().checked_sub(lp_sol).ok_or(LaunchpadError::MathOverflow)?;
+                **market_ai.try_borrow_mut_lamports()? = m_after;
+                **pool_ai.try_borrow_mut_lamports()? = pool_ai
+                    .lamports()
+                    .checked_add(lp_sol)
+                    .ok_or(LaunchpadError::MathOverflow)?;
+            }
         }
 
         // 3. CPI the DEX to snapshot the seeded reserves + lock the LP.
@@ -835,6 +893,12 @@ pub mod sigma_launchpad {
                     pool: ctx.accounts.pool.to_account_info(),
                     token_mint: ctx.accounts.mint.to_account_info(),
                     pool_token: ctx.accounts.pool_token.to_account_info(),
+                    pool_quote: ctx.accounts.pool_quote.to_account_info(),
+                    pool_quote_vault: ctx
+                        .accounts
+                        .pool_quote_vault
+                        .as_ref()
+                        .map(|a| a.to_account_info()),
                     authority: ctx.accounts.market.to_account_info(),
                     // Forwarded so the DEX derives pool_token's ATA with the
                     // program that owns the mint. Migrate already holds it.
@@ -2141,6 +2205,29 @@ pub struct Migrate<'info> {
     /// CHECK: DEX pool token vault — validated by the DEX seed_pool CPI.
     #[account(mut)]
     pub pool_token: UncheckedAccount<'info>,
+    /// CHECK: ["quote", mint] on THIS program. Existence only — empty means the
+    /// market is SOL-denominated. REQUIRED so the quote path cannot be skipped.
+    #[account(seeds = [QUOTE_SEED, mint.key().as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
+    /// The market's quote vault — source of the LP quote leg on a quote market.
+    #[account(mut, seeds = [QUOTE_VAULT_SEED, mint.key().as_ref()], bump)]
+    pub market_quote_vault: Option<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: ["pool_quote", mint] on the DEX — passed through to seed_pool.
+    /// Seeds given so a client can DERIVE it rather than having to know the
+    /// DEX's seed scheme; without them every existing migrate caller would have
+    /// to be edited to pass an account it cannot compute.
+    #[account(
+        mut,
+        seeds = [sigma_dex::constants::POOL_QUOTE_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_dex::ID,
+    )]
+    pub pool_quote: UncheckedAccount<'info>,
+    /// CHECK: the pool's quote vault — destination, and what seed_pool snapshots.
+    #[account(mut)]
+    pub pool_quote_vault: Option<UncheckedAccount<'info>>,
+    pub quote_mint: Option<InterfaceAccount<'info, Mint>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
     pub token_program: Interface<'info, TokenInterface>,
 }
 

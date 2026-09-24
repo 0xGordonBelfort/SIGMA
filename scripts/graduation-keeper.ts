@@ -353,7 +353,7 @@ async function main() {
       // 3. migrate — launchpad CPIs into the DEX seed_pool, locks liquidity.
       const sig = await launchpad.methods
         .migrate()
-        .accounts({
+        .accountsPartial({
           config: lpConfig,
           market,
           mint,
@@ -364,7 +364,14 @@ async function main() {
           pool,
           poolToken,
           tokenProgram: TOKEN_PROGRAM_ID,
-        })
+        // Phase I quote accounts — NULL on a SOL market. `quote_config` and
+        // `pool_quote` are required and seeds-bound so Anchor derives them; these
+        // four are Optional and Anchor's client needs them stated explicitly.
+        marketQuoteVault: null,
+        poolQuoteVault: null,
+        quoteMint: null,
+        quoteTokenProgram: null,
+        } as any)
         .rpc();
       console.log(`     ✓ migrate ${sig}`);
       migrated++;

@@ -312,7 +312,15 @@ async function graduateAndMigrate(payer: Keypair, mint: PublicKey) {
       pool,
       poolToken,
       tokenProgram: TOKEN_PROGRAM_ID,
-    })
+          // Phase I quote accounts. NULL on a SOL market — `quote_config` and
+      // `pool_quote` are required-and-seeds-bound so Anchor derives them, but
+      // these four are Optional and Anchor's client needs them stated. The
+      // SOL path is unchanged on chain; only the account list grew.
+      marketQuoteVault: null,
+      poolQuoteVault: null,
+      quoteMint: null,
+      quoteTokenProgram: null,
+})
     .rpc();
 }
 

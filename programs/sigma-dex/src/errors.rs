@@ -46,4 +46,6 @@ pub enum DexError {
     MintHasTransferFee,
     #[msg("mint carries a Token-2022 transfer hook: a hook can be installed or changed later and would make every swap revert")]
     MintHasTransferHook,
+    #[msg("this pool is quote-denominated: pass its pool_quote_vault")]
+    QuoteVaultMissing,
 }

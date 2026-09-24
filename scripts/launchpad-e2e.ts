@@ -260,7 +260,7 @@ async function main() {
   console.log("\n[6] migrate → seed the DEX pool…");
   await launchpad.methods
     .migrate()
-    .accounts({
+    .accountsPartial({
       config: lpConfig,
       market,
       mint,
@@ -271,7 +271,14 @@ async function main() {
       pool,
       poolToken,
       tokenProgram: TOKEN_PROGRAM_ID,
-    })
+    // Phase I quote accounts — NULL on a SOL market. `quote_config` and
+    // `pool_quote` are required and seeds-bound so Anchor derives them; these
+    // four are Optional and Anchor's client needs them stated explicitly.
+    marketQuoteVault: null,
+    poolQuoteVault: null,
+    quoteMint: null,
+    quoteTokenProgram: null,
+    } as any)
     .rpc();
   const p: any = await dexAccounts.pool.fetch(pool);
   const poolTokBal = Number((await getAccount(connection, poolToken)).amount);
