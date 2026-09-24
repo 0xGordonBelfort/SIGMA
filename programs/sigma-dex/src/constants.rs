@@ -176,3 +176,25 @@ pub const fn fee_split(large_cap: bool, graduated: bool) -> FeeSplit {
         }
     }
 }
+
+// ──────────────────────────────────────────────────────────────────────────
+// Phase I — quote-denominated pools. See docs/quote-vault-phase-i.md.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// PDA seed for `PoolQuote` — the SIBLING that names a pool's quote asset.
+/// ["pool_quote", token_mint]. ABSENT MEANS SOL.
+///
+/// ⚠️ A SIBLING, NOT A FIELD ON `Pool`, AND THAT IS FORCED.
+/// src/lib/solana/dexPoolDecode.ts pins POOL_ACCOUNT_LEN = 8 + 126 and rejects
+/// any other length outright — deliberately, "so a layout drift or a
+/// wrong-account buffer fails loudly instead of decoding stale trailing bytes".
+/// Adding a field to `Pool` would break the decode of every pool already on
+/// chain, in that client and in the launchpad's own `read_pool`. The repo
+/// answered this twice before with a sibling (BigRedState and QuoteConfig, both
+/// beside Market); this is the third.
+pub const POOL_QUOTE_SEED: &[u8] = b"pool_quote";
+
+/// PDA seed for the pool's quote token account — ["pool_quote_vault", mint].
+/// This is what `sol_reserves` cannot be: that field mirrors LAMPORTS on the
+/// Pool PDA and cannot hold an SPL token.
+pub const POOL_QUOTE_VAULT_SEED: &[u8] = b"pool_quote_vault";

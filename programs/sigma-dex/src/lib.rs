@@ -674,6 +674,39 @@ pub mod sigma_dex {
         });
         Ok(())
     }
+
+    /// PHASE I — name this pool's quote asset and open its vault.
+    /// ["pool_quote", token_mint] + ["pool_quote_vault", token_mint].
+    ///
+    /// ⚠️ LAUNCHPAD-ONLY, THE SAME GATE `seed_pool` USES. `authority` must be
+    /// the launchpad's market PDA for this mint, derived with
+    /// `seeds::program = LAUNCHPAD_PROGRAM_ID`, so only a `migrate` CPI can
+    /// designate a pool's quote asset. If anyone could attach a PoolQuote to an
+    /// arbitrary pool they would reinterpret its `sol_reserves` as token units
+    /// and drain it through the branch that reads them.
+    ///
+    /// ⚠️ BEFORE THE POOL HOLDS ANYTHING, OR NOT AT ALL. Naming a quote asset on
+    /// a pool with live reserves would reinterpret lamports already in it as
+    /// quote base units — the same 100,000x revaluation `init_quote_config`
+    /// refuses on the launchpad side.
+    pub fn init_pool_quote(ctx: Context<InitPoolQuote>) -> Result<()> {
+        let p = &ctx.accounts.pool;
+        require!(!p.graduated, DexError::PoolExists);
+        require!(
+            p.lp_supply == 0 && p.sol_reserves == 0 && p.token_reserves == 0,
+            DexError::PoolNotEmpty
+        );
+        reject_hazardous_mint_extensions(&ctx.accounts.quote_mint.to_account_info())?;
+
+        let q = &mut ctx.accounts.pool_quote;
+        q.token_mint = ctx.accounts.token_mint.key();
+        q.quote_mint = ctx.accounts.quote_mint.key();
+        q.quote_decimals = ctx.accounts.quote_mint.decimals;
+        q.quote_token_program = ctx.accounts.quote_token_program.key();
+        q.vault_bump = ctx.bumps.pool_quote_vault;
+        q.bump = ctx.bumps.pool_quote;
+        Ok(())
+    }
 }
 
 /* ── Helper: debit SOL from the program-owned Pool PDA ───────────────────── */
@@ -1053,6 +1086,52 @@ pub struct SetPoolTier<'info> {
     pub pool: Account<'info, Pool>,
     pub token_mint: InterfaceAccount<'info, Mint>,
     pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct InitPoolQuote<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(
+        seeds = [POOL_SEED, token_mint.key().as_ref()],
+        bump = pool.bump,
+        has_one = token_mint,
+    )]
+    pub pool: Account<'info, Pool>,
+    pub token_mint: InterfaceAccount<'info, Mint>,
+    pub quote_mint: InterfaceAccount<'info, Mint>,
+    #[account(
+        init,
+        payer = payer,
+        space = 8 + PoolQuote::INIT_SPACE,
+        seeds = [POOL_QUOTE_SEED, token_mint.key().as_ref()],
+        bump,
+    )]
+    pub pool_quote: Account<'info, PoolQuote>,
+    /// The pool's quote vault. Authority is the Pool PDA, the same authority
+    /// that already holds `pool_token`, so the pool signs both sides with one
+    /// set of seeds.
+    #[account(
+        init,
+        payer = payer,
+        seeds = [POOL_QUOTE_VAULT_SEED, token_mint.key().as_ref()],
+        bump,
+        token::mint = quote_mint,
+        token::authority = pool,
+        token::token_program = quote_token_program,
+    )]
+    pub pool_quote_vault: InterfaceAccount<'info, TokenAccount>,
+    /// The launchpad's market PDA for this mint — the same gate seed_pool uses.
+    #[account(
+        seeds = [LAUNCHPAD_MARKET_SEED, token_mint.key().as_ref()],
+        bump,
+        seeds::program = LAUNCHPAD_PROGRAM_ID,
+    )]
+    pub authority: Signer<'info>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub quote_token_program: Interface<'info, TokenInterface>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]

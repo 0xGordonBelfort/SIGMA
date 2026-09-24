@@ -1063,21 +1063,38 @@ describe("Phase I — DEX quote pools (failing until implemented)", () => {
   const accountsOf = (ix: string): string[] =>
     (dexIdl.instructions ?? []).find((i: any) => i.name === ix)?.accounts?.map((a: any) => a.name) ?? [];
 
-  it("Pool names its quote asset, so a pool can be denominated in something other than SOL", () => {
+  // ⚠️ THESE TWO WERE WRITTEN WRONG THE FIRST TIME, AND THE TEST-FIRST ORDER IS
+  // WHY THAT IS RECORDED RATHER THAN QUIETLY FIXED.
+  // They originally asserted a `quote_mint` FIELD ON Pool. That shape cannot
+  // ship: src/lib/solana/dexPoolDecode.ts pins POOL_ACCOUNT_LEN = 8 + 126 and
+  // checks `bytes.length !== POOL_ACCOUNT_LEN` — EXACT equality, deliberately,
+  // "so a layout drift or a wrong-account buffer fails loudly instead of
+  // decoding stale trailing bytes". Adding a field breaks the decode of every
+  // pool that already exists, in the client AND in the launchpad's read_pool.
+  // The repo already answered this twice — BigRedState beside Market,
+  // QuoteConfig beside Market — with a SIBLING PDA. Same answer here.
+  it("Pool keeps its 126 bytes — the quote asset is named by a SIBLING, not a new field", () => {
     assert.isAbove(poolFields.length, 0, "could not read Pool's fields from the DEX IDL");
+    // The invariant, asserted in the direction that protects live pools.
+    assert.isFalse(
+      poolFields.some((f) => /quote/i.test(f)),
+      "Pool grew a quote field. That breaks decodePoolAccount's exact-length " +
+        "check (8 + 126) for every pool already on chain, and read_pool with it. " +
+        `Pool fields: ${poolFields.join(", ")}`
+    );
+    const siblingNames: string[] = (dexIdl.accounts ?? []).map((a: any) => a.name);
     assert.isTrue(
-      poolFields.some((f) => /quote.*mint/i.test(f)),
-      "Pool carries no quote mint. Today its two sides are `sol_reserves` (lamports " +
-        "on the Pool PDA) and `token_reserves`, so every pool is TOKEN/SOL by " +
-        "construction and there is nothing to derive a quote vault from. " +
-        `Pool fields today: ${poolFields.join(", ")}`
+      siblingNames.some((n) => /poolquote|quotepool|quoteconfig/i.test(n)),
+      "no sibling account naming a pool's quote asset. A quote-denominated pool " +
+        "needs its quote mint recorded somewhere, and it cannot be on Pool. " +
+        `DEX accounts today: ${siblingNames.join(", ")}`
     );
   });
 
-  it("Pool holds its quote side in a vault, not as lamports on the PDA", () => {
-    const hasQuoteVault =
-      poolFields.some((f) => /quote.*vault/i.test(f)) ||
-      instructionNames.some((n) => accountsOf(n).some((a) => /quote.*vault/i.test(a)));
+  it("the pool's quote side lives in a vault, not as lamports on the PDA", () => {
+    const hasQuoteVault = instructionNames.some((n) =>
+      accountsOf(n).some((a) => /quote.*vault/i.test(a))
+    );
     assert.isTrue(
       hasQuoteVault,
       "no quote vault anywhere in the DEX. `sol_reserves` is documented as " +
