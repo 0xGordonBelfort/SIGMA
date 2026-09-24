@@ -1135,19 +1135,43 @@ describe("Phase I — DEX quote pools (failing until implemented)", () => {
     );
   });
 
-  it("execute_big_red can spend the quote vault, so Big Red fires on a quote market", () => {
-    const lpIdl = require("../target/idl/sigma_launchpad.json");
-    const fire = (lpIdl.instructions ?? []).find((i: any) => i.name === "execute_big_red");
-    assert.isOk(fire, "execute_big_red not found in the launchpad IDL");
-    const names: string[] = fire.accounts.map((a: any) => a.name);
+  // ⚠️ THIS ASSERTION WAS TOO WEAK AND IT GAVE A FALSE GREEN.
+  // It first checked only that execute_big_red had SOME account matching
+  // /quote/i. Spec 4 added `pool_quote` for an unrelated reason — to satisfy
+  // swap's required account — and this went green while Big Red still passed
+  // `user_quote: None` at both CPI sites and could not spend the vault at all.
+  // Shape, not provenance: the same failure this repo keeps finding in other
+  // people's gates, in my own test.
+  //
+  // It now reads what the CPI actually PASSES. A name cannot satisfy it.
+  it("execute_big_red passes the Big Red quote vault to swap, not None", () => {
+    const src = require("node:fs").readFileSync(
+      require("node:path").join(__dirname, "../programs/sigma-launchpad/src/lib.rs"),
+      "utf8"
+    ) as string;
+    const body = src.slice(src.indexOf("pub fn execute_big_red"), src.indexOf("require!(deployed,"));
+    const cpiSites = (body.match(/sigma_dex::cpi::(swap|add_liquidity)\(/g) ?? []).length;
+    assert.isAtLeast(cpiSites, 2, "expected LEG A and LEG B to both CPI the DEX");
+    assert.isFalse(
+      /user_quote:\s*None/.test(body),
+      "execute_big_red passes `user_quote: None` to the DEX, so the Big Red QUOTE " +
+        "vault is never the source of a fire. `raw_pot` also still reads " +
+        "big_red_vault.lamports() — the SystemAccount — which is EMPTY on a quote " +
+        "market because buy_v2 routed the creator leg to the token vault. Big Red " +
+        "computes pot = 0 and fails BigRedUnderfunded on a market that has been " +
+        "accruing the whole time."
+    );
     assert.isTrue(
-      names.some((a) => /quote/i.test(a)),
-      "execute_big_red takes no quote account, so it cannot see the pot. `raw_pot` " +
-        "reads big_red_vault.lamports() — the SystemAccount — which is EMPTY on a " +
-        "quote market because buy_v2 routed the creator leg to the token vault. " +
-        "Big Red would compute pot = 0 and fail BigRedUnderfunded on a market that " +
-        "has been accruing fees the whole time. " +
-        `execute_big_red accounts today: ${names.join(", ")}`
+      /big_red_quote_vault/.test(body),
+      "execute_big_red's body never mentions big_red_quote_vault, so it cannot be " +
+        "reading the pot from it."
     );
   });
+
+  // ⚠️ STILL OWED: a RUNTIME proof. The check above reads source, which is
+  // stronger than a name but weaker than moving tokens. The real assertion is
+  // a quote market that accrues through buy_v2, graduates into a quote pool,
+  // fires, and ends with big_red_quote_vault DOWN and the creator's token
+  // account UP. That needs quote variants of graduateAndMigrate and
+  // executeBigRed, and it is the next piece of work — not a green yet.
 });

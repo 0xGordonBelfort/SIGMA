@@ -1164,6 +1164,18 @@ pub mod sigma_launchpad {
                         treasury: ctx.accounts.dex_treasury.to_account_info(),
                         creator: Some(ctx.accounts.creator.to_account_info()),
                         referrer: None,
+                        // Spec 5 wires these to the Big Red quote vault. Until
+                        // then Big Red fires on SOL pools only — and `pool_quote`
+                        // being REQUIRED means a quote pool cannot be paid by
+                        // accident: swap would reject the None quote accounts.
+                        pool_quote: ctx.accounts.pool_quote.to_account_info(),
+                        pool_quote_vault: None,
+                        quote_mint: None,
+                        user_quote: None,
+                        treasury_quote: None,
+                        creator_quote: None,
+                        referrer_quote: None,
+                        quote_token_program: None,
                         token_program: ctx.accounts.token_program.to_account_info(),
                         system_program: ctx.accounts.system_program.to_account_info(),
                     },
@@ -1204,6 +1216,18 @@ pub mod sigma_launchpad {
                             treasury: ctx.accounts.dex_treasury.to_account_info(),
                             creator: Some(ctx.accounts.creator.to_account_info()),
                             referrer: None,
+                        // Spec 5 wires these to the Big Red quote vault. Until
+                        // then Big Red fires on SOL pools only — and `pool_quote`
+                        // being REQUIRED means a quote pool cannot be paid by
+                        // accident: swap would reject the None quote accounts.
+                        pool_quote: ctx.accounts.pool_quote.to_account_info(),
+                        pool_quote_vault: None,
+                        quote_mint: None,
+                        user_quote: None,
+                        treasury_quote: None,
+                        creator_quote: None,
+                        referrer_quote: None,
+                        quote_token_program: None,
                             token_program: ctx.accounts.token_program.to_account_info(),
                             system_program: ctx.accounts.system_program.to_account_info(),
                         },
@@ -2529,6 +2553,22 @@ pub struct ExecuteBigRed<'info> {
     pub token_program: Interface<'info, TokenInterface>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
+    // ⚠️ APPENDED, NOT INSERTED. ANCHOR MATCHES POSITIONALLY and this struct
+    // has nineteen accounts. Putting this after `mint` shifted every later
+    // slot one left; the symptom was ConstraintTokenOwner on `pool_token`
+    // inside the DEX — an account that was not the problem — with two
+    // near-identical pubkeys in Left/Right. Same mistake the Buy struct warns
+    // about, made twice in one round. New accounts go at the END.
+    /// CHECK: ["pool_quote", mint] on the DEX. Passed through to swap, which
+    /// requires it. Seeds given so a client derives it rather than needing to
+    /// know the DEX's seed scheme. Empty => the pool is SOL-denominated.
+    #[account(
+        seeds = [sigma_dex::constants::POOL_QUOTE_SEED, market.mint.as_ref()],
+        bump,
+        seeds::program = sigma_dex::ID,
+    )]
+    pub pool_quote: UncheckedAccount<'info>,
+
 }
 
 #[derive(Accounts)]

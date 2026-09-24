@@ -48,4 +48,6 @@ pub enum DexError {
     MintHasTransferHook,
     #[msg("this pool is quote-denominated: pass its pool_quote_vault")]
     QuoteVaultMissing,
+    #[msg("referrer quote account is not owned by the referrer")]
+    BadReferrerAccount,
 }

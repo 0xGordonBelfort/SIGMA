@@ -105,7 +105,20 @@ const withBoth = buildSwapInstruction({
   mint: mintPk, user: userPk, userToken: userTok, treasury: treasuryPk,
   creator: creatorPk, referrer: referrerPk, amountIn: 123n, minOut: 45n, solToToken: true,
 });
-ok("11 accounts", withBoth.keys.length === 11);
+// ⚠️ 11 -> 19: Phase I added the quote side (slots 11-18). Updated
+// deliberately, with the new shape stated rather than the number bumped:
+// slot 11 `pool_quote` is REQUIRED and always sent — the program reads its
+// EMPTINESS to decide SOL vs quote — and 12-18 are optional, sent as the
+// program-id sentinel on a SOL pool. The per-slot assertions below (user at 4,
+// treasury at 6, creator at 7, referrer at 8) are unchanged BECAUSE the new
+// accounts were appended, not inserted; if they ever move, those lines fail
+// and that is the point of checking indices rather than only the count.
+ok("19 accounts (11 original + 8 quote)", withBoth.keys.length === 19);
+ok("slot 11 is pool_quote and always present", !!withBoth.keys[11]);
+ok(
+  "and slots 12-18 are the program-id sentinel on a SOL pool",
+  withBoth.keys.slice(12, 19).every((k) => k.pubkey.equals(withBoth.programId))
+);
 ok("user is signer+writable (idx 4)", withBoth.keys[4]!.isSigner && withBoth.keys[4]!.isWritable);
 ok("treasury at idx 6, writable", withBoth.keys[6]!.pubkey.equals(treasuryPk) && withBoth.keys[6]!.isWritable);
 ok("creator at idx 7, writable", withBoth.keys[7]!.pubkey.equals(creatorPk) && withBoth.keys[7]!.isWritable);

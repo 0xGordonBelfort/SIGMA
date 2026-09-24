@@ -410,6 +410,41 @@ pub mod sigma_dex {
         let creator_lamports = ctx.accounts.creator.as_ref().map(|c| c.lamports());
         let referrer_lamports = ctx.accounts.referrer.as_ref().map(|r| r.lamports());
 
+        // ── Is this a quote-denominated pool? ─────────────────────────────
+        // `pool_quote` is required and seeds-bound, so this cannot be forced
+        // onto the lamport path by omitting an account.
+        let is_quote = !ctx.accounts.pool_quote.data_is_empty();
+        let pool_bump = ctx.accounts.pool.bump;
+        let tmint_key = ctx.accounts.token_mint.key();
+        let pool_seeds: &[&[u8]] = &[POOL_SEED, tmint_key.as_ref(), &[pool_bump]];
+        let qleg = if is_quote {
+            let qm = ctx.accounts.quote_mint.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            let uq = ctx.accounts.user_quote.as_deref().ok_or(DexError::QuoteVaultMissing)?;
+            let pv = ctx.accounts.pool_quote_vault.as_deref().ok_or(DexError::QuoteVaultMissing)?;
+            let qp = ctx.accounts.quote_token_program.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            // The fee recipients are WALLETS. Their quote accounts are passed by
+            // the caller, so each authority is checked here — `treasury_quote`
+            // by an Anchor constraint, these two by hand because the wallets
+            // themselves are Optional and a constraint cannot reference them.
+            if let (Some(cq), Some(c)) = (&ctx.accounts.creator_quote, &ctx.accounts.creator) {
+                require!(cq.owner == c.key(), DexError::BadCreatorAccount);
+            }
+            if let (Some(rq), Some(r)) = (&ctx.accounts.referrer_quote, &ctx.accounts.referrer) {
+                require!(rq.owner == r.key(), DexError::BadReferrerAccount);
+            }
+            Some(QuoteLeg {
+                program: qp.to_account_info(),
+                mint: qm.to_account_info(),
+                user_quote: uq.to_account_info(),
+                pool_vault: pv.to_account_info(),
+                decimals: qm.decimals,
+                _marker: core::marker::PhantomData,
+            })
+        } else {
+            None
+        };
+        let q = qleg.as_ref();
+
         let (amount_out, fees) = if sol_to_token {
             // ── BUY: fee skimmed from the input SOL ──
             let mut fees = compute_fees(amount_in, &split, has_creator, referrer_kind)?;
@@ -433,15 +468,20 @@ pub mod sigma_dex {
             let sys = ctx.accounts.system_program.to_account_info();
             let user_ai = ctx.accounts.user.to_account_info();
             // user → pool (principal + lp_fee), and user → each SOL fee recipient.
-            sol_transfer(&sys, &user_ai, &ctx.accounts.pool.to_account_info(), to_pool)?;
-            sol_transfer(&sys, &user_ai, &ctx.accounts.treasury.to_account_info(), fees.house)?;
+            // Every leg branches — pool, house, creator AND referral.
+            pay_from_user(q, &sys, &user_ai, &ctx.accounts.pool.to_account_info(),
+                ctx.accounts.pool_quote_vault.as_deref(), to_pool)?;
+            pay_from_user(q, &sys, &user_ai, &ctx.accounts.treasury.to_account_info(),
+                ctx.accounts.treasury_quote.as_deref(), fees.house)?;
             if fees.creator > 0 {
                 let c = ctx.accounts.creator.as_ref().unwrap().to_account_info();
-                sol_transfer(&sys, &user_ai, &c, fees.creator)?;
+                pay_from_user(q, &sys, &user_ai, &c,
+                    ctx.accounts.creator_quote.as_deref(), fees.creator)?;
             }
             if fees.referral > 0 {
                 let r = ctx.accounts.referrer.as_ref().unwrap().to_account_info();
-                sol_transfer(&sys, &user_ai, &r, fees.referral)?;
+                pay_from_user(q, &sys, &user_ai, &r,
+                    ctx.accounts.referrer_quote.as_deref(), fees.referral)?;
             }
             // pool → user (tokens), signed by the pool PDA.
             token_interface::transfer_checked(
@@ -488,15 +528,19 @@ pub mod sigma_dex {
                 ctx.accounts.token_mint.decimals,
             )?;
             // SOL out from the pool PDA (each debit checks rent-exemption).
-            debit_pool(&ctx.accounts.pool, &ctx.accounts.user.to_account_info(), trader_net)?;
-            debit_pool(&ctx.accounts.pool, &ctx.accounts.treasury.to_account_info(), fees.house)?;
+            pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &ctx.accounts.user.to_account_info(),
+                ctx.accounts.user_quote.as_deref(), trader_net)?;
+            pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &ctx.accounts.treasury.to_account_info(),
+                ctx.accounts.treasury_quote.as_deref(), fees.house)?;
             if fees.creator > 0 {
                 let c = ctx.accounts.creator.as_ref().unwrap().to_account_info();
-                debit_pool(&ctx.accounts.pool, &c, fees.creator)?;
+                pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &c,
+                    ctx.accounts.creator_quote.as_deref(), fees.creator)?;
             }
             if fees.referral > 0 {
                 let r = ctx.accounts.referrer.as_ref().unwrap().to_account_info();
-                debit_pool(&ctx.accounts.pool, &r, fees.referral)?;
+                pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &r,
+                    ctx.accounts.referrer_quote.as_deref(), fees.referral)?;
             }
 
             // SOL leaving the pool = trader_net + creator + ref + house = out_gross - lp.
@@ -726,6 +770,97 @@ pub mod sigma_dex {
         q.bump = ctx.bumps.pool_quote;
         Ok(())
     }
+}
+
+/* ── Helpers: pay a leg in the pool's own quote asset ────────────────────── */
+
+/// One swap leg, paid by the USER. Lamports on a SOL pool, quote tokens on a
+/// quote pool.
+///
+/// ⚠️ EVERY LEG BRANCHES, INCLUDING THE REFERRAL ONE. A leg that quietly stays
+/// on the lamport path while the pool is quote-denominated does not fail — it
+/// pays the wrong asset out of the wrong balance. The referral programme in
+/// particular is not live yet, so a half-branched version would pay nothing on
+/// quote pools and nobody would notice until the day it launches.
+#[allow(clippy::too_many_arguments)]
+fn pay_from_user<'info>(
+    q: Option<&QuoteLeg<'_, 'info>>,
+    sys: &AccountInfo<'info>,
+    user: &AccountInfo<'info>,
+    dest_sol: &AccountInfo<'info>,
+    dest_quote: Option<&InterfaceAccount<'info, TokenAccount>>,
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    match q {
+        None => sol_transfer(sys, user, dest_sol, amount),
+        Some(q) => {
+            let to = dest_quote.ok_or(DexError::QuoteVaultMissing)?;
+            token_interface::transfer_checked(
+                CpiContext::new(
+                    q.program.clone(),
+                    TransferChecked {
+                        from: q.user_quote.clone(),
+                        mint: q.mint.clone(),
+                        to: to.to_account_info(),
+                        authority: user.clone(),
+                    },
+                ),
+                amount,
+                q.decimals,
+            )
+        }
+    }
+}
+
+/// One swap leg, paid by the POOL. Lamports debited from the Pool PDA on a SOL
+/// pool; quote tokens moved out of the pool's quote vault, Pool-PDA-signed, on
+/// a quote pool.
+#[allow(clippy::too_many_arguments)]
+fn pay_from_pool<'info>(
+    q: Option<&QuoteLeg<'_, 'info>>,
+    pool: &Account<'info, Pool>,
+    pool_seeds: &[&[u8]],
+    dest_sol: &AccountInfo<'info>,
+    dest_quote: Option<&InterfaceAccount<'info, TokenAccount>>,
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    match q {
+        None => debit_pool(pool, dest_sol, amount),
+        Some(q) => {
+            let to = dest_quote.ok_or(DexError::QuoteVaultMissing)?;
+            token_interface::transfer_checked(
+                CpiContext::new_with_signer(
+                    q.program.clone(),
+                    TransferChecked {
+                        from: q.pool_vault.clone(),
+                        mint: q.mint.clone(),
+                        to: to.to_account_info(),
+                        authority: pool.to_account_info(),
+                    },
+                    &[pool_seeds],
+                ),
+                amount,
+                q.decimals,
+            )
+        }
+    }
+}
+
+/// The accounts a quote-denominated leg needs, gathered once so the eight call
+/// sites take one argument instead of six.
+pub struct QuoteLeg<'a, 'info> {
+    pub program: AccountInfo<'info>,
+    pub mint: AccountInfo<'info>,
+    pub user_quote: AccountInfo<'info>,
+    pub pool_vault: AccountInfo<'info>,
+    pub decimals: u8,
+    pub _marker: core::marker::PhantomData<&'a ()>,
 }
 
 /* ── Helper: debit SOL from the program-owned Pool PDA ───────────────────── */
@@ -1054,27 +1189,41 @@ pub struct ModifyLiquidity<'info> {
 
 #[derive(Accounts)]
 pub struct Swap<'info> {
+    // ⚠️ EVERY TYPED ACCOUNT IS BOXED, AND THE BUILD SAYS WHY.
+    // With the eight quote accounts added, cargo-build-sbf reported:
+    //   "Swap::try_accounts overflows the maximum allowed frame space by
+    //    accessing an offset 576 bytes greater than the maximum of 4096.
+    //    Estimated function frame size: 4672 bytes. Exceeding the maximum
+    //    stack offset may cause UNDEFINED BEHAVIOR during execution."
+    // That undefined behaviour is not abstract: it surfaced as
+    // ConstraintTokenOwner on `pool_token` with an owner whose first 24 bytes
+    // matched `pool` and whose last 8 did not — a neighbouring stack slot read
+    // as a pubkey. The address was right; the bytes were garbage.
+    //
+    // ⚠️ AND THE BUILD STILL EXITS 0. anchor build prints these as `Error:`
+    // lines and succeeds anyway, so nothing fails until a transaction runs.
+    // Grep the BUILD log for "exceeded max offset", not just the test output.
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
     #[account(
         mut,
         seeds = [POOL_SEED, token_mint.key().as_ref()],
         bump = pool.bump,
         has_one = token_mint,
     )]
-    pub pool: Account<'info, Pool>,
-    pub token_mint: InterfaceAccount<'info, Mint>,
+    pub pool: Box<Account<'info, Pool>>,
+    pub token_mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(
         mut,
         associated_token::mint = token_mint,
         associated_token::authority = pool,
         associated_token::token_program = token_program,
     )]
-    pub pool_token: InterfaceAccount<'info, TokenAccount>,
+    pub pool_token: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut)]
     pub user: Signer<'info>,
     #[account(mut)]
-    pub user_token: InterfaceAccount<'info, TokenAccount>,
+    pub user_token: Box<InterfaceAccount<'info, TokenAccount>>,
     /// CHECK: SOL recipient of the House fee. Constrained to the configured
     /// treasury, so it cannot be redirected by the trader.
     #[account(mut, address = config.treasury)]
@@ -1090,6 +1239,37 @@ pub struct Swap<'info> {
     pub referrer: Option<UncheckedAccount<'info>>,
     pub token_program: Interface<'info, TokenInterface>,
     pub system_program: Program<'info, System>,
+    // ⚠️ APPENDED AFTER system_program ON PURPOSE. ANCHOR MATCHES ACCOUNTS
+    // POSITIONALLY. These were first inserted BEFORE token_program, which
+    // shifted every later slot one position left — and the symptom was
+    // `ConstraintTokenOwner` on `pool_token`, an account that was not the
+    // problem, with two different pubkeys in Left/Right. The launchpad's Buy
+    // struct carries the same warning for the same reason. Anything new goes
+    // at the END.
+    // ── Phase I: the quote side. `pool_quote` is REQUIRED and seeds-bound so
+    // the branch cannot be declined by omitting an account; the rest are
+    // Optional and needed only when it exists.
+    /// CHECK: ["pool_quote", token_mint]. Existence only — empty means SOL.
+    #[account(seeds = [POOL_QUOTE_SEED, token_mint.key().as_ref()], bump)]
+    pub pool_quote: UncheckedAccount<'info>,
+    #[account(mut, seeds = [POOL_QUOTE_VAULT_SEED, token_mint.key().as_ref()], bump)]
+    pub pool_quote_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub quote_mint: Option<Box<InterfaceAccount<'info, Mint>>>,
+    #[account(mut, token::mint = quote_mint, token::authority = user)]
+    pub user_quote: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    /// ⚠️ `token::authority` IS THE WHOLE POINT OF PASSING THESE. The fee
+    /// recipients are WALLETS (treasury is pinned by `address = config.treasury`),
+    /// so on a quote pool each fee needs a token account owned by that wallet.
+    /// Verifying the authority is what stops a caller redirecting a fee leg to
+    /// an account they control while still passing the right wallet.
+    #[account(mut, token::mint = quote_mint, token::authority = treasury)]
+    pub treasury_quote: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    #[account(mut, token::mint = quote_mint)]
+    pub creator_quote: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    #[account(mut, token::mint = quote_mint)]
+    pub referrer_quote: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
+
 }
 
 #[derive(Accounts)]

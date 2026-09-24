@@ -119,6 +119,15 @@ export function deriveDexPoolVault(
 // recipient is encoded as DEX_PROGRAM_ID; a present one as the real (writable)
 // recipient. See programs/sigma-dex/src/lib.rs `Swap`.
 
+/** ["pool_quote", mint] on the DEX. Absent on chain => the pool is
+ *  SOL-denominated; the program reads its EMPTINESS, so it is always sent. */
+function poolQuotePda(mint: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("pool_quote"), mint.toBuffer()],
+    DEX_PROGRAM_ID
+  )[0];
+}
+
 const OPTIONAL_NONE = (): { pubkey: PublicKey; isSigner: boolean; isWritable: boolean } => ({
   pubkey: DEX_PROGRAM_ID,
   isSigner: false,
@@ -167,6 +176,24 @@ export function buildSwapInstruction(args: {
         : OPTIONAL_NONE(),
       { pubkey: args.tokenProgram ?? TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      // ── Phase I quote side (slots 11-18) ──
+      // `pool_quote` is REQUIRED and derivable; its EMPTINESS is what tells the
+      // program the pool is SOL-denominated, so it is always sent. The seven
+      // after it are optional and sent as OPTIONAL_NONE on a SOL pool.
+      //
+      // ⚠️ THESE EXIST BECAUSE verify-client-ordinals CAUGHT THEIR ABSENCE.
+      // The program grew to 19 accounts and this builder still sent 11. Anchor
+      // matches POSITIONALLY, so the gate's own words apply: "every slot from
+      // the first difference onward is wrong and the failure surfaces as a
+      // seed/constraint error naming an account that is not the problem."
+      { pubkey: poolQuotePda(args.mint), isSigner: false, isWritable: false },
+      OPTIONAL_NONE(),
+      OPTIONAL_NONE(),
+      OPTIONAL_NONE(),
+      OPTIONAL_NONE(),
+      OPTIONAL_NONE(),
+      OPTIONAL_NONE(),
+      OPTIONAL_NONE(),
     ],
     data: Buffer.from(
       concatBytes(
