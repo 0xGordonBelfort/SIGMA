@@ -1883,6 +1883,150 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
     assert.isTrue(brs.autoFired, "the one-shot latch did not set");
   });
 
+  // ── HIGH — A LAMPORT RENT TEST MUST NOT DECIDE A QUOTE FEE ───────────────
+  // `swap` computes, unconditionally and BEFORE it has even worked out whether
+  // the pool is quote-denominated:
+  //
+  //     let rent_min = Rent::get()?.minimum_balance(0);
+  //     let creator_lamports  = ctx.accounts.creator.as_ref().map(|c| c.lamports());
+  //     let referrer_lamports = ctx.accounts.referrer.as_ref().map(|r| r.lamports());
+  //     …
+  //     let is_quote = !ctx.accounts.pool_quote.data_is_empty();   // ← LATER
+  //
+  // then hands those to `fold_sub_rent_fees`, which diverts a fee to House when
+  // `recipient_lamports + fee < rent_min`. That guard is correct for a LAMPORT
+  // payout: crediting a system account below rent-exemption would fail, so the
+  // leg is folded rather than reverting the swap.
+  //
+  // On a QUOTE pool the fee is an SPL transfer into a token account that already
+  // exists. The recipient's SOL balance has nothing to do with whether it can be
+  // paid — so a creator whose wallet happens to hold less than ~0.0009 SOL has
+  // their PAIR-ASSET fee taken and given to House, on every trade, forever.
+  // Nothing reverts and nothing logs it.
+  //
+  // Same shape as the criticals again: a real guard, correct in the asset it was
+  // written for, silently wrong in the other.
+  it("a creator with no SOL is still paid their QUOTE fee, not folded to House", async () => {
+    const { mint, quoteMint, creator, buyer, creatorQuote } = await freshQuoteGraduated(7_000);
+
+    // ── Put the creator below the rent floor. ──
+    // fold_sub_rent_fees fires when `lamports + fee < rent_min`, and rent_min
+    // for a 0-data account is ~890,880.
+    //
+    // ⚠️ THE ONLY WAY TO GET THERE IS ZERO, AND FINDING THAT OUT CORRECTED THE
+    // TEST. Draining to a small non-zero balance is IMPOSSIBLE: the runtime
+    // rejects it with "Transaction results in an account with insufficient funds
+    // for rent" — a funded system account may not be left below the minimum.
+    // Transferring the FULL balance is allowed, and deallocates the account.
+    //
+    // So the reachable precondition is a creator wallet that holds nothing —
+    // one that withdrew everything, which is an ordinary thing for a creator to
+    // do. `lamports()` on a non-existent account reads 0, and `creator_quote`
+    // still records its owner pubkey, so the fee leg is fully resolvable. The
+    // bug needs no exotic state, just an empty wallet.
+    const rentMin = await connection.getMinimumBalanceForRentExemption(0);
+    const bal = await connection.getBalance(creator.publicKey);
+    const sink = Keypair.generate();
+    // The PROVIDER pays the fee, so the creator can send its entire balance.
+    await provider.sendAndConfirm!(
+      new anchor.web3.Transaction().add(
+        SystemProgram.transfer({
+          fromPubkey: creator.publicKey,
+          toPubkey: sink.publicKey,
+          lamports: bal,
+        })
+      ),
+      [creator]
+    );
+    const drained = await connection.getBalance(creator.publicKey);
+    assert.isBelow(
+      drained, rentMin,
+      `precondition: the creator must sit below rent-exemption (${drained} vs ${rentMin})`
+    );
+
+    // A trader buys the launch token with the pair asset. Fees come out of the
+    // QUOTE side, so the creator's leg is a token transfer into creatorQuote.
+    const traderQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, buyer.publicKey);
+    const traderToken = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, mint, buyer.publicKey);
+    await mintTo(connection, (provider.wallet as any).payer, quoteMint, traderQuote,
+      provider.wallet.publicKey, 20_000_000_000);
+    const dexTreasuryQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, dexTreasury);
+
+    const creatorQuoteBefore = await tokenBal(creatorQuote);
+    const houseQuoteBefore = await tokenBal(dexTreasuryQuote);
+
+    // ⚠️ THE TRADE HAS TO BE SMALL, AND THE FIRST VERSION OF THIS TEST WAS NOT.
+    // The guard compares a fee against `rent_min` (~890,880) — a LAMPORT
+    // quantity — while on a quote pool the fee is in the pair asset's BASE
+    // UNITS. So the fold only fires when the creator's fee is NUMERICALLY below
+    // that floor, whatever it is worth. At 40 bps that means an input under
+    // ~222,720,000 base units. A 2,000,000,000 input yields a 8,000,000 fee,
+    // sails past the floor, and the test passed against the BUGGY program —
+    // which is exactly the false green this repo keeps catching.
+    //
+    // 50,000,000 in (50 tokens at 6 decimals) => a 200,000 creator fee, well
+    // under the floor. That is an ordinary small trade, not a contrived one.
+    const QUOTE_IN = 50_000_000n;
+    const CREATOR_BPS = 40n;   // STD_CREATOR_FEE_BPS
+    const HOUSE_BPS = 60n;     // STD_HOUSE_FEE_BPS
+    const REFERRAL_BPS = 10n;  // STD_REFERRAL_FEE_BPS — no referrer, folds to House by design
+    await dex.methods
+      .swap(new BN(QUOTE_IN.toString()), new BN(0), true) // quote -> token
+      .accountsPartial({
+        config: dexConfig(),
+        pool: poolPda(mint),
+        tokenMint: mint,
+        poolToken: ataOf(mint, poolPda(mint), true),
+        user: buyer.publicKey,
+        userToken: traderToken,
+        treasury: dexTreasury,
+        creator: creator.publicKey,
+        referrer: null,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        poolQuote: poolQuotePda(mint),
+        poolQuoteVault: poolQuoteVaultPda(mint),
+        quoteMint,
+        userQuote: traderQuote,
+        treasuryQuote: dexTreasuryQuote,
+        creatorQuote,
+        referrerQuote: null,
+        quoteTokenProgram: TOKEN_PROGRAM_ID,
+      })
+      .signers([buyer])
+      .rpc();
+
+    const creatorGain = (await tokenBal(creatorQuote)) - creatorQuoteBefore;
+    const houseGain = (await tokenBal(dexTreasuryQuote)) - houseQuoteBefore;
+
+    assert.isTrue(
+      creatorGain > 0n,
+      `the creator was paid NOTHING in quote while House gained ${houseGain}. ` +
+        `Their SOL balance (${drained} lamports, below the ${rentMin} rent floor) ` +
+        "decided a PAIR-ASSET fee: fold_sub_rent_fees applied a lamport " +
+        "rent-exemption test to an SPL transfer into a token account that already " +
+        "exists. Nothing reverted and nothing logged it."
+    );
+
+    // ── AND HOUSE MUST NOT BE HOLDING THE CREATOR'S LEG. ──
+    // With no referrer, House legitimately takes house + referral = 70 bps. If
+    // the creator's 40 bps had been folded in it would hold 110. Asserting the
+    // ceiling as well as the floor is what separates "the creator got paid" from
+    // "the creator got paid AND the diversion is gone" — a half fix could do the
+    // first by paying out of the wrong leg.
+    const foldedHouse = (QUOTE_IN * (HOUSE_BPS + REFERRAL_BPS + CREATOR_BPS)) / 10_000n;
+    const honestHouse = (QUOTE_IN * (HOUSE_BPS + REFERRAL_BPS)) / 10_000n;
+    assert.isTrue(
+      houseGain < foldedHouse,
+      `House gained ${houseGain}, at or above the ${foldedHouse} it would hold ` +
+        `with the creator's leg folded in (honest figure ~${honestHouse}). The ` +
+        "diversion is still happening."
+    );
+  });
+
   // ── CRITICAL #2 — LP ON A QUOTE POOL MUST BE REDEEMABLE ──────────────────
   // `add_liquidity` branches on `pool_quote`; `remove_liquidity` does not
   // mention it anywhere. It pays the quote side with `debit_pool`, a LAMPORT

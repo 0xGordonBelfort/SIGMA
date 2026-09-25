@@ -463,14 +463,42 @@ pub mod sigma_dex {
         // For folding a fee to House when its recipient would be left sub-rent by
         // the credit (see fold_sub_rent_fees). Captured up front as plain u64s so
         // there's no lingering borrow during the transfers below.
-        let rent_min = Rent::get()?.minimum_balance(0);
-        let creator_lamports = ctx.accounts.creator.as_ref().map(|c| c.lamports());
-        let referrer_lamports = ctx.accounts.referrer.as_ref().map(|r| r.lamports());
-
         // ── Is this a quote-denominated pool? ─────────────────────────────
         // `pool_quote` is required and seeds-bound, so this cannot be forced
         // onto the lamport path by omitting an account.
+        //
+        // ⚠️ READ BEFORE THE LAMPORT BALANCES, AND THAT ORDER IS THE FIX.
+        // This used to be computed AFTER them, which is how the rent test below
+        // came to be applied to quote fees.
         let is_quote = !ctx.accounts.pool_quote.data_is_empty();
+        let rent_min = Rent::get()?.minimum_balance(0);
+
+        // ⚠️ A LAMPORT RENT TEST MUST NOT DECIDE A QUOTE FEE.
+        // `fold_sub_rent_fees` diverts a fee to House when
+        // `recipient_lamports + fee < rent_min`. That is correct for a LAMPORT
+        // payout — crediting a system account below rent-exemption fails, so the
+        // leg is folded rather than reverting the whole swap.
+        //
+        // On a QUOTE pool every fee leg is an SPL transfer into a token account
+        // that already exists (`creator_quote` / `referrer_quote`, both checked
+        // owner-correct above). The recipient's SOL balance has nothing to do
+        // with whether it can be paid. Left as `Some(..)`, a creator whose wallet
+        // happened to hold less than ~0.0009 SOL had their PAIR-ASSET fee taken
+        // and given to House on EVERY trade, permanently, with nothing reverting
+        // and nothing logged.
+        //
+        // `None` makes fold_sub_rent_fees a no-op for that leg — its guards are
+        // `if let Some(bal)` — which is the honest encoding of "this question
+        // does not apply to this asset", rather than a second branch that would
+        // have to be kept in step.
+        let (creator_lamports, referrer_lamports) = if is_quote {
+            (None, None)
+        } else {
+            (
+                ctx.accounts.creator.as_ref().map(|c| c.lamports()),
+                ctx.accounts.referrer.as_ref().map(|r| r.lamports()),
+            )
+        };
         let pool_bump = ctx.accounts.pool.bump;
         let tmint_key = ctx.accounts.token_mint.key();
         let pool_seeds: &[&[u8]] = &[POOL_SEED, tmint_key.as_ref(), &[pool_bump]];
