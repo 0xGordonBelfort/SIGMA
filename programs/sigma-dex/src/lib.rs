@@ -319,8 +319,42 @@ pub mod sigma_dex {
             token_out,
             ctx.accounts.token_mint.decimals,
         )?;
-        // SOL out: pool PDA → provider (direct lamport debit).
-        debit_pool(&ctx.accounts.pool, &ctx.accounts.user.to_account_info(), sol_out)?;
+        // ── QUOTE / SOL OUT: the mirror of add_liquidity's deposit branch ──
+        // ⚠️ WITHOUT THIS BRANCH A QUOTE POOL IS A ONE-WAY DOOR.
+        // `add_liquidity` already branches on `pool_quote`; this instruction did
+        // not mention it, and paid the quote side with `debit_pool`. On a quote
+        // pool `sol_out` counts QUOTE base units (~85e9 at graduation) while the
+        // Pool PDA holds nothing but rent, so `checked_sub` underflowed and the
+        // ENTIRE redemption reverted with MathOverflow. There is no other exit
+        // in the program, so every LP position on every quote pool was
+        // permanent — including the one Big Red's LEG B mints to the creator,
+        // which means the feature handed them a position it could not return.
+        //
+        // Same direction as the token leg above: pool vault → provider, signed
+        // by the Pool PDA, which already authorises `pool_token`.
+        if !ctx.accounts.pool_quote.data_is_empty() {
+            let qm = ctx.accounts.quote_mint.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            let uq = ctx.accounts.user_quote.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            let pv = ctx.accounts.pool_quote_vault.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            let qp = ctx.accounts.quote_token_program.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            token_interface::transfer_checked(
+                CpiContext::new_with_signer(
+                    qp.to_account_info(),
+                    TransferChecked {
+                        from: pv.to_account_info(),
+                        mint: qm.to_account_info(),
+                        to: uq.to_account_info(),
+                        authority: ctx.accounts.pool.to_account_info(),
+                    },
+                    &[pool_seeds],
+                ),
+                sol_out,
+                qm.decimals,
+            )?;
+        } else {
+            // SOL out: pool PDA → provider (direct lamport debit).
+            debit_pool(&ctx.accounts.pool, &ctx.accounts.user.to_account_info(), sol_out)?;
+        }
 
         let p = &mut ctx.accounts.pool;
         p.sol_reserves = p.sol_reserves.checked_sub(sol_out).ok_or(DexError::MathOverflow)?;

@@ -1652,4 +1652,108 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
     const brs: any = await lpAccount.bigRedState.fetch(bigRedStatePda(mint));
     assert.isTrue(brs.autoFired, "the one-shot latch did not set");
   });
+
+  // ── CRITICAL #2 — LP ON A QUOTE POOL MUST BE REDEEMABLE ──────────────────
+  // `add_liquidity` branches on `pool_quote`; `remove_liquidity` does not
+  // mention it anywhere. It pays the quote side with `debit_pool`, a LAMPORT
+  // debit against a Pool PDA that on a quote pool holds nothing but rent — so
+  // the rent-exemption guard refuses and the whole redemption reverts.
+  //
+  // That makes every LP position on a quote pool PERMANENT, with no other exit
+  // in the program. And it is not hypothetical for the creator: the fire test
+  // above proves LEG B mints them LP, so Big Red hands the creator a position
+  // it cannot take back out. Depositing into a one-way door is the fund-trap
+  // shape this codebase treats as a standing rule, not a nice-to-have.
+  it("remove_liquidity returns the QUOTE side, so quote-pool LP is not a one-way door", async () => {
+    const { mint, quoteMint, creator, creatorQuote } = await freshQuoteGraduated(7_000);
+
+    // Fire, so the creator is holding LP exactly as Big Red leaves them.
+    const dexTreasuryQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, dexTreasury);
+    await launchpad.methods
+      .executeBigRed()
+      .accountsPartial(
+        execAccounts(mint, creator.publicKey, creator.publicKey, {
+          bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+          poolQuoteVault: poolQuoteVaultPda(mint),
+          quoteMint,
+          dexTreasuryQuote,
+          creatorQuote,
+          quoteTokenProgram: TOKEN_PROGRAM_ID,
+        } as any)
+      )
+      .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 })])
+      .signers([creator])
+      .rpc();
+
+    const creatorLp = ataOf(lpMintPda(mint), creator.publicKey);
+    const lpHeld = await tokenBal(creatorLp);
+    assert.isTrue(lpHeld > 0n, "precondition: LEG B left the creator holding LP");
+
+    const quoteBefore = await tokenBal(creatorQuote);
+    const tokenBefore = await tokenBal(ataOf(mint, creator.publicKey));
+
+    let threw: unknown = null;
+    try {
+      await dex.methods
+        .removeLiquidity(new BN(lpHeld.toString()), new BN(0), new BN(0))
+        .accountsPartial({
+          config: dexConfig(),
+          pool: poolPda(mint),
+          tokenMint: mint,
+          lpMint: lpMintPda(mint),
+          poolToken: ataOf(mint, poolPda(mint), true),
+          user: creator.publicKey,
+          userToken: ataOf(mint, creator.publicKey),
+          userLp: creatorLp,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+          poolQuote: poolQuotePda(mint),
+          poolQuoteVault: poolQuoteVaultPda(mint),
+          quoteMint,
+          userQuote: creatorQuote,
+          quoteTokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .signers([creator])
+        .rpc();
+    } catch (e) {
+      threw = e;
+    }
+    assert.isNull(
+      threw,
+      "remove_liquidity REVERTED on a quote pool. It pays the quote side with " +
+        "debit_pool, a LAMPORT debit: `sol_out` is ~85e9 QUOTE base units while " +
+        "the Pool PDA holds only rent, so checked_sub underflows and the whole " +
+        "redemption reverts with MathOverflow — BelowRentExempt would be next if " +
+        "it got that far. add_liquidity branches on pool_quote; this instruction " +
+        `never mentions it, so the position can never be withdrawn. Error: ${String(threw).slice(0, 200)}`
+    );
+
+    // Both sides came back, in the pool's own assets.
+    const quoteAfter = await tokenBal(creatorQuote);
+    const tokenAfter = await tokenBal(ataOf(mint, creator.publicKey));
+    assert.isTrue(
+      quoteAfter > quoteBefore,
+      `the QUOTE side did not come back: ${quoteBefore} -> ${quoteAfter}. ` +
+        "A redemption that returns only the launch token pays half the position " +
+        "and silently keeps the rest."
+    );
+    assert.isTrue(
+      tokenAfter > tokenBefore,
+      `the TOKEN side did not come back: ${tokenBefore} -> ${tokenAfter}`
+    );
+    // The LP was actually burned, so this is a redemption and not a free top-up.
+    assert.equal(
+      (await tokenBal(creatorLp)).toString(), "0",
+      "the LP was not burned — value left the pool without the claim being retired"
+    );
+    // And the pool's own books agree with the vault it paid out of.
+    const pool: any = await dexAccount.pool.fetch(poolPda(mint));
+    assert.equal(
+      pool.solReserves.toString(),
+      (await tokenBal(poolQuoteVaultPda(mint))).toString(),
+      "pool.sol_reserves and the quote vault disagree after the withdrawal"
+    );
+  });
 });
