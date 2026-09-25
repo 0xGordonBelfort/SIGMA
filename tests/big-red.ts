@@ -890,6 +890,13 @@ async function reclaimBigRed(creator: Keypair, mint: PublicKey, withSpl: boolean
       // not created an LP mint at all, so passing its PDA would fail with
       // AccountNotInitialized on a perfectly legitimate reclaim.
       lpMint: null,
+      // Phase I quote leg. `quote_config` is required and seeds-bound so Anchor
+      // derives it; these four are Optional and must be STATED. Null here: this
+      // helper drives SOL markets, where the pot is lamports.
+      bigRedQuoteVault: null,
+      creatorQuote: null,
+      quoteMint: null,
+      quoteTokenProgram: null,
     })
     .signers([creator])
     .rpc();
@@ -1268,6 +1275,189 @@ describe("Phase I — a quote market REFUSES the v1 lamport path", () => {
     const sqc = (sellIx?.accounts ?? []).find((a: any) => /^quote_?config$/i.test(a.name));
     assert.isDefined(sqc, "`sell` has no quote_config account");
     assert.notOk((sqc as any).optional, "`sell`'s quote_config is OPTIONAL");
+  });
+});
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// HIGH — THE CREATOR'S QUOTE POT MUST BE RECLAIMABLE.
+//
+// On a quote market the creator's accrued fee leg lands in
+// ["bigred_vault", mint] — an SPL token account in the PAIR ASSET, authority
+// `big_red_vault`. `reclaim_big_red` sweeps three things: the vault's token ATA
+// (LEG B surplus), any LP residue, and spendable LAMPORTS. It never mentions the
+// quote vault, so on a quote market the creator's entire accrued pot has no exit
+// from the one instruction whose whole job is to give it back.
+//
+// Same shape as the three criticals: the code exists, reads correctly, and moves
+// the wrong asset. And it is the creator's OWN money — accrued by the redirect
+// they opted into — behind an instruction that reports success while moving none
+// of it. A silent no-op is worse than a revert here, because the creator is told
+// they reclaimed.
+//
+// The authority is already right: `big_red_quote_vault` is
+// `token::authority = big_red_vault`, the same PDA reclaim already signs for
+// with [BIG_RED_SEED, mint]. Nothing new needs authority — only the accounts.
+// ═══════════════════════════════════════════════════════════════════════════
+describe("Phase I — the creator can reclaim their QUOTE pot", () => {
+  const QDEC = 6;
+
+  it("reclaim_big_red returns the accrued pair-asset pot, not just lamports", async () => {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await airdrop(buyer.publicKey, 20);
+
+    const quoteMint = await createMint(
+      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QDEC
+    );
+    const mint = await createLaunch(creator);
+    await launchpad.methods
+      .initQuoteConfig()
+      .accountsPartial({
+        market: marketPda(mint), quoteMint,
+        quoteConfig: quoteConfigPda(mint), quoteVault: quoteVaultPda(mint),
+        bigRedQuoteVault: bigRedQuoteVaultPda(mint), bigRedVault: bigRedVaultPda(mint),
+        creator: creator.publicKey, quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([creator])
+      .rpc();
+    // Big Red ON so the creator leg is REDIRECTED into the pot rather than paid
+    // straight out — that redirect is the only reason there is anything to
+    // reclaim. AUTO target 0 keeps it from firing.
+    await configureBigRed(creator, mint, true, 10_000, sol(0));
+
+    const buyerQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, buyer.publicKey);
+    const creatorQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, creator.publicKey);
+    const buyerToken = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, mint, buyer.publicKey);
+    await mintTo(connection, (provider.wallet as any).payer, quoteMint, buyerQuote,
+      provider.wallet.publicKey, 50_000_000_000);
+
+    await launchpad.methods
+      .buyV2(new BN(10_000_000_000), new BN(0))
+      .accountsPartial({
+        config: lpConfig(), market: marketPda(mint), quoteConfig: quoteConfigPda(mint),
+        mint, quoteMint, vaultToken: vaultTokenPda(mint), vault: vaultAuthPda(mint),
+        quoteVault: quoteVaultPda(mint), bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+        bigRedState: bigRedStatePda(mint), user: buyer.publicKey, userToken: buyerToken,
+        userQuote: buyerQuote, creator: creator.publicKey, creatorQuote,
+        tokenProgram: TOKEN_PROGRAM_ID, quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([buyer])
+      .rpc();
+
+    const pot = await tokenBal(bigRedQuoteVaultPda(mint));
+    assert.isTrue(pot > 0n, "precondition: the creator leg accrued in the QUOTE pot");
+    const creatorQuoteBefore = await tokenBal(creatorQuote);
+
+    // Reclaim is legal here: the market has not migrated, so the
+    // !enabled || !Graduated || !migrated disjunct holds while Big Red is ON.
+    await launchpad.methods
+      .reclaimBigRed()
+      .accountsPartial({
+        market: marketPda(mint),
+        mint,
+        bigRedVault: bigRedVaultPda(mint),
+        creator: creator.publicKey,
+        vaultToken: null,
+        creatorToken: null,
+        vaultLp: null,
+        creatorLp: null,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        lpMint: null,
+        // The quote leg — the accounts this instruction is missing.
+        bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+        creatorQuote,
+        quoteMint,
+        quoteTokenProgram: TOKEN_PROGRAM_ID,
+      })
+      .signers([creator])
+      .rpc();
+
+    const potAfter = await tokenBal(bigRedQuoteVaultPda(mint));
+    const creatorQuoteAfter = await tokenBal(creatorQuote);
+    assert.equal(
+      potAfter.toString(), "0",
+      `the QUOTE pot did not drain: ${pot} -> ${potAfter}. reclaim_big_red sweeps ` +
+        "the vault's token ATA, LP residue and LAMPORTS, and never mentions " +
+        "big_red_quote_vault — so on a quote market the creator's entire accrued " +
+        "pot has no exit from the instruction that exists to return it, and the " +
+        "call reports SUCCESS while moving none of it."
+    );
+    assert.equal(
+      (creatorQuoteAfter - creatorQuoteBefore).toString(), pot.toString(),
+      `the creator received ${creatorQuoteAfter - creatorQuoteBefore} of a ${pot} pot — ` +
+        "a partial sweep pays some of it back and silently keeps the rest"
+    );
+
+    // ── AND THE SWEEP CANNOT BE SKIPPED BY OMITTING THE ACCOUNTS. ──
+    // The four quote slots are Optional, so a caller can pass null for all of
+    // them. If the branch were gated on "did they pass the accounts" rather than
+    // on the REQUIRED quote_config, that call would return Ok having moved
+    // nothing — which is precisely the silent no-op this commit fixes, reachable
+    // again from the client side. It must REVERT.
+    //
+    // Accrue a second pot so there is something at stake in the attempt.
+    await launchpad.methods
+      .buyV2(new BN(5_000_000_000), new BN(0))
+      .accountsPartial({
+        config: lpConfig(), market: marketPda(mint), quoteConfig: quoteConfigPda(mint),
+        mint, quoteMint, vaultToken: vaultTokenPda(mint), vault: vaultAuthPda(mint),
+        quoteVault: quoteVaultPda(mint), bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+        bigRedState: bigRedStatePda(mint), user: buyer.publicKey, userToken: buyerToken,
+        userQuote: buyerQuote, creator: creator.publicKey, creatorQuote,
+        tokenProgram: TOKEN_PROGRAM_ID, quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([buyer])
+      .rpc();
+    const pot2 = await tokenBal(bigRedQuoteVaultPda(mint));
+    assert.isTrue(pot2 > 0n, "precondition: a second pot accrued");
+
+    let threw: unknown = null;
+    try {
+      await launchpad.methods
+        .reclaimBigRed()
+        .accountsPartial({
+          market: marketPda(mint), mint, bigRedVault: bigRedVaultPda(mint),
+          creator: creator.publicKey,
+          vaultToken: null, creatorToken: null, vaultLp: null, creatorLp: null,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+          lpMint: null,
+          // All four omitted, on a market that HAS a quote pot.
+          bigRedQuoteVault: null, creatorQuote: null,
+          quoteMint: null, quoteTokenProgram: null,
+        })
+        .signers([creator])
+        .rpc();
+    } catch (e) {
+      threw = e;
+    }
+    assert.isNotNull(
+      threw,
+      "reclaim SUCCEEDED on a quote market with every quote account omitted, " +
+        `leaving a ${pot2}-unit pot behind. The branch is gated on the caller's ` +
+        "accounts rather than on the required quote_config, so the silent no-op " +
+        "is reachable again from the client."
+    );
+    assert.match(
+      String(threw),
+      /QuoteVaultMismatch/,
+      `it reverted for another reason. Got: ${String(threw).slice(0, 220)}`
+    );
+    assert.equal(
+      (await tokenBal(bigRedQuoteVaultPda(mint))).toString(), pot2.toString(),
+      "the failed reclaim still moved part of the pot"
+    );
   });
 });
 

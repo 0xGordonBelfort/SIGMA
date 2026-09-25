@@ -1607,6 +1607,66 @@ pub mod sigma_launchpad {
             }
         }
 
+        // ── Sweep the QUOTE pot, if this market has one. ────────────────────
+        // ⚠️ THE CREATOR'S ACCRUED FEES LIVE HERE ON A QUOTE MARKET, AND THIS
+        //    INSTRUCTION USED TO IGNORE THEM ENTIRELY.
+        // The legs above sweep the launch mint and the LP mint; the one below
+        // sweeps lamports. On a quote market the redirect the creator opted into
+        // put every accrued fee into ["bigred_vault", mint] as PAIR-ASSET
+        // tokens, and none of those three touches it — so reclaim returned Ok
+        // having moved nothing. Measured before the fix: a 50,000,000-unit pot
+        // was still 50,000,000 after a successful reclaim.
+        //
+        // Gated on the REQUIRED quote_config rather than on whether the caller
+        // bothered to pass the optionals, so a quote market cannot be reclaimed
+        // as if it were a SOL one.
+        if !ctx.accounts.quote_config.data_is_empty() {
+            let pot = ctx
+                .accounts
+                .big_red_quote_vault
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let dest = ctx
+                .accounts
+                .creator_quote
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let qmint = ctx
+                .accounts
+                .quote_mint
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let qprog = ctx
+                .accounts
+                .quote_token_program
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            // WHERE it lands, checked against the creator this market recorded —
+            // the same check the LP leg makes, for the same reason: a seeds
+            // constraint cannot reach a caller-supplied destination.
+            require!(
+                dest.owner == ctx.accounts.creator.key(),
+                LaunchpadError::WrongTokenAccounts
+            );
+            require!(pot.mint == qmint.key(), LaunchpadError::QuoteVaultMismatch);
+            if pot.amount > 0 {
+                token_interface::transfer_checked(
+                    CpiContext::new_with_signer(
+                        qprog.to_account_info(),
+                        TransferChecked {
+                            from: pot.to_account_info(),
+                            mint: qmint.to_account_info(),
+                            to: dest.to_account_info(),
+                            authority: vault_ai.clone(),
+                        },
+                        &[seeds],
+                    ),
+                    pot.amount,
+                    qmint.decimals,
+                )?;
+            }
+        }
+
         // Sweep spendable lamports (above rent) last.
         let rent_min = Rent::get()?.minimum_balance(0);
         let amount = vault_ai.lamports().saturating_sub(rent_min);
@@ -2922,4 +2982,28 @@ pub struct ReclaimBigRed<'info> {
     /// STAYS OPTIONAL — see the note at the LP sweep. reclaim is reachable on a
     /// launch that never graduated, where the DEX has created no LP mint at all.
     pub lp_mint: Option<InterfaceAccount<'info, Mint>>,
+
+    // ── PHASE I: THE QUOTE POT. APPENDED AFTER EVERY PRE-EXISTING SLOT. ─────
+    /// CHECK: ["quote", mint] on THIS program. Existence only — empty means the
+    /// market is SOL-denominated and there is no quote pot to return.
+    ///
+    /// ⚠️ REQUIRED, so the quote sweep CANNOT BE SKIPPED BY OMISSION. Without
+    /// it the four Optionals below could all be left null on a quote market and
+    /// reclaim would report SUCCESS having moved none of the creator's pot —
+    /// which is what it did before this commit, and is worse than a revert
+    /// because the creator is told they reclaimed.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
+    /// THE POT on a quote market: ["bigred_vault", mint], in the PAIR ASSET.
+    /// Its authority is `big_red_vault` — the same PDA this instruction already
+    /// signs for with [BIG_RED_SEED, mint] — so the quote leg needs no new
+    /// authority, only these accounts.
+    #[account(mut, seeds = [BIG_RED_VAULT_SEED, market.mint.as_ref()], bump)]
+    pub big_red_quote_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    /// Destination. Checked creator-owned in the handler, exactly as the LP leg
+    /// checks `creator_lp` — a seeds constraint cannot reach it.
+    #[account(mut)]
+    pub creator_quote: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub quote_mint: Option<Box<InterfaceAccount<'info, Mint>>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
 }
