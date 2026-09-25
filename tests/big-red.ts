@@ -1322,6 +1322,46 @@ describe("Phase I — DEX quote pools (failing until implemented)", () => {
     );
   });
 
+  // ⚠️ THE QUOTE ACCOUNTS WERE INSERTED, NOT APPENDED, AND NOTHING CAUGHT IT.
+  // c9485fb8 put `pool_quote` and `pool_quote_vault` at ordinals 5 and 6 of
+  // SeedPool, which moved `authority` 5 -> 7 and `token_program` 6 -> 8.
+  // Anchor matches POSITIONALLY, so the shifted `authority` slot is a SIGNER:
+  // deploy the DEX without the launchpad and `migrate`'s CPI puts an
+  // UncheckedAccount where a PDA-constrained Signer is expected. The struct's
+  // own docblock states the invariant it had just broken — "DEPLOY THE LAUNCHPAD
+  // BEFORE THE DEX ... MISSING ones are not [ignored]" — which is true only
+  // while every change is an append.
+  //
+  // It survived because nothing measures it. `seed_pool` has no TS caller (the
+  // market PDA must sign), so verify-client-ordinals cannot see it, and the
+  // launchpad's CPI uses NAMED fields so the compiler renumbers both sides
+  // together and stays silent. Only the deployed pair can disagree.
+  //
+  // A PINNED LIST IS THE RIGHT SHAPE HERE, unusually. Elsewhere in this repo a
+  // hardcoded list is a second source of truth that rots — but the invariant
+  // being asserted IS "this prefix never changes", so the pin failing when
+  // somebody inserts an account is the entire point. Appending is still free.
+  it("seed_pool's pre-Phase-I accounts keep their ordinals — quote accounts go LAST", () => {
+    const before = ["config", "pool", "token_mint", "pool_token", "authority", "token_program"];
+    const got = accountsOf("seed_pool");
+    assert.isAbove(got.length, 0, "could not read seed_pool's accounts from the DEX IDL");
+    assert.deepEqual(
+      got.slice(0, before.length),
+      before,
+      "seed_pool's first six accounts are no longer the six it shipped with. " +
+        "Anchor matches positionally, so an INSERT re-ordinals every later slot — " +
+        "including `authority`, a Signer that migrate's CPI fills with the " +
+        "launchpad's market PDA. Appending is free; inserting breaks the " +
+        `deploy-order invariant this struct documents. Got: ${got.join(", ")}`
+    );
+    const quoteAt = got.findIndex((a) => /quote/i.test(a));
+    assert.isTrue(
+      quoteAt === -1 || quoteAt >= before.length,
+      `a quote account sits at ordinal ${quoteAt}, inside the pre-existing six. ` +
+        `Move it to the END. Got: ${got.join(", ")}`
+    );
+  });
+
   it("seed_pool can hand the pool quote tokens, so a quote market can graduate", () => {
     const seedAccounts = accountsOf("seed_pool");
     assert.isAbove(seedAccounts.length, 0, "seed_pool not found in the DEX IDL");

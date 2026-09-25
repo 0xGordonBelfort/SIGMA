@@ -1428,6 +1428,44 @@ pub struct SeedPool<'info> {
     /// pool: a program can only sign for its own PDAs, and no unprivileged signer
     /// can forge a signature for this off-curve address. Closes the
     /// permissionless-seed exploit (creator hijack + graduation brick).
+    ///
+    /// ⚠️ THIS DOCBLOCK WAS ORPHANED ONTO `pool_quote` FOR THREE COMMITS.
+    /// The quote accounts were inserted directly beneath it, so the security
+    /// rationale for a PDA-constrained SIGNER sat above an UncheckedAccount read
+    /// for existence — and the field it actually describes had no comment at
+    /// all. That is its own hazard: the next reader looking for why `authority`
+    /// is safe found a paragraph about a different account.
+    #[account(
+        seeds = [LAUNCHPAD_MARKET_SEED, token_mint.key().as_ref()],
+        bump,
+        seeds::program = LAUNCHPAD_PROGRAM_ID,
+    )]
+    pub authority: Signer<'info>,
+    /// REQUIRED, not Option<>: `associated_token::token_program` on `pool_token`
+    /// above needs a field to point at, and a constraint cannot reference an
+    /// `Option<>`. Safe only because `authority` is PDA-constrained to the
+    /// launchpad's market, so the `migrate` CPI is the single possible caller.
+    pub token_program: Interface<'info, TokenInterface>,
+
+    // ── PHASE I, APPENDED AFTER EVERY PRE-EXISTING SLOT ──────────────────────
+    // ⚠️ THESE WERE INSERTED AT ORDINALS 5 AND 6 AND THAT WAS A DEPLOY HAZARD.
+    // Anchor matches POSITIONALLY. Sitting before `authority` they moved it
+    // 5 -> 7 and `token_program` 6 -> 8, so a DEX deployed without the matching
+    // launchpad would take `migrate`'s CPI and read an UncheckedAccount into the
+    // slot where a PDA-constrained SIGNER is expected. The invariant below was
+    // already written three lines from the code that broke it.
+    //
+    // Nothing could catch it: `seed_pool` has no TS caller (the market PDA must
+    // sign), so verify-client-ordinals cannot reach it, and the launchpad's CPI
+    // uses NAMED fields — the compiler renumbers both sides together and says
+    // nothing. Only the deployed pair can disagree. tests/big-red.ts now pins
+    // the six pre-Phase-I accounts to their original ordinals.
+    //
+    // ⚠️ DEPLOY THE LAUNCHPAD BEFORE THE DEX. Extra trailing accounts are
+    // IGNORED — measured, a 14-key buy succeeded against 13-account bytecode —
+    // but MISSING ones are not. New launchpad → old DEX works; old launchpad →
+    // new DEX fails every graduation. That asymmetry is exactly why new accounts
+    // go at the END: an append degrades in the safe direction, an insert does not.
     /// CHECK: ["pool_quote", token_mint]. Read for EXISTENCE ONLY — never
     /// deserialized. Empty => SOL-denominated pool. REQUIRED so the quote path
     /// cannot be skipped by omitting an account.
@@ -1441,24 +1479,6 @@ pub struct SeedPool<'info> {
         bump,
     )]
     pub pool_quote_vault: Option<InterfaceAccount<'info, TokenAccount>>,
-    #[account(
-        seeds = [LAUNCHPAD_MARKET_SEED, token_mint.key().as_ref()],
-        bump,
-        seeds::program = LAUNCHPAD_PROGRAM_ID,
-    )]
-    pub authority: Signer<'info>,
-    /// ── APPENDED AND REQUIRED — THIS IS WHAT MAKES THE DEPLOY ORDERED ─────
-    /// `associated_token::token_program` above needs a field to point at, and an
-    /// `Option<>` cannot be referenced from a constraint, so this is required.
-    /// Safe ONLY because `authority` is PDA-constrained to the launchpad's
-    /// market: the launchpad's `migrate` CPI is the single possible caller, and
-    /// it moves in this same commit.
-    ///
-    /// ⚠️ DEPLOY THE LAUNCHPAD BEFORE THE DEX. Extra trailing accounts are
-    /// IGNORED — measured, a 14-key buy succeeded against 13-account bytecode —
-    /// but MISSING ones are not. New launchpad → old DEX works; old launchpad →
-    /// new DEX fails every graduation.
-    pub token_program: Interface<'info, TokenInterface>,
 }
 
 /* ── Unit tests: fee-split arithmetic (host `cargo test -p sigma-dex`) ────── */
