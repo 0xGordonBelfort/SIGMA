@@ -34,7 +34,30 @@ const repo = path.resolve(__dirname, "..");
 const connection = new Connection(RPC, "confirmed");
 const prisma = new PrismaClient();
 const TREASURY = new PublicKey("3ZjdGtXAhygDtqgkK21bbbScjV7QRGsEGJifM298ukDa");
-const LAUNCHPAD_ID = new PublicKey("FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE");
+
+/** ⚠️ THE PROGRAM ID IS READ OUT OF THE IDL, NOT RESTATED HERE.
+ *
+ *  It used to be a base58 literal. The launchpad's `declare_id!` moved to the
+ *  v2 address for the Phase I deploy and this literal stayed on v1 — so market,
+ *  vault, vault_auth and quote_config were all derived under a DIFFERENT
+ *  program than the transaction was sent to. Nothing at build time can see
+ *  that; the accounts just do not exist and the instruction fails on chain.
+ *
+ *  `anchor build` writes `declare_id!` into target/idl/*.json, so reading it
+ *  here makes the id FOLLOW the build. Same pattern as scripts/launchpad-e2e.ts
+ *  and scripts/test-localnet.sh. Requires `anchor build` to have run — a louder
+ *  failure than silently deriving addresses for the wrong program.
+ *
+ *  Hoisted to module scope on purpose: `quoteConfigPda` below closes over it. */
+const launchpadIdlPath = path.join(repo, "target/idl/sigma_launchpad.json");
+if (!fs.existsSync(launchpadIdlPath)) {
+  throw new Error(
+    `missing target/idl/sigma_launchpad.json — run \`anchor build\` first. ` +
+      `This script reads the program id from the IDL so it cannot drift from declare_id!.`
+  );
+}
+const launchpadIdl = JSON.parse(fs.readFileSync(launchpadIdlPath, "utf8"));
+const LAUNCHPAD_ID = new PublicKey(launchpadIdl.address);
 
 /** ["quote", mint] — the market's QuoteConfig sibling.
  *
@@ -58,9 +81,7 @@ async function main() {
   );
   const provider = new anchor.AnchorProvider(connection, new anchor.Wallet(payer), { commitment: "confirmed" });
   anchor.setProvider(provider);
-  const idl = JSON.parse(fs.readFileSync(path.join(repo, "target/idl/sigma_launchpad.json"), "utf8"));
-  idl.address = LAUNCHPAD_ID.toBase58();
-  const launchpad = new anchor.Program(idl, provider);
+  const launchpad = new anchor.Program(launchpadIdl, provider);
 
   const owner = await prisma.user.findFirst({
     where: { username: { not: "" } },

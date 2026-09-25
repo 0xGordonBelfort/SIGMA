@@ -79,8 +79,18 @@ DIAMONDS_WS="$REPO/src/lib/diamonds/onchain/program"
 LIVE=0; [ "${CONFIRM:-}" = "DEPLOY-MAINNET" ] && LIVE=1
 
 # name | crate dir | .so path (repo-relative) | declare_id file | current devnet id
+#
+# ⚠️ THE LAST FIELD IS A CLAIM ABOUT THE PRESENT AND IT WENT STALE ONCE.
+# It said the launchpad's id was Fzxqunrgot… after `declare_id!` had already
+# moved to G9EfRXpp… for the Phase I devnet deploy. Step 6 greps the declare_id
+# file for this value and dies if absent, so the failure was fail-closed rather
+# than a wrong mainnet id — but it halted the deploy at step 6 with a message
+# that reads like corruption ("no longer contains") instead of naming the drift.
+# Step 6 now VERIFIES this field against the file rather than trusting it, so a
+# stale entry is reported as drift before anything is rewritten.
+# scripts/verify-launchpad-id-parity.ts gates the launchpad row directly.
 WHITELIST=(
- "sigma_launchpad|programs/sigma-launchpad|target/deploy/sigma_launchpad.so|programs/sigma-launchpad/src/lib.rs|FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE"
+ "sigma_launchpad|programs/sigma-launchpad|target/deploy/sigma_launchpad.so|programs/sigma-launchpad/src/lib.rs|G9EfRXpp8vioiwqPffEfYaiMggr4F2CAB2iAwrMUzc8c"
  "sigma_dex|programs/sigma-dex|target/deploy/sigma_dex.so|programs/sigma-dex/src/lib.rs|3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
  "bounty_escrow|programs/bounty-escrow|target/deploy/bounty_escrow.so|programs/bounty-escrow/src/lib.rs|4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"
  "prediction_escrow|programs/prediction-escrow|target/deploy/prediction_escrow.so|programs/prediction-escrow/src/lib.rs|5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
@@ -228,13 +238,23 @@ say "   NOTE: after this, HEAD carries MAINNET ids and devnet no longer matches 
 for e in "${WHITELIST[@]}"; do
   IFS='|' read -r NAME DIR SO IDFILE OLDID <<<"$e"
   NEWID=$([ "$LIVE" = "1" ] && solana-keygen pubkey "$KEYS_DIR/${NAME}-mainnet.json" || echo "<mainnet-id>")
-  grep -q "$OLDID" "$REPO/$IDFILE" || die "$IDFILE no longer contains $OLDID — refusing to guess"
+  # Read the id OUT of the file rather than only asserting the pasted one is
+  # there: that turns "the WHITELIST is stale" into a named diagnosis instead of
+  # a bare "no longer contains", which is how the Fzxqunrgot… drift presented.
+  ACTUAL="$(grep -oE 'declare_id!\("[1-9A-HJ-NP-Za-km-z]{32,44}"\)' "$REPO/$IDFILE" | grep -oE '[1-9A-HJ-NP-Za-km-z]{32,44}' || true)"
+  [ -n "$ACTUAL" ] || die "$IDFILE has no declare_id! — refusing to guess"
+  [ "$ACTUAL" = "$OLDID" ] || die "WHITELIST for $NAME is STALE: it says $OLDID, $IDFILE declares $ACTUAL. Update the WHITELIST row; do not edit declare_id! to match it."
   run sed -i '' "s|$OLDID|$NEWID|g" "$REPO/$IDFILE"
   say "   $NAME: $IDFILE  $OLDID → $NEWID"
 done
-LP_OLD="FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE"
+# ⚠️ READ, do not restate. This was a pasted Fzxqunrgot… that constants.rs had
+# already moved off, so the grep below died on a tree that was in fact correct.
+# The cross-pin's whole job is to equal the launchpad's declare_id, and
+# scripts/verify-launchpad-id-parity.ts asserts exactly that, so taking the
+# value from the file is both simpler and one fewer thing to keep in sync.
+LP_OLD="$(grep -oE 'pubkey!\("[1-9A-HJ-NP-Za-km-z]{32,44}"\)' "$REPO/programs/sigma-dex/src/constants.rs" | grep -oE '[1-9A-HJ-NP-Za-km-z]{32,44}' | head -1 || true)"
 LP_NEW=$([ "$LIVE" = "1" ] && solana-keygen pubkey "$KEYS_DIR/sigma_launchpad-mainnet.json" || echo "<mainnet-id>")
-grep -q "$LP_OLD" "$REPO/programs/sigma-dex/src/constants.rs" || die "sigma-dex LAUNCHPAD_PROGRAM_ID pin not found"
+[ -n "$LP_OLD" ] || die "sigma-dex LAUNCHPAD_PROGRAM_ID pin not found"
 run sed -i '' "s|$LP_OLD|$LP_NEW|g" "$REPO/programs/sigma-dex/src/constants.rs"
 say "   CROSS-PIN: sigma-dex constants.rs LAUNCHPAD_PROGRAM_ID → $LP_NEW"
 

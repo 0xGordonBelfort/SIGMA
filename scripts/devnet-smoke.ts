@@ -5,9 +5,14 @@
  * moved correctly. Proves the on-chain deployment executes (NOT graduation —
  * that needs ~85 SOL of buys or a low-threshold build; see notes).
  *
- * Uses @coral-xyz/anchor + the generated IDLs, overriding each IDL address with
- * the deployed program id. Funds a fresh buyer by TRANSFER from the payer
- * (devnet airdrops are rate-limited). Idempotent config init (skips if present).
+ * Uses @coral-xyz/anchor + the generated IDLs, and takes each program id FROM
+ * the IDL (see idlOf below) so it cannot drift from `declare_id!`. Funds a fresh
+ * buyer by TRANSFER from the payer (devnet airdrops are rate-limited).
+ * Idempotent config init (skips if present).
+ *
+ * ⚠️ Requires `anchor build` first, and targets whatever id HEAD declares — on
+ * devnet today that is v2, which is deployed but has NO Config and no markets
+ * (docs/deploy-phase-i-devnet.md). Step 1 initializes the config it needs.
  *
  *   SOLANA_RPC_URL=https://api.devnet.solana.com tsx scripts/devnet-smoke.ts
  */
@@ -52,7 +57,37 @@ const connection = new Connection(RPC, "confirmed");
 
 // Real beta treasury (NEXT_PUBLIC_PLATFORM_TREASURY). Fees land here.
 const TREASURY = new PublicKey("3ZjdGtXAhygDtqgkK21bbbScjV7QRGsEGJifM298ukDa");
-const LAUNCHPAD_ID = new PublicKey("FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE");
+
+/** ⚠️ THE PROGRAM IDS ARE READ OUT OF THE IDL, NOT RESTATED HERE.
+ *
+ *  They used to be two base58 literals. The launchpad's moved to the v2 address
+ *  for the Phase I deploy and this literal stayed on v1 — so every PDA below
+ *  (market, vault, vault_auth, quote_config) was derived under a DIFFERENT
+ *  program than the one the transaction was addressed to. That does not error
+ *  at build time and `cargo check` and `verify:all` cannot see it; the accounts
+ *  simply do not exist and the instruction fails on chain, far from the edit.
+ *
+ *  `anchor build` writes the id into target/idl/*.json from `declare_id!`, so
+ *  reading it here makes the id FOLLOW the build instead of restating it.
+ *  scripts/launchpad-e2e.ts does the same; so does scripts/test-localnet.sh.
+ *
+ *  This means the IDL must exist — run `anchor build` first. That is a louder
+ *  and earlier failure than deriving the wrong addresses, which is the trade
+ *  being made on purpose. */
+function idlOf(file: string): any {
+  const at = path.join(repo, "target/idl", file);
+  if (!fs.existsSync(at)) {
+    throw new Error(
+      `missing ${path.relative(repo, at)} — run \`anchor build\` first. ` +
+        `This script reads the program id from the IDL so it cannot drift from declare_id!.`
+    );
+  }
+  return JSON.parse(fs.readFileSync(at, "utf8"));
+}
+
+const launchpadIdl = idlOf("sigma_launchpad.json");
+const dexIdl = idlOf("sigma_dex.json");
+const LAUNCHPAD_ID = new PublicKey(launchpadIdl.address);
 
 /** ["quote", mint] — the market's QuoteConfig sibling.
  *
@@ -63,7 +98,7 @@ const LAUNCHPAD_ID = new PublicKey("FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE
 const quoteConfigPda = (m: PublicKey) =>
   PublicKey.findProgramAddressSync([Buffer.from("quote"), m.toBuffer()], LAUNCHPAD_ID)[0];
 
-const DEX_ID = new PublicKey("3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg");
+const DEX_ID = new PublicKey(dexIdl.address);
 
 /** Failed-check counter. The exit code is derived from it at the end of main() —
  *  this script used to print "✗ FAIL" and still exit 0, which silently defeated
@@ -75,11 +110,6 @@ const ok = (label: string, cond: boolean, extra = "") => {
 };
 const sol = (n: number) => Math.round(n * LAMPORTS_PER_SOL);
 
-function loadIdl(file: string, id: PublicKey) {
-  const idl = JSON.parse(fs.readFileSync(path.join(repo, "target/idl", file), "utf8"));
-  idl.address = id.toBase58();
-  return idl;
-}
 
 async function main() {
   const payer = Keypair.fromSecretKey(
@@ -96,8 +126,8 @@ async function main() {
     commitment: "confirmed",
   });
   anchor.setProvider(provider);
-  const launchpad = new anchor.Program(loadIdl("sigma_launchpad.json", LAUNCHPAD_ID), provider);
-  const dex = new anchor.Program(loadIdl("sigma_dex.json", DEX_ID), provider);
+  const launchpad = new anchor.Program(launchpadIdl, provider);
+  const dex = new anchor.Program(dexIdl, provider);
   const lpAccounts = launchpad.account as Record<string, { fetch: (pk: PublicKey) => Promise<any> }>;
 
   const [lpConfig] = PublicKey.findProgramAddressSync([Buffer.from("config")], LAUNCHPAD_ID);

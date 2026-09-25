@@ -31,7 +31,19 @@ prediction_escrow = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
 # exercise the program that actually ships rather than a mirror of it, and there
 # is no second copy to drift out of sync when one is fixed and the other is not.
 sigma_dex = "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
-sigma_launchpad = "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE"
+# ⚠️ MUST EQUAL `declare_id!` in programs/sigma-launchpad/src/lib.rs, and it did
+# NOT for a while — declare_id moved to v2 for the Phase I deploy and this said
+# v1. It was inert only by luck: `anchor.workspace.X` (node_modules/@coral-xyz/
+# anchor/dist/cjs/workspace.js) looks the program up under
+# `[programs.<provider.cluster>]`, cluster here is "devnet", and sigma_launchpad
+# is not listed under [programs.devnet] — so it fell through to target/idl and
+# took the IDL's address. List it there, or flip the cluster to localnet, and
+# this literal starts OVERRIDING idl.address, which reintroduces exactly the
+# "Attempt to load a program that does not exist" failure that ran 0 tests.
+# `anchor keys sync` also rewrites declare_id! FROM here, so a stale value does
+# not just mislead, it can propagate backwards into the source.
+# scripts/verify-launchpad-id-parity.ts now gates it.
+sigma_launchpad = "G9EfRXpp8vioiwqPffEfYaiMggr4F2CAB2iAwrMUzc8c"
 bounty_escrow = "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"
 
 [programs.devnet]
