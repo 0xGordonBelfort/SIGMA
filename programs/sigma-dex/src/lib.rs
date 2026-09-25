@@ -457,9 +457,6 @@ pub mod sigma_dex {
             Some(_) => Referrer::Payable,
         };
 
-        let mint_key = ctx.accounts.token_mint.key();
-        let pool_seeds: &[&[u8]] = &[POOL_SEED, mint_key.as_ref(), &[ctx.accounts.pool.bump]];
-
         // For folding a fee to House when its recipient would be left sub-rent by
         // the credit (see fold_sub_rent_fees). Captured up front as plain u64s so
         // there's no lingering borrow during the transfers below.
