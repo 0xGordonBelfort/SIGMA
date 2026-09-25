@@ -13,6 +13,7 @@ import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { DEX_PROGRAM_ID, deriveDexPool } from "@/lib/solana/dexPrograms";
 import { decodePoolAccount } from "@/lib/solana/dexPoolDecode";
+import { lpPositionValueUsd } from "@/lib/launchpad/lpValuation";
 import type { LpPositionVM } from "@/lib/portfolio/types";
 import { resolvePortfolioOwners } from "@/lib/portfolio/owners";
 
@@ -104,24 +105,49 @@ export async function GET(req: Request) {
       const walletLp = lpByMint.get(lpMint.toBase58()) ?? 0n;
       if (walletLp === 0n) continue;
 
-      // Pool reserves + total LP supply.
-      const info = await conn.getAccountInfo(pool);
+      // Pool reserves + total LP supply, and WHICH ASSET those reserves are in.
+      //
+      // ⚠️ `Pool.sol_reserves` IS NOT ALWAYS LAMPORTS, AND THIS ROUTE USED TO
+      //    ASSUME IT WAS. It read `(Number(p.solReserves) / 1e9) * solUsd` on
+      //    every pool. On a quote-denominated pool that field counts the PAIR
+      //    ASSET's base units at that mint's decimals, so the figure was wrong
+      //    twice — a 1e9 divisor for a possibly-6-decimal mint, and SOL's price
+      //    for an asset that might be USDC or a tokenised stock. A USDC pool
+      //    holding 85,000 USDC reported roughly $15,300 against a true ~$170,000.
+      //
+      // A pool's denomination is decided by the EXISTENCE of
+      // ["pool_quote", token_mint] and by nothing else — not by the ticker, not
+      // by a config table. Both accounts are read in ONE request rather than two
+      // per pool.
+      const [poolQuote] = PublicKey.findProgramAddressSync(
+        [Buffer.from("pool_quote"), mintPk.toBuffer()],
+        DEX_PROGRAM_ID
+      );
+      const [info, quoteInfo] = await conn.getMultipleAccountsInfo([pool, poolQuote]);
       if (!info) continue;
       const p = decodePoolAccount(info.data);
       if (!p || p.lpSupply === 0n) continue;
+      const isQuotePool = quoteInfo != null;
 
       const share = Number(walletLp) / Number(p.lpSupply);
-      const solSideUsd =
-        solUsd == null ? null : (Number(p.solReserves) / 1e9) * solUsd;
       lpPositions.push({
         poolId: l.mint,
         ticker: l.ticker,
         colorRgb: tintFor(l.mint),
-        // Both legs ≈ equal value in an AMM. null when the oracle was down:
-        // the LP balance and pool share are on-chain facts we still publish,
-        // the USD figure is not, and $0 would understate the portfolio
-        // headline while reading like an answer.
-        valueUsd: solSideUsd == null ? null : share * solSideUsd * 2,
+        // Both legs ≈ equal value in an AMM, hence the doubling inside.
+        // null when the oracle is down AND when the pool is quote-denominated:
+        // the LP balance and pool share are on-chain facts we still publish, the
+        // USD figure is not, and $0 would understate the portfolio headline while
+        // reading like an answer. See lpValuation.ts for why a quote pool
+        // withholds rather than converting.
+        valueUsd: lpPositionValueUsd({
+          walletLp,
+          lpSupply: p.lpSupply,
+          reserves: p.solReserves,
+          assetUsd: solUsd ?? null,
+          assetDecimals: 9,
+          isQuotePool,
+        }),
         sharePct: share * 100,
         feesEarnedUsd: 0,
         aprPct: 0,
