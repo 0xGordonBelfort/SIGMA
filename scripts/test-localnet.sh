@@ -30,6 +30,10 @@
 # Env:
 #   SKIP_BUILD=1   reuse target/deploy/*.so instead of running `anchor build`
 #   KEEP_VALIDATOR=1  leave the validator running afterwards (for debugging)
+#   LOCALNET_PORT=18899  run on an ALTERNATE RPC port — see the block below the
+#                  lock. A second checkout on the same host (a .claude/worktrees/…
+#                  worktree) gets its own validator, faucet, gossip port, ledger
+#                  and lock, and never touches the default one.
 
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -48,6 +52,25 @@ done
 WALLET="${ANCHOR_WALLET:-$HOME/.config/solana/id.json}"
 [ -f "$WALLET" ] || die "no wallet at $WALLET"
 AUTHORITY="$(solana-keygen pubkey "$WALLET")"
+
+# ── AN ALTERNATE PORT IS A SECOND VALIDATOR, NOT A SHARED ONE ────────────────
+# The lock below is keyed to the RPC port (scripts/lib/localnet-lock.mjs reads
+# LOCALNET_PORT), so two ports are two locks and two checkouts can run at once —
+# each with its OWN validator, faucet, gossip port, dynamic port range and
+# ledger. Exported here, BEFORE the lock is taken, so the lock file and the
+# validator agree on which port they are about.
+#
+# ⚠️ ON A NON-DEFAULT PORT THIS SCRIPT NEVER TOUCHES A VALIDATOR IT DID NOT
+# START. The default path may `pkill` every validator on the host because the
+# 8899 lock proves the survivor is an orphan; that proof says nothing about a
+# validator on another port, which belongs to whoever holds THAT lock. The
+# orphan sweep on an alternate port is therefore by port, never by name.
+RPC_PORT="${LOCALNET_PORT:-8899}"
+case "$RPC_PORT" in
+  ''|*[!0-9]*) die "LOCALNET_PORT must be a port number (got '$RPC_PORT')" ;;
+esac
+export LOCALNET_PORT="$RPC_PORT"
+RPC_URL="http://127.0.0.1:${RPC_PORT}"
 
 # ── EXCLUSIVE, MACHINE-GLOBAL, AND TAKEN BEFORE ANYTHING DESTRUCTIVE ─────────
 # ⚠️ THE `pkill` BELOW IS WHY THIS HAS TO COME FIRST.
@@ -175,7 +198,19 @@ for NAME in "${PROGRAM_NAMES[@]}"; do
   PROGRAMS+=("${PID}|target/deploy/${NAME}.so")
 done
 
-ARGS=(--reset --quiet --ledger "$REPO/.anchor/test-ledger")
+ARGS=(--reset --quiet --ledger "$REPO/.anchor/test-ledger" --rpc-port "$RPC_PORT")
+if [ "$RPC_PORT" != "8899" ]; then
+  # Every port the validator binds must move with the RPC port, or the second
+  # validator collides with the first on the defaults (faucet 9900, gossip,
+  # and the TPU/TVU sockets it picks from the dynamic range). Websocket is
+  # RPC+1 by convention; the rest are laid out above it, outside the dynamic
+  # range so nothing it picks can land on them.
+  ARGS+=(
+    --faucet-port "$((RPC_PORT + 1001))"
+    --gossip-port "$((RPC_PORT + 1002))"
+    --dynamic-port-range "$((RPC_PORT + 100))-$((RPC_PORT + 900))"
+  )
+fi
 for e in "${PROGRAMS[@]}"; do
   ID="${e%%|*}"; SO="${e##*|}"
   [ -f "$SO" ] || die "missing $SO — run \`anchor build\` first"
@@ -185,7 +220,18 @@ done
 step "1 · validator"
 # Safe ONLY because we hold the lock: with exclusion established, any validator
 # still listening is an orphan from a run that died, not a live peer's.
-pkill -f solana-test-validator >/dev/null 2>&1 && sleep 2
+if [ "$RPC_PORT" = "8899" ]; then
+  pkill -f solana-test-validator >/dev/null 2>&1 && sleep 2
+else
+  # The 18899 lock says nothing about a validator on 8899 — so only what is
+  # LISTENING ON OUR PORT is an orphan. A validator on any other port is a
+  # live peer's and is left alone.
+  ORPHANS="$(lsof -ti "tcp:${RPC_PORT}" -sTCP:LISTEN 2>/dev/null || true)"
+  if [ -n "$ORPHANS" ]; then
+    say "   · killing orphan(s) on :${RPC_PORT}: $(printf '%s ' $ORPHANS)"
+    kill $ORPHANS >/dev/null 2>&1; sleep 2
+  fi
+fi
 solana-test-validator "${ARGS[@]}" >"$REPO/.anchor/validator.log" 2>&1 &
 VALIDATOR_PID=$!
 # cleanup() and its trap are installed with the lock, above — one handler for
@@ -193,12 +239,12 @@ VALIDATOR_PID=$!
 # second definition to drift from the first.
 
 for i in $(seq 1 45); do
-  solana -u http://127.0.0.1:8899 cluster-version >/dev/null 2>&1 && break
+  solana -u "$RPC_URL" cluster-version >/dev/null 2>&1 && break
   kill -0 "$VALIDATOR_PID" 2>/dev/null || die "validator died on startup — see .anchor/validator.log"
   sleep 1
   [ "$i" = "45" ] && die "validator did not come up in 45s — see .anchor/validator.log"
 done
-say "   ✓ up at http://127.0.0.1:8899 (pid $VALIDATOR_PID)"
+say "   ✓ up at $RPC_URL (pid $VALIDATOR_PID)"
 say "   upgrade authority on all ${#PROGRAMS[@]} programs: $AUTHORITY"
 
 step "2 · authority gate precondition"
@@ -208,7 +254,7 @@ step "2 · authority gate precondition"
 FAILED=0
 for e in "${PROGRAMS[@]}"; do
   ID="${e%%|*}"
-  GOT="$(solana -u http://127.0.0.1:8899 program show "$ID" 2>/dev/null | awk '/^Authority:/{print $2}')"
+  GOT="$(solana -u "$RPC_URL" program show "$ID" 2>/dev/null | awk '/^Authority:/{print $2}')"
   if [ "$GOT" = "$AUTHORITY" ]; then
     say "   ✓ ${ID:0:8}… authority is the provider wallet"
   else
@@ -223,12 +269,25 @@ TARGET=("$@")
 FULL_RUN=0
 [ ${#TARGET[@]} -eq 0 ] && { TARGET=('tests/**/*.ts'); FULL_RUN=1; }
 [ "${BIGRED_FIRING:-0}" = "1" ] && say "   BIGRED_FIRING=1 — firing suites ENABLED (graduate → migrate → execute_big_red)"
+# MOCHA_GREP narrows a run to matching specs (mocha --grep) — for driving one
+# new spec red, then green, without paying for the whole suite each time. A
+# narrowed run is a PARTIAL run whatever the target list says, so it can never
+# stamp: the stamp certifies the full suite and nothing less.
+GREP_ARGS=()
+if [ -n "${MOCHA_GREP:-}" ]; then
+  GREP_ARGS=(--grep "$MOCHA_GREP")
+  FULL_RUN=0
+  say "   MOCHA_GREP=${MOCHA_GREP} — partial run, will not stamp"
+fi
 # Tee'd, because the stamp below has to record WHAT RAN and mocha is the only
 # thing that knows. Grepping the log is not a style choice: `describe.skip`
 # blocks report as pending, and pending specs are invisible to $? .
 SUITE_LOG="$(mktemp -t sigma-suite)"
-ANCHOR_PROVIDER_URL="http://127.0.0.1:8899" ANCHOR_WALLET="$WALLET" \
-  npx mocha --require tsx/cjs -t 1000000 "${TARGET[@]}" 2>&1 | tee "$SUITE_LOG"
+# `${GREP_ARGS[@]+"${GREP_ARGS[@]}"}`: an EMPTY array under `set -u` is an
+# "unbound variable" on bash 3.2 (macOS /bin/bash); this idiom expands to
+# nothing there and to the flags everywhere else.
+ANCHOR_PROVIDER_URL="$RPC_URL" ANCHOR_WALLET="$WALLET" \
+  npx mocha --require tsx/cjs -t 1000000 ${GREP_ARGS[@]+"${GREP_ARGS[@]}"} "${TARGET[@]}" 2>&1 | tee "$SUITE_LOG"
 RC=${PIPESTATUS[0]}
 PASSING="$(sed -n 's/^[[:space:]]*\([0-9]\{1,\}\) passing.*/\1/p' "$SUITE_LOG" | tail -1)"
 PENDING="$(sed -n 's/^[[:space:]]*\([0-9]\{1,\}\) pending.*/\1/p' "$SUITE_LOG" | tail -1)"
