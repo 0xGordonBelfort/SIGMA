@@ -49,6 +49,55 @@ WALLET="${ANCHOR_WALLET:-$HOME/.config/solana/id.json}"
 [ -f "$WALLET" ] || die "no wallet at $WALLET"
 AUTHORITY="$(solana-keygen pubkey "$WALLET")"
 
+# ── EXCLUSIVE, MACHINE-GLOBAL, AND TAKEN BEFORE ANYTHING DESTRUCTIVE ─────────
+# ⚠️ THE `pkill` BELOW IS WHY THIS HAS TO COME FIRST.
+# This script used to open by killing every solana-test-validator on the host
+# with no lock at all. Two checkouts on one machine — a repo plus a
+# .claude/worktrees/… worktree, which is the ordinary state whenever a
+# background task is running — then did this to each other:
+#
+#   1. run A starts its validator on 127.0.0.1:8899
+#   2. run B starts, pkills A's validator, starts its own
+#   3. A's client keeps talking to :8899 and is now querying B'S LEDGER
+#
+# MEASURED 2026-09-25: 17 of 60 specs failed, every one `ConstraintAddress` on
+# `treasury`, because the other worktree's config PDA names a different random
+# treasury. The error named an account that was not the problem. The reverse
+# direction is worse: a run whose specs happen to PASS against the wrong ledger
+# reaches the stamp below and certifies that the full suite validated these
+# program ids, which verify-localnet-freshness then reports as green.
+#
+# The lock is keyed to PORT 8899 ON THIS HOST, not to a path in one checkout —
+# a repo-relative lock would not exclude a sibling worktree, which is exactly
+# the case that broke. Implementation is scripts/lib/exclusive-lock.mjs, which
+# already carries the scars (a TOCTOU create, a stale window that stole locks
+# from LIVE owners, a torn pid read, an unconditional steal that let five
+# processes hold one lock); a second lock written in bash would be a second
+# source of truth about the hardest logic in the repo.
+#
+# The holder pid is THIS SHELL ($$), so liveness tracks the suite run and not
+# the short-lived node process that creates the file.
+LOCK_HELD=0
+cleanup() {
+  if [ -n "${VALIDATOR_PID:-}" ]; then
+    if [ "${KEEP_VALIDATOR:-0}" = "1" ]; then
+      say ""; say "KEEP_VALIDATOR=1 — validator left running (pid $VALIDATOR_PID)"
+    else
+      kill "$VALIDATOR_PID" >/dev/null 2>&1
+      wait "$VALIDATOR_PID" 2>/dev/null
+    fi
+  fi
+  # Released on EVERY exit path, including the `die`s between here and the
+  # validator start — otherwise a failed prereq would leave the host locked for
+  # the full 45-minute stale window.
+  [ "$LOCK_HELD" = "1" ] && node "$REPO/scripts/lib/localnet-lock.mjs" release "$$" || true
+}
+trap cleanup EXIT
+
+node "$REPO/scripts/lib/localnet-lock.mjs" acquire "$$" || exit 1
+LOCK_HELD=1
+say "   ✓ holding the localnet lock ($(node "$REPO/scripts/lib/localnet-lock.mjs" path))"
+
 # Every program a suite touches. The authority is the SAME wallet the tests use
 # as provider, which is the whole point.
 #
@@ -93,18 +142,14 @@ for e in "${PROGRAMS[@]}"; do
 done
 
 step "1 · validator"
+# Safe ONLY because we hold the lock: with exclusion established, any validator
+# still listening is an orphan from a run that died, not a live peer's.
 pkill -f solana-test-validator >/dev/null 2>&1 && sleep 2
 solana-test-validator "${ARGS[@]}" >"$REPO/.anchor/validator.log" 2>&1 &
 VALIDATOR_PID=$!
-cleanup() {
-  if [ "${KEEP_VALIDATOR:-0}" = "1" ]; then
-    say ""; say "KEEP_VALIDATOR=1 — validator left running (pid $VALIDATOR_PID)"
-  else
-    kill "$VALIDATOR_PID" >/dev/null 2>&1
-    wait "$VALIDATOR_PID" 2>/dev/null
-  fi
-}
-trap cleanup EXIT
+# cleanup() and its trap are installed with the lock, above — one handler for
+# both, so there is no window where the validator is running untrapped and no
+# second definition to drift from the first.
 
 for i in $(seq 1 45); do
   solana -u http://127.0.0.1:8899 cluster-version >/dev/null 2>&1 && break
@@ -152,6 +197,28 @@ RC=$?
 # certify nothing, and a stamp from `test-localnet.sh tests/one-file.ts` would
 # claim the whole suite validated those ids when one file did. FULL_RUN is set
 # above from whether any target was passed.
+# ⚠️ AND ONLY IF THE VALIDATOR WE STARTED IS STILL THE ONE THAT ANSWERED.
+# The lock makes a concurrent run unable to kill ours, but it cannot make our
+# validator immortal — it can still die to an OOM, a crash, or somebody's manual
+# pkill. If that happens the client silently fails over to nothing (or to a
+# validator someone started by hand), and a suite that still reported RC=0 would
+# stamp a certification about a machine state that no longer existed.
+#
+# `kill -0` delivers nothing and only asks "is this pid still there". A recycled
+# pid reads as alive, which is the safe direction here: the alternative is
+# refusing to stamp a run that was in fact fine.
+VALIDATOR_ALIVE=1
+kill -0 "$VALIDATOR_PID" 2>/dev/null || VALIDATOR_ALIVE=0
+
+if [ "$RC" = "0" ] && [ "$FULL_RUN" = "1" ] && [ "$VALIDATOR_ALIVE" = "0" ]; then
+  say ""
+  say "   ✗ REFUSING TO STAMP: the suite reported success but the validator we"
+  say "     started (pid $VALIDATOR_PID) is gone. Something killed it mid-run, so"
+  say "     these results describe a machine state that no longer exists."
+  say "     scripts/localnet-validated.json is UNCHANGED — re-run the suite."
+  RC=1
+fi
+
 if [ "$RC" = "0" ] && [ "$FULL_RUN" = "1" ]; then
   {
     printf '{\n'
