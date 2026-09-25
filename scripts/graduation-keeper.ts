@@ -305,14 +305,55 @@ async function main() {
       // destination is a revert, not a fund trap, and the on-chain surface
       // stays free of an init the SOL path would never use. The keeper is
       // where that liveness belongs. Idempotent: a no-op once it exists.
-      const treasuryQuote = EXECUTE
-        ? await createAssociatedTokenAccountIdempotent(
-            connection, payer, quoteMint, platformTreasury,
-            undefined, undefined, quoteTokenProgram
-          )
-        : getAssociatedTokenAddressSync(
-            quoteMint, platformTreasury, true, quoteTokenProgram
+      //
+      // ⚠️ ONE DERIVATION, AND THE CREATE IS CHECKED AGAINST IT.
+      // This was two derivations that disagreed. The create call read
+      //     (connection, payer, mint, owner, undefined, undefined, qtp)
+      // and spl-token 0.4.14's signature is
+      //     (connection, payer, mint, owner, confirmOptions?, programId?,
+      //      associatedTokenProgramId?, allowOwnerOffCurve?)
+      // so `quoteTokenProgram` landed in associatedTokenProgramId, programId
+      // silently defaulted to TOKEN_PROGRAM_ID, and allowOwnerOffCurve
+      // defaulted to false while the dry-run branch below passed true.
+      //
+      // Measured, both wrong, for a plain SPL mint as well as Token-2022:
+      //   intended 8mfLwiQo9hf6ViVKqP3GVhPHcYtBf9cQ7p6soDgLmnwe
+      //   derived  Fz4LpfAGgThtYL58YTQrEJXwuLLCK8d6Coh6HTVgPHDv
+      // The instruction was addressed to the token program with the ATA
+      // program's account layout, so it could only fail — and the keeper is the
+      // only thing that graduates a market in production, so no quote market
+      // could be cranked at all. The dry run printed a DIFFERENT address than
+      // the execute run tried to create, which is how it read as fine.
+      //
+      // The shape is the fix: derive ONCE, pass the derived address nowhere the
+      // library can re-derive it differently, and ASSERT the library agreed. A
+      // future slot slip throws here instead of creating an account elsewhere.
+      const treasuryQuote = getAssociatedTokenAddressSync(
+        quoteMint,
+        platformTreasury,
+        true, // the treasury may be a PDA (a multisig vault); both branches agree
+        quoteTokenProgram
+      );
+      if (EXECUTE) {
+        const created = await createAssociatedTokenAccountIdempotent(
+          connection,
+          payer,
+          quoteMint,
+          platformTreasury,
+          undefined, // confirmOptions
+          quoteTokenProgram, // programId  ← the slot that was wrong
+          undefined, // associatedTokenProgramId ← where it used to land
+          true // allowOwnerOffCurve
+        );
+        if (!created.equals(treasuryQuote)) {
+          throw new Error(
+            `treasury quote ATA mismatch: derived ${treasuryQuote.toBase58()} but ` +
+              `createAssociatedTokenAccountIdempotent returned ${created.toBase58()}. ` +
+              `The argument slots disagree with the derivation — do not send ` +
+              `graduate with either address.`
           );
+        }
+      }
       quote = {
         marketQuoteVault, poolQuoteVault, quoteMint, quoteTokenProgram, treasuryQuote,
       };
