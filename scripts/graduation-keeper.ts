@@ -73,6 +73,7 @@ import {
   createAssociatedTokenAccountIdempotent,
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
+import { classifyMarketDenomination } from "../src/lib/launchpad/quoteDenomination";
 
 const repo = path.resolve(__dirname, "..");
 const RPC = process.env.SOLANA_RPC_URL ?? "http://127.0.0.1:8899";
@@ -274,10 +275,24 @@ async function main() {
     // ⚠️ THE KEEPER IS THE ONLY THING THAT GRADUATES A MARKET IN PRODUCTION.
     // `graduate` pays the protocol leg, and `migrate` moves the LP leg, in the
     // asset the market was PAIRED in. Passing nulls for a market that has a
-    // QuoteConfig does not degrade gracefully — both instructions fail with
-    // QuoteVaultMismatch, and a market that cannot be cranked is a market
-    // whose curve proceeds are stuck. So resolve the quote leg from the chain,
-    // per market, rather than assuming SOL.
+    // QuoteConfig does not degrade gracefully — both instructions revert with
+    // QuoteVaultMismatch, and a market that cannot be cranked is a market whose
+    // curve proceeds are stuck. So resolve the leg from the chain, per market.
+    //
+    // ⚠️ AND A FAILURE TO ESTABLISH THAT IS NOT "SOL". This was a
+    // `try { fetch(); …; } catch { /* No QuoteConfig => SOL-denominated */ }`,
+    // which is true of exactly ONE of the ways the block could throw. An RPC
+    // 429, a layout change, or a blockhash expiry on the ATA write that shared
+    // the try all classified a QUOTE market as SOL — and the dry run took the
+    // other side of a ternary inside that block, so it printed "QUOTE market"
+    // while the execute run decided SOL. The two runs disagreed about what the
+    // market IS, silently.
+    //
+    // classifyMarketDenomination answers "sol" ONLY on a definitive absence and
+    // propagates everything else, so an indeterminate market lands in the
+    // per-market catch below and is SKIPPED with its real error. Driven by
+    // scripts/verify-keeper-quote-detection.ts, which is the only automated
+    // coverage this file has.
     const [quoteConfigPda] = PublicKey.findProgramAddressSync(
       [Buffer.from("quote"), mint.toBuffer()],
       LAUNCHPAD_ID
@@ -290,76 +305,57 @@ async function main() {
       treasuryQuote: PublicKey;
     } | null = null;
     try {
-      const qc: any = await (lpAccounts as any).quoteConfig.fetch(quoteConfigPda);
-      const quoteMint: PublicKey = new PublicKey(qc.quoteMint);
-      const quoteTokenProgram: PublicKey = new PublicKey(qc.quoteTokenProgram);
-      const [marketQuoteVault] = PublicKey.findProgramAddressSync(
-        [Buffer.from("quote_vault"), mint.toBuffer()],
-        LAUNCHPAD_ID
-      );
-      const [poolQuoteVault] = PublicKey.findProgramAddressSync(
-        [Buffer.from("pool_quote_vault"), mint.toBuffer()],
-        DEX_ID
-      );
-      // `graduate` will not create this — it is retryable, so a missing
-      // destination is a revert, not a fund trap, and the on-chain surface
-      // stays free of an init the SOL path would never use. The keeper is
-      // where that liveness belongs. Idempotent: a no-op once it exists.
-      //
-      // ⚠️ ONE DERIVATION, AND THE CREATE IS CHECKED AGAINST IT.
-      // This was two derivations that disagreed. The create call read
-      //     (connection, payer, mint, owner, undefined, undefined, qtp)
-      // and spl-token 0.4.14's signature is
-      //     (connection, payer, mint, owner, confirmOptions?, programId?,
-      //      associatedTokenProgramId?, allowOwnerOffCurve?)
-      // so `quoteTokenProgram` landed in associatedTokenProgramId, programId
-      // silently defaulted to TOKEN_PROGRAM_ID, and allowOwnerOffCurve
-      // defaulted to false while the dry-run branch below passed true.
-      //
-      // Measured, both wrong, for a plain SPL mint as well as Token-2022:
-      //   intended 8mfLwiQo9hf6ViVKqP3GVhPHcYtBf9cQ7p6soDgLmnwe
-      //   derived  Fz4LpfAGgThtYL58YTQrEJXwuLLCK8d6Coh6HTVgPHDv
-      // The instruction was addressed to the token program with the ATA
-      // program's account layout, so it could only fail — and the keeper is the
-      // only thing that graduates a market in production, so no quote market
-      // could be cranked at all. The dry run printed a DIFFERENT address than
-      // the execute run tried to create, which is how it read as fine.
-      //
-      // The shape is the fix: derive ONCE, pass the derived address nowhere the
-      // library can re-derive it differently, and ASSERT the library agreed. A
-      // future slot slip throws here instead of creating an account elsewhere.
-      const treasuryQuote = getAssociatedTokenAddressSync(
-        quoteMint,
-        platformTreasury,
-        true, // the treasury may be a PDA (a multisig vault); both branches agree
-        quoteTokenProgram
-      );
-      if (EXECUTE) {
-        const created = await createAssociatedTokenAccountIdempotent(
-          connection,
-          payer,
+      const denom = await classifyMarketDenomination<PublicKey, { data: Buffer }>({
+        quoteConfigPda,
+        // `getAccountInfo` resolves null ONLY for an absent account and rejects
+        // on transport failure, which is the contract the classifier needs.
+        getAccountInfo: async (k) => await connection.getAccountInfo(k),
+        // Decode via the Anchor coder, not by hand. A layout mismatch THROWS
+        // and must — see the classifier's docblock.
+        decodeQuoteConfig: (acct) =>
+          launchpad.coder.accounts.decode("quoteConfig", acct.data) as {
+            quoteMint: PublicKey;
+            quoteTokenProgram: PublicKey;
+          },
+      });
+      if (denom.kind === "quote") {
+        const quoteMint = new PublicKey(denom.quoteMint);
+        const quoteTokenProgram = new PublicKey(denom.quoteTokenProgram);
+        const [marketQuoteVault] = PublicKey.findProgramAddressSync(
+          [Buffer.from("quote_vault"), mint.toBuffer()],
+          LAUNCHPAD_ID
+        );
+        const [poolQuoteVault] = PublicKey.findProgramAddressSync(
+          [Buffer.from("pool_quote_vault"), mint.toBuffer()],
+          DEX_ID
+        );
+        // ⚠️ DERIVED HERE, CREATED LATER. This is an ADDRESS, not a write.
+        // See the create call further down: it now sits after the
+        // already-migrated and threshold checks, because a write inside the
+        // classification probe sent an ATA transaction per quote market per
+        // pass — including for markets the very next lines skip — and any
+        // failure of that write was read as "this is a SOL market".
+        const treasuryQuote = getAssociatedTokenAddressSync(
           quoteMint,
           platformTreasury,
-          undefined, // confirmOptions
-          quoteTokenProgram, // programId  ← the slot that was wrong
-          undefined, // associatedTokenProgramId ← where it used to land
-          true // allowOwnerOffCurve
+          true, // the treasury may be a PDA (a multisig vault)
+          quoteTokenProgram
         );
-        if (!created.equals(treasuryQuote)) {
-          throw new Error(
-            `treasury quote ATA mismatch: derived ${treasuryQuote.toBase58()} but ` +
-              `createAssociatedTokenAccountIdempotent returned ${created.toBase58()}. ` +
-              `The argument slots disagree with the derivation — do not send ` +
-              `graduate with either address.`
-          );
-        }
+        quote = {
+          marketQuoteVault, poolQuoteVault, quoteMint, quoteTokenProgram, treasuryQuote,
+        };
+        console.log(`  · ${short}: QUOTE market — pair ${quoteMint.toBase58().slice(0, 8)}…`);
       }
-      quote = {
-        marketQuoteVault, poolQuoteVault, quoteMint, quoteTokenProgram, treasuryQuote,
-      };
-      console.log(`  · ${short}: QUOTE market — pair ${qc.quoteMint.toString().slice(0, 8)}…`);
-    } catch {
-      // No QuoteConfig => SOL-denominated, the path every existing market takes.
+    } catch (e) {
+      // INDETERMINATE, which is not SOL. Skip it and say why — the next pass
+      // retries, and nothing has been sent on a guess.
+      console.log(
+        `  · ${short}: cannot establish denomination, skipping — ${
+          e instanceof Error ? e.message : e
+        }`
+      );
+      skipped++;
+      continue;
     }
 
     // Read on-chain market state — the authoritative signal (DB status lags).
@@ -412,6 +408,50 @@ async function main() {
     }
 
     try {
+      // ── 0. The treasury's account in the pair asset, created ONCE, HERE. ──
+      // `graduate` pays the protocol leg in the market's own asset and will not
+      // create the destination itself: it is retryable, so a missing account is
+      // a revert-and-retry rather than a fund trap, and the on-chain surface
+      // stays free of an init the SOL path would never use. The keeper owns that
+      // liveness. Idempotent — a no-op once it exists.
+      //
+      // ⚠️ AFTER THE SKIP CHECKS, NOT INSIDE THE DENOMINATION PROBE.
+      // It used to sit in the probe, which meant an ATA transaction per quote
+      // market PER PASS — including for markets `isMigrated` or the threshold
+      // check skips two screens above — and, worse, a failure of that write was
+      // caught by the probe's `catch` and read as "this is a SOL market". A
+      // network write does not belong in a question.
+      //
+      // ⚠️ ONE DERIVATION, AND THE CREATE IS CHECKED AGAINST IT.
+      // `quote.treasuryQuote` was derived at classification time. spl-token
+      // 0.4.14's signature is (connection, payer, mint, owner, confirmOptions?,
+      // programId?, associatedTokenProgramId?, allowOwnerOffCurve?) and this
+      // call once passed `(…, undefined, undefined, quoteTokenProgram)`, so the
+      // token program landed in associatedTokenProgramId and programId
+      // defaulted. Both derivations were wrong, for a plain SPL mint as well as
+      // Token-2022 (intended 8mfLwiQo…, derived Fz4LpfAG…). Assert agreement so
+      // a future slot slip throws instead of creating an account elsewhere.
+      if (quote) {
+        const created = await createAssociatedTokenAccountIdempotent(
+          connection,
+          payer,
+          quote.quoteMint,
+          platformTreasury,
+          undefined, // confirmOptions
+          quote.quoteTokenProgram, // programId  ← the slot that was wrong
+          undefined, // associatedTokenProgramId ← where it used to land
+          true // allowOwnerOffCurve
+        );
+        if (!created.equals(quote.treasuryQuote)) {
+          throw new Error(
+            `treasury quote ATA mismatch: derived ${quote.treasuryQuote.toBase58()} ` +
+              `but createAssociatedTokenAccountIdempotent returned ${created.toBase58()}. ` +
+              `The argument slots disagree with the derivation — do not send ` +
+              `graduate with either address.`
+          );
+        }
+      }
+
       // 1. graduate (skip if already graduated on-chain).
       if (!isGraduated) {
         const sig = await launchpad.methods
