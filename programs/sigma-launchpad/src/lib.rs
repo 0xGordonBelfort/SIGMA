@@ -2149,6 +2149,30 @@ pub mod sigma_launchpad {
     pub fn init_quote_config(ctx: Context<InitQuoteConfig>) -> Result<()> {
         let m = &ctx.accounts.market;
         require!(m.status == MarketStatus::Active && !m.finalized, LaunchpadError::NotActive);
+        // ⚠️ FAIRLAUNCH ONLY, BECAUSE THE OTHER MODES HAVE NO BUY PATH AT ALL.
+        // buy_v2's own docblock already settled the policy — "FAIRLAUNCH ONLY,
+        // DELIBERATELY … whether a quote-denominated presale should exist is a
+        // product decision nobody has made. Refused loudly rather than
+        // half-supported." This is the boundary where that refusal belongs.
+        // Enforced only at buy time, it produced exactly the half-support the
+        // docblock says it avoided:
+        //   • `buy_v2` refuses a presale mode (QuoteBuyFairLaunchOnly)
+        //   • `buy` is the ONLY contribution path for PresaleFixed and
+        //     PresaleWhitelist, and refuses a quote market (QuoteMarketUseV2)
+        //     because it would credit LAMPORTS to a quote-denominated curve
+        // Both doors shut, by two correct changes that never met. The market was
+        // bricked at creation with no instruction able to take money, while the
+        // creator had already paid non-refundable rent for QuoteConfig, the
+        // curve's quote vault and Big Red's quote vault — none of which has a
+        // close path. `init` means there was no second attempt on that mint.
+        //
+        // Same error as buy_v2, deliberately: one restriction stated once, so the
+        // message at creation is the message the first buy would have given. A
+        // new variant would let the two drift.
+        require!(
+            matches!(m.launch_mode, LaunchMode::FairLaunch),
+            LaunchpadError::QuoteBuyFairLaunchOnly
+        );
         // "Untouched" measured on every accumulator that can hold value, not
         // just the headline one. A presale contribution is funds too.
         require!(

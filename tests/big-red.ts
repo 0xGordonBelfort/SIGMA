@@ -1287,6 +1287,101 @@ describe("Phase I — a quote market REFUSES the v1 lamport path", () => {
 
 
 // ═══════════════════════════════════════════════════════════════════════════
+// MEDIUM — A QUOTE MARKET WITH NO BUY PATH MUST NOT BE CREATABLE.
+//
+// `init_quote_config` checked status, finalized, and that no accumulator had
+// taken value. It did NOT check `launch_mode`. So a PresaleFixed launch could be
+// given a quote asset — and then had no way to take money at all:
+//
+//   • `buy_v2` is FairLaunch-only by an explicit require
+//     (QuoteBuyFairLaunchOnly), and its docblock says why: "whether a
+//     quote-denominated presale should exist is a product decision nobody has
+//     made. Refused loudly rather than half-supported."
+//   • `buy` is the ONLY contribution path for PresaleFixed, and it refuses a
+//     quote market outright (QuoteMarketUseV2 — the critical-#1 gate, which is
+//     correct and must stay: it would credit lamports to a quote-denominated
+//     curve).
+//
+// Both doors shut, by two correct changes that never met. The launch was bricked
+// at creation, and the creator had already paid rent for QuoteConfig, the curve's
+// quote vault and Big Red's quote vault — stranded, because none of those PDAs
+// has a close path. `init_quote_config` is also `init`, so there was no second
+// attempt on that mint.
+// ═══════════════════════════════════════════════════════════════════════════
+describe("Phase I — init_quote_config refuses a launch mode with no buy path", () => {
+  const QDEC = 6;
+
+  it("a PresaleFixed launch cannot be given a quote asset", async () => {
+    const creator = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    const quoteMint = await createMint(
+      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QDEC
+    );
+
+    // A PresaleFixed launch — the mode whose only buy path is the v1 lamport one.
+    const mintKp = Keypair.generate();
+    const mint = mintKp.publicKey;
+    await launchpad.methods
+      .createLaunch({ presaleFixed: {} }, Array(32).fill(0))
+      .accountsPartial({
+        config: lpConfig(),
+        market: marketPda(mint),
+        mint,
+        vaultToken: vaultTokenPda(mint),
+        vault: vaultAuthPda(mint),
+        bigRedState: bigRedStatePda(mint),
+        creator: creator.publicKey,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        rent: SYSVAR_RENT_PUBKEY,
+      })
+      .signers([creator, mintKp])
+      .rpc();
+    const m = await lpAccount.market.fetch(marketPda(mint));
+    assert.isTrue(
+      Object.keys(m.launchMode)[0].toLowerCase().includes("presale"),
+      `precondition: the launch is a presale mode, got ${JSON.stringify(m.launchMode)}`
+    );
+
+    let threw: unknown = null;
+    try {
+      await launchpad.methods
+        .initQuoteConfig()
+        .accountsPartial({
+          market: marketPda(mint), quoteMint,
+          quoteConfig: quoteConfigPda(mint), quoteVault: quoteVaultPda(mint),
+          bigRedQuoteVault: bigRedQuoteVaultPda(mint), bigRedVault: bigRedVaultPda(mint),
+          creator: creator.publicKey, quoteTokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([creator])
+        .rpc();
+    } catch (e) {
+      threw = e;
+    }
+    assert.isNotNull(
+      threw,
+      "init_quote_config ACCEPTED a PresaleFixed launch. buy_v2 refuses that mode " +
+        "(QuoteBuyFairLaunchOnly) and buy refuses a quote market " +
+        "(QuoteMarketUseV2), so the market now has no way to take money — and the " +
+        "creator has paid non-refundable rent for three PDAs on a launch that is " +
+        "bricked at creation. `init` means there is no second attempt."
+    );
+    assert.match(
+      String(threw),
+      /QuoteBuyFairLaunchOnly/,
+      `it reverted for another reason. Got: ${String(threw).slice(0, 220)}`
+    );
+    // And nothing was created, so no rent was taken.
+    assert.isNull(
+      await connection.getAccountInfo(quoteConfigPda(mint)),
+      "QuoteConfig exists despite the revert — rent was taken for a bricked market"
+    );
+  });
+});
+
+
+// ═══════════════════════════════════════════════════════════════════════════
 // MEDIUM — A TOP-UP MUST LAND WHERE THE FIRE READS.
 //
 // `top_up_big_red` was a pure System transfer into ["bigred", mint], and its
