@@ -79,10 +79,24 @@ export const AUDIT_META = {
   method:
     "16 area auditors + adversarial verification per finding, then three waves of file-partitioned fix agents with a typecheck and route sweep gating every commit.",
   scope: "~1050 TS/TSX files · 208 API routes · 3175-line Prisma schema",
-  counts: {"fixed":135,"open":66,"partial":4,"closed":8},
+  counts: {"fixed":135,"open":67,"partial":4,"closed":8},
 };
 
 export const FINDINGS: Finding[] = [
+  {
+    id: "F215",
+    title: `Terminal board coerces a WITHHELD USD figure to 0, so a quote market renders $0.00`,
+    severity: "medium",
+    category: "correctness",
+    area: "api-terminal",
+    status: "open",
+    disposition: "needs-decision",
+    description: `Found 2026-09-27 on feat/dex-quote-bigred by the second adversarial review of that branch. aggregateSweep.ts now WITHHOLDS lastPriceUsd / marketCapUsd / volume24hUsd on a quote-denominated market (commit 2d39f363), because those columns were being computed as reserves/1e9 times the SOL/USD oracle - wrong on the divisor and on the asset, measured ~1,200x off for a 6-decimal pair asset, and written with a fresh updatedAt so it never looked stale. That fix is at the source and is complete: the fabricated number is no longer produced. What remains is the consumer. /api/terminal/board reads those now-null columns and coerces each to 0, so a quote market is served to the board as $0.00 rather than as "no figure". That is strictly better than the plausible wrong price it replaced - it no longer masquerades as a valuation, and the board's nulls-last ordering sinks those rows - but $0.00 is still a fabricated number on a money surface, and src/lib/launchpad/usdDisplay.ts sets the house rule it violates: a figure that cannot be derived is WITHHELD, never shown as a substitute value.`,
+    file: "src/app/api/terminal/board/route.ts",
+    lines: "119,131-133",
+    evidence: `board/route.ts:119 "const priceUsd = row.lastPriceUsd ? Number(row.lastPriceUsd) : 0;" and :131-133 the same shape for marketCapUsd / volume24hUsd / change24hPct. TerminalApiToken declares priceUsd: number, marketCapUsd: number, volumeUsd24h: number, change24hPct: number (src/lib/terminal/source.ts:106-111), and source.ts:256 does arithmetic on it ("api.priceUsd / (solUsd ?? SOL_USD_FALLBACK)"). grep -rl priceUsd src/components src/app -> 85 files. TokenLaunch has no denomination column; pairUsdc (prisma/schema.prisma:152) is a create-time UI intent flag, not the on-chain QuoteConfig, so it cannot be used to filter these rows without reintroducing the shape-vs-provenance error the branch spent two reviews removing.`,
+    dispositionNote: `Deliberately deferred 2026-09-27 by founder decision, with the reasoning recorded: $0.00 sorts to the bottom and reads as "no data" rather than as a valuation, so it is a visible placeholder rather than a lie, and the real fix is a round that deserves its own testing instead of riding along on a data-integrity commit. The fix is "number | null" on TerminalApiToken.priceUsd / marketCapUsd / volumeUsd24h / change24hPct plus the withheld rendering usdDisplay.ts already defines (USD_WITHHELD), then the 85 consuming files. It is NOT blocked on infrastructure or on the chain - only on scheduling that display round. Two things must land with it or the fabricated figure simply relocates: source.ts:256's division by priceUsd needs a null guard, and any sort or format path that assumes a number needs the withheld case. Note the paired risk this entry exists to prevent: the same defect was "fixed" once in /api/portfolio/lp (d13a1efe) while aggregateSweep.ts - the product's actual price source - was missed for another four days, so a partial fix in this class has already gone unnoticed once.`,
+  },
   {
     id: "F214",
     title: `In-process rate limiter is not a spend ceiling on Vercel — two Anthropic-billed routes are effectively unmetered`,
