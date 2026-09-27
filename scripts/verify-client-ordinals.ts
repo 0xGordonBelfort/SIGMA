@@ -81,6 +81,13 @@ function loadIdl(file: string): Idl | null {
   return JSON.parse(fs.readFileSync(p, "utf8")) as Idl;
 }
 
+/** Some programs live outside the workspace and keep their own target/idl. */
+function loadIdlAt(rel: string): Idl | null {
+  const p = path.join(ROOT, rel);
+  if (!fs.existsSync(p)) return null;
+  return JSON.parse(fs.readFileSync(p, "utf8")) as Idl;
+}
+
 const K = (n: number) => new PublicKey(new Uint8Array(32).fill(n || 1));
 const MINT = K(2), USER = K(3), TREASURY = K(4), CREATOR = K(5), TOKEN = K(6);
 
@@ -100,9 +107,50 @@ if (!lpIdl || !dexIdl) {
 process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID = lpIdl.address;
 process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID = dexIdl.address;
 
+/* ── THE OTHER THREE PROGRAMS THE WEB CLIENT CALLS ────────────────────────────
+ * ⚠️ THIS GATE MEASURED TWO PROGRAMS WHILE THE CLIENT CALLED FIVE.
+ * src/ has no Anchor `.methods` and no `new anchor.Program` at all — verified —
+ * so every web call goes through a hand-rolled TransactionInstruction with a
+ * POSITIONAL key list. Seven of those (launchpad + DEX) were measured here.
+ * Seventeen were not:
+ *
+ *   src/lib/escrow/programs.ts            5  prediction-escrow  (Predictions)
+ *   src/lib/bagwork/escrow.ts             5  bounty-escrow      (Bag Work)
+ *   src/lib/diamonds/onchain/settlement.ts 7 diamonds-settlement (Diamonds/NFT)
+ *
+ * All three are live product surfaces, and all three fail the same way the
+ * launchpad did eight times this round: add an account to `place_bet` and the
+ * builder keeps its old key list until somebody actually trades a prediction
+ * market. Anchor matches POSITIONALLY, so the symptom is a seed or constraint
+ * error naming an account that is not the problem.
+ *
+ * The network selector matters: these modules read
+ * NEXT_PUBLIC_*_PROGRAM_ID or the _MAINNET variant depending on
+ * NEXT_PUBLIC_SOLANA_NETWORK. Pin it to devnet and point each id at the IDL's
+ * OWN address, so the builders derive real PDAs instead of a default sentinel.
+ */
+const predIdl = loadIdl("prediction_escrow.json");
+const bountyIdl = loadIdl("bounty_escrow.json");
+const diamondsIdl = loadIdlAt("src/lib/diamonds/onchain/program/target/idl/diamonds_settlement.json");
+check(!!predIdl, "target/idl/prediction_escrow.json is present");
+check(!!bountyIdl, "target/idl/bounty_escrow.json is present");
+check(!!diamondsIdl, "diamonds_settlement.json is present (its own target/idl)");
+if (!predIdl || !bountyIdl || !diamondsIdl) {
+  console.log("\n  Cannot measure a program without its IDL. HARD FAIL, not a skip —\n" +
+              "  the same reason the two above are hard-failed.\n");
+  process.exit(1);
+}
+process.env.NEXT_PUBLIC_SOLANA_NETWORK = "devnet";
+process.env.NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID = predIdl.address;
+process.env.NEXT_PUBLIC_BAGWORK_ESCROW_PROGRAM_ID = bountyIdl.address;
+process.env.NEXT_PUBLIC_DIAMONDS_SETTLEMENT_PROGRAM_ID = diamondsIdl.address;
+
 /* eslint-disable @typescript-eslint/no-var-requires */
 const lp = require("../src/lib/solana/programs");
 const dex = require("../src/lib/solana/dexPrograms");
+const esc = require("../src/lib/escrow/programs");
+const bag = require("../src/lib/bagwork/escrow");
+const dia = require("../src/lib/diamonds/onchain/settlement");
 
 type Case = { ix: string; idl: Idl; build: () => TransactionInstruction; via: string };
 
@@ -137,6 +185,85 @@ for (const name of ["buildSwapInstruction", "buildAddLiquidityInstruction", "bui
     }),
   });
 }
+
+/* ── The other three programs ─────────────────────────────────────────────────
+ * Some of these builders return `{ ix, ... }` rather than a bare instruction, so
+ * each case unwraps its own shape. Where a builder BRANCHES on an argument, both
+ * branches get a case: prediction-escrow's SOL and USDC paths pass different
+ * accounts into the same instruction (the token slots are Optional), and a
+ * branch that drifts is invisible if only one side is measured.
+ */
+const ESC_FEED = "0".repeat(64);
+const P1 = K(11), P2 = K(12), P3 = K(13);
+const H32 = new Uint8Array(32); // every 32-byte hash these builders serialise
+
+const MORE: Case[] = [
+  // ── prediction-escrow (Predictions) ──
+  { ix: "initialize_config", idl: predIdl, via: "ixInitializeConfig",
+    build: () => esc.ixInitializeConfig({ payer: USER, authority: USER, platformWallet: P1,
+      usdcMint: P2, platformFeeBps: 400, creatorFeeBps: 100, createFeeLamports: 1n,
+      minBetLamports: 1n, minBetUsdc: 1n }) },
+  { ix: "create_market", idl: predIdl, via: "ixCreateMarket (SOL, PRICE_PYTH)",
+    build: () => esc.ixCreateMarket({ creator: CREATOR, marketCount: 0n, platformWallet: P1,
+      currency: "SOL", resolution: "PRICE_PYTH", feedId: ESC_FEED, comparator: "GTE",
+      thresholdE6: 1n, durationSecs: 3600 }).ix },
+  { ix: "place_bet", idl: predIdl, via: "ixPlaceBet (SOL)",
+    build: () => esc.ixPlaceBet({ user: USER, marketId: 0n, side: "YES", amount: 1n,
+      currency: "SOL" }).ix },
+  { ix: "place_bet", idl: predIdl, via: "ixPlaceBet (USDC)",
+    build: () => esc.ixPlaceBet({ user: USER, marketId: 0n, side: "YES", amount: 1n,
+      currency: "USDC", userToken: TOKEN }).ix },
+  { ix: "claim", idl: predIdl, via: "ixClaim (SOL)",
+    build: () => esc.ixClaim({ user: USER, marketId: 0n, side: "YES", currency: "SOL" }) },
+  { ix: "resolve", idl: predIdl, via: "ixResolve (SOL, HOST)",
+    build: () => esc.ixResolve({ signer: USER, marketId: 0n, currency: "SOL",
+      hostOutcome: "YES", platformWallet: P1, creator: CREATOR }) },
+
+  // ── bounty-escrow (Bag Work) ──
+  { ix: "create_bounty", idl: bountyIdl, via: "ixCreateBounty (SOL)",
+    build: () => bag.ixCreateBounty({ poster: USER, bountyId: "b1", amountRaw: 10n,
+      winners: 1, refundAfter: 2_000_000_000, mint: null }) },
+  { ix: "create_bounty", idl: bountyIdl, via: "ixCreateBounty (SPL)",
+    build: () => bag.ixCreateBounty({ poster: USER, bountyId: "b1", amountRaw: 10n,
+      winners: 1, refundAfter: 2_000_000_000, mint: MINT, posterToken: TOKEN }) },
+  { ix: "approve_claim", idl: bountyIdl, via: "ixApproveClaim",
+    build: () => bag.ixApproveClaim({ approver: USER, bountyId: "b1", claimer: P1 }) },
+  { ix: "redeem", idl: bountyIdl, via: "ixRedeem (SOL)",
+    build: () => bag.ixRedeem({ bountyId: "b1", claimer: P1, poster: USER, payer: USER, mint: null }) },
+  { ix: "refund", idl: bountyIdl, via: "ixRefund (SOL)",
+    build: () => bag.ixRefund({ bountyId: "b1", caller: USER, poster: USER, mint: null }) },
+  { ix: "close_bounty", idl: bountyIdl, via: "ixCloseBounty (SOL)",
+    build: () => bag.ixCloseBounty({ bountyId: "b1", caller: USER, poster: USER, mint: null }) },
+
+  // ── diamonds-settlement (NFT listings/auctions) ──
+  { ix: "initialize_config", idl: diamondsIdl, via: "buildInitializeConfigIx",
+    build: () => dia.buildInitializeConfigIx({ authority: USER, treasury: TREASURY, platformFeeBps: 250 }) },
+  { ix: "update_config", idl: diamondsIdl, via: "buildUpdateConfigIx",
+    build: () => dia.buildUpdateConfigIx({ authority: USER, newTreasury: TREASURY }) },
+  { ix: "update_authority", idl: diamondsIdl, via: "buildUpdateAuthorityIx",
+    build: () => dia.buildUpdateAuthorityIx({ authority: USER, newAuthority: P1 }) },
+  { ix: "set_paused", idl: diamondsIdl, via: "buildSetPausedIx",
+    build: () => dia.buildSetPausedIx({ authority: USER, paused: true }) },
+  { ix: "cancel_listing", idl: diamondsIdl, via: "buildCancelListingIx",
+    build: () => dia.buildCancelListingIx({ seller: USER, assetId: P1 }) },
+  // ⚠️ EMPTY `proof` ON PURPOSE. list_diamond and buy_diamond append the
+  // canopy-truncated merkle proof as REMAINING ACCOUNTS after the declared
+  // list, so a non-empty proof would make keys.length exceed the IDL count by
+  // design. An empty proof measures exactly the declared prefix, which is the
+  // part that can drift when an account is added to the instruction.
+  { ix: "list_diamond", idl: diamondsIdl, via: "buildListDiamondIx (no proof)",
+    build: () => dia.buildListDiamondIx({ seller: USER, assetId: P1, priceLamports: 1n,
+      cnft: { treeConfig: P2, merkleTree: P3, previousLeafDelegate: USER, proof: [] },
+      delegateArgs: { root: H32, dataHash: H32, creatorHash: H32, collectionHash: H32,
+        assetDataHash: H32, flags: 0, nonce: 0n, index: 0 } }) },
+  { ix: "buy_diamond", idl: diamondsIdl, via: "buildBuyDiamondIx (no proof)",
+    build: () => dia.buildBuyDiamondIx({ buyer: USER, seller: P3, treasury: TREASURY,
+      assetId: P1, maxPriceLamports: 1n,
+      cnft: { treeConfig: P2, merkleTree: P3, coreCollection: P1, proof: [] },
+      transferArgs: { root: H32, dataHash: H32, creatorHash: H32, assetDataHash: H32,
+        flags: 0, nonce: 0n, index: 0 } }) },
+];
+CASES.push(...MORE);
 
 console.log("\n── 2. Every builder matches its instruction's account list ──");
 let compared = 0;
@@ -188,17 +315,47 @@ for (const c of CASES) {
 console.log("\n── 3. The comparison is not vacuous ──");
 check(compared > 0, `${compared} builder(s) were actually built and compared`);
 {
-  // Every launchpad instruction the app can send must be covered here. If a new
-  // builder is exported and not listed above, this gate would stay green while
-  // covering less — the exact way the LAUNCHPAD_BIGRED break stayed invisible.
-  const exported = Object.keys(lp).filter((k) => /^build.*Instruction$/.test(k));
+  // ⚠️ EVERY EXPORTED BUILDER IN EVERY CLIENT MODULE MUST HAVE A CASE.
+  // If a new builder is exported and not listed above, the gate would stay green
+  // while covering less — the exact way the LAUNCHPAD_BIGRED break stayed
+  // invisible. It used to enumerate only the launchpad module, which is how
+  // seventeen builders across three programs went unmeasured while this gate
+  // printed green: it was not wrong about what it checked, it was silent about
+  // what it did not.
+  //
+  // The three naming conventions are the modules' own, not a choice here —
+  // `build*Instruction` (launchpad/dex), `ix*` (escrow/bagwork),
+  // `build*Ix` (diamonds). Matching all three is what stops a module being
+  // enumerated as empty, which would read as "all covered".
+  const MODULES: { label: string; mod: any; re: RegExp }[] = [
+    { label: "launchpad", mod: lp, re: /^build.*Instruction$/ },
+    { label: "dex", mod: dex, re: /^build.*Instruction$/ },
+    { label: "prediction-escrow", mod: esc, re: /^ix[A-Z]/ },
+    { label: "bounty-escrow", mod: bag, re: /^ix[A-Z]/ },
+    { label: "diamonds", mod: dia, re: /^build.*Ix$/ },
+  ];
   const covered = new Set(CASES.map((c) => c.via.split(" ")[0]));
-  const missing = exported.filter((e) => !covered.has(e));
-  check(missing.length === 0,
-    missing.length === 0
-      ? `and all ${exported.length} exported launchpad builder(s) are covered`
-      : `${missing.length} exported builder(s) are NOT covered by this gate`,
-    missing.join(", ") + "\n        Add a case to CASES in scripts/verify-client-ordinals.ts.");
+  let totalExported = 0;
+  for (const m of MODULES) {
+    const exported = Object.keys(m.mod).filter((k) => m.re.test(k) && typeof m.mod[k] === "function");
+    totalExported += exported.length;
+    // An empty enumeration is a FAILURE. A regex that matches nothing would
+    // otherwise report "all 0 covered" — vacuously green, and indistinguishable
+    // from a module whose builders are all measured.
+    check(exported.length > 0, `${m.label}: found ${exported.length} exported builder(s) to check`,
+      exported.length > 0 ? undefined :
+      `matched NOTHING with ${m.re}. Either the module renamed its builders or the ` +
+      `pattern is stale — both mean this gate has stopped measuring that program.`);
+    const missing = exported.filter((e) => !covered.has(e));
+    check(missing.length === 0,
+      missing.length === 0
+        ? `  └ and all ${exported.length} are covered by a case`
+        : `  └ ${missing.length} exported builder(s) are NOT covered`,
+      missing.join(", ") + "\n        Add a case to CASES/MORE in scripts/verify-client-ordinals.ts.");
+  }
+  check(totalExported >= 24, `${totalExported} builder(s) enumerated across ${MODULES.length} modules`,
+    `expected at least the 24 that existed when this was written; a smaller number ` +
+    `means a module stopped being enumerated.`);
 }
 
 console.log("\n════ CLIENT ACCOUNT LISTS vs PROGRAM IDL ════\n");
