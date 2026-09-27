@@ -35,8 +35,9 @@ import type {
 import type { Connection } from "@solana/web3.js";
 import { Prisma } from "@prisma/client";
 import { PublicKey } from "@solana/web3.js";
-import { deriveSigmaMarket } from "@/lib/solana/programs";
+import { deriveSigmaMarket, deriveSigmaQuoteConfig } from "@/lib/solana/programs";
 import { decodeMarketAccount } from "@/lib/solana/marketDecode";
+import { classifyMarketDenomination } from "@/lib/launchpad/quoteDenomination";
 import { deriveDexPool, isDexConfigured } from "@/lib/solana/dexPrograms";
 import { decodePoolAccount } from "@/lib/solana/dexPoolDecode";
 import { fetchSolUsd, SolOracleError } from "./solUsdOracle";
@@ -301,13 +302,58 @@ export async function computePatch(
   // Chain first; the mirror only when the chain could not be read. A failed
   // read is not evidence of anything, so it falls back rather than deciding.
   const isGraduated = chainGraduated ?? launch.status === "GRADUATED";
+
+  // ── WHICH ASSET ARE THESE u64s IN? ────────────────────────────────────────
+  // ⚠️ THIS FILE PRICED EVERY MARKET AT THE SOL RATE, AND IT IS THE PRODUCT'S
+  //    ONLY PRICE SOURCE.
+  // `reserveSpotPriceSol` does `Number(raw) / LAMPORTS_PER_SOL` and the caller
+  // multiplies by the SOL/USD oracle. On a quote-denominated market
+  // `virtual_sol`, `pool.sol_reserves` and `TokenTrade.solLamports` all count the
+  // PAIR ASSET's base units at QuoteConfig.quote_decimals — so the figure was
+  // wrong on the divisor AND on the price. A 6-decimal pair asset came out ~1,200x
+  // off, and it was written to lastPriceUsd / marketCapUsd / volume24hUsd with a
+  // fresh updatedAt, so it never looked stale while the terminal board ranked on it.
+  //
+  // /api/portfolio/lp was fixed for exactly this and THIS CALLER WAS MISSED —
+  // lpValuation.ts states the rule it left unapplied: "the same rule applies to a
+  // figure derived from the wrong ASSET, not just a stale price."
+  //
+  // WITHHELD, not converted: no server-side USD feed exists for a pair asset
+  // (QUOTE_ASSETS[].usdFeed is deliberately null for some, and the Pyth key is
+  // still an open input). Withholding leaves the previous value alone rather than
+  // writing 0 — a quote market never had a valid USD figure to begin with, since
+  // init_quote_config requires total_contributed == 0.
+  //
+  // FAIL CLOSED. classifyMarketDenomination answers "sol" only on a DEFINITIVE
+  // absence and propagates everything else, so an RPC failure lands in the catch
+  // below and withholds rather than pricing — the same rule the keeper's probe
+  // follows, and the reason that classifier exists instead of a local try/catch.
+  let isQuoteMarket: boolean;
+  try {
+    const [quoteConfigPda] = deriveSigmaQuoteConfig(new PublicKey(launch.mint));
+    const denom = await classifyMarketDenomination({
+      quoteConfigPda,
+      getAccountInfo: (k) => connection.getAccountInfo(k, "confirmed"),
+      // Existence is the whole question here; nothing downstream reads the
+      // fields, so the decode is trivial. The "only a definitive null means SOL"
+      // rule stays in one place.
+      decodeQuoteConfig: () => ({ quoteMint: quoteConfigPda, quoteTokenProgram: quoteConfigPda }),
+    });
+    isQuoteMarket = denom.kind === "quote";
+  } catch (e) {
+    console.warn(
+      `[sweep] ${launch.mint}: could not establish denomination, withholding USD figures:`,
+      e instanceof Error ? e.message : e
+    );
+    isQuoteMarket = true; // unresolved is NOT "SOL"
+  }
   const priceSol =
     ammPriceSol ??
     (!isGraduated && virtualToken > 0n
       ? reserveSpotPriceSol(virtualSol, virtualToken)
       : null);
 
-  if (priceSol !== null && solUsd !== null) {
+  if (!isQuoteMarket && priceSol !== null && solUsd !== null) {
     const priceUsd = priceSol * solUsd;
     if (Number.isFinite(priceUsd) && priceUsd > 0) {
       patch.lastPriceUsd = new Prisma.Decimal(priceUsd.toFixed(12));
@@ -339,7 +385,7 @@ export async function computePatch(
   // status flip is indexer-driven and can land mid-window, so gating
   // the DexSwap read on status would silently drop the AMM fills of a
   // token that graduated between sweeps.
-  if (solUsd !== null) {
+  if (!isQuoteMarket && solUsd !== null) {
     const [curveFills, swapFills] = await Promise.all([
       prisma.tokenTrade.findMany({
         where: { mint: launch.mint, createdAt: { gte: cutoff24h } },
