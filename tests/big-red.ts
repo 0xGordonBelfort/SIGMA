@@ -1099,13 +1099,76 @@ describe("Phase I — quote markets: the creator fee accrues in the PAIR ASSET",
       })
       .signers([creator])
       .rpc();
-    // A second, unrelated mint the caller would rather pay in.
+    // ⚠️ THIS SPEC USED TO ASSERT THAT TWO FRESH MINTS ARE DIFFERENT.
+    // Its only assertion was `assert.notEqual(impostor, quoteMint)` — a fact
+    // about createMint, not about the program — and it never called buy_v2 at
+    // all. Green on any implementation, including one with the constraint
+    // deleted. Found by the second adversarial review of this branch; a spec
+    // that cannot fail is worse than no spec, because the title claims coverage
+    // the body does not provide.
     const impostor = await createMint(
       connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QUOTE_DECIMALS
     );
-    assert.notEqual(impostor.toBase58(), quoteMint.toBase58());
-    // `address = quote_config.quote_mint` rejects it before the handler runs:
-    // the quote asset is the MARKET'S, never the caller's.
+    const buyer = Keypair.generate();
+    await airdrop(buyer.publicKey, 20);
+    // Fund the buyer in the IMPOSTOR asset, so the only thing wrong with the
+    // call is which mint it names.
+    const buyerImpostor = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, impostor, buyer.publicKey);
+    await mintTo(connection, (provider.wallet as any).payer, impostor, buyerImpostor,
+      provider.wallet.publicKey, 10_000_000_000);
+    const buyerToken = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, mint, buyer.publicKey);
+    const creatorImpostor = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, impostor, creator.publicKey);
+
+    let threw: unknown = null;
+    try {
+      await launchpad.methods
+        .buyV2(new BN(1_000_000_000), new BN(0))
+        .accountsPartial({
+          config: lpConfig(), market: marketPda(mint), quoteConfig: quoteConfigPda(mint),
+          mint,
+          // THE LIE: the caller names its own asset, not the market's.
+          quoteMint: impostor,
+          vaultToken: vaultTokenPda(mint), vault: vaultAuthPda(mint),
+          quoteVault: quoteVaultPda(mint), bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+          bigRedState: bigRedStatePda(mint), user: buyer.publicKey, userToken: buyerToken,
+          userQuote: buyerImpostor, creator: creator.publicKey, creatorQuote: creatorImpostor,
+          tokenProgram: TOKEN_PROGRAM_ID, quoteTokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([buyer])
+        .rpc();
+    } catch (e) {
+      threw = e;
+    }
+    assert.isNotNull(
+      threw,
+      `buy_v2 ACCEPTED a quote mint that is not the market's. The caller paid in ` +
+        `${impostor.toBase58().slice(0, 8)}… while the market's asset is ` +
+        `${quoteMint.toBase58().slice(0, 8)}…, so the curve would credit ` +
+        `real_sol_reserves for an asset the vault does not hold — and the quote ` +
+        `vault's own mint would then disagree with QuoteConfig.`
+    );
+    // The CONSTRAINT, not merely a failure: `quote_mint` carries
+    // `address = quote_config.quote_mint`, so Anchor rejects it during account
+    // validation. Asserting the code distinguishes that from the transfer later
+    // failing for an unrelated reason, which would read identically.
+    assert.match(
+      String(threw),
+      /ConstraintAddress|2012|0x7dc|QuoteVaultMismatch/,
+      `it reverted, but not on the mint pin. Got: ${String(threw).slice(0, 240)}`
+    );
+    // And nothing moved.
+    assert.equal(
+      (await tokenBal(buyerImpostor)).toString(), "10000000000",
+      "the buyer was charged despite the revert"
+    );
+    assert.equal(
+      (await tokenBal(quoteVaultPda(mint))).toString(), "0",
+      "the market's quote vault received something in the wrong asset"
+    );
   });
 });
 
