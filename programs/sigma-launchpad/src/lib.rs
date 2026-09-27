@@ -1784,7 +1784,78 @@ pub mod sigma_launchpad {
         );
         require!(amount > 0, LaunchpadError::NothingToClaim);
 
-        debit_market(&ctx.accounts.market, &ctx.accounts.treasury, amount)?;
+        // ── PAY IN THE ASSET THE FEES WERE COLLECTED IN ──────────────────────
+        // ⚠️ THIS WAS `debit_market` UNCONDITIONALLY, AND ON A QUOTE MARKET IT
+        //    TURNED THE FUND TRAP THIS INSTRUCTION EXISTS TO CLOSE BACK ON.
+        // `lp_fee_reserve` + `protocol_fee_reserve` hold PAIR-ASSET base units
+        // once a QuoteConfig exists, and `debit_market` moves LAMPORTS off a
+        // Market PDA that then holds nothing but rent. So every call reverted —
+        // MathOverflow when the amount exceeded the spare lamports, otherwise
+        // BelowRentExempt — and a stalled quote market's fees were stranded
+        // permanently. Exactly what the docblock above calls "a standing rule: a
+        // bucket whose only exit is a threshold most launches never cross is a
+        // permanent loss."
+        //
+        // The one non-reverting path was worse: donate lamports to the Market PDA
+        // and the sweep SUCCEEDED, paid the treasury in SOL, and zeroed both
+        // quote counters — while the quote tokens stayed in the vault with
+        // nothing tracking them.
+        //
+        // Same branch as `graduate`, including the two destination checks, for
+        // the same reason: the caller here is ANONYMOUS, so an unpinned
+        // destination would let them name themselves.
+        let mint_key = ctx.accounts.market.mint;
+        let market_bump = ctx.accounts.market.bump;
+        if !ctx.accounts.quote_config.data_is_empty() {
+            let qc: QuoteConfig = {
+                let data = ctx.accounts.quote_config.try_borrow_data()?;
+                let mut slice: &[u8] = &data;
+                QuoteConfig::try_deserialize(&mut slice)?
+            };
+            let from = ctx
+                .accounts
+                .market_quote_vault
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let to = ctx
+                .accounts
+                .treasury_quote
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let qmint = ctx
+                .accounts
+                .quote_mint
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let qprog = ctx
+                .accounts
+                .quote_token_program
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            require!(qmint.key() == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
+            require!(to.mint == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
+            require!(
+                to.owner == ctx.accounts.treasury.key(),
+                LaunchpadError::QuoteVaultMismatch
+            );
+            let seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[market_bump]];
+            token_interface::transfer_checked(
+                CpiContext::new_with_signer(
+                    qprog.to_account_info(),
+                    TransferChecked {
+                        from: from.to_account_info(),
+                        mint: qmint.to_account_info(),
+                        to: to.to_account_info(),
+                        authority: ctx.accounts.market.to_account_info(),
+                    },
+                    &[seeds],
+                ),
+                amount,
+                qc.quote_decimals,
+            )?;
+        } else {
+            debit_market(&ctx.accounts.market, &ctx.accounts.treasury, amount)?;
+        }
         let m = &mut ctx.accounts.market;
         m.lp_fee_reserve = 0;
         m.protocol_fee_reserve = 0;
@@ -2579,6 +2650,23 @@ pub struct SweepStalledLpReserve<'info> {
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
     pub caller: Signer<'info>,
+    // ── PHASE I, APPENDED AFTER EVERY PRE-EXISTING SLOT ──────────────────────
+    /// CHECK: ["quote", mint]. Existence only — empty means the fee reserves are
+    /// lamports. REQUIRED and seeds-bound: an optional probe is one an anonymous
+    /// caller closes by omitting it, which would re-open the lamport path on a
+    /// quote market.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
+    /// The curve's quote vault — where a quote market's fee reserves actually sit.
+    #[account(mut, seeds = [QUOTE_VAULT_SEED, market.mint.as_ref()], bump)]
+    pub market_quote_vault: Option<InterfaceAccount<'info, TokenAccount>>,
+    /// Destination. Checked in the handler against the PINNED treasury by OWNER
+    /// and against the QuoteConfig's mint — the caller is anonymous, so an
+    /// unpinned destination would let them name themselves.
+    #[account(mut)]
+    pub treasury_quote: Option<InterfaceAccount<'info, TokenAccount>>,
+    pub quote_mint: Option<InterfaceAccount<'info, Mint>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
 }
 
 #[derive(Accounts)]

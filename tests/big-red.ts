@@ -1382,6 +1382,126 @@ describe("Phase I — init_quote_config refuses a launch mode with no buy path",
 
 
 // ═══════════════════════════════════════════════════════════════════════════
+// A STALLED QUOTE MARKET'S FEES MUST NOT BE STRANDED.
+//
+// `sweep_stalled_lp_reserve` is the exit for `lp_fee_reserve` +
+// `protocol_fee_reserve` on a launch that never graduates — the fund trap its own
+// docblock says is "a standing rule: a bucket whose only exit is a threshold most
+// launches never cross is a permanent loss".
+//
+// It ends in `debit_market`, which moves LAMPORTS off the Market PDA. On a quote
+// market those two counters hold PAIR-ASSET base units and the PDA holds nothing
+// but rent, so:
+//   • amount > the PDA's spare lamports  -> checked_sub underflows, MathOverflow
+//   • amount <= them                     -> BelowRentExempt
+// Either way every call reverts and the fees are stranded permanently — the exact
+// trap this instruction exists to prevent, reintroduced for quote markets.
+//
+// And the one path that does NOT revert is worse: donate enough lamports to the
+// Market PDA and the sweep succeeds, pays the treasury in SOL, and ZEROES both
+// quote counters — while the quote tokens stay in the vault with nothing tracking
+// them. Same shape as graduate's gap #2, which produced MathOverflow on every
+// quote graduation until it was branched.
+//
+// ⚠️ WHAT THESE SPECS CAN AND CANNOT PROVE.
+// STALL_PERIOD_SECONDS is 90 days, nothing writes `last_activity_at` into the
+// past, and this suite has no way to move the validator's clock (no bankrun). So
+// the debit branch itself is UNREACHABLE at runtime here — a call on a fresh
+// market stops at NotStalled long before it. These assert the account layer on
+// chain and the branch in the source. The arithmetic stays unexercised, and that
+// is stated rather than papered over.
+// ═══════════════════════════════════════════════════════════════════════════
+describe("Phase I — a stalled quote market's fees are reachable", () => {
+  const QDEC = 6;
+  const lpIdlS = require("../target/idl/sigma_launchpad.json");
+  const sweepIx = () =>
+    (lpIdlS.instructions ?? []).find((i: any) => i.name === "sweep_stalled_lp_reserve");
+
+  it("sweep_stalled_lp_reserve carries the quote leg, and quote_config is not optional", () => {
+    const ix = sweepIx();
+    assert.isDefined(ix, "no sweep_stalled_lp_reserve in the launchpad IDL");
+    const names: string[] = (ix.accounts ?? []).map((a: any) => a.name);
+
+    const qc = (ix.accounts ?? []).find((a: any) => /^quote_?config$/i.test(a.name));
+    assert.isDefined(
+      qc,
+      "sweep_stalled_lp_reserve has no quote_config account, so nothing on chain " +
+        "can tell a quote market from a SOL one — and it ends in debit_market, " +
+        "which moves LAMPORTS against counters a quote market denominates in the " +
+        `pair asset. IDL accounts: ${names.join(", ")}`
+    );
+    assert.notOk(
+      (qc as any).optional,
+      "quote_config is OPTIONAL here. An optional probe is one the caller closes " +
+        "by omitting it, which re-opens the lamport path on a quote market — the " +
+        "same reasoning that made it REQUIRED on buy, sell, graduate and reclaim."
+    );
+    for (const need of ["market_quote_vault", "treasury_quote", "quote_mint", "quote_token_program"]) {
+      assert.include(
+        names, need,
+        `sweep_stalled_lp_reserve is missing \`${need}\`, so it cannot pay a ` +
+          `stalled quote market's fees in the asset they were collected in. ` +
+          `Has: ${names.join(", ")}`
+      );
+    }
+  });
+
+  it("the handler branches instead of always calling debit_market", () => {
+    // Source-derived, and weaker than moving tokens — which the 90-day stall
+    // makes impossible here. What it pins is that the lamport debit is no longer
+    // unconditional, in the shape `graduate` already uses.
+    const fs = require("node:fs") as typeof import("node:fs");
+    const path = require("node:path") as typeof import("node:path");
+    const src = fs.readFileSync(
+      path.resolve(__dirname, "../programs/sigma-launchpad/src/lib.rs"), "utf8");
+    const start = src.indexOf("pub fn sweep_stalled_lp_reserve");
+    assert.isAbove(start, 0, "could not find sweep_stalled_lp_reserve in the source");
+    const body = src.slice(start, src.indexOf("\n    }", start));
+    assert.match(
+      body,
+      /quote_config\s*\.\s*data_is_empty\(\)/,
+      "the handler never reads quote_config, so it takes the lamport path on every " +
+        "market. Branch on it the way graduate does."
+    );
+    assert.match(
+      body,
+      /transfer_checked/,
+      "the handler has no SPL transfer, so a quote market's fees still have no exit"
+    );
+    assert.match(
+      body,
+      /owner\s*==\s*ctx\.accounts\.treasury\.key\(\)/,
+      "the destination is not checked by OWNER against the pinned treasury. " +
+        "`treasury` is `address = config.platform_treasury`, so pinning the " +
+        "destination's owner to it is what stops a caller naming their own account " +
+        "— the check graduate makes, for the same reason."
+    );
+  });
+
+  // ⚠️ A THIRD, RUNTIME SPEC WAS WRITTEN HERE AND DELETED. RECORDED BECAUSE THE
+  //    REASON IS THE POINT.
+  // It created a quote market, called sweepStalledLpReserve with the four quote
+  // accounts, and asserted the call reached the stall gate (NotStalled /
+  // NothingToClaim) rather than an account error — the idea being that reaching
+  // program logic proves the account layer is wired.
+  //
+  // IT PASSED AGAINST THE UNFIXED PROGRAM. `.accountsPartial()` silently IGNORES
+  // keys the instruction does not declare, so the four quote accounts were
+  // dropped on the floor and the call hit NothingToClaim exactly as it does with
+  // no quote leg at all. Green before the fix and green after: a test that cannot
+  // fail is not evidence, and keeping it would have made this describe block look
+  // better covered than it is.
+  //
+  // There is no discriminating runtime assertion available here. STALL_PERIOD_SECONDS
+  // is 90 days, nothing writes `last_activity_at` backwards, and this suite cannot
+  // move the validator clock — so every call stops at NotStalled long before the
+  // debit. The two specs above are structural on purpose, and the arithmetic
+  // behind that gate is genuinely unexercised. Closing it needs either a clock the
+  // suite can set (solana-bankrun) or a devnet market left to stall.
+});
+
+
+// ═══════════════════════════════════════════════════════════════════════════
 // MEDIUM — A TOP-UP MUST LAND WHERE THE FIRE READS.
 //
 // `top_up_big_red` was a pure System transfer into ["bigred", mint], and its
@@ -1680,7 +1800,43 @@ describe("Phase I — DEX quote pools (failing until implemented)", () => {
   // QuoteConfig beside Market — with a SIBLING PDA. Same answer here.
   it("Pool keeps its 126 bytes — the quote asset is named by a SIBLING, not a new field", () => {
     assert.isAbove(poolFields.length, 0, "could not read Pool's fields from the DEX IDL");
-    // The invariant, asserted in the direction that protects live pools.
+
+    // ⚠️ THIS ASSERTED A FIELD NAME, NOT A SIZE, AND THE TITLE PROMISED A SIZE.
+    // It checked that no Pool field matches /quote/i — so a field called
+    // `denomMint` or `pairAsset` would have sailed through while breaking the
+    // exact-length decode of every pool on chain. The name was never the
+    // invariant; the BYTE COUNT is. Now computed from the IDL's own field types
+    // and compared against the pinned length read out of the decoder, so neither
+    // side is a literal in this test.
+    const WIDTH: Record<string, number> = { pubkey: 32, u64: 8, u32: 4, u16: 2, u8: 1, bool: 1 };
+    const poolType = (dexIdl.types ?? []).find((x: any) => x.name === "Pool");
+    assert.isDefined(poolType, "no Pool type in the DEX IDL");
+    const fields: any[] = poolType!.type?.fields ?? [];
+    assert.isAbove(fields.length, 0, "Pool has no fields in the IDL");
+    let size = 0;
+    for (const f of fields) {
+      const w = WIDTH[f.type as string];
+      assert.isDefined(
+        w,
+        `Pool gained a field of type ${JSON.stringify(f.type)}, whose width this ` +
+          `spec cannot compute — so it can no longer verify the 126-byte layout. ` +
+          `Add the width rather than deleting the check.`
+      );
+      size += w;
+    }
+    const decoder = require("node:fs").readFileSync(
+      require("node:path").resolve(__dirname, "../src/lib/solana/dexPoolDecode.ts"), "utf8");
+    const pinned = /POOL_ACCOUNT_LEN\s*=\s*8\s*\+\s*(\d+)/.exec(decoder);
+    assert.isNotNull(pinned, "could not read POOL_ACCOUNT_LEN out of dexPoolDecode.ts");
+    assert.equal(
+      size, Number(pinned![1]),
+      `Pool is now ${size} bytes but dexPoolDecode.ts pins ${pinned![1]}. That ` +
+        "decoder checks length with EXACT equality, deliberately, so every pool " +
+        "already on chain stops decoding — in the client AND in the launchpad's " +
+        `read_pool. Fields: ${fields.map((f: any) => `${f.name}:${f.type}`).join(" ")}`
+    );
+
+    // And the original name check stays, as the cheap early signal.
     assert.isFalse(
       poolFields.some((f) => /quote/i.test(f)),
       "Pool grew a quote field. That breaks decodePoolAccount's exact-length " +
