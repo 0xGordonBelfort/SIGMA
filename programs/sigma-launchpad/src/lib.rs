@@ -2725,6 +2725,22 @@ pub struct Migrate<'info> {
     /// CHECK: DEX pool token vault — validated by the DEX seed_pool CPI.
     #[account(mut)]
     pub pool_token: UncheckedAccount<'info>,
+    pub token_program: Interface<'info, TokenInterface>,
+
+    // ── PHASE I, APPENDED AFTER EVERY PRE-EXISTING SLOT ──────────────────────
+    // ⚠️ THESE SIX WERE INSERTED AT ORDINAL 9, WHICH MOVED token_program 9 -> 15.
+    // Anchor matches POSITIONALLY. The FIRST review of this branch raised it and
+    // REFUTED it; `git show 678bda46` says the refutation was wrong, and the
+    // second review raised it again. Re-appended for the same reason SeedPool was
+    // (7e7443d1): a client built against the pre-Phase-I IDL sends ten accounts,
+    // and under the inserted order its `token_program` landed in the
+    // `quote_config` slot — a seeds-checked UncheckedAccount — so the failure
+    // surfaced as a seed error naming an account that was not the problem.
+    //
+    // Every TS caller moved in the same commit as the insert, so nothing was
+    // broken in this tree. The invariant is the point: an append degrades in the
+    // SAFE direction — extra trailing accounts are IGNORED, measured, a 14-key
+    // buy succeeded against 13-account bytecode — and an insert does not.
     /// CHECK: ["quote", mint] on THIS program. Existence only — empty means the
     /// market is SOL-denominated. REQUIRED so the quote path cannot be skipped.
     #[account(seeds = [QUOTE_SEED, mint.key().as_ref()], bump)]
@@ -2748,7 +2764,6 @@ pub struct Migrate<'info> {
     pub pool_quote_vault: Option<UncheckedAccount<'info>>,
     pub quote_mint: Option<InterfaceAccount<'info, Mint>>,
     pub quote_token_program: Option<Interface<'info, TokenInterface>>,
-    pub token_program: Interface<'info, TokenInterface>,
     /// Rent for the PoolQuote + its vault on a quote market. Pays and receives
     /// nothing else — `migrate` grants no authority to whoever signs it.
     /// Required rather than Optional: every transaction already has a fee
