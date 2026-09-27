@@ -1174,22 +1174,81 @@ pub mod sigma_launchpad {
         Ok(())
     }
 
-    /// Permissionless secondary funding: deposit extra SOL into a launch's Big
+    /// Permissionless secondary funding: deposit extra funds into a launch's Big
     /// Red vault (e.g. to refuel post-graduation, where curve fees no longer
-    /// accrue). Pure System transfer — the pot is ALWAYS derived from the vault's
-    /// lamports, so there is no stored counter that could desync.
+    /// accrue).
+    ///
+    /// ⚠️ IN THE MARKET'S OWN ASSET, AND THIS USED TO BE LAMPORTS UNCONDITIONALLY.
+    /// The previous docblock ended "the pot is ALWAYS derived from the vault's
+    /// lamports, so there is no stored counter that could desync" — true when it
+    /// was written, false the moment quote markets existed. `execute_big_red`
+    /// reads the pot from `big_red_quote_vault` on a quote market, so a lamport
+    /// top-up credited an account the fire never looks at: Ok returned, SOL gone
+    /// from the payer, buyback exactly as funded as before. The lamports stayed
+    /// recoverable through reclaim's lamport sweep, so it was a capability
+    /// failure rather than a loss — a quote market simply could not be refuelled,
+    /// which every SOL market can do.
+    ///
+    /// Gated on the REQUIRED `quote_config`, not on which accounts the caller
+    /// passed, so the branch cannot be skipped by omission.
     pub fn top_up_big_red(ctx: Context<TopUpBigRed>, amount: u64) -> Result<()> {
         require!(amount > 0, LaunchpadError::TradeTooSmall);
-        system_program::transfer(
-            CpiContext::new(
-                ctx.accounts.system_program.to_account_info(),
-                system_program::Transfer {
-                    from: ctx.accounts.payer.to_account_info(),
-                    to: ctx.accounts.big_red_vault.to_account_info(),
-                },
-            ),
-            amount,
-        )?;
+        if !ctx.accounts.quote_config.data_is_empty() {
+            // QUOTE MARKET — `amount` counts the pair asset's base units, the
+            // same reinterpretation every other u64 on this market takes.
+            let qc: QuoteConfig = {
+                let data = ctx.accounts.quote_config.try_borrow_data()?;
+                let mut slice: &[u8] = &data;
+                QuoteConfig::try_deserialize(&mut slice)?
+            };
+            let pot = ctx
+                .accounts
+                .big_red_quote_vault
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let from = ctx
+                .accounts
+                .payer_quote
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let qmint = ctx
+                .accounts
+                .quote_mint
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let qprog = ctx
+                .accounts
+                .quote_token_program
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            require!(qmint.key() == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
+            require!(pot.mint == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
+            // The payer signs for their own account; no PDA signature here.
+            token_interface::transfer_checked(
+                CpiContext::new(
+                    qprog.to_account_info(),
+                    TransferChecked {
+                        from: from.to_account_info(),
+                        mint: qmint.to_account_info(),
+                        to: pot.to_account_info(),
+                        authority: ctx.accounts.payer.to_account_info(),
+                    },
+                ),
+                amount,
+                qc.quote_decimals,
+            )?;
+        } else {
+            system_program::transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.to_account_info(),
+                    system_program::Transfer {
+                        from: ctx.accounts.payer.to_account_info(),
+                        to: ctx.accounts.big_red_vault.to_account_info(),
+                    },
+                ),
+                amount,
+            )?;
+        }
         Ok(())
     }
 
@@ -2768,6 +2827,20 @@ pub struct TopUpBigRed<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
     pub system_program: Program<'info, System>,
+    // ── PHASE I, APPENDED AFTER EVERY PRE-EXISTING SLOT ──────────────────────
+    /// CHECK: ["quote", mint]. Existence only — empty means the pot is lamports.
+    /// REQUIRED, so the branch cannot be skipped by omitting the accounts below.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
+    /// THE POT on a quote market: ["bigred_vault", mint], in the pair asset.
+    #[account(mut, seeds = [BIG_RED_VAULT_SEED, market.mint.as_ref()], bump)]
+    pub big_red_quote_vault: Option<InterfaceAccount<'info, TokenAccount>>,
+    /// Source. The payer signs for it themselves, so no ownership constraint is
+    /// needed — SPL refuses a transfer the signer does not own.
+    #[account(mut)]
+    pub payer_quote: Option<InterfaceAccount<'info, TokenAccount>>,
+    pub quote_mint: Option<InterfaceAccount<'info, Mint>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
 }
 
 #[derive(Accounts)]

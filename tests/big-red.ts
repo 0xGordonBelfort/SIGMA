@@ -910,6 +910,13 @@ async function topUp(payer: Keypair, mint: PublicKey, amount: BN) {
       bigRedVault: bigRedVaultPda(mint),
       payer: payer.publicKey,
       systemProgram: SystemProgram.programId,
+      // Phase I. `quote_config` is required and seeds-bound so Anchor derives
+      // it; these four are Optional and must be STATED. Null here: this helper
+      // drives SOL markets, where the pot is lamports.
+      bigRedQuoteVault: null,
+      payerQuote: null,
+      quoteMint: null,
+      quoteTokenProgram: null,
     })
     .signers([payer])
     .rpc();
@@ -1275,6 +1282,100 @@ describe("Phase I — a quote market REFUSES the v1 lamport path", () => {
     const sqc = (sellIx?.accounts ?? []).find((a: any) => /^quote_?config$/i.test(a.name));
     assert.isDefined(sqc, "`sell` has no quote_config account");
     assert.notOk((sqc as any).optional, "`sell`'s quote_config is OPTIONAL");
+  });
+});
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MEDIUM — A TOP-UP MUST LAND WHERE THE FIRE READS.
+//
+// `top_up_big_red` was a pure System transfer into ["bigred", mint], and its
+// docblock stated the invariant it relied on: "the pot is ALWAYS derived from
+// the vault's lamports, so there is no stored counter that could desync."
+//
+// The quote round made that false. `execute_big_red` reads
+//     let is_quote_mkt = !quote_config.data_is_empty();
+//     let raw_pot = if is_quote_mkt { big_red_quote_vault.amount } else { lamports }
+// so on a quote market the fire spends the PAIR-ASSET vault and never looks at
+// the lamports a top-up deposited. The instruction whose whole purpose is
+// "refuel post-graduation, where curve fees no longer accrue" credited an
+// account nothing reads.
+//
+// Reachable and silent: Ok returned, the payer's SOL left, and the buyback was
+// exactly as funded as before. The lamports stayed recoverable through reclaim's
+// lamport sweep, so this was a capability failure rather than a permanent loss —
+// but a quote market could not be refuelled at all, which every SOL market can.
+// ═══════════════════════════════════════════════════════════════════════════
+describe("Phase I — a top-up funds the pot the fire actually spends", () => {
+  const QDEC = 6;
+
+  it("top_up_big_red credits the QUOTE pot on a quote market", async () => {
+    const creator = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+
+    const quoteMint = await createMint(
+      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QDEC
+    );
+    const mint = await createLaunch(creator);
+    await launchpad.methods
+      .initQuoteConfig()
+      .accountsPartial({
+        market: marketPda(mint), quoteMint,
+        quoteConfig: quoteConfigPda(mint), quoteVault: quoteVaultPda(mint),
+        bigRedQuoteVault: bigRedQuoteVaultPda(mint), bigRedVault: bigRedVaultPda(mint),
+        creator: creator.publicKey, quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([creator])
+      .rpc();
+    await configureBigRed(creator, mint, true, 10_000, sol(0));
+
+    // The topper holds the pair asset, which is what a refuel must cost.
+    const topperQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, creator.publicKey);
+    await mintTo(connection, (provider.wallet as any).payer, quoteMint, topperQuote,
+      provider.wallet.publicKey, 10_000_000);
+
+    const TOP_UP = 4_000_000n; // 4 tokens at 6 decimals
+    const potBefore = await tokenBal(bigRedQuoteVaultPda(mint));
+    const lamportsBefore = await connection.getBalance(bigRedVaultPda(mint));
+    const topperBefore = await tokenBal(topperQuote);
+
+    await launchpad.methods
+      .topUpBigRed(new BN(TOP_UP.toString()))
+      .accountsPartial({
+        market: marketPda(mint),
+        bigRedVault: bigRedVaultPda(mint),
+        payer: creator.publicKey,
+        systemProgram: SystemProgram.programId,
+        // The quote leg this instruction was missing.
+        bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+        payerQuote: topperQuote,
+        quoteMint,
+        quoteTokenProgram: TOKEN_PROGRAM_ID,
+      })
+      .signers([creator])
+      .rpc();
+
+    const potAfter = await tokenBal(bigRedQuoteVaultPda(mint));
+    assert.equal(
+      (potAfter - potBefore).toString(), TOP_UP.toString(),
+      `the QUOTE pot did not grow: ${potBefore} -> ${potAfter}. top_up_big_red ` +
+        "moves LAMPORTS into [\"bigred\", mint], but execute_big_red reads the pot " +
+        "from big_red_quote_vault on a quote market — so a refuel credits an " +
+        "account the fire never looks at, and returns Ok while funding nothing."
+    );
+    assert.equal(
+      (topperBefore - (await tokenBal(topperQuote))).toString(), TOP_UP.toString(),
+      "the topper was not charged in the pair asset"
+    );
+    // And it did NOT take lamports for a market whose pot is tokens.
+    assert.equal(
+      (await connection.getBalance(bigRedVaultPda(mint))).toString(),
+      lamportsBefore.toString(),
+      "lamports moved into the SOL vault on a quote market — the refuel was " +
+        "charged in the wrong asset as well as credited to the wrong account"
+    );
   });
 });
 
