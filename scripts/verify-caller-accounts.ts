@@ -329,6 +329,29 @@ function scanFile(rel: string): Site[] {
 function callerMustSupply(ix: any): string[] {
   const out: string[] = [];
   for (const a of ix.accounts ?? []) {
+    // ⚠️ AN OPTIONAL ACCOUNT MUST ALWAYS BE STATED, AND EXCUSING ONE WITH A pda
+    //    WAS A HOLE IN THIS GATE FOUND BY REVIEW TWO COMMITS AFTER IT SHIPPED.
+    // `null` and OMITTED are not the same thing to Anchor. Measured on
+    // seed_pool.pool_quote_vault (optional, pda over [POOL_QUOTE_VAULT_SEED,
+    // token_mint]):
+    //
+    //   pool_quote_vault OMITTED  -> slot = the DERIVED PDA   (a real account)
+    //   pool_quote_vault = null   -> slot = the program id     (Anchor's None)
+    //
+    // So omitting it does NOT encode None — Anchor derives the address and sends
+    // it, and the program receives Some(account) for an account that may not
+    // exist, whose Option<InterfaceAccount<..>> deserialization then fails and
+    // reverts the instruction. The original rule excused any optional carrying a
+    // pda, so a caller that omitted one passed this gate and failed at runtime:
+    // exactly the class the gate exists to catch, in the gate.
+    //
+    // Optional therefore means REQUIRED-TO-STATE, whatever metadata it carries —
+    // `address` included, since an omitted optional with a constant address is
+    // filled in as Some(program) rather than None for the same reason.
+    if (a.optional) {
+      out.push(a.name);
+      continue;
+    }
     if (a.address) continue;
     const pda = a.pda;
     if (pda) {
@@ -396,7 +419,14 @@ for (const rel of files) {
       const ix = owner.idl.instructions.find((x: any) => x.name === idlName);
       const missing = callerMustSupply(ix).filter((n) => !supplied.has(camel(n)) && !supplied.has(n));
       if (missing.length === 0) { satisfiedBy = owner.name; break; }
-      complaints.push(`${owner.name}: missing ${missing.map((m) => `\`${camel(m)}\``).join(", ")}`);
+      // The two kinds fail DIFFERENTLY, and saying so matters: an omitted
+      // optional does NOT throw, which is why it went unnoticed.
+      const optNames = new Set(
+        (ix.accounts ?? []).filter((a: any) => a.optional).map((a: any) => a.name)
+      );
+      const label = (m: string) =>
+        `\`${camel(m)}\`${optNames.has(m) ? " (optional — silently derived, not None)" : ""}`;
+      complaints.push(`${owner.name}: missing ${missing.map(label).join(", ")}`);
     }
     if (satisfiedBy) {
       complete += 1;
@@ -404,10 +434,12 @@ for (const rel of files) {
       continue;
     }
     fail(where, complaints.join("  |  "),
-      "Anchor cannot resolve those itself, so this call throws " +
-      "\"Account `X` not provided.\" the moment it runs — in the client, before a " +
-      "transaction exists. A spread in the literal can only ADD keys, so it " +
-      "cannot rescue a missing one.");
+      "A missing REQUIRED account throws \"Account `X` not provided.\" in the " +
+      "client, before a transaction exists. A missing OPTIONAL one is worse " +
+      "because it does NOT throw: Anchor derives the address and sends it, so the " +
+      "program receives Some(account) where the caller meant None — measured on " +
+      "seed_pool.pool_quote_vault. State every optional explicitly, null " +
+      "included. A spread can only ADD keys, so it cannot rescue a missing one.");
   }
 }
 
