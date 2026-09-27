@@ -121,6 +121,14 @@ async function main() {
         treasury: TREASURY, creator: payer.publicKey, contribution, tokenProgram: TOKEN_PROGRAM_ID, systemProgram: SystemProgram.programId,
         // Existence probe — see quoteConfigPda. The v1 path refuses a quote market.
         quoteConfig: quoteConfigPda(mint),
+      // ⚠️ `mint` IS REQUIRED and Anchor CANNOT derive it: it is pinned with
+      // `address = market.mint`, which is not a seed, so it carries neither
+      // `pda` nor `address` in the IDL. Omitting it throws
+      // "Account `mint` not provided." before a transaction exists — this call
+      // site was dead from the stage-2 Token-2022 change until
+      // verify-caller-accounts found it.
+        mint,
+        bigRedVault: null,
       } as any)
       .rpc();
     console.log(`  ✓ buy ${amtSol} SOL`);
@@ -136,6 +144,9 @@ async function main() {
       config: lpConfig, market, vaultToken, user: payer.publicKey, userToken: buyerToken,
       treasury: TREASURY, creator: payer.publicKey, tokenProgram: TOKEN_PROGRAM_ID,
       quoteConfig: quoteConfigPda(mint),
+      // See the buy above — `mint` is required and not derivable.
+      mint,
+      bigRedVault: null,
     } as any)
     .rpc();
   console.log("  ✓ sell 20%");

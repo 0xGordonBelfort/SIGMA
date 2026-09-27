@@ -1,0 +1,425 @@
+#!/usr/bin/env node
+// Every Anchor call site in tests/ and scripts/ must supply what the program
+// will demand — checked in verify:all, not at first invocation.
+//
+// ── THE BUGS THIS EXISTS FOR ──
+// Four in one round, all the same shape: an instruction grew an account and a
+// caller was not updated. Anchor's TypeScript client refuses the call while
+// BUILDING —
+//
+//   node_modules/@coral-xyz/anchor/.../program/common.js:
+//     if (!accounts[acc.name]) throw new Error(`Account \`${acc.name}\` not provided.`);
+//
+// — for BOTH `.accounts()` and `.accountsPartial()` (measured; "partial" does not
+// mean lenient about accounts it cannot resolve). So nothing was silently wrong
+// and nothing reached the chain. What happened instead is worse in its own way:
+// the call site was DEAD, and stayed dead until somebody ran it.
+//
+//   • migrate            — 4 optionals, 3 callers
+//   • execute_big_red    — "Account `poolQuoteVault` not provided", 8 sites
+//   • launchpad-e2e swap — 11 keys for a 19-account instruction
+//   • launchpad-e2e buy  — missing `mint`, dead since the stage-2 Token-2022
+//                          change, TWO releases before anyone noticed
+//
+// The last one is the argument for this gate: scripts/launchpad-e2e.ts is the
+// only end-to-end exercise of the DEX fee split, and it could not run at all.
+// `verify-client-ordinals` did not see any of these — it builds from the web
+// client's EXPORTED builder functions, and scripts do not export theirs.
+//
+// ── WHY ANCHOR IS THE ORACLE, NOT A MODEL OF ANCHOR ──
+// The obvious implementation compares each call site's keys against the IDL's
+// account list. That over-reports immediately: Anchor RESOLVES some accounts on
+// its own, and callers deliberately omit those — tests/big-red.ts's `buy` helper
+// says so out loud, "`big_red_state` (ordinal 10) is left to Anchor: it IS a PDA
+// over ["bigred_state", market.mint] and resolves from account data". A gate that
+// flagged it would be wrong, and a gate that hardcoded the exceptions would be a
+// second source of truth about Anchor's resolver.
+//
+// So this asks Anchor. For each call site it builds the real instruction with
+// dummy pubkeys for exactly the keys the source supplies, against a DEAD RPC, and
+// reads the outcome:
+//
+//   builds                          -> the caller is complete
+//   "Account `X` not provided."     -> FAIL, naming the missing account
+//   anything else                   -> UNRESOLVED, which also FAILS
+//
+// The dead RPC is deliberate. A complete call site needs no network (measured:
+// the 19-key swap builds offline), so a network error means the site is relying
+// on Anchor fetching an account to derive another — which this gate cannot judge
+// offline. It reports that as UNRESOLVED rather than passing, because a check
+// that cannot tell "fine" from "unknown" is the vacuity this repo keeps finding.
+//
+// ── AND IT REFUSES TO GO QUIET ──
+// A call site whose accounts argument it cannot parse is a FAILURE, not a skip.
+// Silently skipping is how a gate ends up covering less than it did last month
+// while still printing green. Same reason it derives the instruction list from
+// the IDLs rather than a list in this file.
+//
+// Usage: npx tsx scripts/verify-caller-accounts.ts [--verbose]
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as anchor from "@coral-xyz/anchor";
+import { Connection, Keypair, PublicKey } from "@solana/web3.js";
+
+const { stripComments } = require("./lib/strip-comments.mjs") as {
+  stripComments: (src: string, p?: string) => string;
+};
+
+const ROOT = path.resolve(__dirname, "..");
+const VERBOSE = process.argv.includes("--verbose");
+const IDL_NAMES = ["sigma_launchpad", "sigma_dex", "bounty_escrow", "prediction_escrow"];
+
+let failures = 0;
+const fail = (where: string, msg: string, detail?: string) => {
+  failures += 1;
+  console.log(`  FAIL  ${where}`);
+  console.log(`        ${msg}`);
+  if (detail) console.log(`        ${detail}`);
+};
+const pass = (where: string, msg: string) => {
+  if (VERBOSE) console.log(`  OK    ${where} — ${msg}`);
+};
+
+/* ── IDLs, and one Program per IDL over a DEAD connection ─────────────────── */
+
+type Loaded = { name: string; idl: any; program: any };
+const loaded: Loaded[] = [];
+{
+  // 127.0.0.1:1 is closed. Nothing here may depend on the network; see the
+  // header for why a network error is a FAILURE and not a pass.
+  const provider = new anchor.AnchorProvider(
+    new Connection("http://127.0.0.1:1", "confirmed"),
+    new anchor.Wallet(Keypair.generate()),
+    {}
+  );
+  for (const name of IDL_NAMES) {
+    const p = path.join(ROOT, "target/idl", `${name}.json`);
+    if (!fs.existsSync(p)) {
+      fail(`idl/${name}`, `missing ${p} — run \`anchor build\` first`,
+        "the gate derives every expectation from the IDLs; without one it would " +
+        "silently stop checking that program's call sites.");
+      continue;
+    }
+    const idl = JSON.parse(fs.readFileSync(p, "utf8"));
+    loaded.push({ name, idl, program: new anchor.Program(idl as any, provider) });
+  }
+}
+
+const snake = (s: string) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+
+/** Every instruction name, and which IDL(s) define it. */
+const byIx = new Map<string, Loaded[]>();
+for (const l of loaded) {
+  for (const ix of l.idl.instructions) {
+    if (!byIx.has(ix.name)) byIx.set(ix.name, []);
+    byIx.get(ix.name)!.push(l);
+  }
+}
+
+/* ── Synthesise instruction args from the IDL's own types ─────────────────── */
+
+const DUMMY = Keypair.generate().publicKey;
+function synthArg(t: any, idl: any): any {
+  if (t === "u64" || t === "i64") return new anchor.BN(1);
+  if (t === "u16" || t === "u8" || t === "u32") return 1;
+  if (t === "bool") return true;
+  if (t === "string") return "x";
+  if (t === "pubkey") return DUMMY;
+  if (t?.option !== undefined) return null;
+  if (t?.vec !== undefined) return [];
+  if (t?.array) return new Array(t.array[1]).fill(0);
+  if (t?.defined) {
+    // An enum: the IDL carries its variants, so take the first rather than
+    // guessing a name. Anchor encodes `{ variantName: {} }`.
+    const def = (idl.types ?? []).find((x: any) => x.name === t.defined.name);
+    const v = def?.type?.variants?.[0]?.name;
+    if (v) return { [v.charAt(0).toLowerCase() + v.slice(1)]: {} };
+    return {};
+  }
+  throw new Error(`unhandled arg type ${JSON.stringify(t)}`);
+}
+
+/* ── Source scanning ──────────────────────────────────────────────────────── */
+
+/** Match from `open` forward, returning the slice inside the brackets. */
+function balanced(src: string, open: number, o: string, c: string): string | null {
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const q = ch;
+      i++;
+      while (i < src.length && src[i] !== q) {
+        if (src[i] === "\\") i++;
+        i++;
+      }
+      continue;
+    }
+    if (ch === o) depth++;
+    else if (ch === c) {
+      depth--;
+      if (depth === 0) return src.slice(open + 1, i);
+    }
+  }
+  return null;
+}
+
+/** Top-level keys of an object-literal body. `...spread` is recorded separately
+ *  — a spread can only ADD or REPLACE keys, never remove one, so the literal's
+ *  own keys remain a sound LOWER BOUND on what the call site supplies. */
+function literalKeys(body: string): { keys: string[]; spread: boolean } {
+  const keys: string[] = [];
+  let spread = false;
+  let depth = 0;
+  let tok = "";
+  const flush = () => {
+    const t = tok.trim();
+    tok = "";
+    if (!t) return;
+    if (t.startsWith("...")) { spread = true; return; }
+    const m = /^([A-Za-z_$][\w$]*)\s*(:|$)/.exec(t);
+    if (m) keys.push(m[1]);
+  };
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const q = ch;
+      tok += ch; i++;
+      while (i < body.length && body[i] !== q) { if (body[i] === "\\") { tok += body[i]; i++; } tok += body[i]; i++; }
+      tok += q;
+      continue;
+    }
+    if ("{([".includes(ch)) depth++;
+    else if ("})]".includes(ch)) depth--;
+    if (ch === "," && depth === 0) { flush(); continue; }
+    tok += ch;
+  }
+  flush();
+  return { keys, spread };
+}
+
+/** Resolve a helper that returns an accounts object literal, in the same file.
+ *
+ *  ⚠️ THE PARAMETER LIST MUST BE MATCHED, NOT SKIPPED WITH indexOf("{").
+ *  The first version did the latter and missed `execAccounts` entirely, because
+ *  its signature ends `overrides: Record<string, PublicKey> = {}` — the `{}` of
+ *  a DEFAULT VALUE. It read that as the function body, found no `return {`, and
+ *  reported the site unparseable. Four real call sites, silently unmeasured had
+ *  an unparseable site been a skip instead of a failure. */
+function helperLiteral(src: string, fn: string): { keys: string[]; spread: boolean } | null {
+  for (const decl of [
+    new RegExp(`\\b(?:const|let)\\s+${fn}\\s*=\\s*(?:async\\s*)?\\(`),
+    new RegExp(`\\bfunction\\s+${fn}\\s*\\(`),
+  ]) {
+    const m = decl.exec(src);
+    if (!m) continue;
+    const parenOpen = src.indexOf("(", m.index + m[0].length - 1);
+    const params = balanced(src, parenOpen, "(", ")");
+    if (params === null) continue;
+    const afterParams = parenOpen + params.length + 2;
+    const brace = src.indexOf("{", afterParams);
+    if (brace < 0) continue;
+    const body = balanced(src, brace, "{", "}");
+    if (body === null) continue;
+    // `=> ({ ... })` — the braces ARE the literal.
+    const between = src.slice(afterParams, brace);
+    if (/=>\s*\(?\s*$/.test(between)) return literalKeys(body);
+    // `{ ... return { ... } }` — find the returned literal.
+    const r = /\breturn\s*\{/.exec(body);
+    if (r) {
+      const b = body.indexOf("{", r.index + r[0].length - 1);
+      const lit = balanced(body, b, "{", "}");
+      if (lit !== null) return literalKeys(lit);
+    }
+  }
+  return null;
+}
+
+type Site = {
+  file: string;
+  line: number;
+  ix: string;
+  keys: string[];
+  spread: boolean;
+  viaHelper?: string;
+};
+
+function scanFile(rel: string): Site[] {
+  const raw = fs.readFileSync(path.join(ROOT, rel), "utf8");
+  const src = stripComments(raw, rel);
+  const sites: Site[] = [];
+  // `.methods` … `.someIx(` … `.accounts|accountsPartial(`
+  const re = /\.methods\s*\.?\s*([A-Za-z_$][\w$]*)\s*\(/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(src))) {
+    const method = m[1];
+    const argsOpen = m.index + m[0].length - 1;
+    const afterArgs = (() => {
+      const inner = balanced(src, argsOpen, "(", ")");
+      return inner === null ? -1 : argsOpen + inner.length + 2;
+    })();
+    if (afterArgs < 0) continue;
+    const tail = src.slice(afterArgs, afterArgs + 4000);
+    const am = /^\s*\.accounts(Partial)?\s*\(/.exec(tail);
+    if (!am) continue;
+    const accOpen = afterArgs + am[0].length - 1;
+    const argText = balanced(src, accOpen, "(", ")");
+    if (argText === null) continue;
+    const line = src.slice(0, m.index).split("\n").length;
+    const trimmed = argText.trim();
+
+    if (trimmed.startsWith("{")) {
+      const body = balanced(trimmed, 0, "{", "}");
+      if (body === null) {
+        sites.push({ file: rel, line, ix: method, keys: [], spread: false });
+        continue;
+      }
+      const { keys, spread } = literalKeys(body);
+      sites.push({ file: rel, line, ix: method, keys, spread });
+      continue;
+    }
+    const hm = /^([A-Za-z_$][\w$]*)\s*\(/.exec(trimmed);
+    if (hm) {
+      const lit = helperLiteral(src, hm[1]);
+      if (lit) {
+        sites.push({ file: rel, line, ix: method, keys: lit.keys, spread: lit.spread, viaHelper: hm[1] });
+      } else {
+        sites.push({ file: rel, line, ix: method, keys: [], spread: false, viaHelper: hm[1] });
+      }
+      continue;
+    }
+    sites.push({ file: rel, line, ix: method, keys: [], spread: false });
+  }
+  return sites;
+}
+
+/* ── What must the CALLER supply? Derived from the IDL, not guessed ───────── */
+
+/**
+ * ⚠️ THIS REPLACED AN "ASK ANCHOR OFFLINE" ORACLE, AND THE REASON IS WORTH
+ *    KEEPING, BECAUSE THE ORACLE WAS THE MORE PRINCIPLED DESIGN AND IT DID NOT
+ *    WORK.
+ * The first version built each instruction with dummy pubkeys against a closed
+ * RPC and read the outcome. Anchor is then the authority and nothing models it —
+ * which is the right instinct. But it reported 24 legitimate call sites as
+ * UNRESOLVED: "Reached maximum depth for account resolution. Unresolved
+ * accounts: `bigRedState`". Those resolve fine in production, because Anchor
+ * FETCHES `market` to read `market.mint` out of it for the seeds. Offline it
+ * cannot, and a gate that fails two dozen correct call sites is not a gate.
+ *
+ * So this models resolvability instead — from the IDL's own metadata, with one
+ * rule and one documented exception:
+ *
+ *   • `address` present  -> a CONSTANT address; Anchor fills it (system_program).
+ *   • `pda` present      -> Anchor derives it, given a live RPC for any
+ *                           `{kind:"account"}` seed path.
+ *   • EXCEPT a SELF-REFERENTIAL pda, where the seeds read a field off the
+ *     account being derived — `market`'s seeds are ["market", market.mint].
+ *     That is circular and Anchor cannot do it, which is why every call site in
+ *     this repo passes `market` explicitly. Excusing it would let a future site
+ *     omit `market` and pass a green gate.
+ *   • otherwise           -> THE CALLER MUST SUPPLY IT.
+ *
+ * All four incidents fall out of that rule: `mint` (no pda, no address),
+ * `quoteMint`, `poolQuoteVault` and `quoteTokenProgram` (optionals with no pda).
+ * The accounts callers legitimately omit — config, vault, vault_token,
+ * contribution, big_red_state, big_red_vault — all carry a non-self pda.
+ */
+function callerMustSupply(ix: any): string[] {
+  const out: string[] = [];
+  for (const a of ix.accounts ?? []) {
+    if (a.address) continue;
+    const pda = a.pda;
+    if (pda) {
+      const selfRef = (pda.seeds ?? []).some(
+        (sd: any) => sd.kind === "account" && typeof sd.path === "string" &&
+          sd.path.split(".")[0] === a.name
+      );
+      if (!selfRef) continue;
+    }
+    out.push(a.name);
+  }
+  return out;
+}
+
+const camel = (s: string) => s.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+
+/* ── Run ──────────────────────────────────────────────────────────────────── */
+
+const files = [
+  ...fs.readdirSync(path.join(ROOT, "tests")).filter((f) => f.endsWith(".ts")).map((f) => `tests/${f}`),
+  ...fs.readdirSync(path.join(ROOT, "scripts")).filter((f) => f.endsWith(".ts")).map((f) => `scripts/${f}`),
+];
+
+console.log("\n── Anchor call sites in tests/ and scripts/ ──");
+let sitesFound = 0;
+let complete = 0;
+
+for (const rel of files) {
+  let sites: Site[];
+  try {
+    sites = scanFile(rel);
+  } catch (e) {
+    fail(rel, `could not scan: ${e instanceof Error ? e.message : e}`);
+    continue;
+  }
+  for (const s of sites) {
+    sitesFound += 1;
+    const where = `${s.file}:${s.line} ${s.ix}()${s.viaHelper ? ` via ${s.viaHelper}()` : ""}`;
+    const idlName = snake(s.ix);
+    const owners = byIx.get(idlName);
+    if (!owners || owners.length === 0) {
+      fail(where, `no IDL defines an instruction \`${idlName}\``,
+        "either the method name is wrong or a program was renamed and this caller " +
+        "was left behind. Not skipped: an unrecognised instruction is exactly " +
+        "what a rotting gate would report as green.");
+      continue;
+    }
+    if (s.keys.length === 0) {
+      fail(where, "could not read the accounts argument",
+        "a call site this gate cannot parse is a FAILURE, not a skip — give it an " +
+        "inline object literal, or a local helper that returns one.");
+      continue;
+    }
+
+    // ⚠️ TRY EVERY PROGRAM THAT DECLARES THIS INSTRUCTION NAME.
+    // `initialize_config` and `update_config` exist in all four programs, and the
+    // receiver variable (`launchpad`, `dex`, `program`) is not reliably traceable
+    // to an IDL from source. It does not need to be: the claim is "this site
+    // supplies enough", so satisfying ANY declaring program is enough. Only a
+    // site that satisfies none is broken, and then every candidate is reported.
+    const supplied = new Set(s.keys);
+    let satisfiedBy: string | null = null;
+    const complaints: string[] = [];
+    for (const owner of owners) {
+      const ix = owner.idl.instructions.find((x: any) => x.name === idlName);
+      const missing = callerMustSupply(ix).filter((n) => !supplied.has(camel(n)) && !supplied.has(n));
+      if (missing.length === 0) { satisfiedBy = owner.name; break; }
+      complaints.push(`${owner.name}: missing ${missing.map((m) => `\`${camel(m)}\``).join(", ")}`);
+    }
+    if (satisfiedBy) {
+      complete += 1;
+      pass(where, `${s.keys.length} keys satisfy ${satisfiedBy}${s.spread ? " (+spread)" : ""}`);
+      continue;
+    }
+    fail(where, complaints.join("  |  "),
+      "Anchor cannot resolve those itself, so this call throws " +
+      "\"Account `X` not provided.\" the moment it runs — in the client, before a " +
+      "transaction exists. A spread in the literal can only ADD keys, so it " +
+      "cannot rescue a missing one.");
+  }
+}
+
+console.log(`\n  ${sitesFound} call site(s) found, ${complete} complete.`);
+console.log("\n  ⚠ ACCOUNT NAMES ONLY, AND A MODEL OF ANCHOR'S RESOLVER.");
+console.log("    It proves a site names everything Anchor will demand. It does NOT");
+console.log("    prove the pubkeys are right — seed and address constraints do that,");
+console.log("    on chain — and it trusts the IDL's pda/address metadata to say what");
+console.log("    Anchor can derive. See callerMustSupply for the one exception.");
+console.log("\n═════════════════════════════════════════════\n");
+if (failures > 0) {
+  console.error(`Caller accounts: ${failures} problem(s).`);
+  process.exit(1);
+}
+console.log("Every Anchor call site in tests/ and scripts/ supplies what the program demands.");

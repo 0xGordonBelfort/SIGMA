@@ -192,6 +192,14 @@ async function main() {
       // Existence probe: a market with a QuoteConfig is quote-denominated and
       // the v1 lamport path refuses it. Always sent; omitting it is the bypass.
       quoteConfig: quoteConfigPda(mint),
+      // ⚠️ `mint` IS REQUIRED and Anchor CANNOT derive it: it is pinned with
+      // `address = market.mint`, which is not a seed, so it carries neither
+      // `pda` nor `address` in the IDL. Omitting it throws
+      // "Account `mint` not provided." before a transaction exists — this call
+      // site was dead from the stage-2 Token-2022 change until
+      // verify-caller-accounts found it.
+      mint,
+      bigRedVault: null,
     } as any)
     .signers([buyer])
     .rpc();
@@ -253,6 +261,9 @@ async function main() {
       creator: payer.publicKey,
       tokenProgram: TOKEN_PROGRAM_ID,
       quoteConfig: quoteConfigPda(mint),
+      // See the buy above — `mint` is required and not derivable.
+      mint,
+      bigRedVault: null,
     } as any)
     .signers([buyer])
     .rpc();
