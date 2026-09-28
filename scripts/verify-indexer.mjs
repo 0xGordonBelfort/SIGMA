@@ -790,6 +790,27 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
   // `launch.raisedLamports` each come back whole, and a preceding `=` or `,` is
   // not swallowed. This is the operand, not a neighbourhood: it is the whole
   // point of the change below.
+  // ⚠️ NEWLINE IS NOT A BOUNDARY, AND INCLUDING IT MADE THIS RULE A NET
+  //    REGRESSION AGAINST THE 240-CHARACTER WINDOW IT REPLACED.
+  // The break set used to contain "\n". Prettier wraps a long expression before
+  // its operator, so `Number(row.raisedLamports)\n  / 1e9` — which is what this
+  // codebase's own formatter produces once the line passes printWidth — left the
+  // walk with an EMPTY dividend, the rule never armed, and the divide was missed.
+  // Measured over ten spellings against the old proximity rule: two regressions,
+  // zero improvements, on exactly the two line-wrapped forms. The commit that
+  // introduced this helper claimed it was strictly better; it was not.
+  //
+  // A newline is whitespace in an expression, so the walk crosses it and stops at
+  // a real delimiter instead: `;`, a brace, or a depth-0 operator. Statements are
+  // still bounded because `;` is in the set. If a file with no semicolons ever let
+  // the walk run into a preceding statement, the dividend grows and the rule
+  // becomes MORE likely to flag — false-FAIL polarity, which is loud, not silent.
+  // Measured after the change: the nine benign divides in the tree are still
+  // clean, so that over-reach is theoretical here.
+  //
+  // MUST_DETECT below carries both wrapped forms, because the self-test that
+  // shipped with this helper had four cases and none of them wrapped — blind to
+  // precisely the spellings the helper broke.
   const dividendOf = (text, at) => {
     let depth = 0;
     let i = at - 1;
@@ -803,8 +824,7 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
         depth === 0 &&
         (c === ";" || c === "{" || c === "}" || c === "," || c === "=" ||
          c === "?" || c === ":" || c === "<" || c === ">" || c === "+" ||
-         c === "-" || c === "*" || c === "/" || c === "&" || c === "|" ||
-         c === "\n")
+         c === "-" || c === "*" || c === "/" || c === "&" || c === "|")
       ) break;
       i--;
     }
@@ -938,6 +958,9 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
     ["direct", "const sol = Number(row.raisedLamports) / 1e9;"],
     ["aliased", "const raw = row.raisedLamports;\nconst sol = Number(raw) / 1e9;"],
     ["bigint divisor", "const sol = launch.raisedLamports / 1_000_000_000n;"],
+    // The two Prettier produces, and the two the "\n" break set missed.
+    ["wrapped before the operator", "const sol = Number(row.raisedLamports)\n  / 1e9;"],
+    ["wrapped after the dividend", "const sol = row.raisedLamports\n  / 1e9;"],
     [
       "aliased at distance",
       "const raw = row.rawRaise;\n" + "const pad = 1;\n".repeat(80) + "const sol = Number(raw) / 1e9;",
