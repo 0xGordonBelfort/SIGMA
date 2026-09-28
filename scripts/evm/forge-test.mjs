@@ -84,7 +84,7 @@ if (!forge) {
     console.error(`  contract(s): ${contracts.map((c) => c.file).join(", ")}`);
     console.error("  test/evm/BagworkSpec.t.sol is abstract and runs nothing on its own. Add");
     console.error("    contract SigmaBagworkSpecTest is BagworkSpec { …bind the hooks… }");
-    console.error("  under test/evm so its seventeen specs execute against the real contract.");
+    console.error("  under test/evm so every spec in it executes against the real contract.");
     console.error("  See BAGWORK_CONTRACT_SPEC.md §0.\n");
     process.exit(1);
   }

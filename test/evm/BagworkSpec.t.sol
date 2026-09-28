@@ -17,23 +17,27 @@ import {Test} from "forge-std/Test.sol";
 ///
 ///     contract SigmaBagworkSpecTest is BagworkSpec { …bind the hooks… }
 ///
-/// and all seventeen specs run against the real thing. scripts/evm/forge-test.mjs
+/// and all twenty-two specs run against the real thing. scripts/evm/forge-test.mjs
 /// refuses to run while a Bagwork contract exists under contracts/evm with no
 /// such binding, so this file cannot be left silently dormant.
 ///
 /// ── WHAT IS PINNED, AND WHAT IS DELIBERATELY NOT ──
 /// Pinned: the founder's numbers and consequences — tax 0–300 bps, immutable,
 /// sole source of the accumulator, never the creator's; a HARD WALL at 20% of
-/// the window base that REVERTS, and a SOFT LINE at 5% that permanently
-/// DISQUALIFIES while the sell goes through. Not pinned: the reward asset, the
-/// venue mechanics, the accumulator arithmetic, forfeiture of accrued balances.
-/// Those are open in spec §6 and the hooks are written so either answer binds.
+/// the window base that REVERTS while the bag is above the FLOOR (5% of the
+/// original buy) and is removed entirely at or below it; a SOFT LINE at 5%
+/// that permanently DISQUALIFIES while the sell goes through — PROSPECTIVELY:
+/// the pre-breach balance stays claimable and is paid in full. Not pinned: the
+/// reward asset, the venue mechanics, the accumulator arithmetic. Those are
+/// open in spec §6 and the hooks are written so either answer binds.
 ///
-/// ── THE MEASUREMENT (spec §4.1, assumption A1) ──
+/// ── THE MEASUREMENT (spec §4.1, assumption A1 — confirmed 2026-09-28) ──
 /// The window opens on a wallet's first sell and lasts 24 h; the BASE is the
 /// balance at that moment; every sell in the window accumulates against it.
-/// `test_hardWall_isCumulativeOnTheWindowBase` is the test that would fail under
-/// the per-sell reading (20% of whatever is left, again and again).
+/// Four specs fail under the other reading (20% of whatever is left, again and
+/// again): test_hardWall_above20pct_reverts, test_hardWall_isCumulativeOnTheWindowBase,
+/// test_hardWall_resetsAfter24h and test_disqualified_isStillBoundByTheHardWall.
+/// Measured against a throwaway binding of each reading, never committed.
 abstract contract BagworkSpec is Test {
     uint256 internal constant BPS = 10_000;
     uint16 internal constant MAX_TAX_BPS = 300; // spec §2
@@ -72,6 +76,11 @@ abstract contract BagworkSpec is Test {
     /// Reflections `wallet` could claim right now, in the reward asset's units.
     function _claimable(address wallet) internal view virtual returns (uint256);
 
+    /// Claims everything `wallet` can claim, as `wallet`, and returns the amount
+    /// paid in the reward asset's units. MUST succeed for a disqualified wallet
+    /// with a non-zero balance — disqualification is prospective (spec §3).
+    function _claim(address wallet) internal virtual returns (uint256 paid);
+
     /// Has gate 2 struck this wallet?
     function _disqualified(address wallet) internal view virtual returns (bool);
 
@@ -87,6 +96,14 @@ abstract contract BagworkSpec is Test {
     function _platformFeeCollected() internal view virtual returns (uint256);
 
     /* ── Helpers ─────────────────────────────────────────────────────────── */
+    //
+    // ⚠️ EVERY WARP READS vm.getBlockTimestamp(), NEVER block.timestamp.
+    // foundry.toml compiles with via_ir, and the IR optimizer treats
+    // block.timestamp as invariant within one call — which it is on a real
+    // chain — so in a loop it reads it ONCE and every `vm.warp(block.timestamp
+    // + WINDOW)` after the first warped to the same second. Measured: the
+    // sell-down helper's second window never opened and the wall reverted on
+    // the second sell. The cheatcode reads the warped value each time.
 
     /// External re-entry so a revert anywhere inside `_sell` — approve, router,
     /// venue — is caught as one outcome. `vm.expectRevert` would bind to the
@@ -148,7 +165,7 @@ abstract contract BagworkSpec is Test {
         assertEq(_taxBps(), 250);
         _sell(ALICE, _pct(base, 100));
         _buy(BOB, QUOTE_IN);
-        vm.warp(block.timestamp + WINDOW + 1);
+        vm.warp(vm.getBlockTimestamp() +WINDOW + 1);
         _sell(ALICE, _pct(_balance(ALICE), 100));
         assertEq(_taxBps(), 250, "taxBps moved after trading / a window rollover");
     }
@@ -250,10 +267,10 @@ abstract contract BagworkSpec is Test {
         uint256 base = _aliceFunded(MAX_TAX_BPS);
         assertTrue(_trySell(ALICE, _pct(base, HARD_WALL_BPS)));
 
-        vm.warp(block.timestamp + WINDOW - 1);
+        vm.warp(vm.getBlockTimestamp() +WINDOW - 1);
         assertFalse(_trySell(ALICE, 1), "the window is 24 h; 23:59:59 is still inside it");
 
-        vm.warp(block.timestamp + 1);
+        vm.warp(vm.getBlockTimestamp() +1);
         uint256 newBase = _balance(ALICE);
         assertTrue(_trySell(ALICE, _pct(newBase, HARD_WALL_BPS)), "a new window has a fresh 20% of the NEW base");
         assertFalse(_trySell(ALICE, 1), "and its own wall");
@@ -296,7 +313,7 @@ abstract contract BagworkSpec is Test {
         _buy(BOB, QUOTE_IN);
         uint256 bobBase = _balance(BOB);
         _sell(BOB, _pct(bobBase, 300));
-        vm.warp(block.timestamp + WINDOW);
+        vm.warp(vm.getBlockTimestamp() +WINDOW);
         _sell(BOB, _pct(_balance(BOB), 300));
         assertFalse(_disqualified(BOB), "3% then, a window later, 3% must not disqualify");
     }
@@ -307,7 +324,7 @@ abstract contract BagworkSpec is Test {
         _sell(ALICE, _pct(base, 1_000));
         assertTrue(_disqualified(ALICE));
 
-        vm.warp(block.timestamp + 30 days);
+        vm.warp(vm.getBlockTimestamp() +30 days);
         assertTrue(_disqualified(ALICE), "disqualification lapsed with time");
         uint256 frozen = _claimable(ALICE);
         _buy(BOB, QUOTE_IN);
@@ -338,5 +355,118 @@ abstract contract BagworkSpec is Test {
         assertTrue(_disqualified(ALICE));
         assertTrue(_trySell(ALICE, _pct(base, 1_000)), "up to the wall is still allowed");
         assertFalse(_trySell(ALICE, 1), "the wall holds for a disqualified wallet");
+    }
+
+    /* ── §3 Disqualification is prospective only ─────────────────────────── */
+
+    /// I18 — the breach ends FUTURE earnings. Everything earned before it is
+    /// still there, is paid out in full on claim, and nothing accrues after.
+    function test_disqualification_isProspective_accruedStaysClaimable() public {
+        uint256 base = _aliceFunded(MAX_TAX_BPS);
+        _buy(BOB, QUOTE_IN); // a taxed swap by someone else: ALICE, eligible, accrues
+        uint256 accrued = _claimable(ALICE);
+        assertGt(accrued, 0, "precondition: an eligible holder accrued reflections");
+
+        _sell(ALICE, _pct(base, 1_000)); // 10%: over the line, under the wall
+        assertTrue(_disqualified(ALICE), "precondition: 10% disqualifies");
+        uint256 atBreach = _claimable(ALICE);
+        assertGe(atBreach, accrued, "the breach forfeited reflections already earned");
+
+        uint256 paid = _claim(ALICE);
+        assertEq(paid, atBreach, "a disqualified wallet must be paid its whole pre-breach balance");
+        assertEq(_claimable(ALICE), 0, "claiming must drain the balance");
+        assertTrue(_disqualified(ALICE), "claiming must not restore eligibility");
+
+        _buy(BOB, QUOTE_IN);
+        _buy(CAROL, QUOTE_IN);
+        _sell(BOB, _pct(_balance(BOB), 100));
+        assertEq(_claimable(ALICE), 0, "a disqualified wallet earned on subsequent taxed transfers");
+    }
+
+    /* ── §4.6 The floor lifts the cap ────────────────────────────────────── */
+
+    /// 5% of the original buy, in tokens. The suite funds each wallet with ONE
+    /// buy, so "original buy" is unambiguous whatever spec A2 decides about
+    /// later buys.
+    function _floorOf(uint256 originalBuy) internal pure returns (uint256) {
+        return _pct(originalBuy, SOFT_LINE_BPS);
+    }
+
+    /// Sell exactly 20% per window until one more 20% would land at or below
+    /// the floor. Leaves the wallet ABOVE the floor, in a fresh window with
+    /// nothing sold in it. Thirteen windows from a full bag: 0.8^13 = 5.5%.
+    function _sellDownToJustAboveTheFloor(address wallet, uint256 floor) internal {
+        for (;;) {
+            uint256 b = _balance(wallet);
+            uint256 twenty = _pct(b, HARD_WALL_BPS);
+            if (b - twenty <= floor) break;
+            _sell(wallet, twenty);
+            vm.warp(vm.getBlockTimestamp() +WINDOW);
+        }
+        assertGt(_balance(wallet), floor, "helper: must stop ABOVE the floor");
+    }
+
+    /// I19 — above the floor the wall holds. At 5.5% of the original buy, a
+    /// hair above the floor, a 25% sell still reverts.
+    function test_floor_wallHoldsAboveTheFloor_25pctReverts() public {
+        uint256 original = _aliceFunded(MAX_TAX_BPS);
+        uint256 floor = _floorOf(original);
+        _sellDownToJustAboveTheFloor(ALICE, floor);
+        uint256 bag = _balance(ALICE);
+        assertFalse(_trySell(ALICE, _pct(bag, 2_500)), "25% must revert while the bag is above the floor");
+        assertEq(_balance(ALICE), bag, "a reverted sell must move nothing");
+    }
+
+    /// I20 — at or below the floor the cap is REMOVED ENTIRELY. The 20% that
+    /// crosses the floor exhausts this window's wall, and the remainder still
+    /// leaves in ONE transaction, in the same window.
+    function test_floor_liftsTheCap_belowTheFloor_100pctExitSucceeds() public {
+        uint256 original = _aliceFunded(MAX_TAX_BPS);
+        uint256 floor = _floorOf(original);
+        _sellDownToJustAboveTheFloor(ALICE, floor);
+        uint256 bag = _balance(ALICE);
+        assertTrue(_trySell(ALICE, _pct(bag, HARD_WALL_BPS)), "the crossing 20% must be allowed");
+        uint256 remainder = _balance(ALICE);
+        assertLe(remainder, floor, "precondition: now at or below the floor");
+        assertTrue(_trySell(ALICE, remainder), "100% of a bag at or below the floor must be allowed, in one sell");
+        assertEq(_balance(ALICE), 0, "the whole remainder must leave");
+    }
+
+    /// I21 — "five percent or below": the boundary is inclusive. Landing
+    /// EXACTLY on 5% of the original buy lifts the cap.
+    function test_floor_isInclusive_exactly5pctOfOriginalBuy_liftsTheCap() public {
+        uint256 original = _aliceFunded(MAX_TAX_BPS);
+        uint256 floor = _floorOf(original);
+        _sellDownToJustAboveTheFloor(ALICE, floor);
+        uint256 bag = _balance(ALICE);
+        // bag - floor <= 20% of bag here: the helper stopped where one more 20%
+        // would reach the floor, so this sell is inside the wall.
+        assertTrue(_trySell(ALICE, bag - floor), "selling down to exactly the floor must be allowed");
+        assertEq(_balance(ALICE), floor, "precondition: exactly 5% of the original buy");
+        assertTrue(_trySell(ALICE, floor), "at exactly 5% the cap must be lifted: 100% in one sell");
+        assertEq(_balance(ALICE), 0);
+    }
+
+    /// I22 — the floor lifts the WALL, never the LINE. A holder who reached
+    /// the floor without ever breaching the line (exactly 5% per window, 59
+    /// windows) is still eligible; the full exit is allowed by the lifted cap
+    /// AND disqualifies — prospectively, so what was earned stays claimable.
+    function test_floor_doesNotLiftTheLine_a100pctExitStillDisqualifies() public {
+        uint256 original = _aliceFunded(MAX_TAX_BPS);
+        uint256 floor = _floorOf(original);
+        _buy(BOB, QUOTE_IN);
+        uint256 earned = _claimable(ALICE);
+        assertGt(earned, 0, "precondition: ALICE accrued while eligible");
+        for (;;) {
+            uint256 b = _balance(ALICE);
+            if (b <= floor) break;
+            _sell(ALICE, _pct(b, SOFT_LINE_BPS)); // exactly 5%: never over the line
+            vm.warp(vm.getBlockTimestamp() +WINDOW);
+        }
+        assertFalse(_disqualified(ALICE), "precondition: reached the floor without breaching the line");
+        uint256 remainder = _balance(ALICE);
+        assertTrue(_trySell(ALICE, remainder), "the lifted cap must allow the full exit");
+        assertTrue(_disqualified(ALICE), "a 100% exit is over the line: disqualified regardless of bag size");
+        assertGe(_claimable(ALICE), earned, "and prospective only: nothing already earned is forfeited");
     }
 }
