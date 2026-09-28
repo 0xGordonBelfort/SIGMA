@@ -134,7 +134,13 @@ const bountyIdl = loadIdl("bounty_escrow.json");
 const diamondsIdl = loadIdlAt("src/lib/diamonds/onchain/program/target/idl/diamonds_settlement.json");
 check(!!predIdl, "target/idl/prediction_escrow.json is present");
 check(!!bountyIdl, "target/idl/bounty_escrow.json is present");
-check(!!diamondsIdl, "diamonds_settlement.json is present (its own target/idl)");
+check(
+  !!diamondsIdl,
+  "diamonds_settlement.json is present (its own target/idl)",
+  "the diamonds program is a SEPARATE Anchor workspace, so the root `anchor build` never " +
+    "produces this IDL. A fresh checkout or worktree has never built it: run " +
+    "`cd src/lib/diamonds/onchain/program && anchor build` once, then re-run this gate."
+);
 if (!predIdl || !bountyIdl || !diamondsIdl) {
   console.log("\n  Cannot measure a program without its IDL. HARD FAIL, not a skip —\n" +
               "  the same reason the two above are hard-failed.\n");

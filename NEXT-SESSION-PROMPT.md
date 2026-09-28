@@ -19,7 +19,7 @@ key-migration work.
 > anything on-chain or in the database.** It carries the old→new ID map, deploy
 > signatures, verified bytecode hashes, and the recovery procedure.
 >
-> Four things that will bite you if you skip it:
+> Five things that will bite you if you skip it:
 >
 > 1. **`prisma db push` is RETIRED on this database.** It wants to drop four
 >    hand-managed objects Prisma cannot express. Schema changes go through new
@@ -29,6 +29,17 @@ key-migration work.
 > 3. **`~/.sigma-keys/` is the only copy** of the upgrade authority for all six
 >    live programs. It is not backed up off-machine yet.
 > 4. **Vercel still points at the OLD program IDs.** Production is stale.
+> 5. **A fresh checkout or worktree must build the diamonds program too, or
+>    `verify:all` hard-fails.** `verify:client-ordinals` reads
+>    `src/lib/diamonds/onchain/program/target/idl/diamonds_settlement.json`,
+>    and that program is its OWN Anchor workspace — the root `anchor build`
+>    never produces it. Before the first `verify:all` in a new tree:
+>    `cd src/lib/diamonds/onchain/program && anchor build`. (Measured 2026-09-28
+>    in a `.claude/worktrees/…` worktree: every other gate green, that one red,
+>    the freshly built IDL byte-identical to the main checkout's.) While there:
+>    a worktree that runs the localnet suite beside the main checkout must set
+>    `LOCALNET_PORT=18899` (see `scripts/test-localnet.sh`), or it fights the
+>    8899 validator for the same port and lock.
 >
 > The old project path in this document's history
 > (`~/Documents/Claude/Projects/sigma app 1`) **no longer exists** — only a stale
