@@ -1869,6 +1869,102 @@ console.log("\n── 10. No all-time high is fabricated for a real launch ─�
   );
 }
 
+// ── §10. A WITHHELD USD COLUMN MUST NOT BE COERCED TO 0 ON A NEW SURFACE ────
+console.log("\n── 10. Withheld USD columns are not silently zeroed on new surfaces ──");
+{
+  // aggregateSweep WITHHOLDS lastPriceUsd / marketCapUsd / volume24hUsd /
+  // change24hPct on a quote-denominated market rather than pricing the pair asset
+  // off the SOL oracle — null means "not known", not "zero". A reader that writes
+  // `row.lastPriceUsd ? Number(row.lastPriceUsd) : 0` turns that into $0.00, which
+  // is a figure, not an absence.
+  //
+  // F215 is that defect, deferred by founder decision: $0.00 sorts to the bottom
+  // and reads as "no data", so it is visible rather than misleading, and fixing it
+  // means making the field nullable through every card type. This section does NOT
+  // reopen that decision. It stops the set from GROWING.
+  //
+  // ⚠️ AND IT DERIVES THE SET RATHER THAN RESTATING IT, BECAUSE THE HAND-WRITTEN
+  //    LIST WAS WRONG BY SEVEN FILES. F215 named one file, api/terminal/board.
+  // Review three named "four surfaces". Walking src for the shape finds SIXTEEN
+  // sites in SEVEN files — serialize.ts alone has four, and serializeForCard feeds
+  // ten pages, routes and components. A finding that lists its sites by hand
+  // freezes at whatever the reviewer happened to open; F217 carries the same note
+  // for the same reason.
+  const WITHHELD_COLUMNS = ["lastPriceUsd", "marketCapUsd", "volume24hUsd", "change24hPct"];
+  const COERCE = new RegExp(
+    `\\?\\s*Number\\(\\s*[\\w.]*\\b(${WITHHELD_COLUMNS.join("|")})\\b[^)]*\\)\\s*:\\s*0`,
+    "g"
+  );
+  // The seven files F215 covers, each named so an EIGHTH fails. Not a count: a count
+  // cannot tell a new file from a moved line, and it goes green again the moment
+  // somebody deletes an unrelated site.
+  const F215_FILES = [
+    "src/app/(app)/dashboard/page.tsx",
+    "src/app/(app)/c/[mint]/page.tsx",
+    "src/app/api/terminal/board/route.ts",
+    "src/app/api/portfolio/holdings/route.ts",
+    "src/lib/communities/discovery.ts",
+    // launchToPredictionShape.ts is NOT here, and the dead-entry check below is why.
+    // It was on this list on the first run: a grep that stripped only `//` comments
+    // found the shape at :61, which is a BLOCK comment quoting serializeForCard in
+    // order to explain where the 0 comes from. stripComments removes both kinds, so
+    // the gate disagreed with the list on its first execution and named the file.
+    // An allowlist assembled by grep needs a check that each entry is real, or the
+    // entry becomes a standing excuse for whatever drifts under it later.
+    "src/lib/launchpad/serialize.ts",
+    "src/lib/cuecards/data.ts",
+  ];
+  const files = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) walk(rel);
+      else if (/\.tsx?$/.test(e.name)) files.push(rel);
+    }
+  };
+  walk("src");
+  const found = [];
+  for (const f of files) {
+    // src/app/audit/ is the findings ARCHIVE — it quotes this exact shape in order
+    // to describe it. Quoting a defect is not committing it; verify-indexer.mjs
+    // excludes the same directory for the same reason.
+    if (f.startsWith("src/app/audit/")) continue;
+    const src = stripComments(read(f));
+    for (const m of src.matchAll(COERCE)) {
+      found.push({ file: f, col: m[1], text: m[0].replace(/\s+/g, " ").slice(0, 60) });
+    }
+  }
+  const outside = found.filter((h) => !F215_FILES.includes(h.file));
+  check(
+    outside.length === 0,
+    `no surface outside F215's ${F215_FILES.length} known file(s) coerces a withheld USD column to 0 (${found.length} site(s) total)`,
+    outside
+      .map((h) => `${h.file}: ${h.text}`)
+      .join(" | ") +
+      " — aggregateSweep withholds these columns on a quote market, so null means NOT KNOWN. " +
+      "Render the absence (hide the readout, or pass null through) rather than 0. If this surface " +
+      "genuinely belongs with F215's deferred set, add it to F215_FILES and to the finding — " +
+      "deliberately, not by widening a count."
+  );
+  // ⚠️ NON-VACUITY, TWICE. The shape regex going stale would report zero
+  // violations from a corpus full of them, and an F215_FILES entry that matches
+  // nothing is a permanent hole waiting for a literal to drift under it.
+  check(
+    found.length >= 14,
+    `and the shape is still being found — ${found.length} site(s) across ${
+      new Set(found.map((h) => h.file)).size
+    } file(s), floor 14`,
+    "the coercion regex matched almost nothing; it has stopped tracking the code"
+  );
+  const deadEntries = F215_FILES.filter((f) => !found.some((h) => h.file === f));
+  check(
+    deadEntries.length === 0,
+    `and all ${F215_FILES.length} F215 file(s) still carry the coercion they are listed for`,
+    `${deadEntries.join(", ")} — fixed, moved or renamed. Remove the entry (and update F215) ` +
+      `rather than leaving it to excuse a future site.`
+  );
+}
+
 console.log(
   failures === 0
     ? "\nUSD rule holds on every surface this branch touched.\n"
