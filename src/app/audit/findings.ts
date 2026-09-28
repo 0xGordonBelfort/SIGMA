@@ -93,10 +93,38 @@ export const AUDIT_META = {
   // straight to a client component and changing its shape is not this turn's job —
   // but deriving it is the actual fix, and the next person to touch this file
   // should do that instead of adding to the number again.
-  counts: {"fixed":135,"open":71,"partial":4,"closed":8},
+  counts: {"fixed":135,"open":72,"partial":4,"closed":8},
 };
 
 export const FINDINGS: Finding[] = [
+  {
+    id: "F219",
+    title: `EVM has no CREATE2 path at all, so no deployed address can be mined — vanity is unreachable by construction`,
+    severity: "medium",
+    category: "correctness",
+    area: "tooling",
+    status: "open",
+    disposition: "needs-decision",
+    description: `Filed 2026-09-28 as the prerequisite gap for the mandatory address-mining requirement. Every EVM deploy in this repo is plain CREATE: scripts/evm/deploy-launchpad.ts:295 calls walletClient.deployContract({ abi, bytecode, args }), whose address is keccak256(rlp([deployer, nonce]))[12:]. A CREATE address has exactly two inputs and neither is a free parameter — the deployer is the funded key and the nonce is whatever that key has sent — so there is nothing to search over. Grep for create2 / SingletonFactory / deterministic-deploy / the canonical factory addresses across contracts/, scripts/ and src/ returns ZERO hits.
+
+CREATE2 is the mechanism that makes mining possible, because it introduces a salt: address = keccak256(0xff ++ factory ++ salt ++ keccak256(initCode))[12:]. Mining means searching salt. That requires a deployed factory exposing create2(salt, initCode), which this repo does not have on any chain.
+
+⚠️ AND THE INIT CODE HASH INCLUDES CONSTRUCTOR ARGS, WHICH DECIDES WHAT CAN BE MINED ONCE AND WHAT MUST BE MINED PER LAUNCH. The singleton contracts — SigmaBondingCurve, SigmaPoolFactory, SigmaBigRedFactory — have fixed constructor args, so one salt each, mined once, forever. SigmaLaunchToken does NOT: its constructor takes (name_, symbol_, totalSupply_, creator_), so every launch has a different initCode hash and therefore needs its own salt. That is the EVM analogue of the Solana ground-mint pool (scripts/grind-sigma-mints.ts), and it is only viable because hex mining is cheap — see the cost note below.`,
+    file: "scripts/evm/deploy-launchpad.ts",
+    lines: "295",
+    evidence: `deploy-launchpad.ts:295 \`walletClient.deployContract({ abi, bytecode, args: [...] })\` — plain CREATE, no salt parameter exists. contracts/evm/SigmaPoolFactory.sol:45 and SigmaBigRedFactory.sol:33 both use bare \`new Contract(...)\`, which is also CREATE (from the factory's own address and nonce), so even the existing factories produce unmineable addresses.
+
+COST, MEASURED AS ARITHMETIC RATHER THAN ASSUMED, because the difference decides the tooling: an EVM address is base-16, so an n-character suffix costs 16^n expected attempts, NOT 58^n. 3 chars = 4,096. 4 chars = 65,536. 5 chars = 1,048,576. 6 chars = 16,777,216. At Node's ~30k keys/s that is 0.14s / 2.2s / 35s / 9.3min respectively. The base58 grind running for the Solana program ids is 58^5 = 656,356,768 for five characters — four orders of magnitude more work for the same suffix length. A Rust or GPU miner is therefore unnecessary below about seven characters; the 30k/s figure that motivated asking for one is a base58 number applied to a base16 problem.
+
+⚠️ SEPARATELY, AND NOT A TOOLING GAP: the motif has to be spellable in base-16. The alphabet is [0-9a-f] and EIP-55 checksumming only re-cases a-f, so it cannot produce any other letter. Verified by construction: "Sigma" needs s/i/g/m (four unreachable), and "otf" / "0otf" needs o/t (two unreachable) — the 0 and the f are fine. This is the same charset reasoning scripts/grind-sigma-mints.ts applies to base58 in its own header, where it notes base58 has "both cases of s/g/m/a but only lowercase i". base58 contains s i g m a; base16 contains none of s i g m o t.`,
+    dispositionNote: `Two pieces of work, in order, and the first is unblocked today. (1) A CREATE2 deployer: a minimal factory exposing create2(salt, initCode) and a computeAddress(salt, initCode) view, itself deployed at a known address so the same factory exists on every chain. Note that the address quoted as Arachnid's singleton in the request, 0x0000000000000000000000000000000000000000, is the ZERO address and not a factory; the canonical options are Arachnid's deterministic-deployment-proxy at 0x4e59b44847b379578588920cA78FbF26c0B4956C and the EIP-2470 SingletonFactory at 0xce0042B868300000d44A59004Da54A005ffdcf9f — both to be confirmed against the target chain before being relied on, since Robinhood Chain (4663) is not a chain either is guaranteed to be deployed on. A repo-owned factory avoids that dependency entirely at the cost of one pre-deployed address per chain.
+
+(2) A salt miner over the chosen suffix, with the factory address and initCode hash as inputs, whose output is verified by calling computeAddress on the factory and comparing byte for byte before any deploy.
+
+BLOCKED ON A PRODUCT DECISION, not on engineering: which base-16 motif the addresses should carry. Reachable and readable options include 07f (OTF in the usual digit substitution), 0ff, fee, cafe, beef, dead, face, facade, acce55, c0ffee, dec0de, 0ddba11 — and leading zeros, which unlike the rest has a measurable benefit beyond branding, since zero bytes in an address argument cost less calldata gas. No value is assumed here: the standing rule is to ask rather than invent, and a motif is a branding decision.
+
+Not blocking any launch feature: E1 (launchAndBuy), E3 (tradingStartsAt) and E4 (post-migrate LP timelock) are independent of how an address is derived.`,
+  },
   {
     id: "F218",
     title: `54 gate assertions are scoped by a hard character or line bound with no "grew past it" branch`,
