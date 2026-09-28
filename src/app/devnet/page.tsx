@@ -44,22 +44,32 @@ function CheckRow({ c }: { c: HealthCheck }) {
   );
 }
 
+// ⚠️ THE PAIR ASSET IS READ, NOT ASSUMED. Three things on this card asserted SOL
+// for every market: the graphic's quoteSeed, the "paired with SOL" line, and the
+// "/ N SOL" figure. `Market.real_sol_reserves` holds the PAIR ASSET's base units
+// on a quote market, so all three were wrong together — and this page's first
+// line promises every claim is checkable by the reader. chainStatus now derives
+// the denomination from the QuoteConfig PDA; this renders whatever it says.
+const WSOL_MINT = "So11111111111111111111111111111111111111112";
+
 function MarketCard({ m }: { m: MarketRow }) {
   const pct = Math.round(m.progressPct * 10) / 10;
+  const quoteSeed = m.denomination === "quote" ? m.quoteMint ?? m.mint : WSOL_MINT;
+  const pairLabel = m.denomination === "quote" ? m.raiseUnitLabel : "SOL";
   return (
     <article className="rounded-xl border border-ink-700 bg-ink-800 p-4">
       <header className="flex items-start gap-3">
         <PoolPairGraphic
           baseSeed={m.mint}
-          quoteSeed="So11111111111111111111111111111111111111112"
+          quoteSeed={quoteSeed}
           baseAlt={`token ${short(m.mint)}`}
-          quoteAlt="SOL"
+          quoteAlt={pairLabel}
           size="md"
         />
         <div className="min-w-0 flex-1">
           <div className="truncate font-mono text-sm text-white/90">{short(m.mint, 6)}</div>
           <div className="mt-0.5 text-xs text-ink-400">
-            {m.launchType === "fair_launch" ? "Fair launch" : "Pump max"} · paired with SOL
+            {m.launchType === "fair_launch" ? "Fair launch" : "Pump max"} · paired with {pairLabel}
           </div>
         </div>
         <span
@@ -77,7 +87,8 @@ function MarketCard({ m }: { m: MarketRow }) {
         <div className="flex items-baseline justify-between text-xs">
           <span className="text-ink-400">curve progress</span>
           <span className="font-mono text-white/80">
-            {m.solRaised.toFixed(3)} / {m.graduationSol.toFixed(0)} SOL
+            {m.raised.toFixed(3)} / {m.raiseTarget.toFixed(m.denomination === "quote" ? 3 : 0)}{" "}
+            {m.raiseUnitLabel}
           </span>
         </div>
         {/* Square, like everything else on this page — a pill here would be the
