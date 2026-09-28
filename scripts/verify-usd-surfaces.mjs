@@ -820,7 +820,28 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
     // as long as ENOUGH toFeeChain calls exist anywhere in the file, wherever
     // they are. Read each call's own argument list instead.
     const sites = [...src.matchAll(new RegExp(`${RESOLVERS.source}([\\s\\S]{0,400}?)\\)\\s*;`, "g"))];
+    // ⚠️ AND A CALL THE BOUND CANNOT REACH MUST NOT VANISH. The site pattern
+    // needs the whole argument list inside 400 characters AND a `)` followed by
+    // `;`. A call whose arguments outgrow that, or that sits in an expression
+    // rather than a statement, matches NOTHING — it drops out of `sites`, so it
+    // drops out of `blind` too, and a chain-blind resolver call disappears into
+    // a pass. Today each of these files has exactly one site and the longest
+    // argument list is 234 characters (DexScreener, 58% of the bound), so a
+    // disappearance would currently be caught by `sites.length > 0` below — by
+    // luck of arity, the same luck the comment above already flagged once. With
+    // two sites in a file that guard stops working.
+    //
+    // So count the bare occurrences and require every one to have produced a
+    // site. Not-matched is now its own reported outcome instead of silence.
     const blind = sites.filter((m) => !/chain:/.test(m[2] ?? ""));
+    const occurrences = [...src.matchAll(new RegExp(RESOLVERS.source, "g"))];
+    const unreached = occurrences.length - sites.length;
+    check(
+      unreached === 0,
+      `${f}: and all ${occurrences.length} resolver occurrence(s) were reachable by the site pattern`,
+      `${unreached} call(s) matched no site — an argument list longer than 400 chars, or a call ` +
+        `that is not \`);\`-terminated. Widen the bound or match the shape; do not leave it unscanned.`
+    );
     check(
       sites.length > 0,
       `${f}: has ${sites.length} fee-resolver call site(s) for the rule to bind to`

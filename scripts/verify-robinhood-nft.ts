@@ -336,7 +336,42 @@ const evmRecord = stripComments(read("src/app/api/launchpad/evm/record/route.ts"
 //     Inverted to an ALLOWLIST: the chain must consist only of modifiers that
 //     cannot make a field optional. Anything else — known or not yet invented —
 //     fails closed.
+//  4. AND THE CHAIN IS READ TO ITS END, NOT TO THE END OF ITS LINE. `[^\n]*`
+//     bounds the capture at the newline, and the allowlist then judges only what
+//     fits there. A chain prettier wraps — which is what prettier does once the
+//     line passes printWidth — would hand this function a fragment consisting
+//     entirely of harmless modifiers and be declared REQUIRED, with
+//     `.or(z.literal(""))` sitting on the next line, unread. That is the exact
+//     defect note 3 above says the allowlist inversion fixed: `imageUrl: ""`
+//     parses, and a launch ships with no main graphic. An allowlist that fails
+//     closed on unknown combinators still fails OPEN on combinators it never saw.
+//
+//     Both fields are ~35 characters today, far from any wrap, so nothing is
+//     mis-passed now. The fix is not to widen the bound — a wider bound has the
+//     same three outcomes and only moves the cliff — but to detect the
+//     continuation and refuse to judge: chain-complete / chain-bad / chain-not
+//     delimited, the third being a failure and not a pass.
+const chainContinues = (field: string, src: string) => {
+  // `z\\.` would miss the other wrap shape prettier produces — `imageUrl: z` alone
+  // on the line with `.string()` beneath it. That one is caught anyway (the
+  // fragment `z` fails the `^z\.string\(\)\.url\(\)` head test, so `required`
+  // returns false), but it would have been reported as "the field is not
+  // required" rather than "the chain is wrapped", which is the misdirection this
+  // pair of checks exists to prevent. Match `field: z` and let the next-line
+  // test decide.
+  const m = new RegExp(`${field}: z[^\\n]*`).exec(src);
+  if (!m) return false;
+  const after = src.slice((m.index ?? 0) + m[0].length);
+  // The first non-blank line after the captured one. A leading `.` or `?` there
+  // means the zod chain kept going and the capture above is a fragment.
+  const next = (after.split("\n").find((l) => l.trim().length > 0) ?? "").trim();
+  return /^[.?]/.test(next);
+};
 const required = (field: string, src: string) => {
+  // A wrapped chain is unresolvable, not required. Returning false here routes
+  // it into the same failure as a genuinely optional field, and `unterminated`
+  // below names which of the two it was so the message does not mislead.
+  if (chainContinues(field, src)) return false;
   const line = new RegExp(`${field}: (z\\.[^\\n]*)`).exec(src)?.[1] ?? "";
   if (!/^z\.string\(\)\.url\(\)/.test(line)) return false;
   // Strip the leading `z.string().url()`, then every remaining call must be one
@@ -349,6 +384,19 @@ check(
   required("imageUrl", evmRecord) && required("bannerUrl", evmRecord),
   "the Robinhood token route requires both too — not a door around the rule"
 );
+// ⚠️ AND SAY WHICH FAILURE IT WAS. "requires both" going red because a
+// formatter wrapped the chain reads as "the field became optional", which sends
+// the next reader to the wrong file. This separates the two.
+{
+  const wrapped = ["imageUrl", "bannerUrl"].filter((f) => chainContinues(f, evmRecord));
+  check(
+    wrapped.length === 0,
+    `and both zod chains are on one line — the allowlist is judging a whole chain, not a fragment`,
+    `${wrapped.join(", ")}: the chain continues on the following line, so the modifiers after the ` +
+      `wrap were never read. Re-join the declaration (or teach required() to span it) before trusting ` +
+      `the check above.`
+  );
+}
 // Two independent proofs, and BOTH are required: the market must be real (chain
 // read) AND the poster must own the creator wallet (linked-wallet lookup).
 // Either alone leaves a squatting path — the first lets anyone claim a market
