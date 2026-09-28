@@ -1266,12 +1266,46 @@ console.log("\n── 6d. A chain-aware read must actually RECEIVE the chain ─
     `${readers.length} file(s) resolve a chain from a row field`,
     "too few — the rule below would be near-vacuous"
   );
+  // Walk a `select: {` to its MATCHING brace instead of 600 characters. A
+  // projection is a brace-balanced block, so that is its real extent — and the
+  // bounded version dropped any block longer than the bound out of `blind`
+  // entirely, which reads as a pass. F216 is that same defect measured: a
+  // `select` body of 383 characters against a 400-character window, 17 characters
+  // of headroom. Here the one reader with an explicit projection reaches
+  // `mint: true` in 7 characters, so nothing is mis-passed today; widening the
+  // number would only move the cliff, so the number is gone.
+  const selectBlocks = (src) => {
+    const out = [];
+    for (const m of src.matchAll(/select:\s*\{/g)) {
+      let depth = 0;
+      let i = (m.index ?? 0) + m[0].length - 1;
+      for (; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}") {
+          depth--;
+          if (depth === 0) break;
+        }
+      }
+      // An unbalanced block is not judged as absent — it is returned whole so the
+      // caller sees it, which is the third outcome a character bound cannot have.
+      out.push(src.slice(m.index ?? 0, i < src.length ? i + 1 : src.length));
+    }
+    return out;
+  };
   const blind = readers.filter((f) => {
     const src = strip(read(f));
     // A projection that names fields explicitly must name this one.
-    const hasExplicitSelect = /select:\s*\{[\s\S]{0,600}?\bmint:\s*true/.test(src);
+    const hasExplicitSelect = selectBlocks(src).some((b) => /\bmint:\s*true/.test(b));
     return hasExplicitSelect && !/\bchain:\s*true\b/.test(src);
   });
+  // ⚠️ AND THE PROJECTION SCAN REALLY FINDS ONE. If no reader has an explicit
+  // `select:` at all, `blind` is empty for a reason that has nothing to do with
+  // the rule — the same zero the bounded version produced when a block outran it.
+  const withSelect = readers.filter((f) => selectBlocks(strip(read(f))).length > 0);
+  check(
+    withSelect.length >= 1,
+    `and the projection scan finds ${withSelect.length} reader(s) with an explicit select: {} to bind to`
+  );
   check(
     blind.length === 0,
     "and every explicit projection feeding one SELECTS the chain column",

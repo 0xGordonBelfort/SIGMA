@@ -919,12 +919,40 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
       const line = dash.slice(lineStart, dash.indexOf("\n", i));
       return !/^\s*import\b/.test(line) && !/^\s*\}\s*from\b/.test(line);
     })
-    .map((i) => dash.slice(Math.max(0, i - 180), i + 180));
+    // ⚠️ ±180 CHARACTERS WAS ROOM TO BORROW A NEIGHBOUR'S QUALIFIER. The window
+    // was widened (correctly) so a prettier wrap would not fail an already-correct
+    // call site, but width cuts both ways: measured, the two real uses have
+    // "Solana" 32 and 19 characters away, leaving ~150 characters of slack each.
+    // Injecting a THIRD, unqualified `<span>{CREATOR_FEE_LABEL} creator fee</span>`
+    // immediately after the qualified one passed — it read its neighbour's label.
+    //
+    // A distance limit cannot fix this: the borrow was 45 characters away, closer
+    // than the legitimate qualifier it was borrowing from. Tightening the number
+    // would have failed the correct site and passed the wrong one, which is the
+    // §8a lesson in a second place — proximity is not the relation being asserted.
+    //
+    // The relation is "this use's own rendered phrase". So scope structurally: a
+    // use inside a template literal is scoped to that literal; a use in JSX text
+    // is scoped to its text run, between the enclosing tag's `>` and the next `<`.
+    // Both survive any reformat, because neither is a length.
+    .map((i) => {
+      const ticks = [...dash.slice(0, i).matchAll(/`/g)].length;
+      if (ticks % 2 === 1) {
+        // Inside a template literal — the literal is the phrase.
+        const open = dash.lastIndexOf("`", i);
+        const close = dash.indexOf("`", i);
+        return dash.slice(open + 1, close < 0 ? dash.length : close);
+      }
+      // JSX text run: from the enclosing tag's `>` to the next `<`.
+      const open = dash.lastIndexOf(">", i);
+      const close = dash.indexOf("<", i);
+      return dash.slice(open + 1, close < 0 ? dash.length : close);
+    });
   const unscoped = labelUses.filter((w) => !/Solana/.test(w));
   check(
     labelUses.length > 0 && unscoped.length === 0,
-    `every rendered CREATOR_FEE_LABEL names its chain (${labelUses.length} use(s))`,
-    `unscoped: ${unscoped.map((l) => l.trim()).join(" | ")}`
+    `every rendered CREATOR_FEE_LABEL names its chain in its OWN phrase (${labelUses.length} use(s))`,
+    `unscoped: ${unscoped.map((l) => l.replace(/\s+/g, " ").trim()).join(" | ")}`
   );
 }
 
