@@ -79,10 +79,45 @@ export const AUDIT_META = {
   method:
     "16 area auditors + adversarial verification per finding, then three waves of file-partitioned fix agents with a typecheck and route sweep gating every commit.",
   scope: "~1050 TS/TSX files · 208 API routes · 3175-line Prisma schema",
-  counts: {"fixed":135,"open":69,"partial":4,"closed":8},
+  counts: {"fixed":135,"open":70,"partial":4,"closed":8},
 };
 
 export const FINDINGS: Finding[] = [
+  {
+    id: "F218",
+    title: `54 gate assertions are scoped by a hard character or line bound with no "grew past it" branch`,
+    severity: "medium",
+    category: "correctness",
+    area: "tooling",
+    status: "open",
+    disposition: "needs-decision",
+    description: `Filed 2026-09-28 after sweeping every bounded window in the gate suite, prompted by the 400-to-4000 widening in verify-indexer.mjs that turned out to have had 17 characters of headroom. A scanner with a hard bound has THREE outcomes, not two: the thing is present and inside the bound, the thing is absent, or the thing is present and LONGER than the bound. Almost every bound in this suite collapses the third into the second.
+
+Which of the two that costs depends entirely on polarity. Censused with a pattern set covering regex {0,N}, slice(i, i+N), [^\\n]* line captures, Math.min(i+N) line joins and named WINDOW constants: 64 bounded constructs across 11 gate files. 10 of those feed a negation, an exemption or an absence claim, where crossing the bound produces a false PASS — those are FIXED, see below. The other 54 feed a positive assertion, where crossing the bound produces a false FAIL: the gate goes red and names a thing as missing when it is merely longer than the scanner. That is loud, so it cannot ship a defect — but it sends whoever reads it hunting in the wrong file, which is its own cost and the reason this is filed rather than dropped.
+
+Distribution of the 54: verify-bigred.mjs 16, verify-indexer.mjs 12, verify-robinhood-nft.ts 6, verify-fee-invariants.ts 5, verify-usd-surfaces.mjs 4, verify-janitor.ts 3, verify-sweep-desync.ts 3, verify-pump-pairs.ts 2, and one each in verify-caller-accounts.ts, verify-render-pagination.ts and verify-wallet-selection.ts.
+
+Not fixed one at a time, by decision: 54 sites, none of which can pass a defect through, against a suite that is currently green and holding a deploy. Batched here so the class is on the record with its measured size instead of being rediscovered a bound at a time.`,
+    file: `scripts/verify-bigred.mjs`,
+    lines: "various",
+    evidence: `The false-PASS half was not argued, it was demonstrated — each of the eight was fixed only after running the PRE-CHANGE gate against an injection it passed:
+
+1. verify-usd-surfaces.mjs §8a excused any percentage within ±90 chars of an allowlisted one. Injecting "the creator keeps 0.40% of every swap" beside the allowlisted depth-cap sentence in DashboardPanels.tsx → exit 0. Fixed 25557ce7 (containment, not proximity).
+2. verify-indexer.mjs's raise-divide rule armed only if a raise identifier sat within 240 chars. It excused 9 of 9 divides in the tree, so the assertion had no exercised detection power; and an aliased divide 279 stripped chars from its declaration → exit 0. Fixed b209421f (the dividend expression, with alias resolution).
+3. verify-square-branding.ts joined an image tag over at most 14 lines; the tree's longest is 17. rounded-full on tag-line 15 of LivePredictionCard's tag → exit 0. Fixed adcc7d94 (scan to the closing >).
+4. verify-usd-surfaces.mjs §7 needed a resolver call's whole argument list inside 400 chars; a second chain-blind call with a 438-char list → exit 0. Fixed adcc7d94 (every occurrence must produce a site).
+5. verify-robinhood-nft.ts read the zod chain with [^\\n]*; the wrap shape that keeps an all-allowlisted head on line one — imageUrl: z.string().url().max(600) with .or(z.literal("")) beneath — → exit 0, reporting the field as required. Fixed adcc7d94.
+6. verify-indexer.mjs's projection scan needed select: { ... mint: true } inside 600 chars; an 852-char projection with no chain: true → exit 0. Fixed 38d3d0c6 (balanced brace).
+7. verify-usd-surfaces.mjs §7's label scan accepted "Solana" within ±180 chars; an unqualified use 45 chars from a qualified one borrowed its neighbour's qualifier → exit 0. A tighter number could not fix it — the borrow was NEARER than the legitimate qualifier — so the scope became structural. Fixed 38d3d0c6.
+8. verify-fee-invariants.ts judged the cashback paragraph on 1000 chars; the banned claim at 1155 → exit 0. Fixed 555962a7 (the section's own delimiter).
+
+Two claims from the sweep were REFUTED by measurement rather than carried forward. verify-fee-invariants.ts:784 was reported as already blind by 403 characters: measured, "NOT IMPLEMENTED" sits 10 characters into the window and the section is 780 long, so the slice OVER-read by 220 — it was fixed for drift, not for being blind. verify-wallet-selection.ts:129 was reported as already blind: measured, src/lib/privy/usePrivyWallet.ts has a 97-char gap but does not sign, and the file that does sign, src/app/(app)/xchain-test/page.tsx, has a gap of 72 against a bound of 80 — tight at 90% consumed, not blind.`,
+    dispositionNote: `needs-decision because whether to spend a round on 54 scanners that cannot pass a defect is the founder's call, not a gate author's — filed open rather than silently accepted. The reason to leave them for now, stated rather than implied: all 54 are false-FAIL polarity, so none can let a defect through, and the suite is green while a deploy is held on it. Touching 54 scanners to change nothing observable is how a cleanup round introduces the next hole — this branch has already had a gate fix create a gate hole once (round 2's finding in round 1's fbf0575f).
+
+What the fixes above establish is the pattern to apply when any of the 54 is next touched, in preference order: (a) use the construct's real delimiter — a balanced brace, a closing tag, a section rule, the operand of the operator — because a delimiter cannot be outgrown; (b) where there is genuinely no delimiter, keep the bound but make crossing it its OWN reported outcome, not silence; (c) never substitute proximity for the relation being asserted, which is what five of the eight were doing. Widening a number is the one move that never helps: it moves the cliff and leaves the polarity intact.
+
+Not blocking the devnet deploy: every one of these is a build-time scanner, none runs in product code, and the false-PASS half is closed.`,
+  },
   {
     id: "F217",
     title: `TokenTrade.solLamports / TokenLaunch.raisedLamports are mixed-unit, and 14 consumers value them at the SOL rate`,
