@@ -226,6 +226,28 @@ export const TRANSPORT_SUPPORT: Readonly<
 export const SOL_USD_POLICY_REFERENCE = 90;
 
 /**
+ * The ONLY pair-asset decimals the deployed Solana program admits.
+ *
+ * ⚠️ THIS MIRRORS RUST AND IS NOT THE SOURCE OF TRUTH.
+ * `QUOTE_DECIMALS_SUPPORTED` in programs/sigma-launchpad/src/constants.rs is,
+ * and `init_quote_config` require!s against it with
+ * `LaunchpadError::QuoteScaleUnsupported`. The mirror exists so the pair picker
+ * refuses the same assets the chain refuses instead of offering one the chain
+ * rejects; scripts/verify-quote-registry.ts §9 fails if the two drift.
+ *
+ * WHY 9 IS A RESTRICTION AND NOT A CHOICE: the program carries the curve's scale
+ * as two lamport literals (INIT_VIRTUAL_SOL, GRADUATION_SOL_THRESHOLD). A quote
+ * market reinterprets those same raw u64s as the pair asset's base units, so the
+ * curve's shape survives and its absolute scale is silently SOL's 9 decimals. At
+ * 9dp that is exact. At 6dp the graduation bar is 85,000 units where
+ * `initVirtualQuoteRaw` x 85/30 calls for 7,650 — 11.11x. At 18dp it is ~0.
+ *
+ * Raising this is the sequenced SCALE round (a per-asset scale the program can
+ * trust, which means an authority-written on-chain registry), not an edit here.
+ */
+export const QUOTE_DECIMALS_SUPPORTED = 9;
+
+/**
  * THE calibration rule, executable rather than described:
  *
  *     initVirtualQuoteRaw = 30 x (SOL_USD / asset_USD) x 10^decimals

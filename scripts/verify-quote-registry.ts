@@ -22,6 +22,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   QUOTE_ASSETS,
+  QUOTE_DECIMALS_SUPPORTED,
   TRANSPORT_SUPPORT,
   HAZARD_CONSEQUENCE,
   quoteAssetsFor,
@@ -629,6 +630,18 @@ console.log("\n── 8. Registry keys reconcile with the catalogue by ASSET IDE
           lp.replace(/\s+/g, " ").replace(/ ,/g, ",")
         ) ||
         /quote_mint\.decimals == QUOTE_DECIMALS_SUPPORTED/.test(lp);
+      // ⚠️ AND THE TS MIRROR AGREES WITH RUST. src/lib/launchpad/quoteAssets.ts
+      //    exports QUOTE_DECIMALS_SUPPORTED so the pair picker refuses the same
+      // assets the chain refuses. Two constants with the same name in two languages
+      // is exactly the drift this repo keeps finding, so it is asserted rather than
+      // trusted — and Rust is the source of truth, not the mirror.
+      check(
+        supported !== null && QUOTE_DECIMALS_SUPPORTED === supported,
+        `and the TypeScript mirror matches Rust — both ${supported}`,
+        `quoteAssets.ts says ${QUOTE_DECIMALS_SUPPORTED}, constants.rs says ${supported}. ` +
+          "The picker would then offer an asset the chain refuses, or refuse one it accepts. " +
+          "Rust is authoritative; change the mirror."
+      );
       check(
         supported !== null,
         `and the program declares which scale it admits — QUOTE_DECIMALS_SUPPORTED=${supported}`,
