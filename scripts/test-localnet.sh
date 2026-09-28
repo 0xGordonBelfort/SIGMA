@@ -223,9 +223,17 @@ TARGET=("$@")
 FULL_RUN=0
 [ ${#TARGET[@]} -eq 0 ] && { TARGET=('tests/**/*.ts'); FULL_RUN=1; }
 [ "${BIGRED_FIRING:-0}" = "1" ] && say "   BIGRED_FIRING=1 — firing suites ENABLED (graduate → migrate → execute_big_red)"
+# Tee'd, because the stamp below has to record WHAT RAN and mocha is the only
+# thing that knows. Grepping the log is not a style choice: `describe.skip`
+# blocks report as pending, and pending specs are invisible to $? .
+SUITE_LOG="$(mktemp -t sigma-suite)"
 ANCHOR_PROVIDER_URL="http://127.0.0.1:8899" ANCHOR_WALLET="$WALLET" \
-  npx mocha --require tsx/cjs -t 1000000 "${TARGET[@]}"
-RC=$?
+  npx mocha --require tsx/cjs -t 1000000 "${TARGET[@]}" 2>&1 | tee "$SUITE_LOG"
+RC=${PIPESTATUS[0]}
+PASSING="$(sed -n 's/^[[:space:]]*\([0-9]\{1,\}\) passing.*/\1/p' "$SUITE_LOG" | tail -1)"
+PENDING="$(sed -n 's/^[[:space:]]*\([0-9]\{1,\}\) pending.*/\1/p' "$SUITE_LOG" | tail -1)"
+PASSING="${PASSING:-0}"
+PENDING="${PENDING:-0}"
 
 # ── Record WHICH IDS THIS RUN VALIDATED ──────────────────────────────────────
 # verify-localnet-freshness.ts compares the current declare_id!s against this
@@ -264,7 +272,20 @@ if [ "$RC" = "0" ] && [ "$FULL_RUN" = "1" ]; then
   {
     printf '{\n'
     printf '  "validatedAt": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    # ⚠️ "fullSuite" MEANT "no file argument was passed", WHICH IS NOT THE SAME AS
+    #    "every spec ran". tests/big-red.ts:86 is `RUN_FIRING ? describe :
+    # describe.skip`, so without BIGRED_FIRING=1 twelve specs — the whole
+    # graduate -> migrate -> execute_big_red path, the only runtime coverage Big
+    # Red has — report as PENDING and the stamp still said fullSuite: true.
+    # verify-localnet-freshness then asserted a full run had certified the ids.
+    #
+    # The counts are recorded rather than folded into the boolean, because the
+    # boolean cannot say which specs were absent. A reader of this file, and the
+    # freshness gate, can now see it.
     printf '  "fullSuite": true,\n'
+    printf '  "firingSuites": %s,\n' "$([ "${BIGRED_FIRING:-0}" = "1" ] && echo true || echo false)"
+    printf '  "passingSpecs": %s,\n' "$PASSING"
+    printf '  "pendingSpecs": %s,\n' "$PENDING"
     printf '  "programs": {\n'
     LAST=$(( ${#PROGRAM_NAMES[@]} - 1 ))
     for i in "${!PROGRAM_NAMES[@]}"; do
@@ -275,7 +296,13 @@ if [ "$RC" = "0" ] && [ "$FULL_RUN" = "1" ]; then
     done
     printf '  }\n}\n'
   } > "$REPO/scripts/localnet-validated.json"
-  say "   ✓ stamped scripts/localnet-validated.json"
+  if [ "$PENDING" = "0" ]; then
+    say "   ✓ stamped scripts/localnet-validated.json ($PASSING passing, 0 pending)"
+  else
+    say "   ✓ stamped scripts/localnet-validated.json ($PASSING passing, $PENDING PENDING)"
+    say "     • $PENDING spec(s) did NOT run. BIGRED_FIRING=${BIGRED_FIRING:-0} — set it to 1 to"
+    say "       include the graduate → migrate → execute_big_red path."
+  fi
 elif [ "$RC" = "0" ]; then
   say "   ····  partial run — NOT stamping (verify:localnet-freshness still reads the last full run)"
 fi
