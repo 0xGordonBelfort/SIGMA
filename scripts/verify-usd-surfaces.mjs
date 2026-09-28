@@ -981,11 +981,41 @@ console.log("\n── 8. A rendered fee rate is DERIVED, never typed ──");
   for (const f of FEE_SURFACES) {
     const src = stripComments(read(f));
     for (const m of src.matchAll(RATE_RE)) {
-      const near = src.slice(Math.max(0, m.index - 90), m.index + 90).replace(/\s+/g, " ");
-      if (ALLOWED.some((a) => near.includes(a.text))) {
+      // ⚠️ THE EXEMPTION IS POSITIONAL, NOT PROXIMATE, AND THAT CHANGED BECAUSE
+      //    THE PROXIMATE VERSION LET A REAL FEE RATE THROUGH.
+      // This used to excuse a hit whenever an allowlisted string appeared
+      // ANYWHERE in a ±90-char window around it. That window is ~180 characters
+      // of source per entry, so an allowlisted sentence excused every percentage
+      // in its neighbourhood — not just its own.
+      //
+      // MEASURED, not theorised: appending "the creator keeps 0.40% of every
+      // swap" to the allowlisted depth-cap sentence in
+      // src/components/dashboard/DashboardPanels.tsx made this section report
+      // ZERO typed violations. A hardcoded fee rate in user-facing copy is
+      // precisely what §8a exists to catch, and it rode in on a neighbour's pass.
+      //
+      // Now the percentage must sit INSIDE the allowlisted text, which removes
+      // distance from the decision entirely. §8c at `excusedBy` already used the
+      // stricter form and says why: "a fee figure appended to the key-length line
+      // is still a violation, because '32-byte hex key' does not contain it."
+      // §8a now matches its sibling.
+      const hitStart = m.index;
+      const hitEnd = m.index + m[0].length;
+      const inside = ALLOWED.some((a) => {
+        // Every occurrence of the entry, not just the first: an allowlisted
+        // phrase may legitimately appear more than once in a file.
+        let at = src.indexOf(a.text);
+        while (at >= 0) {
+          if (hitStart >= at && hitEnd <= at + a.text.length) return true;
+          at = src.indexOf(a.text, at + 1);
+        }
+        return false;
+      });
+      if (inside) {
         if (DEPLOY_SCRIPTS.includes(f)) excusedInDeploy += 1;
         continue;
       }
+      const near = src.slice(Math.max(0, m.index - 90), m.index + 90).replace(/\s+/g, " ");
       typed.push(`${f} → ${m[0]} (…${near.trim().slice(0, 80)}…)`);
     }
   }
@@ -1044,6 +1074,25 @@ console.log("\n── 8. A rendered fee rate is DERIVED, never typed ──");
     deadAllow.length === 0,
     `and all ${ALLOWED.length} allowlist entr${ALLOWED.length === 1 ? "y" : "ies"} still match real text`,
     deadAllow.map((a) => `${a.text} — ${a.why}`).join(" | ")
+  );
+
+  // ⚠️ AND EACH ENTRY MATCHES IN *RAW* SOURCE, WHICH IS A STRICTER CLAIM THAN
+  // THE ONE ABOVE AND THE ONE THE EXEMPTION ACTUALLY DEPENDS ON. `corpus`
+  // collapses whitespace; the positional test in the scan loop does not — it
+  // runs `src.indexOf(a.text)` against unmodified source to locate the entry's
+  // span. So an entry whose text gets line-wrapped by a formatter would keep
+  // passing the dead-entry check while silently excusing NOTHING, and the real
+  // rate it covers would surface as a violation with no hint why. That failure
+  // is safe (it fails closed, loudly) but not diagnosable. This makes it say so.
+  const unwrapped = ALLOWED.filter(
+    (a) => !FEE_SURFACES.some((f) => stripComments(read(f)).includes(a.text))
+  );
+  check(
+    unwrapped.length === 0,
+    `and all ${ALLOWED.length} entr${ALLOWED.length === 1 ? "y" : "ies"} match without whitespace collapsing — the exemption needs a raw span`,
+    unwrapped
+      .map((a) => `${a.text} — found only after collapsing whitespace; re-join the line or update the entry`)
+      .join(" | ")
   );
 
   // ⚠️ THE PATTERN IS EXERCISED, NOT MERELY RUN — AND THIS IS THE CHECK THAT
