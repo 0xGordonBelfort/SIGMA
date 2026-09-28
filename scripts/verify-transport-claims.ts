@@ -78,79 +78,84 @@ console.log("\n── 2. token2022 is not ahead of the code, and not ahead of no
 
 console.log("\n── 2c. nonNative may not ship while a MIXED-UNIT column is valued ──");
 {
-  // ⚠️ THIS IS A PAYOUT GUARD, NOT A DISPLAY ONE.
-  // TokenTrade.solLamports is documented in prisma/schema.prisma as "SOL delta
-  // (lamports)". On a quote market the indexer writes the PAIR ASSET's base
-  // units into that same column, with no marker distinguishing them. So the
-  // column is mixed-unit the moment nonNative is true.
+  // ⚠️ THIS IS A PAYOUT GUARD FIRST AND A DISPLAY GUARD SECOND.
+  // prisma/schema.prisma documents TokenTrade.solLamports as "SOL delta
+  // (lamports)". On a quote market the indexer writes the PAIR ASSET's base units
+  // into that same column, with nothing on the row recording which asset it is.
+  // TokenLaunch.raisedLamports has the same problem. So both columns are
+  // MIXED-UNIT the moment nonNative is true, and every consumer that divides by
+  // 1e9 and multiplies by a SOL rate is wrong for a quote market.
   //
-  // src/lib/points.ts then does, for the Diamonds balance:
+  // The sharpest one is src/lib/points.ts, which sums solLamports across EVERY
+  // mint a wallet has traded and MINTS DIAMONDS from the result. Diamonds convert
+  // to an airdrop, so that is a payout bug, not a rendering bug — and the sum adds
+  // two different assets together before valuing them at one asset's price.
   //
-  //     prisma.tokenTrade.aggregate({ _sum: { solLamports: true } })   // all mints
-  //     const buyUsd = (Number(sum) / 1e9) * solUsd
-  //     tradingDiamonds = floor(buyUsd * TRADE_DIAMONDS_PER_USD + ...)
-  //
-  // One SQL sum across every mint the wallet ever traded, divided by 1e9 and
-  // multiplied by the SOL price. Diamonds convert to an airdrop, so a wrong
-  // figure there is a PAYOUT bug, not a rendering bug — and it is minted from a
-  // number that adds two different assets together.
-  //
-  // WHY THIS IS A FLAG GATE AND NOT A FIX IN points.ts. The engine cannot tell
-  // the assets apart, and neither of the two ways to let it is available here:
-  //   • a denomination marker on TokenTrade — a Prisma schema change, and
-  //     migrations are out of scope by standing instruction
-  //   • an on-chain probe per distinct mint — points.ts holds no Connection at
-  //     all (prisma + the SOL oracle only) and is called from
-  //     src/app/(app)/layout.tsx, i.e. on every page load
-  // So the honest move is to make the flag flip IMPOSSIBLE to do quietly: this
-  // is the same job section 1 does for the program's quote vault, applied to the
-  // data layer that feeds the airdrop.
-  const schema = fs.readFileSync(path.join(ROOT, "prisma/schema.prisma"), "utf8");
-  const tokenTrade = /model TokenTrade \{[\s\S]*?\n\}/.exec(schema)?.[0] ?? "";
-  // A marker is anything that records the fill's asset on the row itself. Named
-  // broadly on purpose: the point is that SOMETHING disambiguates, not which
-  // spelling was chosen.
-  const MARKER = /quoteMint|quoteDecimals|denomination|isQuote|assetMint|quoteAmount/;
-  const hasMarker = MARKER.test(tokenTrade);
+  // ⚠️ THE CONSUMER LIST IS DERIVED, NOT LISTED. Three reviews named six of these
+  // files between them; walking the tree finds fourteen. A hardcoded list would
+  // have frozen at six and gone quietly stale as surfaces were added — the exact
+  // rot this repo keeps finding. Add a new consumer without quote-awareness and
+  // this check grows by one on its own.
+  const RATE = /solUsd|fetchSolUsd|LAMPORTS_PER_SOL|\/\s*1e9/;
+  const AWARE = /quoteMint|isQuote|denomination|quoteConfig|classifyMarketDenomination/i;
+  const COLUMN = /solLamports|raisedLamports/;
+  // Excluded by ROLE, each for a stated reason, so the exclusions are auditable:
+  //   verify-*        — these gates read the columns to check them, not to value them
+  //   audit/findings  — the tracked-findings registry quotes them as evidence
+  //   quoteAssets     — this flag's own module
+  const EXCLUDE = /(^|\/)(verify-[^/]*|findings\.ts|quoteAssets\.ts)$|\.test\./;
 
-  const pointsRaw = fs.readFileSync(path.join(ROOT, "src/lib/points.ts"), "utf8");
-  const points = stripComments(pointsRaw, "src/lib/points.ts");
-  // Does the Diamonds path value solLamports at the SOL rate at all?
-  const valuesAtSolRate =
-    /_sum:\s*\{\s*solLamports:\s*true/.test(points) && /solUsd/.test(points);
-  const pointsIsQuoteAware = /quoteMint|isQuote|denomination|quoteConfig/i.test(points);
+  const walk = (dir: string, out: string[] = []): string[] => {
+    for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) {
+        if (e.name === "node_modules" || e.name.startsWith(".")) continue;
+        walk(rel, out);
+      } else if (/\.(ts|tsx|mjs)$/.test(e.name)) out.push(rel);
+    }
+    return out;
+  };
+  const candidates = [...walk("src"), ...walk("scripts")].filter((f) => !EXCLUDE.test(f));
+  const unaware: string[] = [];
+  let readers = 0;
+  for (const f of candidates) {
+    const t = stripComments(fs.readFileSync(path.join(ROOT, f), "utf8"), f);
+    if (!COLUMN.test(t)) continue;
+    readers += 1;
+    if (RATE.test(t) && !AWARE.test(t)) unaware.push(f);
+  }
 
-  console.log(`        TokenTrade carries a denomination marker: ${hasMarker ? "yes" : "NO"}`);
-  console.log(`        points.ts values solLamports at the SOL rate: ${valuesAtSolRate ? "yes" : "no"}`);
-  console.log(`        points.ts is quote-aware: ${pointsIsQuoteAware ? "yes" : "NO"}`);
+  console.log(`        files reading solLamports/raisedLamports: ${readers}`);
+  console.log(`        of those, valuing at a SOL rate with NO quote awareness: ${unaware.length}`);
 
   check(
-    !TRANSPORT_SUPPORT.solana.nonNative || !valuesAtSolRate || hasMarker || pointsIsQuoteAware,
-    "nonNative is false, or the Diamonds path can tell a quote fill from a SOL one",
-    "nonNative claims the curve can take a non-SOL asset. The indexer then writes " +
-      "that asset's base units into TokenTrade.solLamports — a column whose only " +
-      "documented meaning is lamports — and src/lib/points.ts sums it across ALL " +
-      "mints, divides by 1e9, multiplies by the SOL/USD rate, and MINTS DIAMONDS " +
-      "from the result. Diamonds convert to an airdrop.\n" +
-      "        Unblock it one of two ways, both of which satisfy this check:\n" +
-      "          1. add a denomination marker to model TokenTrade (a migration), or\n" +
-      "          2. make src/lib/points.ts establish denomination and exclude or " +
-      "value quote fills correctly.\n" +
-      "        Tracked as F217. Do NOT satisfy this by deleting the aggregate."
+    !TRANSPORT_SUPPORT.solana.nonNative || unaware.length === 0,
+    "nonNative is false, or every consumer of the mixed-unit columns is quote-aware",
+    `${unaware.length} consumer(s) divide a lamport-shaped column by 1e9 and value it at ` +
+      `the SOL rate with no idea the asset might not be SOL:\n        ` +
+      unaware.join("\n        ") +
+      `\n        The payout one is src/lib/points.ts — it MINTS DIAMONDS from that sum, ` +
+      `and Diamonds convert to an airdrop.\n        Tracked as F217. Unblock by adding a ` +
+      `denomination marker to model TokenTrade (a migration) so these can filter, or by ` +
+      `making each consumer establish denomination. Do NOT satisfy this by deleting the ` +
+      `conversions.`
   );
 
-  // Non-vacuity: prove each half of the condition can actually be observed,
-  // because a guard whose inputs never change is the dead-check shape this repo
-  // keeps finding.
+  // Non-vacuity, both directions. A detector that finds nothing would make the
+  // check above pass for a reason unrelated to the hazard.
   check(
-    valuesAtSolRate,
-    "and the guard's premise is real — points.ts DOES sum solLamports and apply solUsd",
-    "the aggregate or the rate is gone, so this check now passes for a reason " +
-      "unrelated to the hazard. Re-read points.ts and re-aim it."
+    readers > 0 && unaware.length > 0,
+    `and the detector is live — it found ${readers} reader(s) and ${unaware.length} unaware consumer(s)`,
+    "it found none, so the walk, the column pattern or the exclusions are wrong. " +
+      "This check exists because an empty result and a clean result look identical."
   );
   check(
-    MARKER.test("quoteMint String?") && !MARKER.test("solLamports BigInt"),
-    "and the marker pattern matches a marker while ignoring the mixed column"
+    RATE.test("const x = Number(v) / 1e9") && !RATE.test("const x = Number(v) / 1e6"),
+    "and the rate pattern distinguishes a lamport divisor from another one"
+  );
+  check(
+    AWARE.test("if (isQuoteMarket) return null;") && !AWARE.test("const sol = lamports / 1e9;"),
+    "and the awareness pattern distinguishes a quote-aware file from a blind one"
   );
 }
 
