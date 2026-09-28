@@ -183,10 +183,37 @@ console.log("\n── 2d. nonNative may not ship while the CLIENT has no quote p
   // CAN the builders express it, and DOES the caller use it? Both halves, because
   // the capability without the caller is exactly today's state.
   const buildersCan = /DexQuoteLeg/.test(dexClient);
-  const hookPasses = /\bquote\s*:/.test(hook);
+  // ⚠️ THIS WAS `/\bquote\s*:/` AND IT PASSED ON `quote: null` — F216'S OWN
+  //    BROKEN STATE. The key's PRESENCE was standing in for a leg being passed.
+  // Measured against the predicate as it stood, every one of these satisfied it:
+  //   { quote: leg }                      — the intended pass
+  //   { quote: null }                     — F216 exactly: Anchor's None, every
+  //                                         swap/add/remove reverts QuoteVaultMissing
+  //   { quote: undefined }
+  //   type Args = { quote: … }            — a type annotation, no call at all
+  //   const q = { quote: priceQuote, ts } — an unrelated price-quote object
+  // and the section's own non-vacuity probe contrasted only `{ quote: leg }` against
+  // `{ mint, user }`, so it never tested the one value that matters. `quote: null` is
+  // the first thing someone closing F216 writes, which is the worst possible blind
+  // spot for the interlock that gates the flag on the client being able to trade.
+  //
+  // So the predicate tracks the MECHANISM F216 names — "read PoolQuote, derive the
+  // quote ATAs, pass a DexQuoteLeg" — not a key:
+  //   1. a `quote:` whose value is not the null/undefined literal, and
+  //   2. the hook actually DERIVES the leg (deriveDexPoolQuoteVault / DexQuoteLeg),
+  //      because a leg that is passed without being derived is not a leg.
+  // Both halves, because either alone is satisfiable by the broken state: (1) alone
+  // passes `quote: someMaybeNullVariable`, and (2) alone passes a file that imports
+  // the deriver and never calls it.
+  const passesNonNullQuote = /\bquote\s*:\s*(?!null\b|undefined\b)[A-Za-z_$({[]/.test(hook);
+  const derivesLeg = /deriveDexPoolQuoteVault|DexQuoteLeg/.test(hook);
+  const hookPasses = passesNonNullQuote && derivesLeg;
 
   console.log(`        builders accept a quote leg: ${buildersCan ? "yes" : "NO"}`);
-  console.log(`        the hook passes one:         ${hookPasses ? "yes" : "NO"}`);
+  console.log(
+    `        the hook passes one:         ${hookPasses ? "yes" : "NO"}` +
+      `  (non-null quote: ${passesNonNullQuote ? "yes" : "NO"}, derives the leg: ${derivesLeg ? "yes" : "NO"})`
+  );
 
   check(
     !TRANSPORT_SUPPORT.solana.nonNative || (buildersCan && hookPasses),
@@ -206,10 +233,40 @@ console.log("\n── 2d. nonNative may not ship while the CLIENT has no quote p
     /DexQuoteLeg/.test("export type DexQuoteLeg = {") && !/DexQuoteLeg/.test("quote: null"),
     "and the builder probe distinguishes a quote-leg type from an absent one"
   );
+  // ⚠️ AND THE CALLER PROBE IS TESTED AGAINST THE BROKEN STATE, NOT ONLY THE
+  //    ABSENT ONE. The version this replaces contrasted `{ quote: leg }` with
+  //    `{ mint, user }` — a leg against nothing — and so never asked the question the
+  // interlock exists to answer. `quote: null` is not "nothing": it is a passed
+  // argument that means None on the wire, which is precisely F216.
+  const probe = (src: string) =>
+    /\bquote\s*:\s*(?!null\b|undefined\b)[A-Za-z_$({[]/.test(src);
+  const MUST_PASS: readonly string[] = [
+    "buildSwapInstruction({ quote: leg })",
+    "buildSwapInstruction({ quote: { quoteMint, userQuote } })",
+    "buildSwapInstruction({ quote: buildLeg(pool) })",
+  ];
+  const MUST_FAIL: readonly string[] = [
+    "buildSwapInstruction({ mint, user })",
+    "buildSwapInstruction({ quote: null })",
+    "buildSwapInstruction({ quote: undefined })",
+  ];
+  const wrongPass = MUST_FAIL.filter((c) => probe(c));
+  const wrongFail = MUST_PASS.filter((c) => !probe(c));
   check(
-    /\bquote\s*:/.test("buildSwapInstruction({ quote: leg })") &&
-      !/\bquote\s*:/.test("buildSwapInstruction({ mint, user })"),
-    "and the caller probe distinguishes passing a leg from not passing one"
+    wrongPass.length === 0 && wrongFail.length === 0,
+    `and the caller probe tells a real leg from a null one (${MUST_PASS.length} pass, ${MUST_FAIL.length} fail cases)`,
+    [
+      wrongPass.length ? `wrongly ACCEPTED: ${wrongPass.join(" | ")}` : "",
+      wrongFail.length ? `wrongly REJECTED: ${wrongFail.join(" | ")}` : "",
+    ]
+      .filter(Boolean)
+      .join("  —  ")
+  );
+  // And the derivation half is a real discriminator too, not a constant true.
+  check(
+    /deriveDexPoolQuoteVault|DexQuoteLeg/.test("const v = deriveDexPoolQuoteVault(mint);") &&
+      !/deriveDexPoolQuoteVault|DexQuoteLeg/.test("const v = derivePoolVault(mint);"),
+    "and the derivation probe distinguishes deriving a quote vault from deriving a SOL one"
   );
 }
 
