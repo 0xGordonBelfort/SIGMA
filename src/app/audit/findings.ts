@@ -79,7 +79,21 @@ export const AUDIT_META = {
   method:
     "16 area auditors + adversarial verification per finding, then three waves of file-partitioned fix agents with a typecheck and route sweep gating every commit.",
   scope: "~1050 TS/TSX files · 208 API routes · 3175-line Prisma schema",
-  counts: {"fixed":135,"open":70,"partial":4,"closed":8},
+  // ⚠️ OFF BY ONE, AND IT WAS OFF BEFORE THIS BRANCH EXISTED. Derived from the
+  // parsed module: 218 findings, of which 71 are open — this tally said 70 and
+  // summed to 217. The drift is present at 678bda46, i.e. on main, so it is not
+  // branch fallout; every increment made on this branch was correct relative to an
+  // already-wrong baseline, which is how an off-by-one survives four sessions of
+  // people adding to it.
+  //
+  // Same shape as every enumerated list corrected this round (F215's one file that
+  // was seven, F217's one consumer that was fourteen): a hand-maintained summary
+  // sitting beside the data it summarises, with nothing checking that it still
+  // agrees. Corrected rather than derived, because /audit passes this object
+  // straight to a client component and changing its shape is not this turn's job —
+  // but deriving it is the actual fix, and the next person to touch this file
+  // should do that instead of adding to the number again.
+  counts: {"fixed":135,"open":71,"partial":4,"closed":8},
 };
 
 export const FINDINGS: Finding[] = [
@@ -90,7 +104,7 @@ export const FINDINGS: Finding[] = [
     category: "correctness",
     area: "tooling",
     status: "open",
-    disposition: "needs-decision",
+    disposition: "locked-design",
     description: `Filed 2026-09-28 after sweeping every bounded window in the gate suite, prompted by the 400-to-4000 widening in verify-indexer.mjs that turned out to have had 17 characters of headroom. A scanner with a hard bound has THREE outcomes, not two: the thing is present and inside the bound, the thing is absent, or the thing is present and LONGER than the bound. Almost every bound in this suite collapses the third into the second.
 
 Which of the two that costs depends entirely on polarity. Censused with a pattern set covering regex {0,N}, slice(i, i+N), [^\\n]* line captures, Math.min(i+N) line joins and named WINDOW constants: 64 bounded constructs across 11 gate files. 10 of those feed a negation, an exemption or an absence claim, where crossing the bound produces a false PASS — those are FIXED, see below. The other 54 feed a positive assertion, where crossing the bound produces a false FAIL: the gate goes red and names a thing as missing when it is merely longer than the scanner. That is loud, so it cannot ship a defect — but it sends whoever reads it hunting in the wrong file, which is its own cost and the reason this is filed rather than dropped.
@@ -116,7 +130,15 @@ Two claims from the sweep were REFUTED by measurement rather than carried forwar
 
 What the fixes above establish is the pattern to apply when any of the 54 is next touched, in preference order: (a) use the construct's real delimiter — a balanced brace, a closing tag, a section rule, the operand of the operator — because a delimiter cannot be outgrown; (b) where there is genuinely no delimiter, keep the bound but make crossing it its OWN reported outcome, not silence; (c) never substitute proximity for the relation being asserted, which is what five of the eight were doing. Widening a number is the one move that never helps: it moves the cliff and leaves the polarity intact.
 
-Not blocking the devnet deploy: every one of these is a build-time scanner, none runs in product code, and the false-PASS half is closed.`,
+Not blocking the devnet deploy: every one of these is a build-time scanner, none runs in product code, and the false-PASS half is closed. DECIDED 2026-09-28 by the founder, delegated and taken: LEAVE ALL 54 AS THEY ARE, tracked here. The disposition moves off needs-decision because the call has been made, not because the bounds changed.
+
+The argument that settles it is the polarity asymmetry, and it is worth stating plainly because it is the whole reason one half of this sweep was urgent and this half is not. The false-PASS bounds were SILENT: the gate printed OK and you learned nothing. All 54 of these are false-FAIL: when one is crossed the gate goes RED and names the file and the check. The class is self-reporting, so it cannot accumulate unnoticed the way the other half did.
+
+And a fix here would be UNPROVABLE by the standard the eight false-pass fixes were held to. Each of those was demonstrated by running the pre-change gate against an injection it accepted; for a false-fail bound the equivalent injection is source longer than the bound, which does not exist in the tree and would have to be synthesized 54 times. That is 54 edits to a green suite holding a deploy, none of them observable, none of them falsifiable against real code. This branch has already shown exactly once what that costs: round 1's fix at fbf0575f created the gate hole round 2 found. Trading a recoverable misdirection for an unprovable edit to the safety net is the wrong direction.
+
+WHAT WOULD REOPEN IT, and it is a cheap trigger rather than a scheduled round: the first time one of the 54 actually fires a false fail. At that moment the over-length source is in hand, so the repair is falsifiable for free — fix that ONE site, at the point of pain, using the preference order above. If a dedicated round is ever wanted anyway, the founder's condition stands: its own commit with its own falsification, never mixed into a data or contract commit.
+
+Not blocking the devnet deploy, and nothing about this entry gates the flag.`,
   },
   {
     id: "F217",
