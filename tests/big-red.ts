@@ -2215,6 +2215,122 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
     assert.equal(qc.quoteDecimals, 9, "QuoteConfig stores the mint's decimals");
   });
 
+  // ⚠️ buy_v2 HAD NO MINIMUM AT ALL, ONLY `quote_in > 0`.
+  // v1 `buy` requires `sol_in >= MIN_BUY_LAMPORTS` (1_000_000 = 0.001 SOL,
+  // constants.rs:101) and buy_v2 required only that the amount be non-zero
+  // (lib.rs:1918). A dust floor exists to stop one-lamport trades from being a
+  // free write amplifier: every buy touches the Market, both vaults, Big Red's
+  // vault and the creator's ATA, and rewrites last_activity_at — which also
+  // resets the 90-day stall clock, so dust can hold a dead market off
+  // sweep_stalled_lp_reserve indefinitely.
+  //
+  // The value is MIRRORED, not chosen: the same MIN_BUY_LAMPORTS v1 uses. That is
+  // only sound because init_quote_config now admits 9-decimal pair assets only
+  // (QUOTE_DECIMALS_SUPPORTED), so 1_000_000 raw is the same relative floor on a
+  // quote market as it is on a SOL market. Before that refusal landed, mirroring
+  // a lamport constant onto a 6-decimal asset would have made the floor 1000x
+  // stricter in real terms — the scale defect this branch fixed one commit ago.
+  it("buy_v2 REFUSES a trade below MIN_BUY_LAMPORTS, as v1 does", async () => {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await airdrop(buyer.publicKey, 20);
+    const { mint, quoteMint } = await quoteMarket(creator);
+    const buyerQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, buyer.publicKey
+    );
+    const creatorQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, creator.publicKey
+    );
+    const buyerToken = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, mint, buyer.publicKey
+    );
+    await mintTo(
+      connection, (provider.wallet as any).payer, quoteMint, buyerQuote,
+      provider.wallet.publicKey, 1_000_000_000
+    );
+    // ⚠️ BOTH CALL SITES BELOW TAKE AN INLINE LITERAL, NOT A SHARED `accounts`
+    // VARIABLE, AND THAT IS NOT STYLE. scripts/verify-caller-accounts.ts treats a
+    // site it cannot parse as a FAILURE rather than a skip — "a call site this gate
+    // cannot parse is a FAILURE, not a skip" — and a hoisted object is exactly that.
+    // The first draft of this spec hoisted one and the gate caught it. The
+    // duplication is the price of a gate that cannot miss a truncated account list,
+    // which is the defect class it was built for after four incidents.
+    // One base unit BELOW the floor v1 enforces.
+    let threw: unknown = null;
+    try {
+      await launchpad.methods
+        .buyV2(new BN(999_999), new BN(0))
+        .accountsPartial({
+          config: lpConfig(),
+          market: marketPda(mint),
+          quoteConfig: quoteConfigPda(mint),
+          mint,
+          quoteMint,
+          vaultToken: vaultTokenPda(mint),
+          vault: vaultAuthPda(mint),
+          quoteVault: quoteVaultPda(mint),
+          bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+          bigRedState: bigRedStatePda(mint),
+          user: buyer.publicKey,
+          userToken: buyerToken,
+          userQuote: buyerQuote,
+          creator: creator.publicKey,
+          creatorQuote,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          quoteTokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([buyer])
+        .rpc();
+    } catch (e) {
+      threw = e;
+    }
+    assert.isNotNull(
+      threw,
+      "buy_v2 ACCEPTED 999_999 base units. v1 refuses anything under MIN_BUY_LAMPORTS " +
+        "(1_000_000); buy_v2 required only `quote_in > 0`, so the quote path had no dust " +
+        "floor at all — and every such trade resets last_activity_at, which is the same " +
+        "clock sweep_stalled_lp_reserve reads."
+    );
+    assert.match(
+      String(threw),
+      /TradeTooSmall/,
+      "buy_v2 reverted, but not with the floor's error. Got: " + String(threw).slice(0, 300)
+    );
+    // And the floor itself is EXACTLY v1's, not merely "some minimum": one unit
+    // more must be accepted, which is what pins the two paths to one value.
+    await launchpad.methods
+      .buyV2(new BN(1_000_000), new BN(0))
+      .accountsPartial({
+        config: lpConfig(),
+        market: marketPda(mint),
+        quoteConfig: quoteConfigPda(mint),
+        mint,
+        quoteMint,
+        vaultToken: vaultTokenPda(mint),
+        vault: vaultAuthPda(mint),
+        quoteVault: quoteVaultPda(mint),
+        bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+        bigRedState: bigRedStatePda(mint),
+        user: buyer.publicKey,
+        userToken: buyerToken,
+        userQuote: buyerQuote,
+        creator: creator.publicKey,
+        creatorQuote,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([buyer])
+      .rpc();
+    const m = await lpAccount.market.fetch(marketPda(mint));
+    assert.isTrue(
+      Number(m.realSolReserves) > 0,
+      "the at-the-floor buy must succeed, so the floor is v1's value and not something stricter"
+    );
+  });
+
 
   async function buyV2(
     buyer: Keypair, mint: PublicKey, quoteMint: PublicKey, creator: PublicKey,

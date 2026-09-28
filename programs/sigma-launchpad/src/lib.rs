@@ -1834,7 +1834,21 @@ pub mod sigma_launchpad {
             ctx.accounts.quote_config.quote_mint == ctx.accounts.quote_mint.key(),
             LaunchpadError::QuoteVaultMismatch
         );
-        require!(quote_in > 0, LaunchpadError::TradeTooSmall);
+        // ⚠️ v1 HAS A DUST FLOOR AND buy_v2 HAD ONLY `> 0`.
+        // `buy` requires `sol_in >= MIN_BUY_LAMPORTS` (constants.rs:101). buy_v2
+        // required merely non-zero, so the quote path had no floor at all. Every
+        // buy writes the Market, both vaults, Big Red's vault and the creator's
+        // ATA, and rewrites `last_activity_at` — which is the same clock
+        // `sweep_stalled_lp_reserve` reads, so one-unit trades could hold a dead
+        // market off the 90-day sweep indefinitely.
+        //
+        // MIRRORED, not chosen: the identical MIN_BUY_LAMPORTS v1 uses. That is
+        // only sound because `init_quote_config` now admits 9-decimal pair assets
+        // only (QUOTE_DECIMALS_SUPPORTED), so 1_000_000 raw is the same relative
+        // floor here as on a SOL market. Against a 6-decimal asset the same
+        // constant would have been a 1000x stricter floor in real terms — the
+        // scale defect this branch closed one commit earlier.
+        require!(quote_in >= MIN_BUY_LAMPORTS, LaunchpadError::TradeTooSmall);
 
         let (virtual_quote, virtual_token, real_token_reserves) = {
             let m = &ctx.accounts.market;
