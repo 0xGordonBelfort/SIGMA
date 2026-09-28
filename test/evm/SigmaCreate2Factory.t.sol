@@ -153,6 +153,64 @@ contract SigmaCreate2FactoryTest is Test {
         assertEq(uint8(uint160(expected)) & 0xff, 0x7f, "the mined address does not end in 07f");
     }
 
+    /// ⚠️ THE FULL MINE -> PREDICT -> DEPLOY LOOP, RUN INSIDE AN EVM.
+    /// The locked motif is the suffix 444. Every other test here checks the
+    /// prediction formula; this one checks the thing that actually ships, which is
+    /// the loop: search a salt offline, ask the factory where it lands, deploy, and
+    /// get the address you were promised WITH the motif on it.
+    ///
+    /// The search runs in Solidity on purpose. A salt pinned from the TypeScript
+    /// miner would test the formula (test_MinedVectorMatchesSolidityKeccak already
+    /// does) but not the loop, and would go stale the moment the factory address
+    /// changes — which it does, because the factory's own address depends on how
+    /// the factory is deployed. Searching here binds the assertion to whatever
+    /// address this factory has, so the test cannot rot.
+    ///
+    /// 444 is three base-16 characters: 16^3 = 4096 expected iterations. Measured
+    /// in the TypeScript miner at 828 attempts for this motif, and the loop below
+    /// is bounded well above the mean so a run is not flaky.
+    function test_MineTo444_PredictionThenDeployment() public {
+        bytes memory initCode = _probeInitCode();
+        bytes32 initCodeHash = keccak256(initCode);
+
+        bytes32 found;
+        address predicted;
+        bool ok;
+        // 60,000 iterations against a 4,096 mean: P(miss) is about e^-14.6.
+        for (uint256 i = 0; i < 60_000; i++) {
+            bytes32 salt = bytes32(i);
+            address candidate = factory.computeAddressFromHash(salt, initCodeHash);
+            if (uint160(candidate) & 0xfff == 0x444) {
+                found = salt;
+                predicted = candidate;
+                ok = true;
+                break;
+            }
+        }
+        assertTrue(ok, "no 444-suffixed salt inside 60,000 tries; the search or the mask is wrong");
+
+        // The requirement, stated as an identity: what the factory PREDICTED is
+        // what it DEPLOYS. If these ever diverge, a mined salt sends a deploy to
+        // an address nobody chose, with the constructor already run.
+        address deployed = factory.create2(found, initCode);
+        assertEq(deployed, predicted, "computeAddress disagreed with the deployed address");
+
+        // And the motif is really on it — otherwise the loop could pass by
+        // predicting and deploying consistently to an address with no 444 at all.
+        assertEq(uint160(deployed) & 0xfff, 0x444, "the deployed address does not end in 444");
+    }
+
+    /// The mask used above is the assertion's whole meaning, so it is tested too.
+    /// `& 0xfff == 0x444` reads the low twelve bits, which are exactly the last
+    /// three hex characters. A wrong mask (0xff, or comparing 0x44) would make the
+    /// test above pass on addresses that do not carry the motif.
+    function test_SuffixMaskIsThreeHexCharacters() public pure {
+        assertEq(uint160(0x0000000000000000000000000000000000000444) & 0xfff, 0x444);
+        assertEq(uint160(0x5Ae2bc896974F92f218E6458d81928592B0a8444) & 0xfff, 0x444);
+        assertTrue(uint160(0x0000000000000000000000000000000000004440) & 0xfff != 0x444);
+        assertTrue(uint160(0x0000000000000000000000000000000000000044) & 0xfff != 0x444);
+    }
+
     function test_RevertsOnEmptyInitCode() public {
         vm.expectRevert(SigmaCreate2Factory.EmptyInitCode.selector);
         factory.create2(keccak256("sigma.create2.empty"), "");
