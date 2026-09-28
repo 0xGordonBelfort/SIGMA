@@ -766,6 +766,32 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
     `the walk finds the surfaces that touch the column (found ${touchers.length})`,
     "a walk that finds nothing would pass every check below vacuously"
   );
+  // Walk left from a `/` across ONE balanced expression and return the dividend.
+  // Stops at a paren/bracket it did not open, or at any depth-0 operator or
+  // statement delimiter — so `Number(row.raisedLamports)`, `raw`, and
+  // `launch.raisedLamports` each come back whole, and a preceding `=` or `,` is
+  // not swallowed. This is the operand, not a neighbourhood: it is the whole
+  // point of the change below.
+  const dividendOf = (text, at) => {
+    let depth = 0;
+    let i = at - 1;
+    while (i >= 0) {
+      const c = text[i];
+      if (c === ")" || c === "]") depth++;
+      else if (c === "(" || c === "[") {
+        if (depth === 0) break;
+        depth--;
+      } else if (
+        depth === 0 &&
+        (c === ";" || c === "{" || c === "}" || c === "," || c === "=" ||
+         c === "?" || c === ":" || c === "<" || c === ">" || c === "+" ||
+         c === "-" || c === "*" || c === "/" || c === "&" || c === "|" ||
+         c === "\n")
+      ) break;
+      i--;
+    }
+    return text.slice(i + 1, at).trim();
+  };
   const dividers = [];
   for (const f of touchers) {
     const src = strip(read(f));
@@ -790,7 +816,6 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
     // call is dividing TWICE — a defect, not an exemption. The escape protected
     // no correct code; it only left a door. A file that genuinely needs a divide
     // belongs in EXEMPT above, by name, with a reason the gate re-checks.
-    const WINDOW = 240; // characters either side, ~4-6 lines of TSX
     // ⚠️ AND BIGINT DIVISORS. The `\b` added when this alternation was widened
     // to include `1000000000` made `1_000_000_000n` and `1000000000000000000n`
     // INVISIBLE: `n` is a word character, so there is no boundary after the
@@ -801,23 +826,122 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
       /\/\s*(1e9|1_000_000_000|1000000000|LAMPORTS_PER_SOL|1e18|1_000_000_000_000_000_000|1000000000000000000)(?:n\b|\b)/g
     )) {
       const at = m.index ?? 0;
-      const near = src.slice(Math.max(0, at - WINDOW), at + WINDOW);
-      // And the divide must actually be scaling the RAISE. `1e9` is also "one
-      // billion" in a compact USD formatter, which is not what this rule is
-      // about; the rule is "no surface scales the RAW RAISE".
-      if (!NATIVE_SUBJECT.test(near)) continue;
-      // The excerpt must show the divide. Slicing `near` at a fixed WINDOW offset
-      // assumed the divide sat 240 characters in — false within the first 240
-      // characters of a file, where it printed an EMPTY excerpt: an operator told
-      // a file is wrong and not shown where (seen on this fix's first mutation).
-      const rel = at - Math.max(0, at - WINDOW);
-      dividers.push(`${f} :: ${near.slice(Math.max(0, rel - 60), rel + 40).replace(/\s+/g, " ").trim()}`);
+      // ⚠️ THIS WAS A 240-CHARACTER PROXIMITY TEST AND IT EXCUSED EVERY SINGLE
+      //    DIVIDE IN THE TREE. Measured before replacing it: 9 divides in the
+      // nine in-scope touchers, and `NATIVE_SUBJECT.test(near)` was false for
+      // ALL NINE — so `dividers` was unconditionally empty and the assertion
+      // below had NO detection power whatever. It printed OK because nothing
+      // could ever reach it, which is indistinguishable from a clean tree.
+      //
+      // The comment above already records three attempts to fix the helper
+      // escape by shrinking its window, and notes each was "still a PROXIMITY
+      // test". The subject test was the same mistake in the opposite polarity:
+      // proximity deciding an EXEMPTION rather than an excuse.
+      //
+      // So ask the structural question instead — what is being divided?
+      // `dividendOf` walks left across one balanced expression, and the rule is
+      // whether THAT names the raise. Distance leaves the decision entirely:
+      // `const raw = row.raisedLamports` fifty lines above `Number(raw) / 1e9`
+      // is caught, because the alias is resolved at its declaration rather than
+      // hoped to be nearby. The four known-bad spellings, and the two
+      // legitimate ones, are pinned in the self-test below.
+      const dv = dividendOf(src, at);
+      let why = null;
+      if (NATIVE_SUBJECT.test(dv)) {
+        why = "the dividend names the raise";
+      } else {
+        for (const id of dv.match(/[A-Za-z_$][\w$]*/g) ?? []) {
+          // Exactly one declaration, or none: two same-named locals in one file
+          // mean the resolution is a guess, and a guess must not excuse.
+          const decls = [...src.matchAll(new RegExp(`\\b(?:const|let|var)\\s+${id}\\b`, "g"))];
+          if (decls.length !== 1) continue;
+          const from = decls[0].index ?? 0;
+          const semi = src.indexOf(";", from);
+          // ⚠️ AND WHEN THE DECLARATION OUTRUNS THE BOUND, SAY SO — DO NOT SKIP.
+          // A declaration is read to its `;`, which is structural, not a
+          // character count. The 4,000-char cap below exists only to stop a
+          // file with no semicolons from swallowing the rest of itself, and
+          // hitting it is REPORTED as unresolvable rather than silently passed.
+          // That is the branch the 240-character window never had: three
+          // outcomes (names the raise / provably does not / could not tell),
+          // not two.
+          const span = semi < 0 || semi - from > 4000 ? src.slice(from, from + 4000) : src.slice(from, semi);
+          if (semi < 0 || semi - from > 4000) {
+            why = `alias ${id}'s declaration could not be delimited — unresolvable, not excused`;
+            break;
+          }
+          if (NATIVE_SUBJECT.test(span)) {
+            why = `via alias ${id} = ${span.replace(/\s+/g, " ").slice(0, 60)}`;
+            break;
+          }
+        }
+      }
+      if (!why) continue;
+      dividers.push(
+        `${f} :: ${dv.replace(/\s+/g, " ").slice(-60)} / ${m[1]}  — ${why}`
+      );
     }
   }
   check(
     dividers.length === 0,
     "no surface scales the raw raise by a native unit on its own",
     dividers.join("\n        ")
+  );
+
+  // ⚠️ AND THE DETECTOR IS EXERCISED, BECAUSE THE VERSION IT REPLACED HAD ZERO
+  //    DETECTION POWER AND SAID OK. A violation count of zero cannot distinguish
+  // a clean tree from a scanner that matches nothing — and for the 240-character
+  // window, it was the second. Fire the detector at known-bad and known-good
+  // input so its power is observable instead of assumed.
+  //
+  // `aliased at distance` is the case the window could never reach: the
+  // declaration sits eighty lines above the divide. It is in this list because
+  // the section's own comment claims that defect is covered, and until now the
+  // claim was false.
+  const detects = (code) => {
+    const t = strip(code);
+    for (const mm of t.matchAll(
+      /\/\s*(1e9|1_000_000_000|1000000000|LAMPORTS_PER_SOL|1e18|1_000_000_000_000_000_000|1000000000000000000)(?:n\b|\b)/g
+    )) {
+      const dv = dividendOf(t, mm.index ?? 0);
+      if (NATIVE_SUBJECT.test(dv)) return true;
+      for (const id of dv.match(/[A-Za-z_$][\w$]*/g) ?? []) {
+        const decls = [...t.matchAll(new RegExp(`\\b(?:const|let|var)\\s+${id}\\b`, "g"))];
+        if (decls.length !== 1) continue;
+        const from = decls[0].index ?? 0;
+        const semi = t.indexOf(";", from);
+        if (semi < 0 || semi - from > 4000) return true;
+        if (NATIVE_SUBJECT.test(t.slice(from, semi))) return true;
+      }
+    }
+    return false;
+  };
+  const MUST_DETECT = [
+    ["direct", "const sol = Number(row.raisedLamports) / 1e9;"],
+    ["aliased", "const raw = row.raisedLamports;\nconst sol = Number(raw) / 1e9;"],
+    ["bigint divisor", "const sol = launch.raisedLamports / 1_000_000_000n;"],
+    [
+      "aliased at distance",
+      "const raw = row.rawRaise;\n" + "const pad = 1;\n".repeat(80) + "const sol = Number(raw) / 1e9;",
+    ],
+  ];
+  const MUST_IGNORE = [
+    // The false-positive class the section's own comment names: `1e9` as "one
+    // billion" in a compact formatter, and a WALLET BALANCE, which is not the raise.
+    ["compact formatter", "function fmt(n) { if (n >= 1_000_000_000) return (n / 1_000_000_000).toFixed(1); }"],
+    ["wallet balance", "const bal = Number(lamports) / 1e9;"],
+  ];
+  const missed = MUST_DETECT.filter(([, code]) => !detects(code)).map(([n]) => n);
+  const overreached = MUST_IGNORE.filter(([, code]) => detects(code)).map(([n]) => n);
+  check(
+    missed.length === 0,
+    `and the raise-divide detector catches all ${MUST_DETECT.length} known-bad spellings`,
+    `missed: ${missed.join(", ")}`
+  );
+  check(
+    overreached.length === 0,
+    `and clears both legitimate ${MUST_IGNORE.length}-case shapes — a compact formatter and a wallet balance`,
+    `wrongly flagged: ${overreached.join(", ")}`
   );
   // And no surface may carry its own copy of a graduation constant.
   for (const f of [...touchers, "src/lib/launchpad/demoLaunches.ts"]) {
