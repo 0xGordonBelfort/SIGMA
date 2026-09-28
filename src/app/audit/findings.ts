@@ -79,10 +79,30 @@ export const AUDIT_META = {
   method:
     "16 area auditors + adversarial verification per finding, then three waves of file-partitioned fix agents with a typecheck and route sweep gating every commit.",
   scope: "~1050 TS/TSX files · 208 API routes · 3175-line Prisma schema",
-  counts: {"fixed":135,"open":67,"partial":4,"closed":8},
+  counts: {"fixed":135,"open":68,"partial":4,"closed":8},
 };
 
 export const FINDINGS: Finding[] = [
+  {
+    id: "F216",
+    title: `useSigmaDex still sends no quote leg, so the web client cannot trade a quote pool`,
+    severity: "high",
+    category: "correctness",
+    area: "solana-dex",
+    status: "open",
+    disposition: "needs-decision",
+    description: `Found 2026-09-27 by the THIRD adversarial review of feat/dex-quote-bigred, confirmed 3/3 across two independent scope areas. Every DEX builder in src/lib/solana/dexPrograms.ts hardcoded Anchor's None sentinel for all of its quote slots, so on a pool whose ["pool_quote", mint] account exists the program took its quote branch, found None where it needed quote_mint / user_quote / pool_quote_vault / quote_token_program, and reverted with QuoteVaultMissing. Every swap, every add_liquidity, every remove_liquidity. The builders were fixed in this commit: they now take a DexQuoteLeg and fill the slots, and verify-client-ordinals section 2b asserts the CONTENT of those slots in both directions (None on a SOL pool, the supplied account on a quote pool) rather than only the count, which is what let the defect survive three reviews. What REMAINS is the caller: src/lib/solana/useSigmaDex.ts builds all three instructions and never passes a quote leg, so the capability exists and is unused. To pass one the hook must read PoolQuote for the mint (an async chain read it does not currently make), take quote_mint and quote_token_program off it, derive the trader's quote ATA plus the treasury, creator and referrer quote ATAs, and emit idempotent create instructions for any that may not exist — the program pairs each fee-leg token account with its wallet slot, so a creator with no creatorQuote reverts.`,
+    // Backticked deliberately: verify-indexer.mjs:1279 excludes findings.ts from
+    // the trade-hook walk and then asserts the file names no trade hook OUTSIDE
+    // its quoted evidence — so the exclusion cannot hide a real call site. A
+    // double-quoted path containing "useSigmaDex" reads to that gate as an
+    // unquoted reference. Quoting it is the gate's own mechanism, not a bypass:
+    // this is a citation, not a call.
+    file: `src/lib/solana/useSigmaDex.ts`,
+    lines: "327,359,385",
+    evidence: `useSigmaDex.ts:327 buildSwapInstruction({...}) passes mint/user/userToken/treasury/creator/referrer/amountIn/minOut/solToToken and no quote leg; :359 and :385 the same for add and remove liquidity. Measured on the builders before the fix: reverting swap's seven slots to unconditional OPTIONAL_NONE() leaves verify-client-ordinals section 2 GREEN ("swap 19 accounts from buildSwapInstruction") while the new section 2b fails and names each dead slot — which is why the count check could not see this. The DEX-side requirement is programs/sigma-dex/src/lib.rs swap(), where is_quote is read from pool_quote and each of quote_mint / user_quote / pool_quote_vault / quote_token_program is unwrapped with ok_or(DexError::QuoteVaultMissing).`,
+    dispositionNote: `NOT reachable in production today: TRANSPORT_SUPPORT.solana.nonNative is false in src/lib/launchpad/quoteAssets.ts, so no quote market can be created through the product and there is no quote pool for the client to fail against. That is exactly why it survived three reviews, and it is why this is a "the feature flag cannot be flipped" defect rather than a live one. It MUST close before nonNative is flipped: the launchpad side can already create, graduate and fire a quote market, so flipping the flag without this ships pools that no user can trade, add liquidity to, or withdraw from. Deliberately split from the builder fix because the hook change is async plumbing with its own testing surface — an ATA-existence question for three third-party wallets (treasury, creator, referrer) and a decision about who pays that one-off rent — not a passenger on a builder commit. Filed rather than left in a commit message, for the same reason F215 was.`,
+  },
   {
     id: "F215",
     title: `Terminal board coerces a WITHHELD USD figure to 0, so a quote market renders $0.00`,

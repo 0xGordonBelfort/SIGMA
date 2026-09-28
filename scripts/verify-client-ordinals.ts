@@ -312,6 +312,111 @@ for (const c of CASES) {
   }
 }
 
+console.log("\n── 2b. The quote slots carry the RIGHT ACCOUNTS, not just the right count ──");
+{
+  // ⚠️ THE COUNT BEING RIGHT IS WHAT HID THE BUG FOR THREE REVIEWS.
+  // Every DEX builder sent its seven (or four) quote slots as OPTIONAL_NONE()
+  // unconditionally. Section 2 above was GREEN — 19/19 on swap, 16/16 on both
+  // liquidity builders — because it measures length and signer/writable roles,
+  // and Anchor's None sentinel satisfies both. Meanwhile the client could not
+  // trade a quote pool at all: the program reads ["pool_quote", mint], finds it
+  // non-empty, takes the quote branch, and reverts with QuoteVaultMissing on the
+  // first None it needs.
+  //
+  // So this section asserts CONTENT, in BOTH directions, which is the only way
+  // the claim "the client has a quote path" can be measured:
+  //   • SOL pool   -> every optional quote slot IS the program id (Anchor None)
+  //   • QUOTE pool -> every quote slot is the SUPPLIED account, and NONE of them
+  //                   is the program id
+  // The second half is what a count check cannot see. The first half matters too:
+  // without it, a builder that sent real accounts unconditionally would pass, and
+  // that reverts on every SOL pool — the same defect mirrored.
+  const QMINT = K(20), QPROG = K(21), UQ = K(22), TQ = K(23), CQ = K(24), RQ = K(25);
+  const leg = {
+    quoteMint: QMINT, quoteTokenProgram: QPROG, userQuote: UQ,
+    treasuryQuote: TQ, creatorQuote: CQ, referrerQuote: RQ,
+  };
+  const pqVault = dex.deriveDexPoolQuoteVault(MINT);
+  const DEXID = new PublicKey(dexIdl.address);
+
+  // name -> the account the QUOTE build must carry in that slot.
+  const EXPECT: Record<string, Record<string, PublicKey>> = {
+    swap: {
+      pool_quote_vault: pqVault, quote_mint: QMINT, user_quote: UQ,
+      treasury_quote: TQ, creator_quote: CQ, referrer_quote: RQ,
+      quote_token_program: QPROG,
+    },
+    add_liquidity: {
+      pool_quote_vault: pqVault, quote_mint: QMINT, user_quote: UQ,
+      quote_token_program: QPROG,
+    },
+    remove_liquidity: {
+      pool_quote_vault: pqVault, quote_mint: QMINT, user_quote: UQ,
+      quote_token_program: QPROG,
+    },
+  };
+
+  const BUILD: Record<string, (q: unknown) => TransactionInstruction> = {
+    swap: (q) => dex.buildSwapInstruction({
+      mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY,
+      creator: CREATOR, referrer: K(9),
+      amountIn: 1n, minOut: 0n, solToToken: true, quote: q as never,
+    }),
+    add_liquidity: (q) => dex.buildAddLiquidityInstruction({
+      mint: MINT, user: USER, userToken: TOKEN,
+      solIn: 1n, maxTokenIn: 1n, minLpOut: 0n, quote: q as never,
+    }),
+    remove_liquidity: (q) => dex.buildRemoveLiquidityInstruction({
+      mint: MINT, user: USER, userToken: TOKEN,
+      lpIn: 1n, minSolOut: 0n, minTokenOut: 0n, quote: q as never,
+    }),
+  };
+
+  for (const ixName of Object.keys(EXPECT)) {
+    const spec = dexIdl.instructions.find((i) => i.name === ixName);
+    if (!spec) { check(false, `${ixName}: not in the DEX IDL`); continue; }
+    const idxOf = (n: string) => spec.accounts.findIndex((a) => a.name === n);
+
+    // ── SOL pool: every optional quote slot must be None ──
+    const solIx = BUILD[ixName](null);
+    const notNone: string[] = [];
+    for (const n of Object.keys(EXPECT[ixName])) {
+      const i = idxOf(n);
+      if (i < 0) { notNone.push(`${n} missing from the IDL`); continue; }
+      if (!solIx.keys[i].pubkey.equals(DEXID)) notNone.push(`${i}:${n}`);
+    }
+    check(notNone.length === 0,
+      `${ixName.padEnd(16)} SOL pool  — all ${Object.keys(EXPECT[ixName]).length} quote slots are Anchor None`,
+      notNone.join(", ") + "\n        A real account here reverts every SOL-pool call.");
+
+    // ── QUOTE pool: every slot must be the supplied account ──
+    const qIx = BUILD[ixName](leg);
+    const wrong: string[] = [];
+    for (const [n, want] of Object.entries(EXPECT[ixName])) {
+      const i = idxOf(n);
+      if (i < 0) { wrong.push(`${n} missing from the IDL`); continue; }
+      const got = qIx.keys[i].pubkey;
+      if (got.equals(DEXID)) {
+        wrong.push(`${i}:${n} is still Anchor None — the builder cannot express it`);
+      } else if (!got.equals(want)) {
+        wrong.push(`${i}:${n} got ${got.toBase58().slice(0, 8)}… want ${want.toBase58().slice(0, 8)}…`);
+      }
+    }
+    check(wrong.length === 0,
+      `  └ ${ixName.padEnd(14)} QUOTE pool — every quote slot carries its real account`,
+      wrong.join("\n        "));
+
+    // The vault and the trader's account must be WRITABLE or the transfer fails.
+    const mustWrite = ["pool_quote_vault", "user_quote"];
+    const notWritable = mustWrite
+      .filter((n) => idxOf(n) >= 0 && !qIx.keys[idxOf(n)].isWritable)
+      .map((n) => `${idxOf(n)}:${n}`);
+    check(notWritable.length === 0,
+      `  └ ${ixName.padEnd(14)} and the vault + trader slots are writable`,
+      notWritable.join(", "));
+  }
+}
+
 console.log("\n── 3. The comparison is not vacuous ──");
 check(compared > 0, `${compared} builder(s) were actually built and compared`);
 {
