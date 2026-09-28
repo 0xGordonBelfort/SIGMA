@@ -780,9 +780,37 @@ function main() {
     // formatter docs at :384, and the corrected paragraph QUOTES the old wrong
     // text in order to repudiate it. A blocklist over prose that discusses its
     // own history cannot work — assert what the block must SAY.
+    // ⚠️ THE SECTION, DELIMITED — NOT 1000 CHARACTERS OF IT. The third version
+    // of this scope was `slice(cashIdx, cashIdx + 1000)`. Measured: the section
+    // runs 780 characters from the `Cashback` line to the next blank box rule, so
+    // the slice OVER-read by 220 into the on-chain-enforcement section. Over-
+    // reading is the safe direction for the negation below — it can only catch
+    // more — but the number is a standing bet on the prose's length, and this file
+    // is the one that declares itself the source of truth, so the paragraph is the
+    // most likely in the repo to grow. At 1000 characters the negation silently
+    // stops covering the tail, which is where a reintroduced claim would sit.
+    //
+    // A box section ends at its next blank rule. That is the real delimiter, so
+    // use it, and when there is no rule after the heading, fail rather than
+    // guess: unterminated is its own outcome, not a short paragraph.
     const cashIdx = feesRawSrc.indexOf("Cashback");
-    const cashPara = cashIdx < 0 ? "" : feesRawSrc.slice(cashIdx, cashIdx + 1000);
+    const cashLineStart = cashIdx < 0 ? -1 : feesRawSrc.lastIndexOf("\n", cashIdx) + 1;
+    const cashRule =
+      cashIdx < 0
+        ? -1
+        : (() => {
+            const re = /\n\s*\/\/\s*║\s+║/g;
+            re.lastIndex = cashIdx;
+            return re.exec(feesRawSrc)?.index ?? -1;
+          })();
+    const cashPara = cashIdx < 0 || cashRule < 0 ? "" : feesRawSrc.slice(cashLineStart, cashRule);
     check(cashPara.length > 0, "fees.ts's cashback paragraph was found");
+    check(
+      cashIdx < 0 || cashRule > 0,
+      "and its section is delimited by a following rule — not truncated at a character count",
+      "the `Cashback` heading has no blank box rule after it; the section could not be bounded, " +
+        "so the claims below would have been judged on a guess"
+    );
     check(
       /NOT IMPLEMENTED/.test(cashPara),
       "and it states outright that cashback is not implemented"
