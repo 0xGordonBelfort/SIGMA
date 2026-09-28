@@ -712,10 +712,28 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
       /NATIVE_RAW_PER_UNIT/.test(src) && /robinhood: 1_000_000_000_000_000_000n/.test(src),
     // Writes wei into the column; speaks EVM units by definition.
     "src/lib/evm/indexMarkets.ts": (src) => /raisedLamports: realQuoteReserves/.test(src),
-    // Reads ONLY Solana rows — /api/launchpad/evm/cron/sync owns chain 4663 —
-    // so lamports is the fact here, not an assumption. The exemption holds
-    // only while that WHERE clause does.
-    "src/lib/launchpad/aggregateSweep.ts": (src) => /chain: "solana"/.test(src),
+    // ⚠️ aggregateSweep.ts USED TO BE EXEMPT HERE AND NO LONGER IS — IT PASSES THE
+    //    RULE. The exemption read `/chain: "solana"/` and gave as its reason
+    // "reads ONLY Solana rows, so lamports is the fact here, not an assumption".
+    // That premise stopped being true: a Solana market can be QUOTE-DENOMINATED,
+    // because the QuoteConfig PDA reinterprets the same u64 as the pair asset's
+    // base units. `chain: "solana"` establishes the CHAIN and says nothing about
+    // the DENOMINATION — a condition testing a property the claim does not rest
+    // on, which is how an exemption outlives its reason silently.
+    //
+    // The first attempt at a repair was to make the condition assert the quote
+    // guard instead (`/if \(!isQuoteMarket && /`). That was ALSO wrong, and
+    // measurably: deleting the guard from the SOL-scaled block left the gate
+    // green, because the file has three `isQuoteMarket` branches and a file-wide
+    // regex cannot tell which site it matched. Presence somewhere is not the
+    // relation.
+    //
+    // The right answer turned out to be that the file needs no exemption. Its two
+    // divides are `oldestRaw / 1e12 / 1e9` (dividend `1e12`) and
+    // `Number(oldestSwap.solLamports) / LAMPORTS_PER_SOL` — neither dividend names
+    // the raise, so the structural per-divide rule below clears both on their own
+    // merits. An exemption that exempts nothing is a door left open for whatever
+    // gets written in that file next.
   };
   const tsFiles = [];
   (function walk(dir) {
