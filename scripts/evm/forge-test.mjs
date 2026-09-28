@@ -24,7 +24,7 @@
 // absent, fail with the install command rather than pretending to pass.
 
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
@@ -54,6 +54,40 @@ if (!forge) {
   console.error("  Install Foundry, then re-run:");
   console.error("    curl -L https://foundry.paradigm.xyz | bash && foundryup\n");
   process.exit(1);
+}
+
+// ── AN ABSTRACT SPEC MUST NOT OUTLIVE THE CONTRACT IT SPECIFIES, UNBOUND ────
+// test/evm/BagworkSpec.t.sol is an ABSTRACT suite: forge compiles it and runs
+// none of it, by design, because no Bagwork contract exists yet and a test
+// that imported one would take this whole gate down. The hazard is the day
+// after the contract lands: the suite keeps compiling, keeps running nothing,
+// and reads as green. So: a Bagwork contract under contracts/evm with no
+// concrete `is BagworkSpec` binding under test/evm is a FAIL here, naming what
+// to write. The abstract declaration is `BagworkSpec is Test` and does not
+// match the binding pattern.
+{
+  // Comments come off first. Measured before this line existed: the spec's own
+  // doc comment spells out the binding declaration the implementer should
+  // write, the scan matched THAT, and an unbound stub sailed through green.
+  const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  const walk = (dir) => {
+    const abs = join(ROOT, dir);
+    if (!existsSync(abs)) return [];
+    return readdirSync(abs)
+      .filter((f) => f.endsWith(".sol"))
+      .map((f) => ({ file: join(dir, f), src: stripComments(readFileSync(join(abs, f), "utf8")) }));
+  };
+  const contracts = walk("contracts/evm").filter(({ src }) => /\bcontract\s+\w*Bagwork\w*\b/.test(src));
+  const bindings = walk("test/evm").filter(({ src }) => /\bcontract\s+\w+\s+is\s+(?:[\w\s,]*\b)?BagworkSpec\b/.test(src));
+  if (contracts.length > 0 && bindings.length === 0) {
+    console.error("\n✗ a Bagwork contract exists but the Bagwork spec is not bound to it.\n");
+    console.error(`  contract(s): ${contracts.map((c) => c.file).join(", ")}`);
+    console.error("  test/evm/BagworkSpec.t.sol is abstract and runs nothing on its own. Add");
+    console.error("    contract SigmaBagworkSpecTest is BagworkSpec { …bind the hooks… }");
+    console.error("  under test/evm so its seventeen specs execute against the real contract.");
+    console.error("  See BAGWORK_CONTRACT_SPEC.md §0.\n");
+    process.exit(1);
+  }
 }
 
 // foundry.toml lives at the repo root and its `src`/`test`/`remappings` are all

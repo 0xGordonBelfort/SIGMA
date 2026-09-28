@@ -12,6 +12,7 @@ Meme token launchpad on Solana and Ethereum/Robinhood. We own the liquidity pool
 Big Red is the flagship, not the only contract. The contract layer also includes:
 - **Golden Hour** — timed launch mechanic
 - **Cashback** — fee rebate to holders
+- **Bagwork** — a creator-set 0–3% swap tax, immutable at creation, reflected to holders through an accumulator, with a two-gate sell throttle (20% hard wall reverts; more than 5% disqualifies from the pool permanently). Separate from the platform fee: no shared state, no interaction. Spec: `BAGWORK_CONTRACT_SPEC.md`. **Not** the Bag Work bounty board below — same word, different thing. Not implemented yet.
 - More contracts incoming as the backend is built out
 
 When scoping any diff, check whether it touches or conflicts with these before assuming Big Red is the only thing in play. One contract's design must not silently break another's assumptions.
