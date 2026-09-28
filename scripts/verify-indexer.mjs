@@ -51,10 +51,30 @@ console.log("\n── 1. One writer per column, partitioned by chain ──");
 // cross-chain overlap it exists to prevent. Every findMany in the file must
 // carry the partition.
 {
-  const finds = [...sweep.matchAll(/prisma\.tokenLaunch\.findMany\(\{([\s\S]{0,400}?)\}\)/g)].map(
+  // ⚠️ THE SCAN WINDOW WAS 400 CHARS AND THE REAL CALL WAS 383. SEVENTEEN
+  //    CHARACTERS OF HEADROOM, AND ADDING THREE `select` FIELDS SPENT THEM.
+  // The window is a regex bound, not part of what this section asserts — the
+  // claim is "every tokenLaunch.findMany in the sweep carries the chain
+  // partition". But a body that outgrew the window produced NO match, and the
+  // check below then reported "aggregateSweep has 0 tokenLaunch.findMany
+  // call(s)" — which reads as "the call is missing" when the call is right there
+  // and merely longer than the scanner. Failing closed was correct; blaming the
+  // wrong thing was not, and a future reader would go looking for a deleted
+  // query. Widened well past any plausible select, and the zero case now says
+  // what actually happened. Non-greedy `}\)` still stops at the first one, so a
+  // wider window cannot make one match span two calls.
+  const WINDOW = 4000;
+  const finds = [...sweep.matchAll(/prisma\.tokenLaunch\.findMany\(\{([\s\S]{0,4000}?)\}\)/g)].map(
     (m) => m[1]
   );
-  check(finds.length > 0, `aggregateSweep has ${finds.length} tokenLaunch.findMany call(s)`);
+  check(
+    finds.length > 0,
+    `aggregateSweep has ${finds.length} tokenLaunch.findMany call(s)`,
+    `no call matched within ${WINDOW} characters. Either the query was removed — ` +
+      `in which case this section no longer guards anything — or one body is now ` +
+      `longer than the scan window and needs it widened. Check the file before ` +
+      `assuming the former.`
+  );
   const unpartitioned = finds.filter((f) => !/chain:\s*"solana"/.test(f));
   check(
     unpartitioned.length === 0,

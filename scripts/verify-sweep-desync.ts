@@ -19,6 +19,7 @@
  * Usage: npx tsx scripts/verify-sweep-desync.ts
  */
 import { PublicKey } from "@solana/web3.js";
+import { Prisma } from "@prisma/client";
 import { computePatch } from "../src/lib/launchpad/aggregateSweep";
 import { MARKET_ACCOUNT_DISCRIMINATOR } from "../src/lib/solana/marketDecode";
 import { deriveSigmaMarket, deriveSigmaQuoteConfig } from "../src/lib/solana/programs";
@@ -93,6 +94,11 @@ const baseRow = {
   virtualSolLamports: 30_000_000_000n,
   virtualTokenRaw: 1_073_000_000_000_000n,
   lastPriceUsd: null,
+  // Selected by computePatch so a quote transition can CLEAR them; null here
+  // means "this fixture has never been priced", which is the honest default.
+  marketCapUsd: null,
+  volume24hUsd: null,
+  change24hPct: null,
   createdAt: new Date(0),
 };
 
@@ -252,6 +258,43 @@ async function main() {
       solPatch.lastPriceUsd != null,
       "a SOL market in the same shape is still priced",
       `got ${String(solPatch.lastPriceUsd)} — the guard withheld a SOL market too.`
+    );
+  }
+
+  console.log("\n── A STALE SOL-RATE PRICE MUST BE CLEARED, NOT LEFT BEHIND ──");
+  {
+    // ⚠️ THE HOLE NEXT TO THE FIX, AND MY OWN JUSTIFICATION FOR IT WAS WRONG.
+    // 2d39f363 made the sweep WITHHOLD on a quote market, and its commit message
+    // argued the stale-value case away: "a quote market never had a valid USD
+    // figure anyway, since init_quote_config requires total_contributed == 0."
+    //
+    // init_quote_config requires no TRADES. It does not require no PRICE. This
+    // sweep prices off VIRTUAL reserves, which start at INIT_VIRTUAL_SOL the
+    // moment a market is created — so a launch with zero trades still gets
+    // lastPriceUsd written on its first sweep. Then init_quote_config runs, the
+    // sweep starts withholding, and that SOL-rate figure sits in the row
+    // FOREVER: never recomputed, never cleared, with whatever updatedAt it had.
+    //
+    // Which is the exact failure mode the withhold was added to kill — a
+    // plausible wrong number that no longer looks fresh but is still served.
+    // Withholding has to CLEAR, not merely skip.
+    const acc = marketAccount({
+      graduated: false,
+      virtualSol: 30_000_000_000n,
+      virtualToken: 1_073_000_000_000_000n,
+    });
+    const stale = Object.assign({}, baseRow, {
+      // What the previous sweep left behind while the market was still SOL.
+      lastPriceUsd: new Prisma.Decimal("0.000004193849"),
+    });
+    const conn = fakeConnection(acc, { [quoteConfigAddress()]: Buffer.alloc(8 + 64) });
+    const patch = await computePatch(stale, 150, new Date(0), fakePrisma, conn);
+    check(
+      patch.lastPriceUsd === null,
+      "a market that has BECOME quote-denominated has its stale price CLEARED",
+      `got ${String(patch.lastPriceUsd)} — undefined means the key was omitted, ` +
+        `which leaves 0.000004193849 in the row for good. Withholding a new figure ` +
+        `is not the same as retracting the old one.`
     );
   }
 

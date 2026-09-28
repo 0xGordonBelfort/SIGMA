@@ -88,6 +88,12 @@ export async function runAggregateSweep(
       virtualSolLamports: true,
       virtualTokenRaw: true,
       lastPriceUsd: true,
+      // Selected so a market that BECOMES quote-denominated can have its stale
+      // SOL-rate figures CLEARED rather than merely not-rewritten. See the
+      // isQuoteMarket block below.
+      marketCapUsd: true,
+      volume24hUsd: true,
+      change24hPct: true,
       createdAt: true,
     },
   });
@@ -144,6 +150,9 @@ interface LaunchRow {
   virtualSolLamports: bigint;
   virtualTokenRaw: bigint;
   lastPriceUsd: Prisma.Decimal | null;
+  marketCapUsd: Prisma.Decimal | null;
+  volume24hUsd: Prisma.Decimal | null;
+  change24hPct: Prisma.Decimal | null;
   createdAt: Date;
 }
 
@@ -346,6 +355,28 @@ export async function computePatch(
       e instanceof Error ? e.message : e
     );
     isQuoteMarket = true; // unresolved is NOT "SOL"
+  }
+
+  // ⚠️ WITHHOLDING A NEW FIGURE IS NOT THE SAME AS RETRACTING THE OLD ONE, AND
+  //    THE COMMIT THAT ADDED THE WITHHOLD GOT THIS WRONG.
+  // 2d39f363 argued the stale case away: "a quote market never had a valid USD
+  // figure anyway, since init_quote_config requires total_contributed == 0."
+  // That requires no TRADES. It does not require no PRICE. This sweep prices off
+  // VIRTUAL reserves, which start at INIT_VIRTUAL_SOL when the market is created,
+  // so a launch with zero trades still gets lastPriceUsd written on its FIRST
+  // sweep. init_quote_config then runs, the gates below start skipping, and that
+  // SOL-rate figure stays in the row forever — never recomputed, never cleared,
+  // carrying whatever updatedAt it already had.
+  //
+  // Which is precisely the failure mode the withhold exists to kill: a plausible
+  // wrong number, still served. So CLEAR the four columns, and clear only the
+  // ones actually set, so a quote market does not take a pointless write on every
+  // sweep.
+  if (isQuoteMarket) {
+    if (launch.lastPriceUsd !== null) patch.lastPriceUsd = null;
+    if (launch.marketCapUsd !== null) patch.marketCapUsd = null;
+    if (launch.volume24hUsd !== null) patch.volume24hUsd = null;
+    if (launch.change24hPct !== null) patch.change24hPct = null;
   }
   const priceSol =
     ammPriceSol ??

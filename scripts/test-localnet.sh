@@ -113,11 +113,52 @@ say "   ✓ holding the localnet lock ($(node "$REPO/scripts/lib/localnet-lock.m
 
 
 step "0 · build"
+# ⚠️ THE BUILD LOG IS KEPT, AND A FRAME OVERFLOW FAILS THE RUN.
+# This was `anchor build >/dev/null 2>&1`, and there was no frame check anywhere
+# in this file. cargo-build-sbf reports a stack-frame overflow as an `Error:`
+# line and STILL EXITS 0 —
+#
+#   "Swap::try_accounts overflows the maximum allowed frame space by accessing
+#    an offset 576 bytes greater than the maximum of 4096. Estimated function
+#    frame size: 4672 bytes. Exceeding the maximum stack offset may cause
+#    UNDEFINED BEHAVIOR during execution."
+#
+# — so `|| die` cannot see it and the redirect threw away the only evidence.
+# That undefined behaviour is not abstract: it surfaced once as
+# ConstraintTokenOwner on an account that was not the problem, with an owner
+# whose first 24 bytes matched the right pubkey and whose last 8 were a
+# neighbouring stack slot. It cost about a day.
+#
+# Every "frame checked" claim on this branch came from a HUMAN running
+# `anchor build > somewhere.log` and grepping it by hand. The one automated path
+# that builds was blind. Now it parses the real compiler output, before anything
+# discards it, and DIES — a frame overflow is undefined behaviour in a money
+# program, not a warning.
+BUILD_LOG="$REPO/.anchor/anchor-build.log"
+mkdir -p "$REPO/.anchor"
 if [ "${SKIP_BUILD:-0}" = "1" ]; then
   say "   SKIP_BUILD=1 — reusing target/deploy/*.so"
+  say "   ····  and SKIPPING THE FRAME CHECK with it — it can only read a fresh build"
 else
-  anchor build >/dev/null 2>&1 || die "anchor build failed (re-run with SKIP_BUILD=1 to use existing artifacts)"
+  anchor build >"$BUILD_LOG" 2>&1 || {
+    tail -40 "$BUILD_LOG" >&2
+    die "anchor build failed (log: $BUILD_LOG; re-run with SKIP_BUILD=1 to use existing artifacts)"
+  }
   say "   ✓ anchor build"
+
+  # Matched on the stable half of the message. "overflows the maximum allowed
+  # frame space" is cargo-build-sbf's wording; "Exceeding the maximum stack
+  # offset" is the follow-on sentence. Either alone is enough to refuse.
+  if grep -qE "overflows the maximum allowed frame space|Exceeding the maximum stack offset" "$BUILD_LOG"; then
+    say ""
+    grep -nE "overflows the maximum allowed frame space|Exceeding the maximum stack offset|Estimated function frame size" "$BUILD_LOG" >&2
+    die "BPF STACK FRAME OVERFLOW — the build exited 0 and is NOT safe to run.
+     Anchor's generated try_accounts exceeded the 4 KB frame. Box the typed
+     accounts in the struct named above (Box<Account<..>> / Box<InterfaceAccount<..>>);
+     Signer, Program and UncheckedAccount do not deserialize, so boxing them
+     saves nothing. Full log: $BUILD_LOG"
+  fi
+  say "   ✓ no BPF frame overflow in the build output"
 fi
 
 # ⚠️ AFTER the build, never before: these ids are read out of the IDLs the
