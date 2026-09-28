@@ -79,10 +79,24 @@ export const AUDIT_META = {
   method:
     "16 area auditors + adversarial verification per finding, then three waves of file-partitioned fix agents with a typecheck and route sweep gating every commit.",
   scope: "~1050 TS/TSX files · 208 API routes · 3175-line Prisma schema",
-  counts: {"fixed":135,"open":68,"partial":4,"closed":8},
+  counts: {"fixed":135,"open":69,"partial":4,"closed":8},
 };
 
 export const FINDINGS: Finding[] = [
+  {
+    id: "F217",
+    title: `Diamonds are minted from a mixed-unit column: TokenTrade.solLamports holds lamports OR quote base units`,
+    severity: "high",
+    category: "correctness",
+    area: "points",
+    status: "open",
+    disposition: "needs-migration",
+    description: `Found 2026-09-27 by the third adversarial review of feat/dex-quote-bigred, confirmed 3/3 in three independent scope areas. prisma/schema.prisma documents TokenTrade.solLamports as "SOL delta (lamports)". On a quote-denominated market the indexer writes the PAIR ASSET's base units into that same column, with nothing on the row recording which asset it is. The Diamonds engine then runs ONE SQL sum across every mint a wallet has ever traded, divides by 1e9, multiplies by the SOL/USD rate, and mints from the result: buyUsd = (Number(sum) / 1e9) * solUsd, then floor(buyUsd * TRADE_DIAMONDS_PER_USD + sellUsd * SELL_DIAMONDS_PER_USD). Diamonds convert to an airdrop, so a wrong figure is a PAYOUT bug rather than a rendering one — and the figure adds two different assets together before valuing them at one asset's price. The same column feeds TokenLaunch.raisedLamports, so the exposure is not limited to points.`,
+    file: `src/lib/points.ts`,
+    lines: "467-487",
+    evidence: `points.ts:467-487 aggregates { _sum: { solLamports: true } } for BUY and for SELL with no mint filter, then :482 buyUsd = (Number(buyAgg._sum.solLamports ?? 0n) / 1e9) * solUsd and :485 tradingDiamonds = Math.floor(buyUsd * TRADE_DIAMONDS_PER_USD + sellUsd * SELL_DIAMONDS_PER_USD). model TokenTrade in prisma/schema.prisma has no denomination field — grep for quoteMint/quoteDecimals/denomination/isQuote inside the model returns nothing. Measured cost of the two available fixes: the engine imports prisma and the SOL oracle only (grep Connection in points.ts -> 0 matches) and is called from the app layout, i.e. on every page load, so a per-mint chain probe is not viable there.`,
+    dispositionNote: `Blocked on a schema change, not on a decision or on application code. The honest fix is a denomination marker on model TokenTrade written by the indexer at fill time — a Prisma migration, and migrations are out of scope by standing founder instruction, so this entry does not attempt one. The alternative, making the points engine establish denomination itself, is architecturally wrong here: it holds no Connection and runs on every page load. NOT reachable today, because TRANSPORT_SUPPORT.solana.nonNative is false and no quote market can be created through the product. To stop that becoming a silent payout bug the moment the flag moves, scripts/verify-transport-claims.ts section 2c now FAILS if nonNative is true while the Diamonds path still values solLamports at the SOL rate with no marker present — measured: flipping the flag turns that gate red with both remediation routes named. Satisfy it by adding the marker or by making the engine denomination-aware; deleting the aggregate would satisfy the regex and silently zero every user's trading Diamonds, which is why the gate says not to.`,
+  },
   {
     id: "F216",
     title: `useSigmaDex still sends no quote leg, so the web client cannot trade a quote pool`,

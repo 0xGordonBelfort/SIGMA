@@ -20,6 +20,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { TRANSPORT_SUPPORT } from "../src/lib/launchpad/quoteAssets";
+const { stripComments } = require("./lib/strip-comments.mjs") as {
+  stripComments: (src: string, p?: string) => string;
+};
 
 const ROOT = path.resolve(__dirname, "..");
 const readDir = (d: string) =>
@@ -70,6 +73,84 @@ console.log("\n── 2. token2022 is not ahead of the code, and not ahead of no
   check(
     !TRANSPORT_SUPPORT.solana.token2022 || TRANSPORT_SUPPORT.solana.nonNative,
     "and token2022 implies nonNative — every Token-2022 quote is a non-native quote"
+  );
+}
+
+console.log("\n── 2c. nonNative may not ship while a MIXED-UNIT column is valued ──");
+{
+  // ⚠️ THIS IS A PAYOUT GUARD, NOT A DISPLAY ONE.
+  // TokenTrade.solLamports is documented in prisma/schema.prisma as "SOL delta
+  // (lamports)". On a quote market the indexer writes the PAIR ASSET's base
+  // units into that same column, with no marker distinguishing them. So the
+  // column is mixed-unit the moment nonNative is true.
+  //
+  // src/lib/points.ts then does, for the Diamonds balance:
+  //
+  //     prisma.tokenTrade.aggregate({ _sum: { solLamports: true } })   // all mints
+  //     const buyUsd = (Number(sum) / 1e9) * solUsd
+  //     tradingDiamonds = floor(buyUsd * TRADE_DIAMONDS_PER_USD + ...)
+  //
+  // One SQL sum across every mint the wallet ever traded, divided by 1e9 and
+  // multiplied by the SOL price. Diamonds convert to an airdrop, so a wrong
+  // figure there is a PAYOUT bug, not a rendering bug — and it is minted from a
+  // number that adds two different assets together.
+  //
+  // WHY THIS IS A FLAG GATE AND NOT A FIX IN points.ts. The engine cannot tell
+  // the assets apart, and neither of the two ways to let it is available here:
+  //   • a denomination marker on TokenTrade — a Prisma schema change, and
+  //     migrations are out of scope by standing instruction
+  //   • an on-chain probe per distinct mint — points.ts holds no Connection at
+  //     all (prisma + the SOL oracle only) and is called from
+  //     src/app/(app)/layout.tsx, i.e. on every page load
+  // So the honest move is to make the flag flip IMPOSSIBLE to do quietly: this
+  // is the same job section 1 does for the program's quote vault, applied to the
+  // data layer that feeds the airdrop.
+  const schema = fs.readFileSync(path.join(ROOT, "prisma/schema.prisma"), "utf8");
+  const tokenTrade = /model TokenTrade \{[\s\S]*?\n\}/.exec(schema)?.[0] ?? "";
+  // A marker is anything that records the fill's asset on the row itself. Named
+  // broadly on purpose: the point is that SOMETHING disambiguates, not which
+  // spelling was chosen.
+  const MARKER = /quoteMint|quoteDecimals|denomination|isQuote|assetMint|quoteAmount/;
+  const hasMarker = MARKER.test(tokenTrade);
+
+  const pointsRaw = fs.readFileSync(path.join(ROOT, "src/lib/points.ts"), "utf8");
+  const points = stripComments(pointsRaw, "src/lib/points.ts");
+  // Does the Diamonds path value solLamports at the SOL rate at all?
+  const valuesAtSolRate =
+    /_sum:\s*\{\s*solLamports:\s*true/.test(points) && /solUsd/.test(points);
+  const pointsIsQuoteAware = /quoteMint|isQuote|denomination|quoteConfig/i.test(points);
+
+  console.log(`        TokenTrade carries a denomination marker: ${hasMarker ? "yes" : "NO"}`);
+  console.log(`        points.ts values solLamports at the SOL rate: ${valuesAtSolRate ? "yes" : "no"}`);
+  console.log(`        points.ts is quote-aware: ${pointsIsQuoteAware ? "yes" : "NO"}`);
+
+  check(
+    !TRANSPORT_SUPPORT.solana.nonNative || !valuesAtSolRate || hasMarker || pointsIsQuoteAware,
+    "nonNative is false, or the Diamonds path can tell a quote fill from a SOL one",
+    "nonNative claims the curve can take a non-SOL asset. The indexer then writes " +
+      "that asset's base units into TokenTrade.solLamports — a column whose only " +
+      "documented meaning is lamports — and src/lib/points.ts sums it across ALL " +
+      "mints, divides by 1e9, multiplies by the SOL/USD rate, and MINTS DIAMONDS " +
+      "from the result. Diamonds convert to an airdrop.\n" +
+      "        Unblock it one of two ways, both of which satisfy this check:\n" +
+      "          1. add a denomination marker to model TokenTrade (a migration), or\n" +
+      "          2. make src/lib/points.ts establish denomination and exclude or " +
+      "value quote fills correctly.\n" +
+      "        Tracked as F217. Do NOT satisfy this by deleting the aggregate."
+  );
+
+  // Non-vacuity: prove each half of the condition can actually be observed,
+  // because a guard whose inputs never change is the dead-check shape this repo
+  // keeps finding.
+  check(
+    valuesAtSolRate,
+    "and the guard's premise is real — points.ts DOES sum solLamports and apply solUsd",
+    "the aggregate or the rate is gone, so this check now passes for a reason " +
+      "unrelated to the hazard. Re-read points.ts and re-aim it."
+  );
+  check(
+    MARKER.test("quoteMint String?") && !MARKER.test("solLamports BigInt"),
+    "and the marker pattern matches a marker while ignoring the mixed column"
   );
 }
 
