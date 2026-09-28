@@ -154,6 +154,60 @@ console.log("\n── 2c. nonNative may not ship while a MIXED-UNIT column is va
   );
 }
 
+console.log("\n── 2d. nonNative may not ship while the CLIENT has no quote path ──");
+{
+  // ⚠️ THIS INTERLOCK WAS FILED AS F216 AND NOT ENFORCED, WHICH IS THE WHOLE
+  //    FAILURE MODE THIS FILE EXISTS TO PREVENT.
+  // The DEX builders in src/lib/solana/dexPrograms.ts gained a DexQuoteLeg so
+  // they CAN express a quote trade, and verify-client-ordinals section 2b checks
+  // the slot contents. But src/lib/solana/useSigmaDex.ts — the only caller —
+  // still passes no leg, so every swap, add_liquidity and remove_liquidity on a
+  // quote pool reverts with QuoteVaultMissing. Flipping nonNative without this
+  // ships pools no user can trade, add liquidity to, or withdraw from, while the
+  // launchpad side can already create, graduate and fire them.
+  //
+  // A filed finding is a note. This is the gate.
+  const dexClient = stripComments(
+    fs.readFileSync(path.join(ROOT, "src/lib/solana/dexPrograms.ts"), "utf8"),
+    "src/lib/solana/dexPrograms.ts"
+  );
+  const hook = stripComments(
+    fs.readFileSync(path.join(ROOT, "src/lib/solana/useSigmaDex.ts"), "utf8"),
+    "src/lib/solana/useSigmaDex.ts"
+  );
+  // CAN the builders express it, and DOES the caller use it? Both halves, because
+  // the capability without the caller is exactly today's state.
+  const buildersCan = /DexQuoteLeg/.test(dexClient);
+  const hookPasses = /\bquote\s*:/.test(hook);
+
+  console.log(`        builders accept a quote leg: ${buildersCan ? "yes" : "NO"}`);
+  console.log(`        the hook passes one:         ${hookPasses ? "yes" : "NO"}`);
+
+  check(
+    !TRANSPORT_SUPPORT.solana.nonNative || (buildersCan && hookPasses),
+    "nonNative is false, or the web client can actually trade a quote pool",
+    "nonNative claims non-SOL pairs are live. The DEX program reads " +
+      "[\"pool_quote\", mint], takes its quote branch, and unwraps quote_mint / " +
+      "user_quote / pool_quote_vault / quote_token_program with " +
+      "ok_or(QuoteVaultMissing) — so a client that sends Anchor's None for those " +
+      "slots cannot trade, add liquidity to, or WITHDRAW FROM a quote pool at " +
+      "all.\n        Tracked as F216. Fix is in useSigmaDex.ts: read PoolQuote, " +
+      "derive the quote ATAs, pass a DexQuoteLeg."
+  );
+  // Non-vacuity, both directions: prove each probe can read a false as well as a
+  // true, or the conjunction above could be satisfied by a pattern that always
+  // matches.
+  check(
+    /DexQuoteLeg/.test("export type DexQuoteLeg = {") && !/DexQuoteLeg/.test("quote: null"),
+    "and the builder probe distinguishes a quote-leg type from an absent one"
+  );
+  check(
+    /\bquote\s*:/.test("buildSwapInstruction({ quote: leg })") &&
+      !/\bquote\s*:/.test("buildSwapInstruction({ mint, user })"),
+    "and the caller probe distinguishes passing a leg from not passing one"
+  );
+}
+
 console.log("\n── 3. The EVM flags say what they mean ──");
 {
   check(

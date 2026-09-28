@@ -146,6 +146,40 @@ export type QuoteAsset = {
  * vault of any kind. Solana's curve holds lamports on the Market PDA and the
  * EVM curve takes `msg.value`, so no SPL quote works either.
  */
+/**
+ * ⚠️ `solana.nonNative` IS AN INTERLOCK, NOT A SWITCH. ITS REAL STATE IS THE
+ *    CONJUNCTION OF THE GATES BELOW — READING THE BOOLEAN TELLS YOU ALMOST
+ *    NOTHING.
+ *
+ * Four separate things must be true before it may be flipped, and each is
+ * ENFORCED so that flipping early fails a build rather than shipping a defect.
+ * Do not flip this and run the suite; run `npm run verify:all` and read these:
+ *
+ *   1. BOTH programs carry a quote vault.
+ *        scripts/verify-transport-claims.ts §1
+ *   2. The Diamonds/payout path can tell a quote fill from a SOL one.
+ *        §2c — TokenTrade.solLamports is a MIXED-UNIT column the moment this is
+ *        true, and src/lib/points.ts mints from a sum of it. Tracked as F217
+ *        (blocked on a schema marker).
+ *   3. The web client can actually trade a quote pool.
+ *        §2d — the DEX builders accept a DexQuoteLeg, but the hook must PASS
+ *        one or every swap/add/remove reverts with QuoteVaultMissing. Tracked
+ *        as F216.
+ *   4. Every selectable addressed pair has a calibration AND a USD feed.
+ *        scripts/verify-pump-pairs.ts (which guards BOTH arms of this flag —
+ *        see its own note about a version that guarded only the false arm).
+ *
+ * NOT enforced, and the reason it is listed here anyway: F215. With this true, a
+ * quote market's USD figures are WITHHELD by src/lib/launchpad/aggregateSweep.ts
+ * and then coerced to 0 by /api/terminal/board, so the board shows $0.00. That is
+ * a visible placeholder rather than a fabricated valuation, which is why it was
+ * deliberately deferred — but it is a known consequence of flipping, not a
+ * surprise, and it is the one item on this list a gate does not stop.
+ *
+ * The pattern to keep: an interlock belongs in a gate, not in a comment. This
+ * comment is an INDEX of the gates, and it is the thing most likely to go stale —
+ * if it disagrees with verify-transport-claims.ts, the gate is right.
+ */
 export const TRANSPORT_SUPPORT: Readonly<
   Record<QuoteChain, { readonly nonNative: boolean; readonly token2022: boolean }>
 > = {
