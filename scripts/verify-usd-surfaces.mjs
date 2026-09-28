@@ -1869,8 +1869,8 @@ console.log("\n── 10. No all-time high is fabricated for a real launch ─�
   );
 }
 
-// ── §10. A WITHHELD USD COLUMN MUST NOT BE COERCED TO 0 ON A NEW SURFACE ────
-console.log("\n── 10. Withheld USD columns are not silently zeroed on new surfaces ──");
+// ── §11. A WITHHELD USD COLUMN MUST NOT BE COERCED TO 0 ON A NEW SURFACE ────
+console.log("\n── 11. Withheld USD columns are not silently zeroed on new surfaces ──");
 {
   // aggregateSweep WITHHOLDS lastPriceUsd / marketCapUsd / volume24hUsd /
   // change24hPct on a quote-denominated market rather than pricing the pair asset
@@ -1962,6 +1962,35 @@ console.log("\n── 10. Withheld USD columns are not silently zeroed on new su
     `and all ${F215_FILES.length} F215 file(s) still carry the coercion they are listed for`,
     `${deadEntries.join(", ")} — fixed, moved or renamed. Remove the entry (and update F215) ` +
       `rather than leaving it to excuse a future site.`
+  );
+}
+
+// ── §0. THIS FILE'S OWN SECTION NUMBERS ARE UNIQUE ──────────────────────
+console.log("\n── 0. This file's own section numbers are unique ──");
+{
+  // ⚠️ THERE WERE TWO SECTIONS PRINTED AS "── 10." AND F215 CITED "§10".
+  //    A finding that points at an ambiguous section sends its reader to the wrong
+  // check, and both of those sections are about USD honesty, so the wrong one looks
+  // plausible on arrival. The renumber is the fix; this is what stops it recurring,
+  // because the next section gets added the same way the last one did.
+  //
+  // Numbers-only comparison on purpose: 7b and 8b/8c are deliberate sub-sections
+  // that share a stem with 7 and 8 and are NOT duplicates. What must be unique is
+  // the full label.
+  // .mjs is a true ES module, so __filename does not exist here — the file already
+  // derives ROOT from import.meta.url at the top, which is the same mechanism.
+  const self = fs.readFileSync(fileURLToPath(import.meta.url), "utf8");
+  const labels = [...self.matchAll(/console\.log\("\\n── ([0-9]+[a-z]?)\. /g)].map((m) => m[1]);
+  const dupes = labels.filter((l, i) => labels.indexOf(l) !== i);
+  check(
+    labels.length >= 12,
+    `the header scan found ${labels.length} numbered section(s) — floor 12`,
+    "the scan matched almost nothing, so the uniqueness claim below is vacuous"
+  );
+  check(
+    dupes.length === 0,
+    `and every one is uniquely numbered (${labels.length} sections: ${labels.join(", ")})`,
+    `repeated: ${[...new Set(dupes)].join(", ")} — renumber before a finding cites one of them`
   );
 }
 
