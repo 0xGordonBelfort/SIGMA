@@ -1778,6 +1778,36 @@ check(
   );
 }
 
+// ── THE AUDIT TALLY IS DERIVED, NOT TYPED ──────────────────────────────
+console.log("\n── The /audit tally is derived from the findings, not hand-typed ──");
+{
+  // ⚠️ A LITERAL HERE WAS WRONG ON MAIN FOR SEVERAL SESSIONS. AUDIT_META.counts
+  //    said open:70 against 71 open findings and summed to 217 against 218 entries,
+  // and the drift predated the branch that found it — every increment anyone made
+  // was correct against an already-wrong baseline. Correcting the number was not
+  // the fix; the shape was the defect.
+  //
+  // It is now a getter over FINDINGS, so it cannot drift. This exists so it cannot
+  // be turned back into a literal either: two branches editing that array at once
+  // cannot both keep a literal right, and when they fail they do not conflict — one
+  // re-statuses a finding and leaves the tally, the other appends and bumps it, and
+  // the merge is clean and silently wrong.
+  const src = read("src/app/audit/findings.ts");
+  const literal = /counts\s*:\s*\{[^}]*\d/.exec(src);
+  check(
+    literal === null,
+    "AUDIT_META.counts is computed from FINDINGS rather than written out",
+    `found a hand-typed tally: ${literal?.[0]?.slice(0, 80)} — delete it and derive. ` +
+      "A number beside the data it summarises has nothing checking the two agree."
+  );
+  check(
+    /get counts\(\)/.test(src),
+    "and the getter that replaced it is still there",
+    "no `get counts()` in findings.ts — if the literal is gone and the getter is too, " +
+      "every consumer reads undefined and /audit renders blank rather than wrong"
+  );
+}
+
 console.log(
   failures === 0
     ? "\nThe indexers fail closed, and each column has one writer.\n"

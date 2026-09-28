@@ -79,21 +79,32 @@ export const AUDIT_META = {
   method:
     "16 area auditors + adversarial verification per finding, then three waves of file-partitioned fix agents with a typecheck and route sweep gating every commit.",
   scope: "~1050 TS/TSX files · 208 API routes · 3175-line Prisma schema",
-  // ⚠️ OFF BY ONE, AND IT WAS OFF BEFORE THIS BRANCH EXISTED. Derived from the
-  // parsed module: 218 findings, of which 71 are open — this tally said 70 and
-  // summed to 217. The drift is present at 678bda46, i.e. on main, so it is not
-  // branch fallout; every increment made on this branch was correct relative to an
-  // already-wrong baseline, which is how an off-by-one survives four sessions of
-  // people adding to it.
-  //
-  // Same shape as every enumerated list corrected this round (F215's one file that
-  // was seven, F217's one consumer that was fourteen): a hand-maintained summary
-  // sitting beside the data it summarises, with nothing checking that it still
-  // agrees. Corrected rather than derived, because /audit passes this object
-  // straight to a client component and changing its shape is not this turn's job —
-  // but deriving it is the actual fix, and the next person to touch this file
-  // should do that instead of adding to the number again.
-  counts: {"fixed":135,"open":72,"partial":4,"closed":8},
+  /**
+   * ⚠️ DERIVED, NOT MAINTAINED — AND IT WAS MAINTAINED, AND IT WAS WRONG.
+   *
+   * This was a literal object. It read `open: 70` against 71 open findings and
+   * summed to 217 against 218 entries, and the drift was already present at
+   * 678bda46 — on main, before the branch that found it. Every increment anyone
+   * made was correct relative to an already-wrong baseline, which is how an
+   * off-by-one survives several sessions of people adding to it.
+   *
+   * Correcting the number was not the fix, because the shape was the defect: a
+   * hand-maintained summary sitting beside the data it summarises with nothing
+   * checking they agree. Two branches editing this array at once cannot both keep
+   * a literal right, and they do not conflict when they fail — one changes a
+   * finding's status and leaves the tally, the other adds an entry and bumps it,
+   * and the merge is clean and silently wrong. That is exactly what happened
+   * while F219 was being filed on one branch and F058 re-statused on another.
+   *
+   * A getter rather than a computed const because FINDINGS is declared below this
+   * object; the getter is evaluated on access, by which time it exists. Kept as
+   * `counts` with the same shape so /audit and AuditClient are unchanged.
+   */
+  get counts(): Record<Status, number> {
+    const out: Record<Status, number> = { fixed: 0, partial: 0, closed: 0, open: 0 };
+    for (const f of FINDINGS) out[f.status] += 1;
+    return out;
+  },
 };
 
 export const FINDINGS: Finding[] = [
