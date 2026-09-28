@@ -1466,15 +1466,19 @@ describe("Phase I — init_quote_config refuses a launch mode with no buy path",
 // them. Same shape as graduate's gap #2, which produced MathOverflow on every
 // quote graduation until it was branched.
 //
-// ⚠️ WHAT THESE SPECS CAN AND CANNOT PROVE.
+// ⚠️ WHAT THESE SPECS CAN AND CANNOT PROVE — PROVEN BY SHARED-HELPER IDENTITY,
+// NOT BY DIRECT EXECUTION.
 // STALL_PERIOD_SECONDS is 90 days, nothing writes `last_activity_at` into the
 // past, and this suite has no way to move the validator's clock (no bankrun). So
 // the debit branch itself is UNREACHABLE at runtime here — a call on a fresh
-// market stops at NotStalled long before it. These assert the account layer on
-// chain and the branch in the source. The arithmetic stays unexercised, and that
-// is stated rather than papered over.
+// market stops at NotStalled long before it. What IS executed is `graduate`'s
+// quote path (freshQuoteGraduated, below), and the sweep pays through the SAME
+// function graduate does, pay_treasury_leg. That identity is the only runtime
+// evidence the sweep's value path has; the second spec pins it. An inline copy
+// of graduate's branch — which is what this instruction shipped with — would be
+// code that nothing runs, however correct it reads.
 // ═══════════════════════════════════════════════════════════════════════════
-describe("Phase I — a stalled quote market's fees are reachable", () => {
+describe("Phase I — a stalled quote market's fees are reachable (proven by shared-helper identity, not by direct execution)", () => {
   const QDEC = 9; // 9dp: the only scale init_quote_config admits (QUOTE_DECIMALS_SUPPORTED)
   const lpIdlS = require("../target/idl/sigma_launchpad.json");
   const sweepIx = () =>
@@ -1509,35 +1513,67 @@ describe("Phase I — a stalled quote market's fees are reachable", () => {
     }
   });
 
-  it("the handler branches instead of always calling debit_market", () => {
+  it("pays through the SAME helper graduate does [structural: graduate's runtime run is the evidence, not the sweep's own]", () => {
     // Source-derived, and weaker than moving tokens — which the 90-day stall
-    // makes impossible here. What it pins is that the lamport debit is no longer
-    // unconditional, in the shape `graduate` already uses.
+    // makes impossible here. What it pins is the IDENTITY that makes graduate's
+    // runtime coverage transfer: both handlers call pay_treasury_leg, the sweep
+    // debits no lamports directly, and the properties the inline copy used to
+    // be checked for now hold on the one helper.
     const fs = require("node:fs") as typeof import("node:fs");
     const path = require("node:path") as typeof import("node:path");
     const src = fs.readFileSync(
       path.resolve(__dirname, "../programs/sigma-launchpad/src/lib.rs"), "utf8");
-    const start = src.indexOf("pub fn sweep_stalled_lp_reserve");
-    assert.isAbove(start, 0, "could not find sweep_stalled_lp_reserve in the source");
-    const body = src.slice(start, src.indexOf("\n    }", start));
+    const handler = (fn: string) => {
+      const start = src.indexOf(`pub fn ${fn}(`);
+      assert.isAbove(start, 0, `could not find ${fn} in the source`);
+      return src.slice(start, src.indexOf("\n    }", start));
+    };
+    const sweep = handler("sweep_stalled_lp_reserve");
+    const grad = handler("graduate");
     assert.match(
-      body,
+      sweep,
+      /pay_treasury_leg\(/,
+      "the sweep does not pay through pay_treasury_leg — its quote branch is a second " +
+        "copy that nothing executes, however correct it reads"
+    );
+    assert.match(
+      grad,
+      /pay_treasury_leg\(/,
+      "graduate does not pay through pay_treasury_leg — the identity that makes its " +
+        "runtime run count as evidence for the sweep is gone"
+    );
+    assert.notMatch(
+      sweep,
+      /debit_market\(/,
+      "the sweep still debits lamports directly, on a market whose reserves may be quote units"
+    );
+
+    const helperStart = src.indexOf("fn pay_treasury_leg<");
+    assert.isAbove(helperStart, 0, "pay_treasury_leg not found in the source");
+    const helper = src.slice(helperStart, src.indexOf("\n}\n", helperStart));
+    assert.match(
+      helper,
       /quote_config\s*\.\s*data_is_empty\(\)/,
-      "the handler never reads quote_config, so it takes the lamport path on every " +
-        "market. Branch on it the way graduate does."
+      "the helper never reads quote_config, so it takes the lamport path on every market"
     );
     assert.match(
-      body,
+      helper,
       /transfer_checked/,
-      "the handler has no SPL transfer, so a quote market's fees still have no exit"
+      "the helper has no SPL transfer, so a quote market's fees still have no exit"
     );
     assert.match(
-      body,
-      /owner\s*==\s*ctx\.accounts\.treasury\.key\(\)/,
+      helper,
+      /to\.owner\s*==\s*treasury\.key\(\)/,
       "the destination is not checked by OWNER against the pinned treasury. " +
-        "`treasury` is `address = config.platform_treasury`, so pinning the " +
-        "destination's owner to it is what stops a caller naming their own account " +
-        "— the check graduate makes, for the same reason."
+        "`treasury` is `address = config.platform_treasury` in both callers, so " +
+        "pinning the destination's owner to it is what stops an anonymous sweeper " +
+        "naming their own account."
+    );
+    assert.match(
+      helper,
+      /qprog\.key\(\)\s*==\s*qc\.quote_token_program/,
+      "the token program is not pinned to what QuoteConfig recorded — a CPI's " +
+        "dispatch target is the market's choice, never the caller's"
     );
   });
 
@@ -2173,7 +2209,9 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
       })
       .signers([creator])
       .rpc();
-    const qc = await launchpad.account.quoteConfig.fetch(quoteConfigPda(mint));
+    // `lpAccount`, not `launchpad.account`: with an `any` IDL the namespace is
+    // not indexable by name and `test:anchor:types` fails on it (TS2339).
+    const qc = await lpAccount.quoteConfig.fetch(quoteConfigPda(mint));
     assert.equal(qc.quoteDecimals, 9, "QuoteConfig stores the mint's decimals");
   });
 

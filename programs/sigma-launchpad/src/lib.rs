@@ -734,7 +734,7 @@ pub mod sigma_launchpad {
     /// met. Locks the curve, reserves LP SOL + tokens, emits `Graduated`.
     /// (Pool open = the Sigma DEX `migrate` CPI, wired once that program lands.)
     pub fn graduate(ctx: Context<Graduate>) -> Result<()> {
-        let (mode, real_sol, total_contrib, threshold, target, grad_fee_bps, mint_key, market_bump) = {
+        let (mode, real_sol, total_contrib, threshold, target, grad_fee_bps) = {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Active, LaunchpadError::AlreadyGraduated);
             (
@@ -744,8 +744,6 @@ pub mod sigma_launchpad {
                 ctx.accounts.config.graduation_sol_threshold,
                 m.fixed_raise_target,
                 ctx.accounts.config.graduation_fee_bps,
-                m.mint,
-                m.bump,
             )
         };
         let raised = if matches!(mode, LaunchMode::PresaleFixed) {
@@ -779,65 +777,21 @@ pub mod sigma_launchpad {
         let treasury_leg = grad_fee
             .checked_add(accrued_protocol)
             .ok_or(LaunchpadError::MathOverflow)?;
-        if treasury_leg > 0 {
-            if !ctx.accounts.quote_config.data_is_empty() {
-                // Owned deserialize, not Account::try_from — the latter borrows
-                // an AccountInfo for 'info and this one is local. Same shape as
-                // `migrate`.
-                let qc: QuoteConfig = {
-                    let data = ctx.accounts.quote_config.try_borrow_data()?;
-                    let mut slice: &[u8] = &data;
-                    QuoteConfig::try_deserialize(&mut slice)?
-                };
-                let from = ctx
-                    .accounts
-                    .market_quote_vault
-                    .as_ref()
-                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
-                let to = ctx
-                    .accounts
-                    .treasury_quote
-                    .as_ref()
-                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
-                let qmint = ctx
-                    .accounts
-                    .quote_mint
-                    .as_ref()
-                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
-                let qprog = ctx
-                    .accounts
-                    .quote_token_program
-                    .as_ref()
-                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
-                require!(qmint.key() == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
-                // WHERE the money lands, checked against the treasury the config
-                // pins — not merely that the account is shaped like a token
-                // account. `treasury` is already `address = config.platform_treasury`,
-                // so pinning the destination's OWNER to it pins the destination.
-                require!(to.mint == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
-                require!(
-                    to.owner == ctx.accounts.treasury.key(),
-                    LaunchpadError::QuoteVaultMismatch
-                );
-                let seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[market_bump]];
-                token_interface::transfer_checked(
-                    CpiContext::new_with_signer(
-                        qprog.to_account_info(),
-                        TransferChecked {
-                            from: from.to_account_info(),
-                            mint: qmint.to_account_info(),
-                            to: to.to_account_info(),
-                            authority: ctx.accounts.market.to_account_info(),
-                        },
-                        &[seeds],
-                    ),
-                    treasury_leg,
-                    qc.quote_decimals,
-                )?;
-            } else {
-                debit_market(&ctx.accounts.market, &ctx.accounts.treasury, treasury_leg)?;
-            }
-        }
+        // ONE helper, shared with `sweep_stalled_lp_reserve`: the branch that
+        // used to live inline here was copied into the sweep, where nothing
+        // could execute it. See pay_treasury_leg for the checks (mint, token
+        // program, destination owner) and for why the two must not each carry
+        // a copy.
+        pay_treasury_leg(
+            &ctx.accounts.market,
+            &ctx.accounts.treasury,
+            &ctx.accounts.quote_config,
+            ctx.accounts.market_quote_vault.as_ref(),
+            ctx.accounts.treasury_quote.as_ref(),
+            ctx.accounts.quote_mint.as_ref(),
+            ctx.accounts.quote_token_program.as_ref(),
+            treasury_leg,
+        )?;
         let accrued_lp = ctx.accounts.market.lp_fee_reserve;
         let lp_sol = raised
             .checked_sub(grad_fee)
@@ -1801,61 +1755,26 @@ pub mod sigma_launchpad {
         // quote counters — while the quote tokens stayed in the vault with
         // nothing tracking them.
         //
-        // Same branch as `graduate`, including the two destination checks, for
-        // the same reason: the caller here is ANONYMOUS, so an unpinned
-        // destination would let them name themselves.
-        let mint_key = ctx.accounts.market.mint;
-        let market_bump = ctx.accounts.market.bump;
-        if !ctx.accounts.quote_config.data_is_empty() {
-            let qc: QuoteConfig = {
-                let data = ctx.accounts.quote_config.try_borrow_data()?;
-                let mut slice: &[u8] = &data;
-                QuoteConfig::try_deserialize(&mut slice)?
-            };
-            let from = ctx
-                .accounts
-                .market_quote_vault
-                .as_ref()
-                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
-            let to = ctx
-                .accounts
-                .treasury_quote
-                .as_ref()
-                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
-            let qmint = ctx
-                .accounts
-                .quote_mint
-                .as_ref()
-                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
-            let qprog = ctx
-                .accounts
-                .quote_token_program
-                .as_ref()
-                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
-            require!(qmint.key() == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
-            require!(to.mint == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
-            require!(
-                to.owner == ctx.accounts.treasury.key(),
-                LaunchpadError::QuoteVaultMismatch
-            );
-            let seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[market_bump]];
-            token_interface::transfer_checked(
-                CpiContext::new_with_signer(
-                    qprog.to_account_info(),
-                    TransferChecked {
-                        from: from.to_account_info(),
-                        mint: qmint.to_account_info(),
-                        to: to.to_account_info(),
-                        authority: ctx.accounts.market.to_account_info(),
-                    },
-                    &[seeds],
-                ),
-                amount,
-                qc.quote_decimals,
-            )?;
-        } else {
-            debit_market(&ctx.accounts.market, &ctx.accounts.treasury, amount)?;
-        }
+        // ── THE SAME HELPER `graduate` PAYS THROUGH, NOT A COPY OF ITS BRANCH ──
+        // ⚠️ RUNTIME COVERAGE: SHARED-HELPER IDENTITY, NOT DIRECT EXECUTION.
+        // No test executes this instruction on a quote market (the 90-day gate
+        // above cannot be warped on a test validator). The branch used to be an
+        // inline copy of graduate's, with the two destination checks — correct
+        // by reading, executed by nothing. Now it IS graduate's: pay_treasury_leg
+        // is one function, and graduate's quote path is driven for real
+        // (freshQuoteGraduated in tests/big-red.ts). The suite pins that
+        // identity structurally. The caller here is ANONYMOUS, so the helper's
+        // destination pinning is what stops them naming their own account.
+        pay_treasury_leg(
+            &ctx.accounts.market,
+            &ctx.accounts.treasury,
+            &ctx.accounts.quote_config,
+            ctx.accounts.market_quote_vault.as_ref(),
+            ctx.accounts.treasury_quote.as_ref(),
+            ctx.accounts.quote_mint.as_ref(),
+            ctx.accounts.quote_token_program.as_ref(),
+            amount,
+        )?;
         let m = &mut ctx.accounts.market;
         m.lp_fee_reserve = 0;
         m.protocol_fee_reserve = 0;
@@ -2380,6 +2299,82 @@ fn debit_market<'info>(
         .checked_add(amount)
         .ok_or(LaunchpadError::MathOverflow)?;
     Ok(())
+}
+
+/* ── Helper: pay the protocol/treasury leg in the MARKET'S asset ─────────── */
+//
+// Shared by `graduate` (graduation fee + the held protocol reserve) and
+// `sweep_stalled_lp_reserve` (the held LP + protocol reserves of a launch that
+// died). ONE function, deliberately: these two instructions are the only exits
+// for the reserves the curve holds back during bonding, and the sweep's quote
+// branch was a second inline copy of graduate's. A copy is code the suite
+// cannot execute — the sweep's 90-day stall gate cannot be driven on a test
+// validator — so it had no runtime evidence at all. Sharing the helper is what
+// makes the runtime coverage `graduate` has (freshQuoteGraduated in
+// tests/big-red.ts) count for the sweep's value path: the evidence is by
+// shared-helper identity, not by direct execution, and the suite pins that
+// identity structurally.
+//
+// SOL market: a lamport debit off the Market PDA, as before. Quote market: a
+// `transfer_checked` out of the market's quote vault, signed by the Market PDA,
+// into a token account the PINNED treasury owns in the QuoteConfig's mint. The
+// mint AND the token program are checked against what the market recorded — a
+// CPI's dispatch target is the market's choice, never the caller's.
+#[allow(clippy::too_many_arguments)]
+fn pay_treasury_leg<'info>(
+    market: &Account<'info, Market>,
+    treasury: &AccountInfo<'info>,
+    quote_config: &UncheckedAccount<'info>,
+    market_quote_vault: Option<&InterfaceAccount<'info, TokenAccount>>,
+    treasury_quote: Option<&InterfaceAccount<'info, TokenAccount>>,
+    quote_mint: Option<&InterfaceAccount<'info, Mint>>,
+    quote_token_program: Option<&Interface<'info, TokenInterface>>,
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    if quote_config.data_is_empty() {
+        return debit_market(market, treasury, amount);
+    }
+    // Owned deserialize, not Account::try_from — the latter borrows an
+    // AccountInfo for 'info and this one is local. Same shape as `migrate`.
+    let qc: QuoteConfig = {
+        let data = quote_config.try_borrow_data()?;
+        let mut slice: &[u8] = &data;
+        QuoteConfig::try_deserialize(&mut slice)?
+    };
+    let from = market_quote_vault.ok_or(LaunchpadError::QuoteVaultMismatch)?;
+    let to = treasury_quote.ok_or(LaunchpadError::QuoteVaultMismatch)?;
+    let qmint = quote_mint.ok_or(LaunchpadError::QuoteVaultMismatch)?;
+    let qprog = quote_token_program.ok_or(LaunchpadError::QuoteVaultMismatch)?;
+    require!(qmint.key() == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
+    require!(
+        qprog.key() == qc.quote_token_program,
+        LaunchpadError::QuoteVaultMismatch
+    );
+    // WHERE the money lands, checked against the treasury the config pins —
+    // not merely that the account is shaped like a token account. `treasury`
+    // is `address = config.platform_treasury` in both callers, so pinning the
+    // destination's OWNER to it pins the destination.
+    require!(to.mint == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
+    require!(to.owner == treasury.key(), LaunchpadError::QuoteVaultMismatch);
+    let mint_key = market.mint;
+    let seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[market.bump]];
+    token_interface::transfer_checked(
+        CpiContext::new_with_signer(
+            qprog.to_account_info(),
+            TransferChecked {
+                from: from.to_account_info(),
+                mint: qmint.to_account_info(),
+                to: to.to_account_info(),
+                authority: market.to_account_info(),
+            },
+            &[seeds],
+        ),
+        amount,
+        qc.quote_decimals,
+    )
 }
 
 /* ── Helper: read a typed snapshot of the Sigma DEX pool ─────────────────────
