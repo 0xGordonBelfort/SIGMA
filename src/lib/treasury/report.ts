@@ -80,6 +80,17 @@ export type TreasuryLeg = {
    *  figure includes. A silent truncation is an under-report with a precise
    *  number attached. */
   heldTruncated: boolean;
+  /**
+   * Markets whose held fee is NOT in `heldMicroUsd` because it is not lamports.
+   *
+   * `Market.protocol_fee_reserve` is a u64 of the MARKET'S asset, so on a
+   * quote-denominated market it holds the pair asset's base units. Those cannot
+   * be priced here — there is no server-side USD feed for a pair asset — so they
+   * are withheld and counted, the same choice aggregateSweep makes. A nonzero
+   * value degrades the total, exactly as `poolsUnaccounted` does: it is revenue
+   * this figure cannot see.
+   */
+  heldQuoteWithheld: number;
   /** Why a figure is null. Present only when one is. */
   reason?: string;
 };
@@ -279,10 +290,77 @@ async function evmHeldWei(): Promise<{ wei: bigint | null; scanned: number; trun
 }
 
 /** Same for Solana: protocol_fee_reserve lives in each Market PDA. */
+/** One market's Market-account bytes, or null when the account was unreadable. */
+export type HeldMarketAccount = { mint: string; data: Buffer | Uint8Array | null };
+
+/**
+ * Sum `protocol_fee_reserve` across markets.
+ *
+ * Extracted from `solanaHeldLamports` so it can be driven against fixtures
+ * rather than a live chain and a live database — the same reason
+ * `aggregateSweep.computePatch` is exported and takes its connection in.
+ */
+export async function sumHeldProtocolFees(args: {
+  markets: readonly HeldMarketAccount[];
+  /**
+   * Resolves true when the market is quote-denominated.
+   *
+   * MUST REJECT rather than resolve `false` on an inconclusive read — only a
+   * definitive absence of the QuoteConfig account means SOL. A reader that
+   * swallows its own errors into `false` puts the bug back one layer down, which
+   * is the rule `classifyMarketDenomination` exists to hold in one place.
+   */
+  isQuoteMarket: (mint: string) => Promise<boolean>;
+}): Promise<{ lamports: bigint; scanned: number; quoteWithheld: number }> {
+  const { decodeMarketAccount } = await import("@/lib/solana/marketDecode");
+  let lamports = 0n;
+  let scanned = 0;
+  let quoteWithheld = 0;
+  for (const m of args.markets) {
+    if (!m.data) continue;
+    const decoded = decodeMarketAccount(m.data);
+    if (!decoded) continue;
+    // ⚠️ protocol_fee_reserve IS A u64 OF THE MARKET'S ASSET, NOT ALWAYS LAMPORTS.
+    // On a quote market it holds the PAIR ASSET's base units: buy_v2 and sell_v2
+    // both do `m.protocol_fee_reserve = m.protocol_fee_reserve.checked_add(
+    // treasury_cut)` on the quote path, and graduate's own docblock says it is
+    // "a u64 of the MARKET'S asset — quote base units once a QuoteConfig exists,
+    // exactly as real_sol_reserves is."
+    //
+    // This loop used to add them all together, and treasuryReport then priced the
+    // sum through nativeSpotToMicroUsd("SOLANA", ...). One USDC of held fee was
+    // counted as 1_000_000 lamports = 0.001 SOL, so the treasury under-reported
+    // a 6-decimal pair asset by ~1000x before the oracle even ran.
+    //
+    // WITHHELD, not converted: there is no server-side USD feed for a pair asset
+    // — QUOTE_ASSETS[].usdFeed is deliberately null for some rows and the Pyth key
+    // is still an open input — which is the same reason aggregateSweep withholds
+    // a quote market's USD figures rather than pricing them off SOL.
+    //
+    // FAIL CLOSED: an unresolved probe withholds too. Counting an RPC failure as
+    // SOL is exactly how a pair asset's base units get priced as lamports.
+    let isQuote: boolean;
+    try {
+      isQuote = await args.isQuoteMarket(m.mint);
+    } catch {
+      isQuote = true;
+    }
+    if (isQuote) {
+      quoteWithheld += 1;
+      continue;
+    }
+    lamports += decoded.protocolFeeReserve;
+    scanned += 1;
+  }
+  return { lamports, scanned, quoteWithheld };
+}
+
 async function solanaHeldLamports(): Promise<{
   lamports: bigint | null;
   scanned: number;
   truncated: boolean;
+  /** Markets whose held fee is NOT in `lamports` because it is not lamports. */
+  quoteWithheld: number;
   /** Why `lamports` is null, so the leg's reason can name it. */
   failure?: "no-rpc" | "undecodable" | "read-failed";
 }> {
@@ -308,32 +386,58 @@ async function solanaHeldLamports(): Promise<{
       orderBy: { createdAt: "desc" },
       take: HELD_SCAN_LIMIT,
     });
-    if (rows.length === 0) return { lamports: 0n, scanned: 0, truncated: false };
+    if (rows.length === 0) return { lamports: 0n, scanned: 0, truncated: false, quoteWithheld: 0 };
     const { Connection, PublicKey } = await import("@solana/web3.js");
     const { deriveSigmaMarket } = await import("@/lib/solana/programs");
     const { decodeMarketAccount } = await import("@/lib/solana/marketDecode");
     const rpc = process.env.SOLANA_MAINNET_RPC_URL ?? process.env.NEXT_PUBLIC_SOLANA_RPC_URL;
-    if (!rpc) return { lamports: null, scanned: 0, truncated: false, failure: "no-rpc" };
+    if (!rpc) return { lamports: null, scanned: 0, truncated: false, quoteWithheld: 0, failure: "no-rpc" };
     const conn = new Connection(rpc, "confirmed");
     const pdas = rows.map((r) => deriveSigmaMarket(new PublicKey(r.mint))[0]);
-    let total = 0n;
-    let scanned = 0;
     // Batched: getMultipleAccounts caps at 100, which is also HELD_SCAN_LIMIT.
     const infos = await conn.getMultipleAccountsInfo(pdas);
-    for (const info of infos) {
-      if (!info) continue;
-      const decoded = decodeMarketAccount(info.data);
-      if (!decoded) continue;
-      total += decoded.protocolFeeReserve;
-      scanned += 1;
-    }
+    const { deriveSigmaQuoteConfig } = await import("@/lib/solana/programs");
+    const { classifyMarketDenomination } = await import("@/lib/launchpad/quoteDenomination");
+    const { lamports: total, scanned, quoteWithheld } = await sumHeldProtocolFees({
+      markets: rows.map((r, i) => ({ mint: r.mint, data: infos[i]?.data ?? null })),
+      // One classifier, one rule: "sol" only on a definitive absence. Anything
+      // else — a rejected read, a decode that throws — propagates, and the caller
+      // above withholds. Existence is the whole question, so the decode is trivial.
+      isQuoteMarket: async (mint) => {
+        const [quoteConfigPda] = deriveSigmaQuoteConfig(new PublicKey(mint));
+        const denom = await classifyMarketDenomination({
+          quoteConfigPda,
+          getAccountInfo: (k) => conn.getAccountInfo(k, "confirmed"),
+          decodeQuoteConfig: () => ({
+            quoteMint: quoteConfigPda,
+            quoteTokenProgram: quoteConfigPda,
+          }),
+        });
+        return denom.kind === "quote";
+      },
+    });
     // NOT zero when nothing decoded. Rows existed but no Market account was
     // readable, which is "could not measure", and reporting $0.00 for it is the
     // same false-precision this module exists to avoid.
-    if (scanned === 0) return { lamports: null, scanned: 0, truncated: false, failure: "undecodable" };
-    return { lamports: total, scanned, truncated: rows.length >= HELD_SCAN_LIMIT };
+    // ⚠️ scanned === 0 NOW HAS TWO CAUSES AND THEY ARE NOT THE SAME ANSWER.
+    // It used to mean only "rows existed but no Market account decoded", which is
+    // "could not measure" — null, because reporting $0.00 for it is the false
+    // precision this module exists to avoid. Since the denomination split it ALSO
+    // happens when every market decoded fine and all of them were quote-denominated,
+    // which is a real measurement: zero lamports are held, and N markets are
+    // withheld. Returning "undecodable" for that would report a failure where there
+    // is none, and hide the withheld count behind a null.
+    if (scanned === 0 && quoteWithheld === 0) {
+      return { lamports: null, scanned: 0, truncated: false, quoteWithheld: 0, failure: "undecodable" };
+    }
+    return {
+      lamports: total,
+      scanned,
+      truncated: rows.length >= HELD_SCAN_LIMIT,
+      quoteWithheld,
+    };
   } catch {
-    return { lamports: null, scanned: 0, truncated: false, failure: "read-failed" };
+    return { lamports: null, scanned: 0, truncated: false, quoteWithheld: 0, failure: "read-failed" };
   }
 }
 
@@ -361,6 +465,14 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       heldMicroUsd: heldUsd && heldUsd.ok ? heldUsd.microUsd : null,
       heldMarketsScanned: held.scanned,
       heldTruncated: held.truncated,
+      // ⚠️ NOT YET SPLIT ON THIS CHAIN, AND THE ZERO IS A PLACEHOLDER RATHER THAN A
+      // MEASUREMENT. evmHeldWei sums the same protocolFeeReserve field across every
+      // Robinhood market and prices it through nativeSpotToMicroUsd("ROBINHOOD"),
+      // so a non-native EVM pair has the identical defect at 1e18/1e6 = 1e12. It is
+      // unreachable today (TRANSPORT_SUPPORT.robinhood.nonNative is false) and the
+      // probe is a contract read rather than a PDA existence check, which is a
+      // different piece of work; tracked rather than faked.
+      heldQuoteWithheld: 0,
       poolsScanned: pools.scanned,
       poolsUnaccounted: pools.unaccounted,
       poolsTruncated: pools.truncated,
@@ -402,6 +514,7 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       heldMicroUsd: null,
       heldMarketsScanned: 0,
       heldTruncated: false,
+      heldQuoteWithheld: 0,
       poolsScanned: 0,
       poolsUnaccounted: 0,
       poolsTruncated: false,
@@ -421,6 +534,7 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       heldMicroUsd: null,
       heldMarketsScanned: 0,
       heldTruncated: false,
+      heldQuoteWithheld: 0,
       poolsScanned: 0,
       poolsUnaccounted: 0,
       poolsTruncated: false,
@@ -440,10 +554,11 @@ export async function treasuryReport(): Promise<TreasuryReport> {
         unclaimedMicroUsd: priced.ok ? priced.microUsd : null,
         heldMicroUsd: heldUsd && heldUsd.ok ? heldUsd.microUsd : null,
         heldMarketsScanned: held.scanned,
-      heldTruncated: held.truncated,
-      poolsScanned: 0,
-      poolsUnaccounted: 0,
-      poolsTruncated: false,
+        heldTruncated: held.truncated,
+        heldQuoteWithheld: held.quoteWithheld,
+        poolsScanned: 0,
+        poolsUnaccounted: 0,
+        poolsTruncated: false,
         // ⚠️ THE REASON NAMES WHAT FAILED. This said "SOL/USD rate unavailable."
         // whenever the held figure was missing — including when the held READ
         // failed a moment after the same oracle had priced the treasury
@@ -466,6 +581,17 @@ export async function treasuryReport(): Promise<TreasuryReport> {
               `The held-fee scan stopped at its limit of ${HELD_SCAN_LIMIT} live markets — fees held in any beyond it are missing from this total.`
             );
           }
+          // ⚠️ A WITHHELD MARKET IS REVENUE THIS FIGURE CANNOT SEE, so it carries a
+          // reason like any other partial read. Before the denomination split those
+          // markets were not withheld at all: their pair-asset base units were added
+          // straight into the lamport total and priced at the SOL rate, so the number
+          // was complete-looking and wrong rather than short and honest.
+          if (held.quoteWithheld > 0) {
+            reasons.push(
+              `${held.quoteWithheld} quote-denominated market(s) hold fees in their pair asset, not lamports — ` +
+                "withheld because no server-side USD feed exists for a pair asset, so they are not in this total."
+            );
+          }
           return reasons.length > 0 ? { reason: reasons.join(" ") } : {};
         })(),
       });
@@ -476,6 +602,7 @@ export async function treasuryReport(): Promise<TreasuryReport> {
         heldMicroUsd: null,
         heldMarketsScanned: 0,
       heldTruncated: false,
+      heldQuoteWithheld: 0,
       poolsScanned: 0,
       poolsUnaccounted: 0,
       poolsTruncated: false,
@@ -512,7 +639,14 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       l.heldMicroUsd === null ||
       l.heldTruncated ||
       l.poolsUnaccounted > 0 ||
-      l.poolsTruncated
+      l.poolsTruncated ||
+      // ⚠️ A WITHHELD QUOTE MARKET DEGRADES THE TOTAL, exactly as an unreadable pool
+      // does. Both are revenue the figure cannot see, and this list is what stops a
+      // short total presenting itself as complete. Without this line the split would
+      // be inert: heldQuoteWithheld would be reported and the total would still add
+      // up as though nothing were missing — which is the failure the previous
+      // behaviour had, just relabelled.
+      l.heldQuoteWithheld > 0
   );
   const totalMicroUsd = degraded
     ? null

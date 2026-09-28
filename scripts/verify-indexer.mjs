@@ -1076,6 +1076,16 @@ console.log("\n── 6h. An admitted under-report is not a total ──");
     "l.heldTruncated",
     "l.poolsUnaccounted > 0",
     "l.poolsTruncated",
+    // ⚠️ ADDED WITH THE TREASURY DENOMINATION SPLIT, and this gate is why it could
+    // not be added silently: the || arity check below failed the moment the
+    // predicate grew, which is the point of pinning the shape rather than just
+    // the terms. `Market.protocol_fee_reserve` is a u64 of the MARKET'S asset, so
+    // a quote market's held fee is pair-asset base units and cannot be priced
+    // here. Those markets are withheld and counted; a withheld market is revenue
+    // the total cannot see, exactly like poolsUnaccounted, so it degrades.
+    // Without this term the split would be reported and inert — the old wrong
+    // total, relabelled.
+    "l.heldQuoteWithheld > 0",
   ];
   for (const term of DEGRADING) {
     check(pred.includes(term), `degraded includes ${term}`);
