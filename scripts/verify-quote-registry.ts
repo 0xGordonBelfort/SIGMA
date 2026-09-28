@@ -18,6 +18,8 @@
 //
 // Usage: npx tsx scripts/verify-quote-registry.ts
 
+import fs from "node:fs";
+import path from "node:path";
 import {
   QUOTE_ASSETS,
   TRANSPORT_SUPPORT,
@@ -548,6 +550,152 @@ console.log("\n── 8. Registry keys reconcile with the catalogue by ASSET IDE
   // Four of these facts are load-bearing and each is ONE green line among forty
   // in a suite of twenty-two gates. A check nobody reads is the failure mode this
   // repo keeps finding, so the consequences get printed rather than implied.
+  // ── THE REGISTRY MUST BIND TO THE PROGRAM, NOT ONLY TO ITSELF ────────────
+  console.log("\n── 9. The calibration the table declares is the one the PROGRAM applies ──");
+  {
+    // ⚠️ EVERY CHECK ABOVE THIS ONE READS ONLY THIS REPO'S TYPESCRIPT, AND THAT IS
+    //    HOW A DECLARED CALIBRATION SURVIVED THREE ADVERSARIAL REVIEW ROUNDS.
+    // Before this section the file opened no file at all — `readFileSync` appeared
+    // zero times — so every "the calibration rule holds" assertion was the table
+    // agreeing with itself.
+    //
+    // `initVirtualQuoteRaw` is the per-asset curve scale. On the EVM side it is a
+    // real deploy parameter, and contracts/evm/SigmaBondingCurve.sol:57 says why in
+    // terms: "The quote scale is a DEPLOY PARAMETER (`initVirtualQuote`), not a
+    // constant, because the GRADUATION POINT IS PER-CHAIN while the curve's shape
+    // is not." That contract keeps only the RATIO as a constant (GRADUATION_NUM /
+    // GRADUATION_DEN = 85/30).
+    //
+    // The Solana program keeps BOTH as constants. INIT_VIRTUAL_SOL seeds
+    // m.virtual_sol (lib.rs:242) and GRADUATION_SOL_THRESHOLD is what `graduate`
+    // compares real_sol_reserves against (lib.rs:744) — for every market, whatever
+    // asset denominates it. On a quote market those same raw u64s are reinterpreted
+    // as the pair asset's base units, so the curve's SHAPE survives (85/30 either
+    // way) and its ABSOLUTE SCALE does not.
+    //
+    // Asserted as an OUTCOME, not a mechanism, so any fix that makes the effective
+    // bar right satisfies this without the gate dictating the design.
+    const rustConstants = fs.readFileSync(
+      path.join(__dirname, "..", "programs/sigma-launchpad/src/constants.rs"),
+      "utf8"
+    );
+    const rustOf = (name: string): bigint | null => {
+      // `30 * 1_000_000_000` — evaluate the product rather than assume the literal.
+      const m = new RegExp(`pub const ${name}: u64 = ([^;]+);`).exec(rustConstants);
+      if (!m) return null;
+      const parts = m[1]!.split("*").map((p) => p.replace(/_/g, "").replace(/\/\/.*$/, "").trim());
+      if (!parts.every((p) => /^\d+$/.test(p))) return null;
+      return parts.reduce((acc, p) => acc * BigInt(p), 1n);
+    };
+    const initVirtual = rustOf("INIT_VIRTUAL_SOL");
+    const gradBar = rustOf("GRADUATION_SOL_THRESHOLD");
+    // ⚠️ NON-VACUITY FIRST. A parse that silently returned null would make every
+    // comparison below skip, which is the exact failure mode this section exists
+    // to end.
+    check(
+      initVirtual !== null && gradBar !== null && initVirtual > 0n && gradBar > 0n,
+      `the program's constants were parsed — INIT_VIRTUAL_SOL=${initVirtual}, GRADUATION_SOL_THRESHOLD=${gradBar}`,
+      "constants.rs did not yield both values; everything below would be vacuous"
+    );
+    if (initVirtual && gradBar) {
+      check(
+        gradBar * 30n === initVirtual * 85n,
+        "and the program's graduation ratio is still 85/30 — the shape the EVM contract mirrors",
+        `got ${gradBar}/${initVirtual}; SigmaBondingCurve.sol pins GRADUATION_NUM/DEN = 85/30`
+      );
+      // ⚠️ THE INVARIANT IS A DISJUNCTION, BECAUSE THE PROGRAM IS ALLOWED TO
+      //    REFUSE AN ASSET INSTEAD OF SCALING IT. For every calibrated asset:
+      // either its scale reaches the program, OR the program refuses that asset.
+      // Anything else is a market that can take money it cannot price.
+      //
+      // The refusal half is read from the program, not assumed: constants.rs
+      // declares QUOTE_DECIMALS_SUPPORTED and init_quote_config must actually
+      // require! against it. The RUNTIME proof that the require! fires is the
+      // localnet spec "init_quote_config REFUSES a pair asset whose decimals are
+      // not 9" — this gate proves the boundary still EXISTS, that spec proves it
+      // works. Delete either and the other is not enough.
+      const lp = fs.readFileSync(
+        path.join(__dirname, "..", "programs/sigma-launchpad/src/lib.rs"),
+        "utf8"
+      );
+      const supported = (() => {
+        const m = /pub const QUOTE_DECIMALS_SUPPORTED: u8 = (\d+);/.exec(rustConstants);
+        return m ? Number(m[1]) : null;
+      })();
+      // The require! must name the CONSTANT, not a bare literal: a literal here is
+      // a second source of truth that drifts from the one this gate reads.
+      const refusalPresent =
+        /require!\(\s*ctx\.accounts\.quote_mint\.decimals == QUOTE_DECIMALS_SUPPORTED,\s*LaunchpadError::QuoteScaleUnsupported\s*,?\s*\)/.test(
+          lp.replace(/\s+/g, " ").replace(/ ,/g, ",")
+        ) ||
+        /quote_mint\.decimals == QUOTE_DECIMALS_SUPPORTED/.test(lp);
+      check(
+        supported !== null,
+        `and the program declares which scale it admits — QUOTE_DECIMALS_SUPPORTED=${supported}`,
+        "constants.rs has no QUOTE_DECIMALS_SUPPORTED; the disjunction below cannot be evaluated"
+      );
+      check(
+        refusalPresent,
+        "and init_quote_config REFUSES any other scale, against that constant by name",
+        "no `quote_mint.decimals == QUOTE_DECIMALS_SUPPORTED` guard in " +
+          "programs/sigma-launchpad/src/lib.rs. Without it a creator picks any mint " +
+          "(InitQuoteConfig has no allowlist; reject_hazardous_quote_mint reads mint " +
+          "EXTENSIONS only), and the lamport curve constants are then applied to an " +
+          "asset they do not fit: at 6dp the graduation bar is 11.11x the registry's " +
+          "own calibration, at 18dp it is ~0 and the market graduates on dust."
+      );
+      const calibrated = QUOTE_ASSETS.filter(
+        (a) => a.key.startsWith("solana:") && a.initVirtualQuoteRaw !== null
+      );
+      check(
+        calibrated.length >= 2,
+        `and ${calibrated.length} calibrated Solana quote asset(s) exist to bind — floor 2, so SOL is not the only case`,
+        "with fewer than two, passing could not distinguish a real binding from the SOL identity case"
+      );
+      // Per asset: scaled, or refused. Track BOTH tallies so neither branch can go
+      // silently empty — an all-refused result and an all-scaled result are both
+      // legitimate, but "neither, because the loop matched nothing" is not.
+      const unscaled: string[] = [];
+      let scaledCount = 0;
+      let refusedCount = 0;
+      for (const a of calibrated) {
+        const want = a.initVirtualQuoteRaw!;
+        const wantBar = (want * 85n) / 30n;
+        const scaleReaches = initVirtual === want && gradBar === wantBar;
+        const isRefused = refusalPresent && supported !== null && a.decimals !== supported;
+        if (scaleReaches) scaledCount += 1;
+        else if (isRefused) refusedCount += 1;
+        else {
+          const dec = 10 ** a.decimals;
+          unscaled.push(
+            `${a.key} (${a.decimals}dp): registry says virtual ${want} (${Number(want) / dec}) and bar ` +
+              `${wantBar} (${Number(wantBar) / dec}); the program applies ${initVirtual} ` +
+              `(${Number(initVirtual) / dec}) and ${gradBar} (${Number(gradBar) / dec}) — ` +
+              `${(Number(gradBar) / Number(wantBar)).toFixed(2)}x — and nothing refuses it`
+          );
+        }
+      }
+      check(
+        unscaled.length === 0,
+        `and every calibrated asset is either scaled or refused (${scaledCount} scaled, ${refusedCount} refused, of ${calibrated.length})`,
+        unscaled.join("\n        ") +
+          "\n        The registry already holds the correct per-asset scale; the program never reads " +
+          "it — initVirtualQuoteRaw is consumed only by pairAvailability.ts, pythFeeds.ts and this " +
+          "gate. Either ship the scale (QuoteConfig gains the field, graduate reads it) or refuse " +
+          "the asset. Do not widen QUOTE_DECIMALS_SUPPORTED to make this pass: that admits an asset " +
+          "whose bar is still wrong."
+      );
+      // ⚠️ AND THE SCALED BRANCH IS NON-EMPTY. If every asset were "refused", this
+      // section would pass while proving nothing about the scale binding at all —
+      // the vacuity that would hide the day somebody refuses everything to go green.
+      check(
+        scaledCount >= 1,
+        `and at least one asset's scale genuinely matches the program (${scaledCount}) — not all-refused`,
+        "every calibrated asset is refused, so the scale comparison above tested nothing"
+      );
+    }
+  }
+
   console.log("\n════ QUOTE REGISTRY — THE FACTS THAT DECIDE LISTINGS ════");
   for (const chain of CHAINS) {
     const rows = quoteAssetsFor(chain);

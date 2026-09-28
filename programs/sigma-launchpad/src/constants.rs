@@ -25,6 +25,22 @@ pub const LP_RESERVED_TOKENS: u64 = TOTAL_SUPPLY - CURVE_TOKENS; // ~206.9M
 /// exactly like pump.fun.
 pub const GRADUATION_SOL_THRESHOLD: u64 = 85 * 1_000_000_000; // ~85 SOL
 
+/// The ONLY pair-asset decimals `init_quote_config` admits, and why it is a
+/// restriction rather than a parameter.
+///
+/// `INIT_VIRTUAL_SOL` and `GRADUATION_SOL_THRESHOLD` above are lamport literals.
+/// A quote market reinterprets those same raw u64s as the pair asset's base
+/// units, so the curve's shape survives and its absolute scale is silently
+/// SOL's 9 decimals. At 9 decimals that is exact; at 6 the graduation bar is
+/// 11.11x the registry's own calibration; at 18 it is ~0 and the market
+/// graduates on dust.
+///
+/// Tied to the registry by scripts/verify-quote-registry.ts §9, which fails
+/// unless each calibrated asset's scale reaches this program or this program
+/// refuses that asset. Raising this to a per-asset parameter is the sequenced
+/// scale round, not an edit to this line.
+pub const QUOTE_DECIMALS_SUPPORTED: u8 = 9;
+
 /// Fixed-raise presale hard cap.
 pub const PRESALE_FIXED_TARGET_LAMPORTS: u64 = 1_000 * 1_000_000_000; // 1,000 SOL
 

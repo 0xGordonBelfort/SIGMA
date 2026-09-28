@@ -2253,6 +2253,52 @@ pub mod sigma_launchpad {
                 && m.protocol_fee_reserve == 0,
             LaunchpadError::QuoteConfigTooLate
         );
+        // ⚠️ THE SCALE IS NOT EXPRESSIBLE FOR AN ASSET THAT IS NOT 9-DECIMAL, SO
+        //    THE ASSET IS REFUSED RATHER THAN HALF-SUPPORTED.
+        // This program carries the curve's scale as two LAMPORT LITERALS:
+        // INIT_VIRTUAL_SOL (30 * 1e9) seeds `m.virtual_sol` at creation, and
+        // GRADUATION_SOL_THRESHOLD (85 * 1e9) is what `graduate` compares
+        // `real_sol_reserves` against. Neither is rescaled here — QuoteConfig has
+        // no scale field — so on a quote market those same raw u64s are
+        // reinterpreted as the pair asset's base units. The curve's SHAPE survives
+        // (85/30 either way); its ABSOLUTE SCALE becomes SOL's nine decimals.
+        //
+        // Measured against this repo's own registry, src/lib/launchpad/quoteAssets.ts,
+        // whose `initVirtualQuoteRaw` is 2_700_000_000 for a $1-pegged 6dp asset:
+        //   9dp   bar 85_000_000_000 = 85 SOL          — exact, the constants' own basis
+        //   6dp   bar 85_000_000_000 = 85,000 USDC     — registry calls for 7,650. 11.11x
+        //   18dp  bar 85e9 / 1e18 ≈ 0.000000085 units  — graduates on the first dust buy
+        //
+        // Both directions are reachable: the creator supplies `quote_mint` and
+        // nothing constrains it. `InitQuoteConfig` has no allowlist, and
+        // `reject_hazardous_quote_mint` below inspects mint EXTENSIONS only, never
+        // decimals. So the low direction is attacker-chosen.
+        //
+        // contracts/evm/SigmaBondingCurve.sol:57 already states the principle this
+        // breaks: "The quote scale is a DEPLOY PARAMETER (`initVirtualQuote`), not a
+        // constant, because the GRADUATION POINT IS PER-CHAIN while the curve's
+        // shape is not." That contract keeps only the RATIO as a constant
+        // (GRADUATION_NUM / GRADUATION_DEN = 85/30) and takes the scale in.
+        //
+        // Wiring the registry's per-asset scale in here is a SEPARATE, SEQUENCED
+        // ROUND: it needs a per-asset scale the program can trust, which means an
+        // authority-written on-chain registry — a new account, a new admin
+        // instruction and an appended account on this struct. Shipping that
+        // mid-review is how the next critical arrives; this branch has already had
+        // two account-ordinal incidents. So the boundary holds the line instead,
+        // exactly as the FairLaunch-only refusal above does: one restriction,
+        // stated once, at creation, rather than a market that can take money it
+        // cannot price.
+        //
+        // REMOVING THIS require! WITHOUT SHIPPING THE SCALE re-opens both
+        // directions. scripts/verify-quote-registry.ts §9 is the gate that says so:
+        // it binds every calibrated asset in the registry to the constants this
+        // program actually applies, and it fails unless the asset's scale reaches
+        // the program OR the program refuses that asset.
+        require!(
+            ctx.accounts.quote_mint.decimals == QUOTE_DECIMALS_SUPPORTED,
+            LaunchpadError::QuoteScaleUnsupported
+        );
         reject_hazardous_quote_mint(&ctx.accounts.quote_mint.to_account_info())?;
 
         let qc = &mut ctx.accounts.quote_config;

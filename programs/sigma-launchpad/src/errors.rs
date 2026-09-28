@@ -129,4 +129,6 @@ pub enum LaunchpadError {
     QuoteBuyFairLaunchOnly,
     #[msg("this market is quote-denominated: use buy_v2 / sell_v2, the v1 lamport path would credit SOL to a quote-denominated curve")]
     QuoteMarketUseV2,
+    #[msg("this pair asset's decimals are not 9: the curve's scale constants are lamport literals, so its graduation bar would be wrong by 10^(9-decimals)")]
+    QuoteScaleUnsupported,
 }

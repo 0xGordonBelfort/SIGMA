@@ -957,7 +957,7 @@ async function freshFiredReady(buybackBps: number, targetSol: BN = sol(1)) {
 // real validator can.
 // ═══════════════════════════════════════════════════════════════════════════
 describe("Phase I — quote markets: the creator fee accrues in the PAIR ASSET", () => {
-  const QUOTE_DECIMALS = 6;
+  const QUOTE_DECIMALS = 9; // 9dp: the only scale init_quote_config admits (QUOTE_DECIMALS_SUPPORTED)
 
   it("buy_v2 routes the creator leg into the Big Red QUOTE vault", async () => {
     const creator = Keypair.generate();
@@ -1013,7 +1013,7 @@ describe("Phase I — quote markets: the creator fee accrues in the PAIR ASSET",
       provider.wallet.publicKey, 1_000_000_000
     );
 
-    const QUOTE_IN = 100_000_000; // 100 units at 6dp
+    const QUOTE_IN = 100_000_000; // 0.1 units at 9dp — the RAW value is what the fee maths uses
     const brVault = bigRedQuoteVaultPda(mint);
     const curveVault = quoteVaultPda(mint);
     const beforeBr = await tokenBal(brVault);
@@ -1056,7 +1056,7 @@ describe("Phase I — quote markets: the creator fee accrues in the PAIR ASSET",
       expectedCreatorLeg.toString(),
       "the creator leg must land in Big Red's QUOTE vault, denominated in the pair asset"
     );
-    assert.equal(expectedCreatorLeg.toString(), "500000", "sanity: 0.5% of 100 units at 6dp");
+    assert.equal(expectedCreatorLeg.toString(), "500000", "sanity: 0.5% of 100_000_000 raw");
 
     // ⚠️ AND IT MUST NOT HAVE ARRIVED AS LAMPORTS. This is the half that would
     // still pass if the fee had been routed the old way and the token vault
@@ -1206,7 +1206,7 @@ describe("Phase I — quote markets: the creator fee accrues in the PAIR ASSET",
 // that has a QuoteConfig, so those counters become a mixture of two assets:
 //
 //   • MIS-PRICING. The curve prices lamports as if they were quote base units.
-//     Against a 6-decimal pair asset, 1 SOL (1e9 lamports) is read as 1,000
+//     Against a 9-decimal pair asset, 1 SOL (1e9 lamports) is read as 1
 //     units of the pair. Buy with SOL, exit through sell_v2, and the quote
 //     vault — funded by honest buyers — pays out.
 //   • A GRADUATION BRICK, with no attacker at all. `graduate` sets
@@ -1219,7 +1219,7 @@ describe("Phase I — quote markets: the creator fee accrues in the PAIR ASSET",
 // A revert is the only correct answer. Silently mis-pricing is the failure.
 // ═══════════════════════════════════════════════════════════════════════════
 describe("Phase I — a quote market REFUSES the v1 lamport path", () => {
-  const QDEC = 6;
+  const QDEC = 9; // 9dp: the only scale init_quote_config admits (QUOTE_DECIMALS_SUPPORTED)
 
   async function quoteMkt(creator: Keypair) {
     const quoteMint = await createMint(
@@ -1372,7 +1372,7 @@ describe("Phase I — a quote market REFUSES the v1 lamport path", () => {
 // attempt on that mint.
 // ═══════════════════════════════════════════════════════════════════════════
 describe("Phase I — init_quote_config refuses a launch mode with no buy path", () => {
-  const QDEC = 6;
+  const QDEC = 9; // 9dp: the only scale init_quote_config admits (QUOTE_DECIMALS_SUPPORTED)
 
   it("a PresaleFixed launch cannot be given a quote asset", async () => {
     const creator = Keypair.generate();
@@ -1475,7 +1475,7 @@ describe("Phase I — init_quote_config refuses a launch mode with no buy path",
 // is stated rather than papered over.
 // ═══════════════════════════════════════════════════════════════════════════
 describe("Phase I — a stalled quote market's fees are reachable", () => {
-  const QDEC = 6;
+  const QDEC = 9; // 9dp: the only scale init_quote_config admits (QUOTE_DECIMALS_SUPPORTED)
   const lpIdlS = require("../target/idl/sigma_launchpad.json");
   const sweepIx = () =>
     (lpIdlS.instructions ?? []).find((i: any) => i.name === "sweep_stalled_lp_reserve");
@@ -1585,7 +1585,7 @@ describe("Phase I — a stalled quote market's fees are reachable", () => {
 // but a quote market could not be refuelled at all, which every SOL market can.
 // ═══════════════════════════════════════════════════════════════════════════
 describe("Phase I — a top-up funds the pot the fire actually spends", () => {
-  const QDEC = 6;
+  const QDEC = 9; // 9dp: the only scale init_quote_config admits (QUOTE_DECIMALS_SUPPORTED)
 
   it("top_up_big_red credits the QUOTE pot on a quote market", async () => {
     const creator = Keypair.generate();
@@ -1614,7 +1614,7 @@ describe("Phase I — a top-up funds the pot the fire actually spends", () => {
     await mintTo(connection, (provider.wallet as any).payer, quoteMint, topperQuote,
       provider.wallet.publicKey, 10_000_000);
 
-    const TOP_UP = 4_000_000n; // 4 tokens at 6 decimals
+    const TOP_UP = 4_000_000n; // 0.004 tokens at 9dp — raw, which is what the pot counts
     const potBefore = await tokenBal(bigRedQuoteVaultPda(mint));
     const lamportsBefore = await connection.getBalance(bigRedVaultPda(mint));
     const topperBefore = await tokenBal(topperQuote);
@@ -1679,7 +1679,7 @@ describe("Phase I — a top-up funds the pot the fire actually spends", () => {
 // with [BIG_RED_SEED, mint]. Nothing new needs authority — only the accounts.
 // ═══════════════════════════════════════════════════════════════════════════
 describe("Phase I — the creator can reclaim their QUOTE pot", () => {
-  const QDEC = 6;
+  const QDEC = 9; // 9dp: the only scale init_quote_config admits (QUOTE_DECIMALS_SUPPORTED)
 
   it("reclaim_big_red returns the accrued pair-asset pot, not just lamports", async () => {
     const creator = Keypair.generate();
@@ -2047,12 +2047,12 @@ describe("Phase I — DEX quote pools (failing until implemented)", () => {
 // Only a real graduation can tell the difference.
 // ═══════════════════════════════════════════════════════════════════════════
 describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () => {
-  const QDEC = 6;
+  const QDEC = 9; // 9dp: the only scale init_quote_config admits (QUOTE_DECIMALS_SUPPORTED)
   const poolQuotePda = (mint: PublicKey) => pda([seed("pool_quote"), mint.toBuffer()], dex.programId);
   const poolQuoteVaultPda = (mint: PublicKey) =>
     pda([seed("pool_quote_vault"), mint.toBuffer()], dex.programId);
 
-  /** A launch whose pair asset is a 6-decimal SPL token, not SOL. */
+  /** A launch whose pair asset is a 9-decimal SPL token, not SOL. */
   async function quoteMarket(creator: Keypair) {
     const quoteMint = await createMint(
       connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QDEC
@@ -2071,6 +2071,112 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
       .rpc();
     return { mint, quoteMint };
   }
+
+  // ⚠️ THE SCALE, NOT THE TRANSPORT. Everything else in this describe proves a
+  //    quote market can MOVE the pair asset. This proves the program refuses an
+  // asset whose SCALE it cannot express.
+  //
+  // The curve's two scale numbers are lamport literals: INIT_VIRTUAL_SOL =
+  // 30 * 1e9 seeds m.virtual_sol (lib.rs:242) and GRADUATION_SOL_THRESHOLD =
+  // 85 * 1e9 is what graduate compares real_sol_reserves against (lib.rs:744).
+  // On a quote market those same raw u64s are reinterpreted as the pair asset's
+  // base units, so the curve's SHAPE survives — 85/30 either way — and its
+  // ABSOLUTE SCALE is silently SOL's nine decimals.
+  //
+  // Measured against the repo's own registry (src/lib/launchpad/quoteAssets.ts,
+  // whose initVirtualQuoteRaw is 2_700_000_000 for a $1-pegged 6dp asset):
+  //   solana:sol   (9dp)  bar 85_000_000_000 = 85 SOL        — correct
+  //   solana:usdc  (6dp)  bar 85_000_000_000 = 85,000 USDC   — should be 7,650
+  //   solana:usdg  (6dp)  same                               — 11.11x too high
+  //   an 18dp mint        bar 85e9/1e18 ≈ 0.000000085 units  — graduates on dust
+  // The creator picks quote_mint freely — InitQuoteConfig has no allowlist and
+  // reject_hazardous_quote_mint checks only mint EXTENSIONS — so the low
+  // direction is attacker-chosen, not hypothetical.
+  //
+  // contracts/evm/SigmaBondingCurve.sol:57 already states the principle the
+  // Solana side broke: "The quote scale is a DEPLOY PARAMETER (`initVirtualQuote`),
+  // not a constant, because the GRADUATION POINT IS PER-CHAIN while the curve's
+  // shape is not." That contract keeps only the ratio as a constant.
+  //
+  // Wiring the registry's per-asset scale into the program is a separate,
+  // sequenced round (new PDA, new authority instruction, an ABI change to a
+  // struct this branch has already broken twice). Until then the program REFUSES
+  // rather than half-supports — the same choice init_quote_config already makes
+  // for presale modes with QuoteBuyFairLaunchOnly.
+  it("init_quote_config REFUSES a pair asset whose decimals are not 9", async () => {
+    const creator = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    // 6 decimals: USDC's, and what every other quote spec in this file used.
+    const sixDp = await createMint(
+      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, 6
+    );
+    const mint = await createLaunch(creator);
+    let threw: unknown = null;
+    try {
+      await launchpad.methods
+        .initQuoteConfig()
+        .accountsPartial({
+          market: marketPda(mint), quoteMint: sixDp,
+          quoteConfig: quoteConfigPda(mint), quoteVault: quoteVaultPda(mint),
+          bigRedQuoteVault: bigRedQuoteVaultPda(mint), bigRedVault: bigRedVaultPda(mint),
+          creator: creator.publicKey, quoteTokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([creator])
+        .rpc();
+    } catch (e) {
+      threw = e;
+    }
+    assert.isNotNull(
+      threw,
+      "init_quote_config ACCEPTED a 6-decimal pair asset. The curve's scale " +
+        "constants are lamport literals, so this market's graduation bar is " +
+        "85_000_000_000 of a 6-decimal asset = 85,000 whole units, against the " +
+        "7,650 its own registry calibration (initVirtualQuoteRaw 2_700_000_000 x " +
+        "85/30) calls for — 11.11x. With an 18-decimal mint the same bar is ~0 " +
+        "and the market graduates on the first dust buy."
+    );
+    assert.match(
+      String(threw),
+      /QuoteScaleUnsupported/,
+      "init_quote_config reverted, but not with the scale gate's error. Got: " +
+        String(threw).slice(0, 300)
+    );
+    // And it created NOTHING — a partial init would strand the creator's rent,
+    // the failure mode QuoteConfigTooLate's own docblock records.
+    assert.isNull(
+      await connection.getAccountInfo(quoteConfigPda(mint)),
+      "the QuoteConfig account must not exist after a refusal"
+    );
+    assert.isNull(
+      await connection.getAccountInfo(quoteVaultPda(mint)),
+      "the quote vault must not exist after a refusal"
+    );
+  });
+
+  // The positive half, so the refusal is not mistaken for "quote markets are off".
+  it("and ACCEPTS a 9-decimal pair asset, where the lamport constants are exact", async () => {
+    const creator = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    const nineDp = await createMint(
+      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, 9
+    );
+    const mint = await createLaunch(creator);
+    await launchpad.methods
+      .initQuoteConfig()
+      .accountsPartial({
+        market: marketPda(mint), quoteMint: nineDp,
+        quoteConfig: quoteConfigPda(mint), quoteVault: quoteVaultPda(mint),
+        bigRedQuoteVault: bigRedQuoteVaultPda(mint), bigRedVault: bigRedVaultPda(mint),
+        creator: creator.publicKey, quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([creator])
+      .rpc();
+    const qc = await launchpad.account.quoteConfig.fetch(quoteConfigPda(mint));
+    assert.equal(qc.quoteDecimals, 9, "QuoteConfig stores the mint's decimals");
+  });
+
 
   async function buyV2(
     buyer: Keypair, mint: PublicKey, quoteMint: PublicKey, creator: PublicKey,
@@ -2382,7 +2488,7 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
     // sails past the floor, and the test passed against the BUGGY program —
     // which is exactly the false green this repo keeps catching.
     //
-    // 50,000,000 in (50 tokens at 6 decimals) => a 200,000 creator fee, well
+    // 50,000,000 raw in => a 200,000 creator fee, well
     // under the floor. That is an ordinary small trade, not a contrived one.
     const QUOTE_IN = 50_000_000n;
     const CREATOR_BPS = 40n;   // STD_CREATOR_FEE_BPS
