@@ -522,8 +522,23 @@ console.log("\n5b. SNIPE TAX — levied on what was executed, not what was sent"
     // Match the name, skip whatever the parameters and modifiers are, and stop
     // at the first brace closed at function indent. The signature is pinned
     // separately just below, so loosening this leaves no arity unguarded.
-    curveSrc.match(/function buy\([\s\S]*?\n    \}/)?.[0] ?? "";
-  ok(buyBody.length > 0, "buy() was found, to scope the checks below");
+    // ⚠️ `_buy`, NOT `buy` — AND THE RENAME IS WHY THE GUARD BELOW GREW TEETH.
+    // `buy` became a three-line wrapper when `launchAndBuy` needed the same
+    // arithmetic (one body, two entry points: taxed and untaxed). The extraction
+    // still matched `function buy(`, still returned a non-empty string, and the
+    // length guard still passed — over a wrapper containing none of the clamp
+    // logic the three checks below assert. Three checks went red rather than
+    // vacuous only because they were specific; a looser one would have passed.
+    //
+    // So: anchor on the function that HOLDS the arithmetic, and make the guard
+    // prove it found arithmetic rather than merely found something.
+    curveSrc.match(/function _buy\([\s\S]*?\n    \}/)?.[0] ?? "";
+  ok(buyBody.length > 0, "_buy() was found, to scope the checks below");
+  ok(
+    /taxBps/.test(buyBody) && /realTokenReserves/.test(buyBody) && buyBody.length > 1500,
+    "and what was found is the BODY, not a wrapper delegating to it",
+    `${buyBody.length} chars; a wrapper is ~120 and contains neither taxBps nor realTokenReserves`
+  );
   // ⚠️ THE SIGNATURES, PINNED APART FROM THE BODY. The extraction above ignores
   // parameters on purpose, which means nothing there would notice the referrer
   // being DELETED, or reordered ahead of minTokensOut. sell() had no pin at all
@@ -549,8 +564,11 @@ console.log("\n5b. SNIPE TAX — levied on what was executed, not what was sent"
     "and the tax is the difference, so refunded wei carry none"
   );
   ok(
-    /refund = msg\.value - executedGross;/.test(buyBody) && !/refund = afterTax - charged;/.test(buyBody),
-    "and the refund returns the untaxed remainder of msg.value, not of afterTax"
+    // `quoteIn` is the parameter `msg.value` became when the body was extracted so
+    // launchAndBuy could reuse it. Same quantity, same assertion: the refund is the
+    // untaxed remainder of what the buyer sent, not of the post-tax figure.
+    /refund = quoteIn - executedGross;/.test(buyBody) && !/refund = afterTax - charged;/.test(buyBody),
+    "and the refund returns the untaxed remainder of the amount in, not of afterTax"
   );
 }
 

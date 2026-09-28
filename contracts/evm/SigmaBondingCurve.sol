@@ -485,6 +485,56 @@ contract SigmaBondingCurve {
         uint16 bigRedBuybackBps,
         uint256 bigRedAutoTriggerMcap
     ) external nonReentrant returns (address token) {
+        return _createLaunch(name_, symbol_, bigRedBuybackBps, bigRedAutoTriggerMcap);
+    }
+
+    /// @notice Create a market AND take the creator's first position, in one call.
+    ///
+    /// ── WHY THIS EXISTS ──
+    /// `createLaunch` is not payable and `buy` is separate, so an EOA needed two
+    /// transactions with a public mempool between them. The opening snipe tax decays
+    /// to nothing in three seconds, so the creator's choice was: pay 99% to be first,
+    /// or wait and let someone else be first. There is no multicall, batch or
+    /// delegatecall in this tree, so the bundle could not be assembled off-chain
+    /// either. Solana gets this free — one transaction carries both instructions.
+    ///
+    /// ⚠️ THE CREATOR'S BUY IS EXEMPT FROM THE SNIPE TAX; NOBODY ELSE'S IS.
+    /// `m.createdAt` is left at the creation timestamp on purpose, so every other
+    /// buyer in that same block still faces snipeTaxBps(0). Backdating createdAt
+    /// would have been simpler and would have exempted the snipers too — the
+    /// anti-snipe deleted rather than bypassed for one party. The asymmetry is
+    /// asserted from both sides in test/evm/LaunchAndBuy.t.sol.
+    ///
+    /// ── WHY THE AMOUNT IS msg.value AND NOT A PARAMETER ──
+    /// A `buyAmount` argument alongside a payable call has two sources of truth for
+    /// one quantity, and the failure is silent: send more than you declare and the
+    /// excess sticks to the contract; declare more than you send and the arithmetic
+    /// runs on money that never arrived. msg.value is the amount, so there is nothing
+    /// to reconcile. The create arguments stay typed rather than an opaque `bytes`
+    /// blob for the same reason — an abi.decode here would move a compile-time check
+    /// to runtime and strip the ABI of its own documentation.
+    ///
+    /// @param minTokensOut Slippage floor for the creator's buy. A revert here undoes
+    ///        the launch too, which is the point of it being one call.
+    function launchAndBuy(
+        string calldata name_,
+        string calldata symbol_,
+        uint16 bigRedBuybackBps,
+        uint256 bigRedAutoTriggerMcap,
+        uint256 minTokensOut
+    ) external payable nonReentrant returns (address token) {
+        token = _createLaunch(name_, symbol_, bigRedBuybackBps, bigRedAutoTriggerMcap);
+        // No referrer: there is no one to attribute the creator's own first buy to,
+        // and passing the creator would fold to treasury anyway (see _routeFee).
+        _buy(token, msg.value, minTokensOut, address(0), false);
+    }
+
+    function _createLaunch(
+        string calldata name_,
+        string calldata symbol_,
+        uint16 bigRedBuybackBps,
+        uint256 bigRedAutoTriggerMcap
+    ) internal returns (address token) {
         if (paused) revert Paused();
 
         SigmaLaunchToken t = new SigmaLaunchToken(name_, symbol_, TOTAL_SUPPLY, msg.sender);
@@ -534,17 +584,41 @@ contract SigmaBondingCurve {
         payable
         nonReentrant
     {
+        _buy(token, msg.value, minTokensOut, referrer, true);
+    }
+
+    /// The body of `buy`, parameterised on the amount and on whether the opening
+    /// snipe tax applies.
+    ///
+    /// ── WHY IT IS EXTRACTED AND NOT DUPLICATED ──
+    /// `launchAndBuy` needs this exact arithmetic — the clamped-fill re-pricing, the
+    /// tax-follows-the-charge correction, the conservation identity. A second copy is
+    /// how those three diverge, and the middle one is a defect this file already had
+    /// to fix once (see the comment inside the clamp). One body, two entry points.
+    ///
+    /// @param applySnipeTax False ONLY for the creator's buy inside `launchAndBuy`.
+    ///        `m.createdAt` is deliberately left at the creation timestamp, so every
+    ///        other buyer in that same block still faces snipeTaxBps(0). Backdating
+    ///        createdAt instead would have exempted the snipers too, which is the
+    ///        anti-snipe deleted rather than bypassed for one party.
+    function _buy(
+        address token,
+        uint256 quoteIn,
+        uint256 minTokensOut,
+        address referrer,
+        bool applySnipeTax
+    ) internal {
         if (paused) revert Paused();
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated || m.finalized) revert NotActive();
-        if (msg.value < minBuyQuote) revert TradeTooSmall();
+        if (quoteIn < minBuyQuote) revert TradeTooSmall();
 
         // Snipe tax first, off the gross. It is a tax on entering early, so it
         // must not be discounted by the trade fee that follows it.
-        uint16 taxBps = snipeTaxBps(uint64(block.timestamp) - m.createdAt);
-        uint256 snipeTax = taxBps == 0 ? 0 : feeCut(msg.value, taxBps);
-        uint256 afterTax = msg.value - snipeTax;
+        uint16 taxBps = applySnipeTax ? snipeTaxBps(uint64(block.timestamp) - m.createdAt) : 0;
+        uint256 snipeTax = taxBps == 0 ? 0 : feeCut(quoteIn, taxBps);
+        uint256 afterTax = quoteIn - snipeTax;
 
         uint256 fee = feeCut(afterTax, TRADE_FEE_BPS);
         uint256 quoteForCurve = afterTax - fee;
@@ -565,14 +639,14 @@ contract SigmaBondingCurve {
             quoteForCurve = charged - fee;
             // ⚠️ THE SNIPE TAX MUST FOLLOW THE CHARGE, NOT THE SEND.
             // `fee` is re-cut from `charged` two lines up; `snipeTax` was left
-            // on the FULL msg.value, and the refund only returned the after-tax
+            // on the FULL amount in, and the refund only returned the after-tax
             // remainder — so the tax on the refunded wei was kept. The buyer was
             // taxed on money the contract handed straight back, and with the
             // deploy default (snipeTaxToLp = true) it went to m.lpFeeReserve:
             // the same "LP the buyer owns no share of" the comment above says
             // this refund exists to prevent.
             //
-            // It is unbounded in the buyer's own msg.value and deterministic on
+            // It is unbounded in the buyer's own amount in and deterministic on
             // the graduating buy, the largest of every launch. At the 4.2 ETH
             // Robinhood scale, 2s after creation (2475 bps): a 50 ETH send that
             // fills exactly as a 5.66 ETH send does cost 16.63 ETH instead of
@@ -582,12 +656,12 @@ contract SigmaBondingCurve {
             // grossUp is the exact ceiling inverse of feeCut, so
             // executedGross - charged is the tax on the executed amount alone.
             uint256 executedGross = taxBps == 0 ? charged : grossUp(charged, taxBps);
-            if (executedGross > msg.value) executedGross = msg.value;
+            if (executedGross > quoteIn) executedGross = quoteIn;
             snipeTax = executedGross - charged;
             // Conservation, and it is worth stating because the four terms must
             // still sum to what the buyer sent:
-            //   quoteForCurve + fee + snipeTax + refund == msg.value
-            refund = msg.value - executedGross;
+            //   quoteForCurve + fee + snipeTax + refund == quoteIn
+            refund = quoteIn - executedGross;
         }
         if (tokensOut == 0) revert InsufficientCurveTokens();
         if (tokensOut < minTokensOut) revert SlippageExceeded();

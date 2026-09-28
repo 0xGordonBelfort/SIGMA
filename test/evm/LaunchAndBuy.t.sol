@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {Test} from "forge-std/Test.sol";
+import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
+/// E1: create a market and take the creator's first position in ONE transaction.
+///
+/// ── WHY THIS CANNOT BE DONE FROM OUTSIDE ──
+/// `createLaunch` is not payable and `buy` is a separate function, so an EOA needs
+/// two transactions. Between them sits a public mempool and an opening snipe tax
+/// that decays to nothing in three seconds — so the creator either pays 99% to be
+/// first, or waits and lets someone else be first. There is no multicall, batch or
+/// delegatecall anywhere in contracts/evm, so the bundle cannot be assembled
+/// off-chain either. Solana gets this free: one transaction carries both
+/// instructions (src/lib/solana/useSigma.ts).
+///
+/// ── THE ASYMMETRY IS THE WHOLE POINT, AND IT IS TESTED BOTH WAYS ──
+/// The creator's first buy is exempt from the snipe tax. Everyone else buying in
+/// that same block is NOT — `m.createdAt` is still the creation timestamp, so
+/// snipeTaxBps(0) = 99% still applies to them. A version that merely backdated
+/// createdAt would exempt the creator AND every sniper in the same block, which is
+/// the anti-snipe deleted rather than satisfied. test_ThirdPartyInSameBlockStillPaysFullTax
+/// is what separates the two implementations.
+contract LaunchAndBuyTest is Test {
+    SigmaBondingCurve internal curve;
+
+    address internal constant AUTHORITY = address(0xA11CE);
+    address internal constant TREASURY = address(0x7EEA);
+    address internal constant CREATOR = address(0xC0FFEE);
+    address internal constant SNIPER = address(0x5171E);
+    uint256 internal constant INIT_VQ = 1.5 ether;
+    uint256 internal constant MIN_BUY = 1 wei;
+    uint256 internal constant BUY = 0.1 ether;
+
+    function setUp() public {
+        curve = new SigmaBondingCurve(
+            AUTHORITY, TREASURY, INIT_VQ, MIN_BUY,
+            100, false, address(0), address(0)
+        );
+        vm.deal(CREATOR, 100 ether);
+        vm.deal(SNIPER, 100 ether);
+    }
+
+    function test_CreatesAndBuysInOneCall() public {
+        vm.prank(CREATOR);
+        address token = curve.launchAndBuy{value: BUY}("Test", "TST", 0, 0, 0);
+
+        assertTrue(token != address(0), "no token was created");
+        assertGt(
+            IERC20(token).balanceOf(CREATOR),
+            0,
+            "the creator holds no tokens, so no buy happened inside the call"
+        );
+        // Asserted on the curve's BALANCE rather than by destructuring the Market
+        // tuple: that struct is long and its field order has moved before on this
+        // branch, so a positional read here would be a second place for an ordinal
+        // bug to hide. The ETH arriving is the observable fact that matters.
+        assertGt(address(curve).balance, 0, "the curve holds no ETH, so the buy did not reach it");
+    }
+
+    /// The creator's buy must be priced as though the window were already over.
+    /// Compared against the same buy on a market warped past the window, which is
+    /// the only way to state "untaxed" without restating the tax formula here.
+    function test_CreatorPaysNoSnipeTax() public {
+        vm.prank(CREATOR);
+        address atomic = curve.launchAndBuy{value: BUY}("A", "A", 0, 0, 0);
+        uint256 atomicTokens = IERC20(atomic).balanceOf(CREATOR);
+
+        vm.prank(CREATOR);
+        address separate = curve.createLaunch("B", "B", 0, 0);
+        vm.warp(block.timestamp + 10); // past SNIPE_TAX_WINDOW, so tax is 0
+        vm.prank(CREATOR);
+        curve.buy{value: BUY}(separate, 0, address(0));
+        uint256 untaxedTokens = IERC20(separate).balanceOf(CREATOR);
+
+        assertEq(
+            atomicTokens,
+            untaxedTokens,
+            "the atomic creator buy was taxed: it bought fewer tokens than the same spend on an untaxed market"
+        );
+    }
+
+    /// ⚠️ AND THE ANTI-SNIPE STILL BITES EVERYONE ELSE. If this fails while the test
+    /// above passes, the exemption was implemented by moving createdAt and the snipe
+    /// tax has been removed rather than bypassed for one party.
+    function test_ThirdPartyInSameBlockStillPaysFullTax() public {
+        vm.prank(CREATOR);
+        address token = curve.launchAndBuy{value: BUY}("A", "A", 0, 0, 0);
+        uint256 creatorTokens = IERC20(token).balanceOf(CREATOR);
+
+        // Same block, same spend, no warp: snipeTaxBps(0) is the opening rate.
+        vm.prank(SNIPER);
+        curve.buy{value: BUY}(token, 0, address(0));
+        uint256 sniperTokens = IERC20(token).balanceOf(SNIPER);
+
+        assertGt(creatorTokens, 0, "fixture: the creator must have bought something");
+        assertGt(sniperTokens, 0, "fixture: the sniper's buy must have executed");
+        // 99% opening tax means roughly a hundredth of the spend reaches the curve.
+        // Asserted as an order of magnitude rather than an exact figure, so the test
+        // does not restate the decay formula it is meant to be independent of.
+        assertLt(
+            sniperTokens * 10,
+            creatorTokens,
+            "the same spend one call later bought a comparable number of tokens, so the opening tax is not being charged to third parties"
+        );
+    }
+
+    /// Atomic means atomic: if the buy half reverts, the launch half must not stand.
+    /// Otherwise a failed slippage check leaves an orphaned market whose name and
+    /// symbol are spent and whose AlreadyExists check blocks a retry.
+    function test_RevertingBuyUndoesTheLaunch() public {
+        uint256 before = curve.launchCount();
+        vm.prank(CREATOR);
+        vm.expectRevert(SigmaBondingCurve.SlippageExceeded.selector);
+        curve.launchAndBuy{value: BUY}("A", "A", 0, 0, type(uint256).max);
+        assertEq(curve.launchCount(), before, "the launch survived a reverted buy");
+    }
+
+    function test_RefusesBelowMinimumBuy() public {
+        vm.prank(CREATOR);
+        vm.expectRevert(SigmaBondingCurve.TradeTooSmall.selector);
+        curve.launchAndBuy{value: 0}("A", "A", 0, 0, 0);
+    }
+
+    /// createLaunch keeps working untouched — the additive path must not change the
+    /// existing one, which is the only reason this is low risk.
+    function test_PlainCreateLaunchStillWorks() public {
+        vm.prank(CREATOR);
+        address token = curve.createLaunch("A", "A", 0, 0);
+        assertTrue(token != address(0));
+        assertEq(IERC20(token).balanceOf(CREATOR), 0, "createLaunch must not buy");
+    }
+}
