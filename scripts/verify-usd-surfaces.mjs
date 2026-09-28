@@ -1328,12 +1328,31 @@ console.log("\n── 8c. A rendered fee SPLIT in bare bps is DERIVED too ──
 
   const ALLOWED_BPS = [
     {
+      // deploy-create2-factory.ts's vanity motif. Not a quantity at all: it is a
+      // SUFFIX the deployed address must end in, and it is enforced by
+      // test_MineTo444_PredictionThenDeployment in test/evm/SigmaCreate2Factory.t.sol
+      // — which mines, predicts, deploys and then asserts `& 0xfff == 0x444` on the
+      // real address, so this figure has a gate of its own like every other entry
+      // here. An allowlisted number gated NOWHERE is just a hole with a comment on it.
+      text: 'const SUFFIX = "444"',
+      why: "a base-16 address suffix (the locked vanity motif), pinned by verify-usd-surfaces' sibling forge test test_MineTo444_PredictionThenDeployment and by test_SuffixMaskIsThreeHexCharacters",
+    },
+    {
       text: "0x-prefixed 32-byte hex key",
       why: "a KEY LENGTH, not a fee — and gated on its own line by the /^0x[0-9a-fA-F]{64}$/ shape test, which rejects a key of any other length",
     },
     {
       text: "ERC-20's 0x address",
       why: "the token STANDARD's name. Not a quantity at all, so there is nothing numeric it could be derived from",
+    },
+    {
+      // Same shape as the ERC-20 entry above: a STANDARD's number, in the name of
+      // the contract that implements it. Every other integer this script printed was
+      // moved behind a named constant and interpolated instead, which is what §8c's own
+      // non-vacuity check calls "the fix, not a violation" — so this is the one figure
+      // in that file with nowhere else to live.
+      text: "EIP-2470 SingletonFactory",
+      why: "an EIP number inside a standard's name, not a quantity — the address beside it is verified against the chain by scripts/evm/deploy-create2-factory.ts --check-proxy",
     },
     {
       text: "[1/2] deploying pool",
