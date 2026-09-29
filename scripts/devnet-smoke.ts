@@ -165,8 +165,15 @@ async function main() {
     [Buffer.from("vault"), mint.toBuffer(), Buffer.from("auth")],
     LAUNCHPAD_ID
   );
+  // ⚠️ THIRD ARGUMENT, AND IT WAS MISSING. `create_launch` gained
+  // `delay_seconds: u32`, so this call sent 41 bytes of instruction data against
+  // a program wanting 45 and would have failed borsh deserialisation the moment
+  // the new bytecode landed — the identical break that shipped in
+  // buildCreateLaunchInstruction. A non-zero value here is deliberate: it makes
+  // this script exercise the open gate instead of merely tolerating it.
+  const DELAY_SECONDS = 6;
   await launchpad.methods
-    .createLaunch({ fairLaunch: {} }, Array(32).fill(0))
+    .createLaunch({ fairLaunch: {} }, Array(32).fill(0), DELAY_SECONDS)
     .accounts({
       config: lpConfig,
       market,
@@ -184,6 +191,111 @@ async function main() {
   ok("market created", true, `mint ${mint.toBase58().slice(0, 8)}…`);
   ok("curve seeded (tokens minted to vault)", Number((await getAccount(connection, vaultToken)).amount) > 0);
   const reserves0 = Number(m.realSolReserves);
+
+  // ── 2b. THE OPEN GATE — a buy before trading_starts_at must be refused ──
+  console.log("\n[2b] the open gate…");
+  ok(
+    "trading_starts_at is created_at + the requested delay",
+    Number(m.tradingStartsAt) - Number(m.createdAt) === DELAY_SECONDS,
+    `created_at ${m.createdAt}  trading_starts_at ${m.tradingStartsAt}`
+  );
+  const sniper = Keypair.generate();
+  await provider.sendAndConfirm(
+    new Transaction().add(
+      SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: sniper.publicKey, lamports: sol(1) })
+    ),
+    []
+  );
+  const sniperToken = getAssociatedTokenAddressSync(mint, sniper.publicKey);
+  await provider.sendAndConfirm(
+    new Transaction().add(
+      createAssociatedTokenAccountInstruction(sniper.publicKey, sniperToken, sniper.publicKey, mint)
+    ),
+    [sniper]
+  );
+  const [sniperContribution] = PublicKey.findProgramAddressSync(
+    [Buffer.from("contribution"), market.toBuffer(), sniper.publicKey.toBuffer()],
+    LAUNCHPAD_ID
+  );
+  /** One curve buy by `sniper`. Inline accounts, not a hoisted object:
+   *  scripts/verify-caller-accounts.ts treats a call site it cannot parse as a
+   *  FAILURE rather than a skip, and a hoisted literal is exactly that. */
+  const sniperBuy = (lamports: number) =>
+    launchpad.methods
+      .buy(new anchor.BN(lamports), new anchor.BN(0), [])
+      .accounts({
+        config: lpConfig,
+        market,
+        vaultToken,
+        vault: vaultAuth,
+        user: sniper.publicKey,
+        userToken: sniperToken,
+        treasury: TREASURY,
+        creator: payer.publicKey,
+        contribution: sniperContribution,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        quoteConfig: quoteConfigPda(mint),
+        mint,
+        bigRedVault: null,
+      } as any)
+      .signers([sniper])
+      .rpc();
+
+  let refused: unknown = null;
+  try {
+    await sniperBuy(sol(0.2));
+  } catch (e) {
+    refused = e;
+  }
+  ok(
+    "a buy BEFORE the open is refused with TradingNotOpen",
+    refused !== null && /TradingNotOpen/.test(String(refused)),
+    refused === null ? "IT WAS ACCEPTED — the gate is not live on this bytecode" : ""
+  );
+
+  // ── 2c. THE SNIPE FEE — the first buy at the open pays it ──
+  // Waits on the VALIDATOR's clock, not wall clock: the fee window is 3 seconds
+  // and there is no room for the drift between them.
+  console.log("\n[2c] the snipe fee at the open…");
+  {
+    const openAt = Number(m.tradingStartsAt);
+    for (let i = 0; i < 120; i++) {
+      const t = await connection.getBlockTime(await connection.getSlot("confirmed"));
+      if (t !== null && t >= openAt) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  const lpPre = Number((await lpAccounts.market.fetch(market)).lpFeeReserve);
+  await sniperBuy(sol(0.2));
+  m = await lpAccounts.market.fetch(market);
+  const lpDelta = Number(m.lpFeeReserve) - lpPre;
+  // Untaxed, the LP leg of a 0.2 SOL buy is 0.2 * 1.30% * 20/130 = 0.0004 SOL.
+  // The smallest tier that can fire (2,475 bps) takes 0.0495 SOL. 0.01 SOL sits
+  // between them by more than an order of magnitude either way.
+  ok(
+    "the opening buy paid a snipe fee into lp_fee_reserve",
+    lpDelta > sol(0.01),
+    `lp_fee_reserve +${(lpDelta / LAMPORTS_PER_SOL).toFixed(6)} SOL ` +
+      `(untaxed would be ~0.000400) — if this is ~0.0004 the fee is not being charged`
+  );
+
+  // ── 2d. THE DECAY — past the window, the next buy is untaxed ──
+  // Also the precondition for step 3: its fee arithmetic mirrors
+  // split_trade_fee() on the GROSS, which only holds once the tax is zero.
+  console.log("\n[2d] waiting out the fee window so step 3 is untaxed…");
+  await new Promise((r) => setTimeout(r, 4200));
+  {
+    const pre = Number((await lpAccounts.market.fetch(market)).lpFeeReserve);
+    await sniperBuy(sol(0.2));
+    const post = Number((await lpAccounts.market.fetch(market)).lpFeeReserve);
+    ok(
+      "a buy past the window is untaxed",
+      post - pre < sol(0.01),
+      `lp_fee_reserve +${((post - pre) / LAMPORTS_PER_SOL).toFixed(6)} SOL`
+    );
+  }
+  m = await lpAccounts.market.fetch(market);
 
   // ── 3. buy 0.5 SOL from a fresh buyer (funded by transfer) ──
   console.log("\n[3] buy 0.5 SOL…");
@@ -204,6 +316,13 @@ async function main() {
     await provider.sendAndConfirm(new Transaction().add(ix), [buyer]);
   }
   const trePre = await connection.getBalance(TREASURY);
+  // ⚠️ DELTAS, NOT TOTALS. These two assertions compared the market's CUMULATIVE
+  // protocol_fee_reserve / lp_fee_reserve against a single-buy expectation, which
+  // held only while step 3's buy was the FIRST buy on a fresh market. Steps 2c
+  // and 2d now precede it, so the totals legitimately carry their legs too and a
+  // correct program reported ✗ on the first devnet run. Snapshot and subtract.
+  const protoPre = Number(m.protocolFeeReserve);
+  const lpPre3 = Number(m.lpFeeReserve);
   await launchpad.methods
     .buy(new anchor.BN(sol(0.5)), new anchor.BN(0), [])
     .accounts({
@@ -263,15 +382,18 @@ async function main() {
     treDelta === 0,
     `${treDelta} lamports`
   );
+  const protoDelta = Number(m.protocolFeeReserve) - protoPre;
   ok(
     "protocol_fee_reserve accrued referral + treasury",
-    Number(m.protocolFeeReserve) === expectProtocol,
-    `${Number(m.protocolFeeReserve)} lamports (expected ${expectProtocol})`
+    protoDelta === expectProtocol,
+    `+${protoDelta} lamports this buy (expected ${expectProtocol}); ` +
+      `reserve now ${Number(m.protocolFeeReserve)}`
   );
   ok(
     "lp_fee_reserve accrued the LP leg",
-    Number(m.lpFeeReserve) === legLp,
-    `${Number(m.lpFeeReserve)} lamports (expected ${legLp})`
+    Number(m.lpFeeReserve) - lpPre3 === legLp,
+    `+${Number(m.lpFeeReserve) - lpPre3} lamports this buy (expected ${legLp}); ` +
+      `reserve now ${Number(m.lpFeeReserve)}, which also holds the snipe fee from step 2c`
   );
 
   // ── 4. sell half back ──
