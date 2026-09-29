@@ -17,22 +17,25 @@ import {Test} from "forge-std/Test.sol";
 ///
 ///     contract SigmaBagworkSpecTest is BagworkSpec { …bind the hooks… }
 ///
-/// and all twenty-four specs run against the real thing. scripts/evm/forge-test.mjs
+/// and all twenty-nine specs run against the real thing. scripts/evm/forge-test.mjs
 /// refuses to run while a Bagwork contract exists under contracts/evm with no
 /// such binding, so this file cannot be left silently dormant.
 ///
 /// ── WHAT IS PINNED, AND WHAT IS DELIBERATELY NOT ──
 /// Pinned: the founder's numbers and consequences — tax 0–300 bps, immutable,
-/// sole source of the accumulator, never the creator's; a HARD WALL at 20% of
-/// the window base that REVERTS for a wallet whose current holdings are worth
-/// $500 or more, and below that NO wall, NO tax, NO tracking; a SOFT LINE at
-/// 5% that permanently DISQUALIFIES while the sell goes through —
-/// PROSPECTIVELY (the pre-breach balance stays claimable and is paid in full)
-/// and PER WALLET (a rebuy after selling to zero inherits it). Not pinned: the
-/// reward asset, the venue mechanics, the accumulator arithmetic, and HOW
-/// holdings are valued in dollars — the floor specs judge by the contract's
-/// OWN valuation (_holdingsUsd). Those are open in spec §6 and the hooks are
-/// written so either answer binds.
+/// sole source of the accumulator, never the creator's, charged on EVERY
+/// movement of the token (sell, buy, transfer) with no exemption; a HARD WALL
+/// at 20% of the window base that REVERTS for a wallet whose current holdings
+/// are worth $500 or more and is lifted below that — the wall ONLY: a sub-floor
+/// sell is still taxed and still measured; a SOFT LINE at 5% that permanently
+/// DISQUALIFIES while the sell goes through — PROSPECTIVELY (the pre-breach
+/// balance stays claimable and is paid in full) and PER WALLET (a rebuy after
+/// selling to zero inherits it); transfers taxed but never throttled. Not
+/// pinned: the reward asset, the venue mechanics, the accumulator arithmetic,
+/// which side of a transfer bears its tax (spec A5 — the specs hold under
+/// either), and HOW holdings are valued in dollars — the floor specs judge by
+/// the contract's OWN valuation (_holdingsUsd). Those are open in spec §6 and
+/// the hooks are written so either answer binds.
 ///
 /// ── THE MEASUREMENT (spec §4.1, assumption A1 — confirmed 2026-09-28) ──
 /// The window opens on a wallet's first sell and lasts 24 h; the BASE is the
@@ -90,6 +93,12 @@ abstract contract BagworkSpec is Test {
     /// `wallet` sells exactly `tokens` through a venue swap. MUST revert when
     /// gate 1 refuses it. Reverting for any other reason is a binding bug.
     function _sell(address wallet, uint256 tokens) internal virtual;
+
+    /// `from` moves `tokens` to `to` by a plain token transfer — NOT through the
+    /// venue. Taxed like any movement (spec §2); never throttled (spec §4.5).
+    /// Which party bears the tax is the binding's (spec A5): the specs pin only
+    /// that what left `from` minus what reached `to` is the tax.
+    function _transfer(address from, address to, uint256 tokens) internal virtual;
 
     function _balance(address wallet) internal view virtual returns (uint256);
 
@@ -454,45 +463,47 @@ abstract contract BagworkSpec is Test {
         assertEq(_balance(BOB), 0, "the whole bag must leave");
     }
 
-    /// I21 — below $500 the sell pays NO Bagwork tax, and the venue's own fee
-    /// is untouched by the exemption (spec §1: two streams, no interaction).
-    function test_floor_below500Usd_paysNoTax_platformFeeUnchanged() public {
+    /// I21 — below $500 the floor lifts the WALL ONLY: the sell still pays the
+    /// Bagwork tax, and the venue's own fee still accrues (spec §1: two
+    /// streams, neither exempts the other).
+    function test_floor_below500Usd_sellIsTaxed_platformFeeToo() public {
         _deploy(MAX_TAX_BPS);
         _fundBelow(BOB, 300_000_000);
         uint256 accBefore = _accumulator();
         uint256 feeBefore = _platformFeeCollected();
         _sell(BOB, _balance(BOB));
-        assertEq(_accumulator(), accBefore, "a sub-floor sell routed tax to the accumulator");
-        assertGt(_platformFeeCollected(), feeBefore, "the platform fee is the venue's and is not exempted");
+        assertGt(_accumulator(), accBefore, "a sub-floor sell must still route tax to the accumulator");
+        assertGt(_platformFeeCollected(), feeBefore, "and the platform fee is the venue's, unaffected by the floor");
     }
 
-    /// I22 — below $500 nothing is tracked: no window opens, the line cannot
-    /// strike, and a second clip-out inside the same 24 h is just as free.
-    function test_floor_below500Usd_isNotTracked_noDisqualification() public {
+    /// I22 — below $500 the line still measures. A 100% exit is far over 5%:
+    /// it disqualifies. The wall stays lifted for a rebought sub-floor bag, and
+    /// the status stays (spec §3).
+    function test_floor_below500Usd_lineStillMeasures_100pctExitDisqualifies() public {
         _deploy(MAX_TAX_BPS);
         _fundBelow(BOB, 300_000_000);
-        _sell(BOB, _balance(BOB)); // 100%: far over the 5% line, if it were measuring
-        assertFalse(_disqualified(BOB), "a sub-floor exit must not disqualify");
-        _fundBelow(BOB, 300_000_000); // same second: inside any window that had opened
-        assertTrue(_trySell(BOB, _balance(BOB)), "a second sub-floor exit in the same 24 h must be allowed");
-        assertFalse(_disqualified(BOB), "and still not disqualified");
+        assertTrue(_trySell(BOB, _balance(BOB)), "100% of a sub-floor bag: no wall");
+        assertTrue(_disqualified(BOB), "but 100% is over the 5% line: a sub-floor exit disqualifies");
+        _fundBelow(BOB, 300_000_000); // same second: inside the window the exit opened
+        assertTrue(_trySell(BOB, _balance(BOB)), "a second sub-floor exit in the same 24 h: still no wall");
+        assertTrue(_disqualified(BOB), "and still disqualified");
     }
 
     /// I23 — the rules compose: the wall lands a bag below the floor, and from
-    /// there the remainder clips out — in one sell, untaxed, in the same window
+    /// there the remainder clips out — in one sell, TAXED, in the same window
     /// whose wall the crossing sell exhausted.
     function test_floor_theWallLandsBelowIt_thenTheRemainderClipsOut() public {
         _deploy(MAX_TAX_BPS);
         _fundAbove(ALICE, 600_000_000);
         uint256 bag = _balance(ALICE);
         assertTrue(_trySell(ALICE, _pct(bag, HARD_WALL_BPS)), "20% at $600 is inside the wall");
-        assertTrue(_disqualified(ALICE), "and over the line: a tracked sell");
+        assertTrue(_disqualified(ALICE), "and over the line: a measured sell");
         _wallDownBelowTheFloor(ALICE); // usually a no-op: 20% off $600 is $480
         uint256 accBefore = _accumulator();
         uint256 remainder = _balance(ALICE);
         assertTrue(_trySell(ALICE, remainder), "below the floor the remainder must clip out in one sell");
         assertEq(_balance(ALICE), 0);
-        assertEq(_accumulator(), accBefore, "and untaxed");
+        assertGt(_accumulator(), accBefore, "and taxed: the floor lifts the wall, never the tax");
     }
 
     /* ── §3 Disqualification is per wallet and permanent ─────────────────── */
@@ -518,6 +529,111 @@ abstract contract BagworkSpec is Test {
         assertFalse(
             _trySell(ALICE, _pct(_balance(ALICE), 2_500)),
             "and it is walled like any other bag at or above the floor"
+        );
+    }
+
+    /* ── §2 The tax fires on every movement: transfers ──────────────────── */
+
+    /// The tax a transfer of `tokens` paid, measured the only way that holds
+    /// under either bearing convention (spec A5): what left the sender minus
+    /// what reached the receiver.
+    function _transferTaxPaid(address from, address to, uint256 tokens) internal returns (uint256 tax) {
+        uint256 a0 = _balance(from);
+        uint256 b0 = _balance(to);
+        _transfer(from, to, tokens);
+        uint256 loss = a0 - _balance(from);
+        uint256 gain = _balance(to) - b0;
+        assertGe(loss, tokens, "the sender must part with at least what it sent");
+        assertLe(gain, tokens, "the receiver must not receive more than was sent");
+        tax = loss - gain;
+    }
+
+    /// I25 — a plain transfer is taxed at the creator rate; the tax is kept by
+    /// neither party and lands in the accumulator — not with the creator.
+    function test_transfer_isTaxedAtTheCreatorRate_intoTheAccumulator() public {
+        _aliceFunded(MAX_TAX_BPS);
+        _buy(BOB, QUOTE_IN);
+        uint256 x = _pct(_balance(ALICE), 1_000);
+        uint256 acc0 = _accumulator();
+        uint256 tax = _transferTaxPaid(ALICE, BOB, x);
+        assertEq(tax, _pct(x, MAX_TAX_BPS), "a transfer must be taxed at exactly the creator rate");
+        assertGt(_accumulator(), acc0, "the transfer's tax must land in the accumulator");
+        assertEq(_creatorProceedsFromBagwork(), 0, "and never with the creator");
+    }
+
+    /// I26 — the transfer tax is linear in taxBps, and there is none at zero.
+    function test_transfer_taxIsLinearInRate_andZeroAtZero() public {
+        _deploy(MAX_TAX_BPS);
+        _buy(ALICE, QUOTE_IN);
+        uint256 x = _pct(_balance(ALICE), 1_000); // fixed amount, reused at every rate
+        uint256 at300 = _transferTaxPaid(ALICE, BOB, x);
+        assertGt(at300, 0, "precondition: a transfer at 300 bps is taxed");
+
+        _deploy(100);
+        _buy(ALICE, QUOTE_IN);
+        uint256 at100 = _transferTaxPaid(ALICE, BOB, x);
+        assertApproxEqAbs(at300, 3 * at100, 2, "the transfer tax is not linear in taxBps");
+
+        _deploy(0);
+        _buy(ALICE, QUOTE_IN);
+        uint256 acc0 = _accumulator();
+        assertEq(_transferTaxPaid(ALICE, BOB, x), 0, "at 0 bps the feature is off: a transfer pays nothing");
+        assertEq(_accumulator(), acc0);
+    }
+
+    /// I27 — the floor lifts the wall, never the tax: a sub-floor holder
+    /// transferring out pays it in full.
+    function test_transfer_belowTheFloor_stillPaysTheTax() public {
+        _deploy(MAX_TAX_BPS);
+        _fundBelow(BOB, 300_000_000);
+        uint256 bag = _balance(BOB);
+        uint256 acc0 = _accumulator();
+        uint256 tax = _transferTaxPaid(BOB, CAROL, bag);
+        assertEq(tax, _pct(bag, MAX_TAX_BPS), "a sub-floor transfer must be taxed at the creator rate");
+        assertGt(_accumulator(), acc0, "and the tax must reach the accumulator");
+        assertEq(_balance(BOB), 0, "the whole bag left in one transfer");
+    }
+
+    /// I28 — transfers are not sells for the throttle: 100% of a walled bag
+    /// leaves in one transaction, and neither wallet is disqualified by it.
+    function test_transfer_isNotThrottled_andDoesNotDisqualify() public {
+        _deploy(MAX_TAX_BPS);
+        _fundAbove(ALICE, 2_000_000_000);
+        uint256 bag = _balance(ALICE);
+        _transfer(ALICE, BOB, bag); // reverting here fails the test outright
+        assertEq(_balance(ALICE), 0, "a transfer of the whole bag must not be walled");
+        assertFalse(_disqualified(ALICE), "sending 100% is not a sell: the line does not measure it");
+        assertFalse(_disqualified(BOB), "nor does receiving");
+        // The receiver's bag is a normal bag: at or above the floor, it is walled.
+        assertGe(_holdingsUsd(BOB), FLOOR_USD, "precondition: the received bag is worth $500 or more");
+        assertFalse(_trySell(BOB, _pct(_balance(BOB), 2_500)), "the receiver is walled like any holder");
+    }
+
+    /// I29 — the laundering path the universal tax closes. A whale moves a
+    /// sub-floor slice to a fresh wallet, which clips it out: the transfer is
+    /// taxed, the sell is taxed again, the fresh wallet is disqualified, and
+    /// the whale is still walled. Laundering costs at least what dumping costs
+    /// and buys nothing.
+    function test_launder_viaFreshWallet_isTaxedTwice_andTheWhaleStaysWalled() public {
+        _deploy(MAX_TAX_BPS);
+        _fundAbove(ALICE, 2_000_000_000); // the whale
+        uint256 slice = _pct(_balance(ALICE), 1_000); // ~$200 of a $2,000 bag
+
+        uint256 acc0 = _accumulator();
+        uint256 transferTax = _transferTaxPaid(ALICE, CAROL, slice);
+        assertEq(transferTax, _pct(slice, MAX_TAX_BPS), "the transfer to the fresh wallet is taxed");
+        uint256 acc1 = _accumulator();
+        assertGt(acc1, acc0, "and that tax reached the accumulator");
+        assertLt(_holdingsUsd(CAROL), FLOOR_USD, "precondition: the fresh wallet is below the floor");
+
+        assertTrue(_trySell(CAROL, _balance(CAROL)), "the fresh wallet clips out in one sell: no wall");
+        assertGt(_accumulator(), acc1, "and pays the tax again on the sell");
+        assertTrue(_disqualified(CAROL), "and is disqualified: 100% is over the line");
+
+        assertFalse(_disqualified(ALICE), "the whale's transfer was not a sell");
+        assertFalse(
+            _trySell(ALICE, _pct(_balance(ALICE), 2_500)),
+            "and the whale is still walled: the transfer bought no way past the wall"
         );
     }
 }

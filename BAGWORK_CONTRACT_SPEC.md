@@ -1,9 +1,10 @@
-# Bagwork — creator-set swap tax reflected to holders — Spec
+# Bagwork — creator-set tax on every token movement, reflected to holders — Spec
 
 > ⚠️ **NOT the Bag Work bounty board.** `BAG_WORK.md`, `/bag-work` and
 > `src/lib/bagwork/` are the hiring platform. This document is the **Bagwork
-> smart contract**: a creator-chosen swap tax that funds holder reflections,
-> guarded by a two-gate sell throttle. Same word, different thing.
+> smart contract**: a creator-chosen tax on every movement of the token that
+> funds holder reflections, guarded by a two-gate sell throttle. Same word,
+> different thing.
 
 **Status: SPEC, NOT IMPLEMENTED (2026-09-28).** No contract, program, or test
 in this repository implements any of it — measured, not assumed: a grep of every
@@ -31,6 +32,15 @@ disqualified (§3). The suite grows to twenty-four specs. One new open item
 follows from stating a rule in dollars: how the contract values holdings (§6
 item 8, assumption A4).
 
+**Revision 4 (2026-09-28).** The tax applies to **every token movement** —
+sells, buys and transfers alike, one rule, no exceptions (§2). Transfers are
+sells for tax purposes, which retires the "transfers versus sells" open item;
+no denylist, no admin key, no exchange exemption. And the floor **lifts the wall
+only**: revision 3's "no tax, no tracking" below $500 is withdrawn — a sub-floor
+sell or transfer pays the tax, and a sub-floor sell is still measured against
+the 5% line (§4.6). That also settles the reading flagged in revision 3. The
+suite grows to twenty-nine specs; §6 is back to seven open items.
+
 **Provenance.** The draft being written in the "Holder reflection and
 sell-throttle system" session (2026-09-28, chat only, nothing on disk) states the
 throttle as ONE gate — "may sell up to 20% of its current balance per 24-hour
@@ -45,7 +55,7 @@ document is the corrected version, and the draft is superseded by it.
 
 | | Platform fee | Bagwork tax |
 | --- | --- | --- |
-| Rate | 1.30% of every swap (130 bps) | 0–3% (0–300 bps), chosen by the creator |
+| Rate | 1.30% of every swap (130 bps) | 0–3% (0–300 bps) of every token movement — sell, buy or transfer — chosen by the creator |
 | Set by | the protocol; the creator's cut is derived from it | the creator, once, at token creation |
 | Changeable | by the protocol's own config, not by Bagwork | **never** — immutable, no setter, no admin path |
 | Destination | the venue's own fee legs (creator / referral / house / LP) | the **reflection accumulator**, and from there holders |
@@ -54,10 +64,11 @@ document is the corrected version, and the draft is superseded by it.
 The platform fee is shipped and committed. It is the revenue model. **Bagwork
 does not touch it, does not route it, and does not reference it** — not in code,
 not in storage, not in a comment. A swap pays both: platform fee (1.30%,
-existing) **plus** Bagwork tax (0–3%, creator-chosen). Two contracts, two
-destinations, no shared state, no interaction. Turning the tax to zero changes
-nothing about the platform fee; turning the platform fee up or down changes
-nothing about the tax.
+existing) **plus** Bagwork tax (0–3%, creator-chosen). A wallet-to-wallet
+transfer pays only the Bagwork tax — there is no venue leg for the platform fee
+to sit on, and Bagwork does not invent one. Two contracts, two destinations, no
+shared state, no interaction. Turning the tax to zero changes nothing about the
+platform fee; turning the platform fee up or down changes nothing about the tax.
 
 **Any code or comment implying the accumulator draws from the platform fee is a
 bug.** The accumulator has exactly one source, §2.
@@ -69,21 +80,41 @@ bug.** The accumulator has exactly one source, §2.
   thereafter**: no setter, no admin path, no upgrade hook, no creator privilege.
   The creator holds no power over it after the constructor returns.
 - `taxBps == 0` means **the feature is off**.
-- The tax is charged on swaps at the venue, in both directions — a buy pays it
-  and a sell pays it (reading of "a swap pays … + Bagwork tax"; see §6 if the
-  founder means sells only). One exception: a sell by a wallet whose current
-  holdings are worth less than $500 clips out **untaxed** (§4.6).
+- **It triggers on any balance-changing movement of the token** — a sell to
+  the pair, a buy from the pair, or a transfer between wallets. Same rate, same
+  destination (the accumulator), same immutability. **One rule, no
+  exceptions:** no denylist, no admin key, no exchange exemption. (Reflection
+  tokens do not get exchange listings, so there is no venue-friction cost to
+  weigh.) The floor (§4.6) lifts the wall, never the tax: a sub-floor sell or
+  transfer pays it like any other.
+- **Transfers are sells for tax purposes.** A transfer out of a wallet is taxed
+  at the creator's rate and the tax funds the accumulator, exactly as a sell's
+  does. Why: a $500 floor that exempted transfers made fresh-wallet laundering
+  free — a whale spins up a wallet, moves $500 into it, clips it out, repeats.
+  Taxing the transfer closes that at the source, with no list of addresses and
+  nobody to keep it. Transfers are taxed but **not throttled** (§4.5).
+- A transfer's tax is necessarily collected **in the launch token** — that is
+  the only thing moving. If the reward asset (§6 item 3) is the quote asset,
+  the implementation must convert that tax at the venue or hold it; if it is
+  the launch token, nothing converts. Noted, not decided.
 - It is the **sole funding source** of the reflection accumulator. Nothing else
   feeds the accumulator; the tax feeds nothing else.
 - **The creator never receives it**, has no claim on it, and has no path to it.
   A creator who holds the token is an ordinary holder for reflection purposes —
   paid pro-rata like anyone, never paid as creator.
 
+> Assumption A5 — who bears a transfer's tax. Read as: the tax is carved from
+> the amount moved, so the receiver gets the net — the same shape as a sell,
+> whose proceeds are net of tax. The suite is written so either convention
+> binds: it pins that what left the sender minus what reached the receiver IS
+> the tax at the creator's rate, that neither party keeps it, and that the
+> accumulator received it. Confirm.
+
 ## 3. The reflection accumulator
 
 - Funded by §2 only.
 - Routes to holders pro-rata, claim-based. The accounting pattern (one global
-  reward-per-token index updated on every taxed swap, per-holder checkpoints)
+  reward-per-token index updated on every taxed movement, per-holder checkpoints)
   is the implementer's; this spec constrains sources, destinations and
   eligibility, not the arithmetic.
 - A holder can lose eligibility **permanently** (§4, gate 2), and the loss is
@@ -102,7 +133,8 @@ bug.** The accumulator has exactly one source, §2.
 
 Lives entirely inside Bagwork. Unaffected by the platform fee: it measures
 **tokens sold at the venue**, and the platform fee is charged on the quote leg by
-the venue.
+the venue. Transfers are taxed (§2) but are not sells for the throttle: they are
+neither walled nor measured against the line (§4.5).
 
 ### 4.1 What is measured
 
@@ -130,9 +162,9 @@ would push past it **reverts**. No override: no admin, no creator path, no
 exemption, and being disqualified does not lift it. Exactly 20% is allowed.
 
 It applies only to a wallet whose **current holdings are worth $500 or more**
-(§4.6). Below that Bagwork does not see the sell at all. That is not an
-override — it is the rule's own boundary, and it is the holder's bag size, not
-anyone's decision.
+(§4.6). Below that the wall is lifted — and only the wall: the sell is still
+taxed and still measured against the line. That is not an override — it is the
+rule's own boundary, and it is the holder's bag size, not anyone's decision.
 
 ### 4.3 Gate 2 — the SOFT LINE, 5%
 
@@ -144,19 +176,22 @@ than". Under 5%, reflections continue.
 Disqualification is **prospective only** (§3): it ends future earnings and
 leaves everything already earned claimable.
 
-It is measured only where Bagwork is tracking — a wallet whose current holdings
-are worth $500 or more (§4.6). A sub-floor sell is not tracked, so it cannot
-strike the line. (Revision 2 said the line applied "regardless of bag size".
-That was written against the old token-denominated floor and is superseded by
-"no tracking" below the $500 floor; the reading is flagged for confirmation in
-the appendix.)
+It is measured on **every sell**, above or below the $500 floor: the floor lifts
+the wall only (§4.6), so a sub-floor 100% exit is over the line and disqualifies.
+(Revision 3 read "no tracking" as lifting the line too, and flagged it; the
+founder's revision-4 words — "the floor only lifts the wall, never the tax" and
+"lifts the wall only" — settle it the other way, back to revision 2's
+"regardless of bag size".)
+
+Only sells strike it. A transfer of any size — 100% of a bag included — is
+taxed (§2) and does not disqualify (§4.5).
 
 Once struck, the line is **per wallet and permanent** (§3): the wallet stays
 disqualified through a full exit and any later rebuy.
 
-At or above the floor the 20% cap is absolute and the 5% line is the
-disqualification trigger. They are two thresholds on one measured quantity,
-with two different consequences. Below the floor, neither is measured.
+The 20% cap is absolute at or above the floor and lifted below it. The 5% line
+is the disqualification trigger everywhere. Two thresholds on one measured
+quantity, two consequences — one of them floor-dependent, the other not.
 
 ### 4.4 Worked examples (base = 1,000 tokens)
 
@@ -173,42 +208,54 @@ with two different consequences. Below the floor, neither is measured.
 | 30, wait 24 h, 30 | both allowed | still eligible — new window, new base |
 
 Every row above is a wallet **at or above the $500 floor** (§4.6): the bag is
-worth well over $500 throughout. Below the floor neither column applies.
+worth well over $500 throughout. Below the floor, gate 1's column reads
+"allowed" in every row and gate 2's column is unchanged.
 
 The un-conflation in one line: **a 15% sell succeeds and disqualifies; a 25%
 sell reverts and does not.**
 
-### 4.5 Buys
+### 4.5 Buys and transfers
 
-Never throttled, never disqualifying. The throttle is a **sell** throttle.
+Never throttled, never disqualifying. The throttle is a **sell** throttle: a
+buy from the pair or a transfer between wallets neither opens a window, counts
+against one, nor strikes the line — a wallet may transfer 100% of its bag in one
+transaction. Both are **taxed** (§2). The tax and the throttle are two
+mechanisms with two triggers: the tax fires on every movement, the throttle on
+sells alone.
 
 ### 4.6 The floor — $500 of current holdings
 
 Without a floor a holder who has sold down to dust is walled for ever: at 20%
 of a shrinking window base per day, a bag never reaches zero. The floor is a
-dollar figure on the bag as it stands, and it switches the whole mechanism off
-beneath it:
+dollar figure on the bag as it stands, and it lifts **the wall, and only the
+wall**:
 
 - **The wall applies only to a wallet whose current holdings are worth $500
   or more.** "$500 or more" is inclusive: a bag worth exactly $500.00 is
   walled.
-- **Below $500 a sell clips out in one transaction — no wall, no tax, no
-  tracking.** Bagwork does not see it: the sell pays no Bagwork tax, is not
-  counted against a window, does not open one, and does not move the 5% line.
-  The venue's platform fee is unaffected (§1): the exemption is Bagwork's, and
-  Bagwork does not reach the platform fee.
+- **Below $500 a sell clips out in one transaction — no wall.** Nothing else
+  changes: the sell **pays the tax** (§2) and **is measured against the 5%
+  line** (§4.3), so a sub-floor 100% exit is taxed and disqualifies. Revision 3
+  said "no tax, no tracking" here; both are withdrawn by the founder's
+  revision-4 decision ("the floor only lifts the wall, never the tax"). The
+  venue's platform fee is unaffected either way (§1).
 - **Measured on current holdings**, at the moment of each sell, on the bag
   **before** the sell. Not on lifetime buys — revision 2's assumption A2 is
   retired, and nothing about a wallet's history needs recording for the floor.
 - **The rules compose.** A walled sell that lands the bag below $500 is
-  tracked (and disqualifies if it is over the line); from there the remainder
-  clips out, untaxed and untracked, in the same window whose wall the crossing
-  sell exhausted.
+  measured (and disqualifies if it is over the line); from there the remainder
+  clips out — taxed, measured, and in one sell — in the same window whose wall
+  the crossing sell exhausted.
+- **Transfers ignore the floor in both directions.** A transfer is taxed at any
+  bag size and walled at none (§4.5). Splitting a bag into sub-floor wallets
+  therefore costs the tax on every transfer and again on every sell, and each
+  fresh wallet's exit disqualifies it: laundering costs at least what dumping
+  costs, and buys no eligibility.
 - **Disqualification is untouched by the floor.** A disqualified wallet below
   $500 clips out like any other; its status persists (§3), and a rebuy at or
   above $500 is walled and still disqualified.
-- A wallet whose holdings rise to $500 or more — by buying, or by the price
-  moving — is tracked from its next sell.
+- A wallet whose holdings rise to $500 or more — by buying, by transfers in,
+  or by the price moving — is walled from its next sell.
 
 > Assumption A4 — valuation. The rule is stated in dollars and the chain cannot
 > read dollars. The venue's spot price turns tokens into quote units; turning
@@ -223,16 +270,19 @@ beneath it:
 
 Worked examples (the window base is the bag when the window opened):
 
-| Holdings before the sell | Sells | Gate 1 | Gate 2 | Bagwork tax |
+| Holdings before the movement | Movement | Gate 1 | Gate 2 | Bagwork tax |
 | --- | --- | --- | --- | --- |
-| $2,000 | 25% | **reverts** | — | — |
-| $2,000 | 20% | allowed | disqualified | charged |
-| $600 | 20% ($120) | allowed; the bag is now ~$480, below the floor | disqualified | charged |
-| ~$480, same window | 100% | **allowed**: no wall | not measured (already disqualified either way) | **none** |
-| $300, never sold before | 100% | allowed: no wall | not measured — still eligible | none |
-| $300, again the same day | 100% | allowed: nothing was tracked | still eligible | none |
-| that wallet, next day, rebuys $2,000 | 25% | **reverts**: walled again | — | — |
-| a disqualified wallet, sold to zero, rebuys $2,000 | 20% | allowed | still disqualified: the bag inherits it | charged |
+| $2,000 | sells 25% | **reverts** | — | — |
+| $2,000 | sells 20% | allowed | disqualified | charged |
+| $600 | sells 20% ($120) | allowed; the bag is now ~$480, below the floor | disqualified | charged |
+| ~$480, same window | sells 100% | **allowed**: no wall | already disqualified | **charged** |
+| $300, never sold before | sells 100% | allowed: no wall | **disqualified**: 100% is over the line | **charged** |
+| $300, rebought the same day | sells 100% | allowed: the wall stays lifted | still disqualified (§3) | charged |
+| that wallet, next day, rebuys $2,000 | sells 25% | **reverts**: walled again | — | — |
+| a disqualified wallet, sold to zero, rebuys $2,000 | sells 20% | allowed | still disqualified: the bag inherits it | charged |
+| $2,000 | transfers 100% to a fresh wallet | not walled: transfers are not sells | not measured | **charged** on the transfer |
+| $300 | transfers 100% out | not walled | not measured | **charged**: the floor lifts the wall, never the tax |
+| a whale | transfers $300 to a fresh wallet, which sells 100% | neither is walled | the fresh wallet is disqualified; the whale is not | charged **twice** — on the transfer and on the sell |
 
 ## 5. Invariants, and the test that pins each
 
@@ -258,18 +308,23 @@ Worked examples (the window base is the bag when the window opened):
 | I18 | disqualification is prospective: the pre-breach balance is claimed in full, then nothing more accrues | `test_disqualification_isProspective_accruedStaysClaimable` |
 | I19 | at or above $500, a 25% sell reverts | `test_floor_wallHoldsAtOrAbove500Usd_25pctReverts` |
 | I20 | below $500, the whole bag clips out in one sell | `test_floor_below500Usd_clipsOutInOneSell` |
-| I21 | below $500, no Bagwork tax; the platform fee is unaffected | `test_floor_below500Usd_paysNoTax_platformFeeUnchanged` |
-| I22 | below $500, nothing is tracked: no disqualification, repeat clip-outs inside 24 h | `test_floor_below500Usd_isNotTracked_noDisqualification` |
-| I23 | the wall lands a bag below the floor; the remainder clips out untaxed in the same window | `test_floor_theWallLandsBelowIt_thenTheRemainderClipsOut` |
+| I21 | below $500 the sell is still taxed; the platform fee accrues too | `test_floor_below500Usd_sellIsTaxed_platformFeeToo` |
+| I22 | below $500 the line still measures: a 100% exit disqualifies; the wall stays lifted for a rebuy | `test_floor_below500Usd_lineStillMeasures_100pctExitDisqualifies` |
+| I23 | the wall lands a bag below the floor; the remainder clips out in one sell, taxed, in the same window | `test_floor_theWallLandsBelowIt_thenTheRemainderClipsOut` |
 | I24 | disqualification is per wallet: a rebuy after selling to zero inherits it | `test_disqualification_isPerWallet_aRebuyInheritsIt` |
+| I25 | a transfer is taxed at the creator rate; the tax is what left minus what arrived, kept by neither party, landed in the accumulator | `test_transfer_isTaxedAtTheCreatorRate_intoTheAccumulator` |
+| I26 | the transfer tax is linear in `taxBps`, and zero at zero | `test_transfer_taxIsLinearInRate_andZeroAtZero` |
+| I27 | a sub-floor holder transferring out still pays the tax | `test_transfer_belowTheFloor_stillPaysTheTax` |
+| I28 | a transfer is not throttled and disqualifies nobody: 100% out in one transaction | `test_transfer_isNotThrottled_andDoesNotDisqualify` |
+| I29 | laundering through a fresh wallet is taxed on the transfer and again on the sell; the whale stays walled | `test_launder_viaFreshWallet_isTaxedTwice_andTheWhaleStaysWalled` |
 
 ## 6. Open decisions — NOT decided by this spec
 
 Stated so the implementer asks rather than assumes. None of them changes §1–§4.
-The founder confirmed on 2026-09-28 that these seven are still open; forfeiture,
-which was the eighth, is decided (§3: prospective only) and removed. Revision 3
-adds an eighth of its own, item 8 — new, not on the founder's list, and not
-resolved here.
+Seven items, matching the founder's revision-4 list exactly. Resolved and
+removed: forfeiture (revision 2, §3: prospective only) and **transfers versus
+sells** (revision 4, §2: transfers are sells for tax purposes; the throttle stays
+a sell throttle, §4.5).
 
 1. **Chain.** The natural home is EVM: `contracts/evm/SigmaLaunchToken.sol`
    already models creation-time immutables with a creator who holds no
@@ -281,29 +336,31 @@ resolved here.
    venue is the curve, after it the pool; how Bagwork learns which addresses are
    venues, and who may tell it, is open — but it must not be a creator path.
 3. **Reward asset.** Whether reflections are paid in the quote asset or the
-   launch token. The executable spec is written to be agnostic.
-4. **Sells vs. transfers.** The throttle measures venue sells. A wallet-to-wallet
-   transfer to a fresh wallet that then sells is an evasion; whether transfers
-   count, or fresh wallets inherit a window, is open. The floor (§4.6) adds a
-   second angle: a bag split across wallets each worth under $500 clips out
-   piece by piece, untracked and untaxed.
-5. **Tax direction.** §2 reads "a swap pays" as both directions. If the tax is
-   sells-only, say so; the executable spec's buy-side tax assertions then change.
-6. **Feature off.** §2 says `taxBps == 0` turns the feature off. The executable
+   launch token. The executable spec is written to be agnostic. Revision 4
+   adds a constraint without deciding it: a transfer's tax is collected in the
+   launch token (§2), so a quote-denominated reward asset means converting
+   that tax at the venue or holding it.
+4. **Tax direction.** §2 reads "a swap pays" as both directions, and the
+   founder's revision-4 words — "sells, buys, and transfers alike. One rule, no
+   exceptions" — read the same way; yet the same message lists tax direction
+   as still open. Kept open at the founder's word. If sells-only is meant, the
+   suite's buy-side tax assertions (I4, I6, I12) change; the transfer specs do
+   not.
+5. **Feature off.** §2 says `taxBps == 0` turns the feature off. The executable
    spec reads that as the throttle off too (assumption A3). If the throttle
    should apply at zero tax, one test flips.
-7. **The Cashback premise.** `scripts/verify-fee-invariants.ts` asserts that no
+6. **The Cashback premise.** `scripts/verify-fee-invariants.ts` asserts that no
    program or contract implements cashback and treats that as the premise of
    every check below it. Bagwork is not Cashback — Cashback rebates the
    **platform fee** to holders; Bagwork reflects a **creator-set tax** that is
    not the platform fee — but it is money to holders, and the gate scans by
    word. Per CLAUDE.md, when the contract lands that gate is updated
    deliberately, not read as a break.
-8. **Valuing holdings in dollars (new in revision 3).** The floor is $500 of
-   current holdings and the chain cannot read dollars. Spot price from the
-   venue, then quote-to-dollar by a pegged assumption, a policy reference, or
-   an oracle; fixed in quote units at creation or read live. Assumption A4
-   states what the suite pins meanwhile. Not decided here.
+7. **Valuing holdings in dollars (new in revision 3, assumption A4).** The
+   floor is $500 of current holdings and the chain cannot read dollars. Spot
+   price from the venue, then quote-to-dollar by a pegged assumption, a policy
+   reference, or an oracle; fixed in quote units at creation or read live.
+   Assumption A4 states what the suite pins meanwhile. Not decided here.
 
 ## 7. What this spec does not change
 
@@ -377,8 +434,33 @@ seven items named open are §6, in full.
 > bag inherits the old status. No path back to eligibility.
 
 The floor is §4.6 and supersedes revision 2's; inheritance is §3 and §4.3. One
-reading is flagged for confirmation: "no tracking" is taken to mean a sub-floor
-sell cannot strike the 5% line, which retires revision 2's "the line applies
-regardless of bag size" (a sentence written against the old token-denominated
-floor). If the line is meant to measure sub-floor sells after all, §4.3, §4.6
-and specs I22 and I23 change; nothing else does.
+reading was flagged for confirmation here: "no tracking" was taken to mean a
+sub-floor sell cannot strike the 5% line. **Settled by revision 4** ("the floor
+only lifts the wall"): the line does measure sub-floor sells, and "no tax" is
+withdrawn with it. §4.3, §4.6 and specs I21–I23 now read that way.
+
+### Decision (2026-09-28, revision 4)
+
+> Decision: the tax applies to every token movement — sells, buys, and
+> transfers alike. One rule, no exceptions. A transfer out of a wallet is taxed
+> at the same creator-set rate (zero to three percent) as a sell, and the tax
+> funds the reflection accumulator either way. This retires the "transfers
+> versus sells" open item — transfers are sells for tax purposes.
+> Why: the five-hundred-dollar floor exemption made fresh-wallet laundering
+> free — a whale could spin up a new wallet, receive five hundred, clip it out
+> untaxed, repeat. Taxing transfers closes that path at the source. No
+> denylist, no admin key, no CEX exemption. Reflection tokens don't get CEX
+> listings anyway, so there's no venue-friction cost to weigh.
+>
+> Unchanged: the 20% hard wall, the five-percent disqualification line, the
+> five-hundred-dollar floor (lifts the wall only), prospective-only
+> disqualification, permanent inheritance. The platform's 1.3% fee stays a
+> separate stream — do not conflate.
+> Open items still open: reward asset, tax direction, zero-tax-disables-
+> throttle, cashback-premise gate, venue recognition, chain, on-chain dollar
+> valuation (A4).
+
+The tax rule is §2; "lifts the wall only" is §4.2, §4.3 and §4.6; the seven
+items named open are §6, in full. Two readings are flagged: A5 (who bears a
+transfer's tax, §2) and the standing of "tax direction" in §6 item 4, which the
+decision's own words appear to settle.
