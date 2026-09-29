@@ -4,10 +4,35 @@
 > Salt `0x…0ad5` → expected `0xd6bbbb600953e5778b080773912f695491ec0444`, via Arachnid
 > proxy `0x4e59b448…4956C`. Run `npx tsx scripts/evm/deploy-create2-factory.ts --deploy`
 > then `--verify=0xd6bbbb600953e5778b080773912f695491ec0444`. 4663 is **mainnet** and the
-> deploy needs a funded key — ask the founder first, never deploy unprompted. Also pending:
-> all 4 Solana program keypairs mined — files sit in an EPHEMERAL scratchpad, MOVE THEM
-> somewhere durable before the session ends or the grind is lost. `feat/launch-guards` is
-> already rebased onto `d8731e6f` and re-verified (verify:all 1,588; localnet 70/0).
+> deploy needs a funded key — ask the founder first, never deploy unprompted.
+
+> **SOLANA MAINNET PROGRAM IDS — the mapping, decided 2026-09-29.**
+> Four `…Sigma` keypairs were mined (~595k keys/s, ~3h). They live at
+> `~/.config/solana/sigma-vanity/` — **outside the repo, and they stay there**: a program
+> keypair IS the upgrade authority. Public keys below are safe anywhere; the files are not.
+>
+> | program | mainnet id | key file `mainnet-deploy.sh` expects |
+> |---|---|---|
+> | `sigma_launchpad` | `NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma` | `$KEYS_DIR/sigma_launchpad-mainnet.json` |
+> | `sigma_dex` | `dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma` | `$KEYS_DIR/sigma_dex-mainnet.json` |
+> | `bounty_escrow` | `j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma` | `$KEYS_DIR/bounty_escrow-mainnet.json` |
+> | `prediction_escrow` | `j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma` | `$KEYS_DIR/prediction_escrow-mainnet.json` |
+> | `diamonds_settlement` | **generated at deploy, NON-VANITY, by explicit choice** | — |
+>
+> `KEYS_DIR` defaults to `~/.sigma-keys/mainnet` (currently EMPTY — nothing is staged).
+> **The filename IS the mapping**: step 4 reuses a key that is present and refuses when one
+> is not. Diamonds ships in this wave on a generated id and needs the opt-in, by name:
+>
+> ```
+> ALLOW_GENERATED_KEYS="diamonds_settlement" CONFIRM=DEPLOY-MAINNET ./scripts/mainnet-deploy.sh
+> ```
+>
+> Five programs need ids and four were mined; `diamonds_settlement` is the odd one out
+> because it is the only program in a separate Anchor workspace. That is a DECISION, not a
+> shortfall — the repo puts it in this wave (mainnet-deploy.sh line 3, its own `DIAMONDS_WS`
+> and `anchor build`), and deferring it would be a new decision.
+>
+> **Nothing is staged, funded or deployed. Ask the founder before any mainnet action.**
 
 > **DONE — Solana S1+S3, one pass, three commits on `feat/solana-launch-guards`.**
 > `ca922b15` the layout + open gate, `d9de3f2d` the decaying snipe fee, and the

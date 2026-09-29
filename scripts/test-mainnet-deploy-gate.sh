@@ -77,15 +77,64 @@ OUT2=$(bash "$SCRIPT" 2>&1); RC2=$?
 NEEDLINE=$(printf '%s' "$OUT2" | grep 'TOTAL REQUIRED:' | head -1)
 if [ -n "$NEEDLINE" ]; then ok "computed a total: ${NEEDLINE#*TOTAL REQUIRED:}"; else bad "no TOTAL REQUIRED line"; fi
 
-# Expected ~10.43 SOL for the five at 1x. Accept 9-12 to allow for rent-rate
-# drift without accepting a 20.85 (2x) or 0.00 (broken) answer.
+# ── ⚠️ THIS WAS A HARDCODED BAND, AND A BAND IS NOT A GUARD ─────────────────
+# It read `v > 9 && v < 12` against a comment saying "Expected ~10.43 SOL for the
+# five at 1x". The binaries grew and the real figure reached 12.8343, so the check
+# went red for a reason that was not a defect. The tempting repair is to widen the
+# band — and that is exactly how it stops guarding: a range loose enough to absorb
+# two years of growth is loose enough to absorb the regression it exists to catch.
+#
+# So DERIVE it. The expected total is computed here from the real .so sizes on
+# disk, with `solana rent` as the rent authority — a DIFFERENT tool from the
+# script's own node/https helper, asking the same chain, so this is a second
+# opinion rather than a restatement.
+#
+# ── WHAT IS DERIVED vs WHAT IS PINNED, because they are different things ─────
+#   · SIZES are derived. They change legitimately every time a program grows, and
+#     nothing should have to be edited when they do.
+#   · The FEE POLICY (5.3 lamports/byte + 100k) is PINNED here on purpose. It is
+#     a judgement call, measured once over a real deploy window, and a silent
+#     change to it should turn this red so the change is deliberate. Same shape
+#     as verify-launchpad-id-parity §B: one authority, restatements checked.
+#
+# The program list is read out of the script's OWN WHITELIST rather than copied,
+# so this test cannot hold a stale idea of which five programs are deploying.
 NEEDSOL=$(printf '%s' "$NEEDLINE" | grep -oE '[0-9]+\.[0-9]+' | head -1)
-if [ -n "$NEEDSOL" ] && awk -v v="$NEEDSOL" 'BEGIN{exit !(v>9 && v<12)}'; then
-  ok "total $NEEDSOL SOL is in the expected 1x band (9-12)"
-elif [ -n "$NEEDSOL" ] && awk -v v="$NEEDSOL" 'BEGIN{exit !(v>19)}'; then
-  bad "total $NEEDSOL SOL looks like the 2x figure — step 3 regressed to --max-len sizing"
+RPC_T="${RPC:-https://api.mainnet-beta.solana.com}"
+rent_l() { solana rent "$1" --url "$RPC_T" --lamports 2>/dev/null | grep -oE '[0-9]+' | head -1; }
+isnum() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+
+P36=$(rent_l 36)
+EXPECT=0; BYTES=0; DERIVED=1; WHY=""
+isnum "$P36" || { DERIVED=0; WHY="solana rent could not reach $RPC_T"; }
+if [ "$DERIVED" = "1" ]; then
+  while IFS='|' read -r _N _D _SO _I _O; do
+    [ -n "$_SO" ] || continue
+    if [ ! -f "$REPO/$_SO" ]; then DERIVED=0; WHY="$_SO is not built"; break; fi
+    _SZ=$(wc -c <"$REPO/$_SO" | tr -d ' ')
+    _PD=$(rent_l $((45 + _SZ)))
+    if ! isnum "$_PD"; then DERIVED=0; WHY="rent lookup failed for $_N"; break; fi
+    EXPECT=$((EXPECT + _PD + P36)); BYTES=$((BYTES + _SZ))
+  done <<EOF
+$(sed -n '/^WHITELIST=(/,/^)/p' "$SCRIPT" | grep -oE '"[^"]+"' | tr -d '"')
+EOF
+fi
+
+if [ "$DERIVED" = "1" ] && [ "$BYTES" -gt 0 ]; then
+  EXPECT=$((EXPECT + (BYTES * 53) / 10 + 100000))
+  EXPSOL=$(awk -v l="$EXPECT" 'BEGIN{printf "%.4f", l/1000000000}')
+  if [ "$NEEDSOL" = "$EXPSOL" ]; then
+    ok "total $NEEDSOL SOL matches the figure derived from the real .so sizes ($BYTES bytes)"
+  else
+    bad "total ${NEEDSOL:-<none>} SOL != $EXPSOL derived from $BYTES bytes of .so across the WHITELIST.
+       Rent came from \`solana rent\` against $RPC_T, fees from the pinned 5.3 lamports/byte + 100k.
+       A gap here is step 3 sizing something differently — e.g. --max-len headroom back on the
+       buffer path, which would roughly double it — NOT rent drift, which this figure tracks."
+  fi
 else
-  bad "total ${NEEDSOL:-<none>} SOL is outside the expected band"
+  # NOT a silent skip: a derivation that could not run is its own outcome, and
+  # saying nothing here is indistinguishable from saying it passed.
+  bad "could not derive the expected total ($WHY) — this check proved NOTHING about ${NEEDSOL:-<none>} SOL"
 fi
 
 if printf '%s' "$OUT2" | grep -q 'program account'; then
