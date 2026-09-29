@@ -469,11 +469,34 @@ check(
 // `launchOpensAt: null,` kept both matching — `launchOpensAt` from the mutated
 // line, `launchTimerHours` from the zod field — while every Robinhood launch
 // silently lost its go-live timer. Bind the DERIVATION.
+// ⚠️ TWO BARE IDENTIFIERS, AND THE ROBINHOOD HALF LACKED EVEN THE COLON ITS
+// SOLANA SIBLING REQUIRES. Replacing the whole derivation with
+// `launchOpensAt: null,` kept both matching — `launchOpensAt` from the mutated
+// line, `launchTimerHours` from the zod field — while every Robinhood launch
+// silently lost its go-live timer. Bind the DERIVATION.
+//
+// ⚠️ AND THERE ARE NOW TWO DERIVATIONS TO BIND, WHICH IS STRICTLY MORE THAN BEFORE.
+// E3 put `tradingStartsAt` on chain and made the contract the authority, so this
+// column became a MIRROR of it: `new Date(body.tradingStartsAt * 1000)`, with the old
+// hours derivation kept only as a fallback for a client too old to send the chain's
+// figure. Pinning only the fallback would let the primary path be replaced by a
+// constant while this stayed green — exactly the hole the comment above describes,
+// one source later.
 check(
-  /launchOpensAt:\s*body\.launchTimerHours > 0\s*\?\s*new Date\(Date\.now\(\) \+ body\.launchTimerHours \* 3_600_000\)\s*:\s*null/.test(
+  /launchOpensAt:\s*body\.tradingStartsAt\s*\?\s*new Date\(body\.tradingStartsAt \* 1000\)/.test(
     evmRecord
   ),
-  "Robinhood: launchOpensAt is DERIVED from launchTimerHours, not pinned"
+  "Robinhood: launchOpensAt MIRRORS the chain's tradingStartsAt, not a second computation of it"
+);
+check(
+  /:\s*body\.launchTimerHours > 0\s*\?\s*new Date\(Date\.now\(\) \+ body\.launchTimerHours \* 3_600_000\)/.test(
+    evmRecord
+  ),
+  "and the pre-E3 fallback is still a DERIVATION from the hours, not pinned"
+);
+check(
+  /tradingStartsAt: z\./.test(evmRecord),
+  "and the route accepts the chain figure it mirrors"
 );
 check(
   /launchTimerHours: z\./.test(evmRecord),

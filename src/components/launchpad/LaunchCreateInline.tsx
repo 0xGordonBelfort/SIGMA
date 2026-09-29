@@ -610,11 +610,21 @@ export function LaunchCreateInline({
       // vault and pins Market.bigRed, so the creator's 0.70% leg is redirected
       // from the first trade and keeps flowing after graduation (migrate hands
       // the recipient to the pool). One wallet, one transaction.
-      const res = await evmLaunch.createLaunch(name.trim(), ticker.toUpperCase(), {
-        buybackBps: bigRedButton ? bigRedBuybackBps : 0,
-        // Manual only on this chain — see the refusal above.
-        autoTriggerMcapWei: 0n,
-      });
+      const res = await evmLaunch.createLaunch(
+        name.trim(),
+        ticker.toUpperCase(),
+        {
+          buybackBps: bigRedButton ? bigRedBuybackBps : 0,
+          // Manual only on this chain — see the refusal above.
+          autoTriggerMcapWei: 0n,
+        },
+        // The timer, to the CONTRACT. It was previously sent only to the record
+        // route, which stamped a launchOpensAt the chain knew nothing about — the
+        // program was the authority on paper and the database was the authority in
+        // fact. The contract now stamps tradingStartsAt and refuses every swap
+        // before it; this is the value it stamps from.
+        launchTimerHours * 3600
+      );
       setEvmStep("Recording your launch…");
       const saved = await fetch("/api/launchpad/evm/record", {
         method: "POST",
@@ -625,6 +635,13 @@ export function LaunchCreateInline({
           contractAddress: res.token,
           creatorAddress: res.creator,
           txHash: res.txHash,
+          // The open time AS THE CHAIN COMPUTED IT, from the block the launch
+          // landed in. The server used to derive its own from launchTimerHours and
+          // Date.now(), which is a second answer to a question the contract had
+          // already answered — and the two drift by however long the tx sat in the
+          // mempool. The contract is the authority; this is it being read, not
+          // re-derived.
+          tradingStartsAt: res.tradingStartsAt,
           name: name.trim(),
           ticker: ticker.toUpperCase(),
           tagline: tagline.trim(),

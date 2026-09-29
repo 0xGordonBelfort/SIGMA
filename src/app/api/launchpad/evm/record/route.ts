@@ -107,6 +107,10 @@ const Body = z.object({
    *  no timer at all while a gate that only read the Solana route reported the
    *  feature present. */
   launchTimerHours: z.number().int().min(0).max(24).optional().default(0),
+  /** Unix SECONDS at which the CHAIN opens trading, read from the block the launch
+   *  landed in (SigmaBondingCurve stamps tradingStartsAt = block.timestamp +
+   *  delaySeconds). Optional so an older client still records a launch. */
+  tradingStartsAt: z.number().int().positive().optional(),
 });
 
 export async function POST(req: Request) {
@@ -189,8 +193,21 @@ export async function POST(req: Request) {
       // 0 means "live now" and must stay NULL rather than becoming a timestamp
       // in the past, which every "is it open yet" comparison would read as a
       // scheduled launch that already opened — true, but for the wrong reason.
-      launchOpensAt:
-        body.launchTimerHours > 0
+      // ⚠️ MIRRORED FROM THE CHAIN, NOT RECOMPUTED FROM THE HOURS.
+      // This used to be `Date.now() + launchTimerHours * 3_600_000` — a second,
+      // independent answer to a question SigmaBondingCurve had already answered when
+      // it stamped `tradingStartsAt = block.timestamp + delaySeconds`. The two drift
+      // by however long the transaction sat in the mempool, plus any clock skew
+      // between this server and the chain, and the UI reads THIS one. So a creator
+      // set a delay, the contract enforced one instant, and the frontend counted down
+      // to another.
+      //
+      // The contract is the authority. This column is a mirror of it, and falls back
+      // to the old derivation only for a client too old to send the chain's figure —
+      // which is a stale reading, not a competing one.
+      launchOpensAt: body.tradingStartsAt
+        ? new Date(body.tradingStartsAt * 1000)
+        : body.launchTimerHours > 0
           ? new Date(Date.now() + body.launchTimerHours * 3_600_000)
           : null,
       status: "LIVE",

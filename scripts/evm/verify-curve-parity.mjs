@@ -572,6 +572,76 @@ console.log("\n5b. SNIPE TAX — levied on what was executed, not what was sent"
   );
 }
 
+console.log("\n7. HAND-WRITTEN CLIENT ABIs MATCH THE CONTRACT'S SIGNATURES");
+{
+  // ⚠️ THE HOLE THIS CLOSES, AND IT WAS A LIVE ONE FOR THE LENGTH OF ONE COMMIT.
+  // E3 added `delaySeconds` to createLaunch. src/lib/evm/useEvmLaunch.ts carries its
+  // own LAUNCHPAD_ABI literal and did not follow, and NOTHING caught it:
+  //   - TypeScript could not. viem types encodeFunctionData FROM the literal, so the
+  //     file was internally consistent and wrong about the world.
+  //   - The Market-struct gate could not. It pins the markets() TUPLE across three
+  //     consumers, which is why the struct change was caught — but no gate pinned a
+  //     FUNCTION signature anywhere.
+  //   - The revert would not have said so either. A selector hashes the whole
+  //     signature, so the stale four-input spelling (0x4aaffa57) names a function
+  //     that does not exist rather than calling the real one (0x2ddcc51a) short. The
+  //     call hits the fallback and reverts with NO DATA; the UI shows a bare failure.
+  //
+  // So: derive each signature from the Solidity, derive it again from every client
+  // ABI literal that names the same function, and require the two to agree.
+  const SOLIDITY_TO_ABI = { uint: "uint256", int: "int256" };
+  const sigFromSolidity = (name) => {
+    const m = new RegExp(`function ${name}\\(([\\s\\S]*?)\\)\\s*(external|public)`).exec(
+      solidityCurveSrc
+    );
+    if (!m) return null;
+    const params = m[1]
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p) => {
+        const t = p.split(/\s+/)[0];
+        return SOLIDITY_TO_ABI[t] ?? t;
+      });
+    return `${name}(${params.join(",")})`;
+  };
+
+  const CLIENT_ABIS = ["src/lib/evm/useEvmLaunch.ts"];
+  const FUNCTIONS = ["createLaunch", "launchAndBuy"];
+  let comparisons = 0;
+  for (const f of CLIENT_ABIS) {
+    const src = fs.readFileSync(path.join(ROOT_DIR, f), "utf8");
+    for (const fn of FUNCTIONS) {
+      // Only the functions this client actually declares — a client may legitimately
+      // declare a subset, and demanding all of them would fail on correct code.
+      const block = new RegExp(
+        `name:\\s*"${fn}"[\\s\\S]*?inputs:\\s*\\[([\\s\\S]*?)\\]`
+      ).exec(src);
+      if (!block) continue;
+      const clientTypes = [...block[1].matchAll(/type:\s*"(\w+)"/g)].map((m) => m[1]);
+      const clientSig = `${fn}(${clientTypes.join(",")})`;
+      const chainSig = sigFromSolidity(fn);
+      ok(chainSig !== null, `  ${fn} was found in the Solidity, to compare against`);
+      ok(
+        clientSig === chainSig,
+        `  ${f} declares ${fn} exactly as the contract does`,
+        `client "${clientSig}" vs contract "${chainSig}" — different signature means a ` +
+          `different SELECTOR, so the call names a function that does not exist and ` +
+          `reverts with no data`
+      );
+      comparisons += 1;
+    }
+  }
+  // ⚠️ NON-VACUITY. Zero comparisons reads exactly like zero mismatches. If the ABI
+  // literal is reformatted past the matcher, or the file moves, this section would
+  // otherwise go quiet at precisely the moment it stopped working.
+  ok(
+    comparisons >= 1,
+    `  and at least one client ABI was actually compared (${comparisons})`,
+    "no client ABI matched the extractor — the checks above proved nothing"
+  );
+}
+
 console.log("\n6b. GRADUATION POINTS — Pump.fun on Solana, Pons on Robinhood");
 {
   const deploySrc = stripComments(

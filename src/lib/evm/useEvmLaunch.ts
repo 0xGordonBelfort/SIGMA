@@ -46,6 +46,15 @@ const LAUNCHPAD_ABI = [
       { name: "symbol_", type: "string" },
       { name: "bigRedBuybackBps", type: "uint16" },
       { name: "bigRedAutoTriggerMcap", type: "uint256" },
+      // ⚠️ E3 ADDED THIS AND THIS FILE DID NOT FOLLOW, WHICH BROKE EVERY EVM LAUNCH.
+      // encodeFunctionData derives the SELECTOR from this literal, so a missing
+      // input does not send a short call — it names a different function. Measured:
+      // the four-input spelling is 0x4aaffa57, the deployed five-input one is
+      // 0x2ddcc51a. Every launch would have hit the fallback and reverted with NO
+      // DATA, so the UI would have shown a bare failure with nothing to read.
+      // TypeScript could not see it: viem types the call FROM this literal, so the
+      // file was self-consistent and wrong. verify-curve-parity §7 now pins it.
+      { name: "delaySeconds", type: "uint32" },
     ],
     outputs: [{ name: "token", type: "address" }],
   },
@@ -68,6 +77,17 @@ export type EvmLaunchResult = {
   txHash: `0x${string}`;
   /** The wallet that created it, and therefore the creator-fee recipient. */
   creator: `0x${string}`;
+  /**
+   * Unix SECONDS at which trading opens, as the chain computed it.
+   *
+   * ⚠️ THE POINT OF RETURNING THIS IS THAT NOBODY RECOMPUTES IT. The server used
+   * to stamp `launchOpensAt = Date.now() + hours*3600000`, which is a second,
+   * independent answer to a question the contract had already answered — and the
+   * two drift by however long the tx sat in the mempool, plus any clock skew. The
+   * contract stamped `block.timestamp + delaySeconds`; this is that same figure,
+   * derived from the block the launch actually landed in.
+   */
+  tradingStartsAt: number;
 };
 
 export class EvmLaunchError extends Error {
@@ -93,7 +113,11 @@ export function useEvmLaunch() {
       bigRed: { buybackBps: number; autoTriggerMcapWei: bigint } = {
         buybackBps: 0,
         autoTriggerMcapWei: 0n,
-      }
+      },
+      /** On-chain launch delay in SECONDS, 0-86400. The contract stamps
+       *  `tradingStartsAt = block.timestamp + this` and refuses every swap before
+       *  it. 0 means open immediately, which is what every launch did before E3. */
+      delaySeconds: number = 0
     ): Promise<EvmLaunchResult> => {
       const launchpad = launchpadAddress();
       if (!launchpad) {
@@ -127,7 +151,7 @@ export function useEvmLaunch() {
       const data = encodeFunctionData({
         abi: LAUNCHPAD_ABI,
         functionName: "createLaunch",
-        args: [name, symbol, bigRed.buybackBps, bigRed.autoTriggerMcapWei],
+        args: [name, symbol, bigRed.buybackBps, bigRed.autoTriggerMcapWei, delaySeconds],
       });
 
       const txHash = await sendEvmEoaTransaction({
@@ -170,10 +194,19 @@ export function useEvmLaunch() {
             topics: log.topics,
           });
           if (decoded.eventName === "MarketCreated") {
+            // The block the launch landed in IS the contract's own clock reading:
+            // it stamped block.timestamp + delaySeconds inside this very tx. One
+            // extra read, and the alternative is a positional decode of the
+            // 18-field markets() tuple, which is the fragility E3 already had to
+            // work around once.
+            const block = await publicClient.getBlock({
+              blockNumber: receipt.blockNumber,
+            });
             return {
               token: decoded.args.token,
               creator: decoded.args.creator,
               txHash,
+              tradingStartsAt: Number(block.timestamp) + delaySeconds,
             };
           }
         } catch {
