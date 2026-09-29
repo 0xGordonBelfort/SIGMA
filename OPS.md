@@ -6,7 +6,10 @@
 > then `--verify=0xd6bbbb600953e5778b080773912f695491ec0444`. 4663 is **mainnet** and the
 > deploy needs a funded key — ask the founder first, never deploy unprompted.
 
-> **SOLANA MAINNET PROGRAM IDS — the mapping, decided 2026-09-29.**
+> **SOLANA PROGRAM IDS — mapping decided AND DEPLOYED TO DEVNET 2026-09-29.**
+> Deploy record with slots, signatures and bytecode hashes: `docs/deploy-vanity-devnet.md`.
+> A program address is PER-CLUSTER, so the devnet deploy consumes nothing on mainnet —
+> the same four keypairs serve both. Mainnet remains a funding decision.
 > Four `…Sigma` keypairs were mined (~595k keys/s, ~3h). They live at
 > `~/.config/solana/sigma-vanity/` — **outside the repo, and they stay there**: a program
 > keypair IS the upgrade authority. Public keys below are safe anywhere; the files are not.
@@ -18,6 +21,10 @@
 > | `bounty_escrow` | `j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma` | `$KEYS_DIR/bounty_escrow-mainnet.json` |
 > | `prediction_escrow` | `j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma` | `$KEYS_DIR/prediction_escrow-mainnet.json` |
 > | `diamonds_settlement` | **generated at deploy, NON-VANITY, by explicit choice** | — |
+>
+> Devnet: all four live and their Configs initialized (launchpad slot 505688204,
+> dex 505688256, bounty 505688313, prediction 505688369), each deployed with
+> `--max-len = .so + 250,000` so the next growing upgrade does not stall.
 >
 > `KEYS_DIR` defaults to `~/.sigma-keys/mainnet` (currently EMPTY — nothing is staged).
 > **The filename IS the mapping**: step 4 reuses a key that is present and refuses when one
