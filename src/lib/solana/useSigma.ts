@@ -217,6 +217,18 @@ export interface SigmaTxResult {
   signature: string;
   /** Mint of the launch the call mutated. */
   mint: string;
+  /** `Market.trading_starts_at` AS THE PROGRAM STAMPED IT — unix seconds.
+   *
+   *  Present only on a create. Read back off the chain rather than computed
+   *  as `Date.now() + delay`, which is a second answer to a question the
+   *  program has already answered: the two drift by however long the
+   *  transaction waited to land. The EVM twin does the same thing with
+   *  `getBlock(receipt.blockNumber).timestamp + delaySeconds`; here the
+   *  stamped field can be read directly, which is better still.
+   *
+   *  `null` when the read-back failed. Callers must treat that as "unknown"
+   *  and NOT fall back to a local derivation — see /api/launchpad/metadata. */
+  tradingStartsAt?: number | null;
 }
 
 /** Optional slippage guard for `buy`. The value reaches the chain as
@@ -440,15 +452,24 @@ export interface UseSigmaApi {
    *  omit it for a plain PresaleFixed raise. */
   createPumpMax: (
     mint: Keypair,
-    whitelistRoot?: Uint8Array | null
+    whitelistRoot?: Uint8Array | null,
+    /** Launch timer, in SECONDS, straight to the program. 0..86_400. */
+    delaySeconds?: number
   ) => Promise<SigmaTxResult>;
 
   /** Fair Launch creation — create_launch(FairLaunch) + an optional
    *  atomic first buy appended to the same transaction. Pass `0` to
-   *  skip the first buy. Mint Keypair co-signs (see createPumpMax). */
+   *  skip the first buy. Mint Keypair co-signs (see createPumpMax).
+   *
+   *  ⚠️ A DELAY AND A FIRST BUY ARE MUTUALLY EXCLUSIVE, and the refusal is
+   *  in `createLaunch` rather than here — the program's open gate covers
+   *  every swap path, so the appended buy would revert and take the whole
+   *  transaction, launch included, with it. */
   createFairLaunch: (
     mint: Keypair,
-    firstBuySol: number
+    firstBuySol: number,
+    /** Launch timer, in SECONDS, straight to the program. 0..86_400. */
+    delaySeconds?: number
   ) => Promise<SigmaTxResult>;
 
   /** Buy on a live market (presale contribution OR fair-launch buy
@@ -697,24 +718,48 @@ export function useSigma(): UseSigmaApi {
       /** 32-byte merkle root. Required for PresaleWhitelist; ignored by the
        *  program for every other mode (lib.rs:174-179 stores zeros unless the
        *  mode is PresaleWhitelist). */
-      whitelistRoot: Uint8Array = ZERO_WHITELIST_ROOT
+      whitelistRoot: Uint8Array = ZERO_WHITELIST_ROOT,
+      /** `delay_seconds` — the creator's launch timer, in SECONDS, going to
+       *  the PROGRAM. Defaults to 0 (open immediately) so a caller that has
+       *  no timer to offer reads naturally; the builder itself takes it as a
+       *  required argument so no call site can forget it silently. */
+      delaySeconds = 0
     ): Promise<SigmaTxResult> => {
       requireConfigured();
       if (!wallet.address) throw new NoWalletError();
       const creator = new PublicKey(wallet.address);
       const mint = mintKeypair.publicKey;
+      // Optional atomic first buy (fair launch only) — appended to the
+      // same tx. The mint is brand-new, so the creator's ATA can't
+      // exist yet; create it unconditionally.
+      const lamports = BigInt(Math.round(firstBuySol * LAMPORTS_PER_SOL));
+      // ⚠️ REFUSED BEFORE IT IS SIGNED, NOT AFTER IT REVERTS.
+      // `buy` gates on `Clock >= market.trading_starts_at` (lib.rs), and that
+      // gate binds the creator like everyone else — a delay that the creator
+      // could buy through would be advisory for exactly the party who set it.
+      // The first buy sits in the SAME transaction as create_launch, so the
+      // gate takes the launch down with it and the creator is told their coin
+      // failed rather than that their two choices contradict. EVM makes the
+      // same call: launchAndBuy exempts the creator from the snipe TAX and
+      // never from the OPEN.
+      if (delaySeconds > 0 && lamports > 0n) {
+        throw new TxError({
+          message:
+            "A launch timer and an atomic first buy cannot be combined: the " +
+            "market is closed until the timer ends, so the first buy would " +
+            "revert and cancel the launch with it. Set one or the other.",
+          code: "DELAY_WITH_FIRST_BUY",
+        });
+      }
       const instructions: TransactionInstruction[] = [
         buildCreateLaunchInstruction({
           mint,
           creator,
           mode,
           whitelistRoot,
+          delaySeconds,
         }),
       ];
-      // Optional atomic first buy (fair launch only) — appended to the
-      // same tx. The mint is brand-new, so the creator's ATA can't
-      // exist yet; create it unconditionally.
-      const lamports = BigInt(Math.round(firstBuySol * LAMPORTS_PER_SOL));
       if (lamports > 0n) {
         const treasury = await requireTreasury(connection);
         const { userToken, setupIxs } = await ensureUserTokenAccount(
@@ -743,7 +788,25 @@ export function useSigma(): UseSigmaApi {
       const signature = await sendInstructions(instructions, wallet.address, [
         mintKeypair,
       ]);
-      return { signature, mint: mint.toBase58() };
+      // ── THE OPEN TIME, READ BACK RATHER THAN RE-DERIVED ──
+      // `Date.now() + delaySeconds * 1000` is a second authority on a question
+      // the program has already answered, and the two drift by however long
+      // this transaction sat unconfirmed. Read the field the program stamped.
+      //
+      // A failure here is `null`, never a guess: the launch itself has already
+      // succeeded, so throwing would tell the creator their coin failed when it
+      // is live. The consumer treats null as "unknown" and must not substitute
+      // a local derivation — that substitution IS the hole this closes.
+      const [marketPda] = deriveSigmaMarket(mint);
+      const tradingStartsAt = await connection
+        .getAccountInfo(marketPda, "confirmed")
+        .then((acc) => {
+          if (!acc) return null;
+          const decoded = decodeMarketAccount(acc.data);
+          return decoded ? Number(decoded.tradingStartsAt) : null;
+        })
+        .catch(() => null);
+      return { signature, mint: mint.toBase58(), tradingStartsAt };
     },
     // readQuoteInputs is DELIBERATELY not listed, and cannot be: it is declared
     // below this callback, so naming it in the deps ARRAY — which is evaluated
@@ -776,21 +839,42 @@ export function useSigma(): UseSigmaApi {
   // Verified against the deployed bytecode: the ProgramData at 3oh7… hashes to
   // 0e1028c3f3d2c9f8, matching the HEAD build recorded in DEPLOY_DEVNET.md.
   const createPumpMax = useCallback(
-    (mint: Keypair, whitelistRoot?: Uint8Array | null): Promise<SigmaTxResult> =>
+    (
+      mint: Keypair,
+      whitelistRoot?: Uint8Array | null,
+      delaySeconds = 0
+    ): Promise<SigmaTxResult> =>
       whitelistRoot
         ? createLaunch(
             mint,
             LAUNCH_MODE_PRESALE_WHITELIST,
             0,
-            whitelistRoot
+            whitelistRoot,
+            delaySeconds
           )
-        : createLaunch(mint, LAUNCH_MODE_PRESALE_FIXED, 0),
+        : createLaunch(
+            mint,
+            LAUNCH_MODE_PRESALE_FIXED,
+            0,
+            ZERO_WHITELIST_ROOT,
+            delaySeconds
+          ),
     [createLaunch]
   );
 
   const createFairLaunch = useCallback(
-    (mint: Keypair, firstBuySol: number): Promise<SigmaTxResult> =>
-      createLaunch(mint, LAUNCH_MODE_FAIR_LAUNCH, firstBuySol),
+    (
+      mint: Keypair,
+      firstBuySol: number,
+      delaySeconds = 0
+    ): Promise<SigmaTxResult> =>
+      createLaunch(
+        mint,
+        LAUNCH_MODE_FAIR_LAUNCH,
+        firstBuySol,
+        ZERO_WHITELIST_ROOT,
+        delaySeconds
+      ),
     [createLaunch]
   );
 

@@ -6,7 +6,7 @@
 //   GET ?mint=<base58>&wallet=<base58>
 //     → { allowed, gated, reason }   (NO username — see below)
 //
-// Also enforces the creator-set launch timer: while launchOpensAt is in
+// Also reports the creator-set launch timer: while the market's open is in
 // the future the route answers { allowed:false, code:"LAUNCH_NOT_OPEN",
 // opensAt } for ANY launch (whitelisted or not), before the whitelist
 // resolution below.
@@ -15,15 +15,83 @@
 // walletAddress) → username → membership in LaunchWhitelistEntry for the
 // mint (matched by username OR resolved userId).
 //
-// ⚠️ This is a PRODUCT-layer gate, not on-chain enforcement. A buy tx
-// sent directly to the program bypasses it. See src/lib/launchpad/
-// whitelist.ts for the enforcement-boundary note. Public + read-only,
-// with the two enumeration bounds described at the top of GET below.
+// ⚠️ THIS HEADER USED TO SAY "a PRODUCT-layer gate, not on-chain enforcement.
+// A buy tx sent directly to the program bypasses it." That is no longer true
+// of EITHER dimension, and saying it sends the next reader looking for a hole
+// that has been closed twice:
+//
+//   · the allowlist is enforced on chain — `buy` verifies a merkle proof
+//     against Market.whitelist_root for PresaleWhitelist launches;
+//   · the timer is enforced on chain — every swap path refuses before
+//     Market.trading_starts_at.
+//
+// So this route no longer GATES anything. It REPORTS what the program will
+// do, which is why the timer half now reads the chain instead of a database
+// column nothing enforced (see readOpenFromChain). Public + read-only, with
+// the two enumeration bounds described at the top of GET below.
 
 import { NextResponse } from "next/server";
+import { PublicKey } from "@solana/web3.js";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { prisma } from "@/lib/prisma";
 import { decideWhitelistGate } from "@/lib/launchpad/whitelist";
+import { getConnection } from "@/lib/solanaConfig";
+import { deriveSigmaMarket } from "@/lib/solana/programs";
+import { decodeMarketAccount } from "@/lib/solana/marketDecode";
+
+/** The market's open, READ FROM THE CHAIN.
+ *
+ *  ⚠️ THIS USED TO READ `TokenLaunch.launchOpensAt`, AND THAT COLUMN HAD NO
+ *  AUTHORITY BEHIND IT. /api/launchpad/metadata stamped it as
+ *  `Date.now() + launchTimerHours * 3_600_000` from a number in the request
+ *  body, and `create_launch` took no delay at all — so the creator's launch
+ *  timer existed nowhere but this database, enforced by nothing but this route,
+ *  whose only callers are UI components. A buy sent straight to the program
+ *  ignored it completely. The module it delegates to says as much in its own
+ *  words: src/lib/launchpad/whitelist.ts calls this check "advisory".
+ *
+ *  `Market.trading_starts_at` is now on chain and every swap path — buy, sell,
+ *  buy_v2, sell_v2 — refuses before it. So this answer has an authority, and
+ *  the route's job is to MIRROR it, exactly as evm/record/route.ts mirrors
+ *  `tradingStartsAt` on the Robinhood side. Same hole, different costume.
+ *
+ *  THREE OUTCOMES, NOT TWO. Open, not-open, and could-not-tell — an RPC
+ *  failure or an undecodable account is its own answer and is never folded
+ *  into either of the other two.
+ *
+ *  ⚠️ COULD-NOT-TELL PASSES, AND ONLY BECAUSE THE CHAIN NOW ENFORCES THIS.
+ *  Failing closed here would disable the buy button across every launch on the
+ *  product for the duration of any RPC blip, since this gate runs for gated and
+ *  plain launches alike. Passing costs a user at most one signature fee and a
+ *  `TradingNotOpen` from the program, which is the arbiter either way. Before
+ *  S3 that polarity would have been a real hole — there was nothing behind the
+ *  route. It is affordable now precisely because there is.
+ *
+ *  Cost: one extra `getAccountInfo` per call, unconditionally. Reading the
+ *  database first as a cheap negative filter is what created the hole — a row
+ *  that disagrees with the chain is exactly the case this must catch. */
+async function readOpenFromChain(
+  mint: string
+): Promise<{ opensAt: Date | null; verified: boolean }> {
+  try {
+    const [marketPda] = deriveSigmaMarket(new PublicKey(mint));
+    const account = await getConnection().getAccountInfo(marketPda, "confirmed");
+    if (!account) return { opensAt: null, verified: false };
+    const market = decodeMarketAccount(account.data);
+    if (!market) return { opensAt: null, verified: false };
+    const opensMs = Number(market.tradingStartsAt) * 1000;
+    return {
+      // Past or equal → open, and NULL rather than a timestamp in the past:
+      // every "is it open yet" comparison downstream reads a past date as a
+      // scheduled launch that already opened, which is true for the wrong
+      // reason and renders a spurious countdown.
+      opensAt: opensMs > Date.now() ? new Date(opensMs) : null,
+      verified: true,
+    };
+  } catch {
+    return { opensAt: null, verified: false };
+  }
+}
 
 const BASE58_REGEX = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
@@ -56,39 +124,47 @@ export async function GET(req: Request) {
     );
   }
 
+  // `launchOpensAt` is DELIBERATELY NOT SELECTED. It is a mirror of the chain
+  // now (see readOpenFromChain), and selecting it here is how it would quietly
+  // become the answer again the next time someone reaches for the cheaper read.
   const launch = await prisma.tokenLaunch.findUnique({
     where: { mint },
-    select: { whitelistBondingCurve: true, launchOpensAt: true },
+    select: { whitelistBondingCurve: true },
   });
 
-  // ── Launch-timer gate ──
-  // A future launchOpensAt refuses the buy regardless of whitelist state
-  // (same app-layer boundary: direct on-chain buys aren't blocked). Checked
-  // BEFORE the not-gated early return so plain launches with a timer are
-  // covered too, and before the per-mint sweep bucket — no membership bit
-  // leaks here (the wallet isn't even consulted). Additive fields: `reason`
-  // stays the human string every swap surface renders verbatim; `code` +
-  // `opensAt` are the machine discriminator for surfaces that want a
-  // countdown instead.
-  if (launch?.launchOpensAt && launch.launchOpensAt.getTime() > Date.now()) {
+  // ── Launch-timer gate, AGAINST THE CHAIN ──
+  // Checked BEFORE the not-gated early return so plain launches with a timer
+  // are covered too, and before the per-mint sweep bucket — no membership bit
+  // leaks here (the wallet is not even consulted). `reason` stays the human
+  // string every swap surface renders verbatim; `code` + `opensAt` are the
+  // machine discriminator for surfaces that want a countdown instead.
+  const open = await readOpenFromChain(mint);
+  if (open.opensAt) {
     return NextResponse.json({
       allowed: false,
-      gated: launch.whitelistBondingCurve,
+      gated: launch?.whitelistBondingCurve ?? false,
       reason: `Trading opens in ${opensInLabel(
-        launch.launchOpensAt
+        open.opensAt
       )} — the creator set a launch timer.`,
       code: "LAUNCH_NOT_OPEN",
-      opensAt: launch.launchOpensAt.toISOString(),
+      opensAt: open.opensAt.toISOString(),
       username: null,
     });
   }
 
   // Unknown mint or non-gated launch → not gated, always allowed. This
   // keeps the gate a no-op for every normal launch.
+  //
+  // `openUnverified` rides along on every allowed answer: the timer check
+  // above passed, but a surface should be able to tell "the chain says it is
+  // open" from "the chain could not be reached". A silent pass that cannot be
+  // distinguished from a checked one is the thing that made the old column
+  // believable for as long as it was.
   if (!launch || !launch.whitelistBondingCurve) {
     return NextResponse.json({
       ...decideWhitelistGate({ gated: false, buyerUsername: null, onList: false }),
       username: null,
+      openUnverified: !open.verified,
     });
   }
 

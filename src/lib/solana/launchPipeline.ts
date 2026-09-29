@@ -248,12 +248,29 @@ export async function runFairLaunchPipeline(
   // Typed rather than inferred: postMetadataOnce below closes over it, and an
   // implicit `any` from a `let` with no initialiser breaks that closure's
   // inference (TS7034).
-  let result: { signature: string; mint: string };
+  let result: { signature: string; mint: string; tradingStartsAt?: number | null };
+  // ⚠️ THE TIMER GOES TO THE PROGRAM, IN SECONDS.
+  // It used to reach only /api/launchpad/metadata, which stamped a
+  // `launchOpensAt` the chain knew nothing about: the program was the
+  // authority on paper and the database was the authority in fact, and the
+  // only thing enforcing the creator's timer was a UI route any direct buy
+  // ignored. `create_launch` now takes `delay_seconds` and every swap path
+  // refuses until it elapses. Same fix E3 made on the EVM side, and
+  // LaunchCreateInline passes `launchTimerHours * 3600` to both chains.
+  const delaySeconds = Math.round((input.launchTimerHours ?? 0) * 3600);
   try {
     if (input.kind === "FAIR_LAUNCH") {
-      result = await sigma.createFairLaunch(mintKeypair, input.firstBuySol);
+      result = await sigma.createFairLaunch(
+        mintKeypair,
+        input.firstBuySol,
+        delaySeconds
+      );
     } else {
-      result = await sigma.createPumpMax(mintKeypair, whitelistRoot);
+      result = await sigma.createPumpMax(
+        mintKeypair,
+        whitelistRoot,
+        delaySeconds
+      );
     }
   } catch (e) {
     if (e instanceof TxError) {
@@ -365,6 +382,9 @@ export async function runFairLaunchPipeline(
       agent: input.agent,
       communityMinHoldRaw: input.communityMinHoldRaw,
       launchTimerHours: input.launchTimerHours,
+      // The open time AS THE CHAIN STAMPED IT. The route prefers this over its
+      // own `Date.now() + hours` derivation — see /api/launchpad/metadata.
+      tradingStartsAt: result.tradingStartsAt ?? undefined,
       createTxSig: result.signature,
       whitelistWallets,
       whitelistRoot: whitelistRoot ? toHex(whitelistRoot) : null,
@@ -499,6 +519,10 @@ interface MetadataPayload {
   agent?: AgentPersonaConfig;
   communityMinHoldRaw?: string;
   launchTimerHours?: number;
+  /** `Market.trading_starts_at`, unix seconds, as the PROGRAM stamped it.
+   *  Omitted when the read-back failed, which the route must treat as unknown
+   *  rather than re-derive from `launchTimerHours`. */
+  tradingStartsAt?: number;
 }
 
 /** The EXACT wire shape POST /api/launchpad/metadata reads.
@@ -540,6 +564,8 @@ interface MetadataWire {
   agentRevenueSharePct: number | undefined;
   communityMinHoldRaw: string | undefined;
   launchTimerHours: number | undefined;
+  /** `Market.trading_starts_at`, unix seconds, as the program stamped it. */
+  tradingStartsAt: number | undefined;
   createTxSig: string | undefined;
   whitelistWallets: { handle: string; wallet: string }[] | undefined;
   whitelistRoot: string | undefined;
@@ -577,6 +603,12 @@ async function postMetadata(payload: MetadataPayload): Promise<void> {
         agentRevenueSharePct: payload.agent?.revenueSharePct,
         communityMinHoldRaw: payload.communityMinHoldRaw,
         launchTimerHours: payload.launchTimerHours,
+        // ⚠️ AND THIS IS THE THIRD SITE THE NOTE BELOW IS ABOUT. `tradingStartsAt`
+        // is declared on MetadataPayload and passed by the caller; without it
+        // named HERE the fetch would drop it and the route would fall back to
+        // its own Date.now() derivation — the exact hole this closes, reopened
+        // by omission rather than by a decision.
+        tradingStartsAt: payload.tradingStartsAt,
         // THESE WERE MISSING. MetadataPayload declared createTxSig /
         // whitelistWallets / whitelistRoot and the call site passed all three,
         // but this literal enumerates the body field by field and did not

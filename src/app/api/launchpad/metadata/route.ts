@@ -114,6 +114,10 @@ interface MetadataPostBody {
    *  Sigma surfaces refuse buys before that instant (app-layer policy —
    *  the program has no time logic; see TokenLaunch.launchOpensAt). */
   launchTimerHours?: number;
+  /** `Market.trading_starts_at` in unix SECONDS, as the program stamped it.
+   *  Preferred over `launchTimerHours` whenever present — see the mirror note
+   *  at the derivation. */
+  tradingStartsAt?: number;
   /** Tokenized Agent persona — only read when tokenizedAgent is true.
    *  Launch metadata is frozen once the row leaves PENDING, so this
    *  write is the persona's only chance to be captured. Each field is
@@ -327,12 +331,38 @@ export async function POST(req: Request) {
       communityMinHoldRaw = BigInt(body.communityMinHoldRaw);
     }
   }
+  // ── ⚠️ MIRRORED FROM THE CHAIN, NOT RECOMPUTED FROM THE HOURS ──
+  // `create_launch` now takes `delay_seconds` and stamps
+  // `Market.trading_starts_at`, and every swap path refuses until it elapses.
+  // So this column has an authority, and it is not this route: deriving
+  // `Date.now() + h * 3_600_000` here is a second, independent answer to a
+  // question the program has already answered, and the two drift by however
+  // long the transaction waited to confirm plus any skew between this server's
+  // clock and the validator's. The UI counts down to THIS one — so a creator
+  // set six hours, the program enforced one instant, and the frontend showed
+  // another. Identical to what E3 fixed on the EVM side (evm/record/route.ts).
+  //
+  // The hours derivation survives ONLY as the fallback for a client too old to
+  // send the chain's figure. That is a stale reading, not a competing one.
   let launchOpensAt: Date | null = null;
+  if (body.tradingStartsAt != null) {
+    const t = body.tradingStartsAt;
+    if (!Number.isInteger(t) || t <= 0) {
+      issues.push("tradingStartsAt must be a positive integer of unix seconds");
+    } else {
+      // 0 delay means "open now", and the program stamps
+      // trading_starts_at == created_at for it. Keep NULL rather than a
+      // timestamp in the past, which every "is it open yet" comparison reads
+      // as a scheduled launch that already opened — true, but for the wrong
+      // reason, and it would render a spurious "opened N minutes ago".
+      launchOpensAt = t * 1000 > Date.now() ? new Date(t * 1000) : null;
+    }
+  }
   if (body.launchTimerHours != null) {
     const h = body.launchTimerHours;
     if (typeof h !== "number" || !Number.isFinite(h) || h < 0 || h > 24) {
       issues.push("launchTimerHours must be a number between 0 and 24");
-    } else if (h > 0) {
+    } else if (h > 0 && body.tradingStartsAt == null) {
       launchOpensAt = new Date(Date.now() + h * 3_600_000);
     }
   }

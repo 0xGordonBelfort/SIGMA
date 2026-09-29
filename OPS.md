@@ -9,22 +9,25 @@
 > somewhere durable before the session ends or the grind is lost. `feat/launch-guards` is
 > already rebased onto `d8731e6f` and re-verified (verify:all 1,588; localnet 70/0).
 
-> **NEXT WORK — Solana S1+S3, as ONE pass.** The decaying snipe fee and
-> `trading_starts_at`, mirroring EVM E2/E3. One `Market` layout change, not two: it
-> needs `trading_starts_at` AND a `created_at` that survives, because
-> `last_activity_at` is reset by every trade (lib.rs:265, 552, 715, 2050, 2194) so
-> elapsed-since-creation is not derivable today. Anchor the fee to `trading_starts_at`,
-> as EVM does — anchoring to creation makes the fee dead code for any delay past the
-> window, which is the defect E3 caught on the EVM side.
+> **DONE — Solana S1+S3, one pass, three commits on `feat/solana-launch-guards`.**
+> `ca922b15` the layout + open gate, `d9de3f2d` the decaying snipe fee, and the
+> client/mirror slice on top. `Market` gained `created_at` and `trading_starts_at`
+> (8+190 → 8+206); buy, sell, buy_v2 and sell_v2 all refuse before the open; the
+> fee is anchored to `trading_starts_at` and re-derived on a clamped fill so it
+> follows the CHARGE, not the SEND. The advisory whitelist route now MIRRORS the
+> chain, `/api/launchpad/metadata` stamps `launchOpensAt` from the chain's figure,
+> and the creator's timer reaches `create_launch` as `delay_seconds`.
 >
-> **Fold the advisory-route fix into that same pass, not a later cleanup.**
-> `api/launchpad/whitelist/check/route.ts:73` enforces `launchOpensAt` off-chain and
-> `src/lib/launchpad/whitelist.ts:32` calls it "advisory" in its own words; its only
-> callers are UI components, so a direct program call ignores it. Once
-> `trading_starts_at` is on chain, that route becomes a MIRROR of it exactly as
-> `evm/record/route.ts` now mirrors `tradingStartsAt` — same hole, different costume.
-> Pin it with the same gate shape (verify-robinhood-nft binds both derivations;
-> verify-curve-parity §7 binds client ABIs to the contract).
+> ⚠️ **A LIVE BREAK WAS FOUND AND FIXED IN THAT LAST SLICE, NOT BY A GATE.**
+> `buildCreateLaunchInstruction` still emitted 41 bytes — disc(8) + mode(1) +
+> root(32) — against a program wanting 45 after `delay_seconds: u32` was
+> appended, so every Solana launch from the web client would have failed borsh
+> deserialisation. `verify-client-ordinals` compared ACCOUNTS and never ARGS; it
+> does both now (§2c, 28 builders, 23 of them exact) and was falsified against the
+> pre-fix encoder. Nothing was deployed, so nothing was live-broken.
+>
+> **Still open on this branch:** nothing blocking. The scale round
+> (`QUOTE_DECIMALS_SUPPORTED`) stays deferred and sequenced by founder decision.
 
 Sigma has **two long-running sidecars** that index chain activity and serve
 realtime. If either dies (crash *or* machine reboot), it stays dead silently and

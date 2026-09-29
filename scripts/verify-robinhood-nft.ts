@@ -503,6 +503,103 @@ check(
   "and the route accepts the field it derives from"
 );
 
+// ⚠️ AND NOW THE SOLANA HALF MIRRORS TOO, WHICH IT DID NOT WHEN THE CHECKS
+// ABOVE WERE WRITTEN. The three assertions further up bind Solana's
+// `launchOpensAt = new Date(Date.now() + h * 3_600_000)` as a DERIVATION — and
+// that was the strongest thing available, because `create_launch` took no delay
+// at all and there was no chain figure to mirror. The creator's launch timer
+// existed only in this column, enforced only by /whitelist/check, whose callers
+// are all UI components; a buy sent straight to the program ignored it.
+//
+// S1+S3 put `trading_starts_at` on chain and made every swap path refuse before
+// it, so the hours derivation is now the FALLBACK and the chain is the primary.
+// Binding only the fallback is what let the Robinhood primary be replaceable by
+// a constant while its gate stayed green — the same hole, so the same shape of
+// check, on the other chain.
+{
+  const wl = stripComments(
+    read("src/app/api/launchpad/whitelist/check/route.ts")
+  );
+  const pipeline = stripComments(read("src/lib/solana/launchPipeline.ts"));
+  const programs = stripComments(read("src/lib/solana/programs.ts"));
+
+  check(
+    /launchOpensAt = t \* 1000 > Date\.now\(\) \? new Date\(t \* 1000\) : null/.test(metaSrc),
+    "Solana: launchOpensAt MIRRORS the chain's trading_starts_at, not a second computation of it"
+  );
+  check(
+    /tradingStartsAt\?: number;/.test(metaSrc),
+    "and the route accepts the chain figure it mirrors"
+  );
+  // The fallback must be REACHABLE ONLY when the chain figure is absent. Without
+  // this, both derivations could run and the last write would win silently —
+  // which is two authorities again, just ordered.
+  check(
+    /h > 0 && body\.tradingStartsAt == null/.test(metaSrc),
+    "and the hours derivation is the FALLBACK, guarded on the chain figure being absent"
+  );
+
+  // The timer has to reach the PROGRAM, or the column above mirrors a field
+  // nothing ever sets and the whole path quietly returns to advisory.
+  check(
+    /delay_seconds: u32/.test(programs) || /delaySeconds: number;/.test(programs),
+    "Solana: the create_launch builder takes delay_seconds at all"
+  );
+  check(
+    /encodeU32\(args\.delaySeconds\)/.test(programs),
+    "and ENCODES it into the instruction data — scripts/verify-client-ordinals.ts §2c pins the byte count"
+  );
+  check(
+    /Math\.round\(\(input\.launchTimerHours \?\? 0\) \* 3600\)/.test(pipeline),
+    "and the pipeline sends launchTimerHours to the program, in seconds"
+  );
+  {
+    // THREE sites, because this file's own history says a field added to the
+    // type and the caller is still dropped by the wire literal that does not
+    // name it — and tsc cannot see it.
+    const sites = (pipeline.match(/tradingStartsAt/g) ?? []).length;
+    check(
+      sites >= 4,
+      `and the pipeline carries the chain's answer through every site (found ${sites}, want >= 4)`
+    );
+  }
+
+  // The route the founder named. It read TokenLaunch.launchOpensAt, a column
+  // with no authority behind it; it must read the chain now, and must NOT be
+  // able to fall back to the column — so the SELECT must not contain it.
+  check(
+    /decodeMarketAccount/.test(wl) && /deriveSigmaMarket/.test(wl),
+    "Solana: /whitelist/check resolves the open from the CHAIN"
+  );
+  check(
+    /market\.tradingStartsAt/.test(wl),
+    "and reads trading_starts_at specifically, not some other market field"
+  );
+  // ⚠️ THE CALL SITE, NOT THE DEFINITION — measured, not assumed.
+  // Falsifying the three checks above by restoring the advisory derivation left
+  // them GREEN: `readOpenFromChain` was still declared in the file, merely no
+  // longer called, and a regex for its body cannot tell a live reader from dead
+  // code. Only the prisma-select check below caught it. Bind the USE.
+  check(
+    /const open = await readOpenFromChain\(mint\)/.test(wl),
+    "and the chain reader is actually CALLED, not merely defined in the file"
+  );
+  check(
+    /if \(open\.opensAt\) \{/.test(wl),
+    "and its answer is what the refusal branches on"
+  );
+  check(
+    !/launchOpensAt/.test(wl),
+    "and cannot reach the launchOpensAt column at all — not even in its prisma select"
+  );
+  // Three outcomes, not two: could-not-tell must be its own answer and must be
+  // visible to the caller, or a silent pass is indistinguishable from a check.
+  check(
+    /openUnverified/.test(wl),
+    "and an unreachable RPC is reported as could-not-tell, not folded into open"
+  );
+}
+
 console.log(
   failures === 0
     ? "\nRobinhood NFT + token create path: all structural checks passed.\n"

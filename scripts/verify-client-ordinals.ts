@@ -73,7 +73,26 @@ const check = (ok: boolean, msg: string, detail?: string) => {
 };
 
 type IdlAccount = { name: string; signer?: boolean; writable?: boolean; optional?: boolean };
-type Idl = { address: string; instructions: { name: string; accounts: IdlAccount[] }[] };
+type IdlType =
+  | string
+  | { option: IdlType }
+  | { vec: IdlType }
+  | { array: [IdlType, number] }
+  | { defined: { name: string } };
+type IdlArg = { name: string; type: IdlType };
+type IdlTypeDef = {
+  name: string;
+  type: {
+    kind: string;
+    variants?: { name: string; fields?: unknown }[];
+    fields?: { name: string; type: IdlType }[];
+  };
+};
+type Idl = {
+  address: string;
+  instructions: { name: string; accounts: IdlAccount[]; args?: IdlArg[] }[];
+  types?: IdlTypeDef[];
+};
 
 function loadIdl(file: string): Idl | null {
   const p = path.join(ROOT, "target/idl", file);
@@ -162,7 +181,7 @@ type Case = { ix: string; idl: Idl; build: () => TransactionInstruction; via: st
 
 const CASES: Case[] = [
   { ix: "create_launch", idl: lpIdl, via: "buildCreateLaunchInstruction",
-    build: () => lp.buildCreateLaunchInstruction({ mint: MINT, creator: CREATOR, mode: 0, whitelistRoot: new Uint8Array(32) }) },
+    build: () => lp.buildCreateLaunchInstruction({ mint: MINT, creator: CREATOR, mode: 0, whitelistRoot: new Uint8Array(32), delaySeconds: 0 }) },
   { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (bigRedEnabled: false)",
     build: () => lp.buildBuyInstruction({ mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR, solIn: 1n, minTokensOut: 0n, proof: [] }) },
   { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (bigRedEnabled: true)",
@@ -421,6 +440,153 @@ console.log("\n── 2b. The quote slots carry the RIGHT ACCOUNTS, not just the
       `  └ ${ixName.padEnd(14)} and the vault + trader slots are writable`,
       notWritable.join(", "));
   }
+}
+
+/* ── 2c. ARGUMENT BYTES ────────────────────────────────────────────────────────
+ *
+ * ⚠️ THE DIMENSION THIS GATE DID NOT HAVE, AND THE BREAK THAT PROVED IT.
+ * Everything above compares ACCOUNTS. `create_launch` gained `delay_seconds: u32`
+ * and `buildCreateLaunchInstruction` was not moved, so it emitted 41 bytes of
+ * instruction data — disc(8) + LaunchMode(1) + [u8;32](32) — against a program
+ * that wanted 45. Anchor deserialises args with borsh `try_from_slice`, which
+ * needs the exact arg bytes, so EVERY launch from the web app failed on chain.
+ * Sections 1, 2, 2b and 3 were all green: the account list never changed.
+ *
+ * It is the same failure shape the header of this file describes for the Big Red
+ * slots, one dimension across — hand-written wire format against a program that
+ * moved — so it belongs in the same gate rather than a new one.
+ *
+ * ⚠️ AND IT MEASURES A BOUND, NOT ALWAYS AN EQUALITY, WHICH IS REPORTED.
+ * `option` payloads, `vec` lengths and `string` bytes depend on the VALUES a
+ * builder is handed, so an instruction carrying one is lower-bounded only and
+ * says so in its row. A fully fixed-size arg list is checked for EXACT equality.
+ * A type the sizer cannot compute is a FAILURE asking for the sizer to be
+ * extended — never a skip, because a skipped case is indistinguishable from a
+ * passing one.
+ */
+console.log("\n── 2c. Every builder emits the ARG BYTES its instruction declares ──");
+{
+  /** Borsh size of a fixed-width IDL type, or null when it depends on a value. */
+  function fixedSize(t: IdlType, idl: Idl): number | null {
+    if (typeof t === "string") {
+      switch (t) {
+        case "bool": case "u8": case "i8": return 1;
+        case "u16": case "i16": return 2;
+        case "u32": case "i32": case "f32": return 4;
+        case "u64": case "i64": case "f64": return 8;
+        case "u128": case "i128": return 16;
+        case "pubkey": case "publicKey": return 32;
+        default: return null;
+      }
+    }
+    if ("array" in t) {
+      const inner = fixedSize(t.array[0], idl);
+      return inner === null ? null : inner * t.array[1];
+    }
+    if ("defined" in t) {
+      const def = (idl.types ?? []).find((d) => d.name === t.defined.name);
+      if (!def) return null;
+      if (def.type.kind === "enum" && def.type.variants) {
+        // A C-like enum is one discriminant byte. A variant carrying fields is
+        // not, and falls through to null → reported as unsizable.
+        return def.type.variants.every((v) => v.fields === undefined) ? 1 : null;
+      }
+      if (def.type.kind === "struct" && def.type.fields) {
+        // ⚠️ ADDED BECAUSE THE SIZER REFUSED RATHER THAN SKIPPED, which is the
+        // whole design: diamonds' `DelegateV2Args` (173 bytes) and
+        // `TransferV2Args` (141) are plain fixed-size structs, and the first run
+        // of this section FAILED on both with "extend fixedSize()". A sizer that
+        // had returned null-as-skip would have left the two biggest hand-rolled
+        // arg blobs in the repo measured by nothing at all.
+        let total = 0;
+        for (const f of def.type.fields) {
+          const n = fixedSize(f.type, idl);
+          if (n === null) return null;
+          total += n;
+        }
+        return total;
+      }
+      return null;
+    }
+    return null; // option / vec — variable, handled by the caller
+  }
+
+  /** [minimum bytes, exact?] for one instruction's whole arg list. */
+  function argBytes(args: IdlArg[], idl: Idl): { min: number; exact: boolean; unsizable: string[] } {
+    let min = 0;
+    let exact = true;
+    const unsizable: string[] = [];
+    for (const a of args) {
+      const t = a.type;
+      if (typeof t === "object" && "option" in t) {
+        min += 1; // the None discriminant; Some adds its payload
+        exact = false;
+        continue;
+      }
+      if (typeof t === "object" && "vec" in t) {
+        min += 4; // the u32 element count; elements add their own bytes
+        exact = false;
+        continue;
+      }
+      if (t === "string" || t === "bytes") {
+        min += 4;
+        exact = false;
+        continue;
+      }
+      const n = fixedSize(t, idl);
+      if (n === null) {
+        unsizable.push(`${a.name}: ${JSON.stringify(t)}`);
+        exact = false;
+        continue;
+      }
+      min += n;
+    }
+    return { min, exact, unsizable };
+  }
+
+  const argRows: string[] = [];
+  let argCases = 0;
+  let exactCases = 0;
+  for (const c of CASES) {
+    const spec = c.idl.instructions.find((i) => i.name === c.ix);
+    if (!spec) continue; // already failed in section 2
+    let built: TransactionInstruction;
+    try {
+      built = c.build();
+    } catch {
+      continue; // already failed in section 2
+    }
+    const { min, exact, unsizable } = argBytes(spec.args ?? [], c.idl);
+    if (unsizable.length > 0) {
+      check(false, `${c.ix.padEnd(14)} arg types this gate cannot size`,
+        `${unsizable.join(", ")}\n` +
+        `        EXTEND fixedSize() in this file. An arg the sizer skips is an arg\n` +
+        `        nothing checks, which is how create_launch lost delay_seconds.`);
+      continue;
+    }
+    argCases += 1;
+    const want = 8 + min; // 8-byte Anchor discriminator
+    const got = built.data.length;
+    const ok = exact ? got === want : got >= want;
+    if (exact) exactCases += 1;
+    check(ok,
+      `${c.ix.padEnd(14)} ${String(got).padStart(3)} data bytes from ${c.via}` +
+        (exact ? "" : "  (lower bound)"),
+      ok ? undefined :
+      `PROGRAM WANTS ${exact ? "EXACTLY" : "AT LEAST"} ${want} BYTES, CLIENT SENDS ${got}. Anchor deserialises\n` +
+      `        args with borsh try_from_slice, so a short or long buffer fails the whole\n` +
+      `        instruction on chain with no hint about which arg moved.\n` +
+      `        program args: ${(spec.args ?? []).map((a) => `${a.name}:${JSON.stringify(a.type)}`).join(" ")}`);
+    argRows.push(`  ${ok ? "✓" : "✗"} ${c.ix.padEnd(14)} ${String(got).padStart(3)}/${exact ? "=" : "≥"}${String(want).padEnd(3)}  ${c.via}`);
+  }
+  for (const r of argRows) console.log(r);
+  // NON-VACUITY, both halves. A sizer that quietly returned null for everything
+  // would leave zero cases measured and every check above unexecuted; a run with
+  // no EXACT case would be lower bounds only, which cannot catch an added arg.
+  check(argCases >= 6, `  └ ${argCases} builder(s) had their arg bytes measured`,
+    `expected at least the 6 sigma-launchpad/dex cases that existed when this was written`);
+  check(exactCases >= 1, `  └ and ${exactCases} of them are EXACT, not lower bounds`,
+    `every case is variable-length, so nothing here can catch an arg being ADDED`);
 }
 
 console.log("\n── 3. The comparison is not vacuous ──");

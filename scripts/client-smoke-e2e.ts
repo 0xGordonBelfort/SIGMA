@@ -77,6 +77,9 @@ async function main() {
     creator: payer.publicKey,
     mode: LAUNCH_MODE_FAIR_LAUNCH,
     whitelistRoot: ZERO_WHITELIST_ROOT,
+    // Open immediately: this script buys on the market it just created, and
+    // any delay would make the program refuse that buy with TradingNotOpen.
+    delaySeconds: 0,
   });
   await sendAndConfirmTransaction(connection, new Transaction().add(createIx), [
     payer,

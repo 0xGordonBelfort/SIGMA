@@ -474,7 +474,14 @@ export const LAUNCH_MODE_PRESALE_WHITELIST = 2;
  *  non-whitelist modes (the program zeroes it anyway for those). */
 export const ZERO_WHITELIST_ROOT: Uint8Array = new Uint8Array(32);
 
-/** sigma_launchpad::create_launch(mode: LaunchMode, whitelist_root: [u8;32]).
+/** MAX_LAUNCH_DELAY_SECONDS (constants.rs). The program refuses anything
+ *  above this with `DelayTooLong`, and the bound is lifted twice over from
+ *  the same product decision: /api/launchpad/metadata rejects
+ *  launchTimerHours outside 0..24, and EVM's MAX_LAUNCH_DELAY is 24 hours. */
+export const MAX_LAUNCH_DELAY_SECONDS = 86_400;
+
+/** sigma_launchpad::create_launch(mode: LaunchMode, whitelist_root: [u8;32],
+ *  delay_seconds: u32).
  *  NOTE: `mint` and `creator` are both SIGNERS — the transaction must be
  *  partial-signed with the fresh mint Keypair before the wallet signs. */
 export function buildCreateLaunchInstruction(args: {
@@ -484,6 +491,21 @@ export function buildCreateLaunchInstruction(args: {
   mode: number;
   /** 32 raw bytes; ZERO_WHITELIST_ROOT for non-whitelist launches. */
   whitelistRoot: Uint8Array;
+  /** ⚠️ REQUIRED, AND NOT OPTIONAL-WITH-A-ZERO-DEFAULT ON PURPOSE.
+   *
+   *  `delay_seconds` was appended to `create_launch` and this builder was not
+   *  moved, so it emitted 41 bytes of instruction data against a program that
+   *  wanted 45: disc(8) + mode(1) + root(32) vs + u32(4). Anchor deserialises
+   *  args with borsh `try_from_slice`, which needs the EXACT arg bytes, so
+   *  every launch from the web client failed on chain — the same shape as the
+   *  Big Red slot regression that verify-client-ordinals was written for, one
+   *  dimension across. That gate compared ACCOUNTS and never ARGS; it does
+   *  both now (§ARGS).
+   *
+   *  A default of 0 would have compiled every call site silently and made the
+   *  creator's launch timer a no-op on Solana while the UI still offered it.
+   *  Required means the compiler names every site that has to decide. */
+  delaySeconds: number;
   /** Token program that will OWN the newly created mint — TOKEN_PROGRAM_ID
    *  (legacy, the default) or TOKEN_2022_PROGRAM_ID. This is the single switch
    *  that makes a launch a Token-2022 launch. */
@@ -492,6 +514,18 @@ export function buildCreateLaunchInstruction(args: {
   if (args.whitelistRoot.length !== 32) {
     throw new Error(
       `whitelist_root must be 32 bytes, got ${args.whitelistRoot.length}`
+    );
+  }
+  // Refused HERE as well as on chain. The program's `DelayTooLong` costs a
+  // signature and a round trip to say the same thing, and a non-integer would
+  // be silently truncated by encodeU32 rather than rejected.
+  if (
+    !Number.isInteger(args.delaySeconds) ||
+    args.delaySeconds < 0 ||
+    args.delaySeconds > MAX_LAUNCH_DELAY_SECONDS
+  ) {
+    throw new Error(
+      `delaySeconds must be an integer in 0..${MAX_LAUNCH_DELAY_SECONDS}, got ${args.delaySeconds}`
     );
   }
   const [config] = deriveSigmaConfig();
@@ -529,7 +563,9 @@ export function buildCreateLaunchInstruction(args: {
       concatBytes(
         IX_CREATE_LAUNCH_DISCRIMINATOR,
         encodeU8(args.mode),
-        args.whitelistRoot
+        args.whitelistRoot,
+        // u32 LE, matching `delay_seconds: u32` in create_launch's signature.
+        encodeU32(args.delaySeconds)
       )
     ),
   });
