@@ -1,5 +1,14 @@
 # OPS — Sidecar keep-alive
 
+> **PENDING DEPLOY — CREATE2 factory, mined and verified on chain 4663, NEVER DEPLOYED.**
+> Salt `0x…0ad5` → expected `0xd6bbbb600953e5778b080773912f695491ec0444`, via Arachnid
+> proxy `0x4e59b448…4956C`. Run `npx tsx scripts/evm/deploy-create2-factory.ts --deploy`
+> then `--verify=0xd6bbbb600953e5778b080773912f695491ec0444`. 4663 is **mainnet** and the
+> deploy needs a funded key — ask the founder first, never deploy unprompted. Also pending:
+> 2 of 4 Solana program keypairs mined (grind running, files in an EPHEMERAL scratchpad —
+> move them somewhere durable), and `feat/launch-guards` needs rebasing onto `d8731e6f`
+> (two files conflict: `programs/sigma-launchpad/src/lib.rs`, `tests/big-red.ts`).
+
 Sigma has **two long-running sidecars** that index chain activity and serve
 realtime. If either dies (crash *or* machine reboot), it stays dead silently and
 **trades / graduations stop indexing**. This doc gives you two ways to keep them
