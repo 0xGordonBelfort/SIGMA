@@ -21,6 +21,16 @@ quoted verbatim in the appendix: disqualification is **prospective only** (§3,
 is confirmed. §6 shrinks from eight open items to seven; forfeiture is no longer
 one of them. The suite grows from seventeen specs to twenty-two.
 
+**Revision 3 (2026-09-28).** Two more, also verbatim in the appendix. The floor
+is redefined: the wall applies only to wallets whose **current holdings are
+worth $500 or more**; below that a sell clips out in one transaction — **no
+wall, no tax, no tracking** (§4.6). It is measured on current holdings, not
+lifetime buys, so assumption A2 is retired. And disqualification is **per
+wallet and permanent**: a wallet that sells to zero and rebuys is still
+disqualified (§3). The suite grows to twenty-four specs. One new open item
+follows from stating a rule in dollars: how the contract values holdings (§6
+item 8, assumption A4).
+
 **Provenance.** The draft being written in the "Holder reflection and
 sell-throttle system" session (2026-09-28, chat only, nothing on disk) states the
 throttle as ONE gate — "may sell up to 20% of its current balance per 24-hour
@@ -61,7 +71,8 @@ bug.** The accumulator has exactly one source, §2.
 - `taxBps == 0` means **the feature is off**.
 - The tax is charged on swaps at the venue, in both directions — a buy pays it
   and a sell pays it (reading of "a swap pays … + Bagwork tax"; see §6 if the
-  founder means sells only).
+  founder means sells only). One exception: a sell by a wallet whose current
+  holdings are worth less than $500 clips out **untaxed** (§4.6).
 - It is the **sole funding source** of the reflection accumulator. Nothing else
   feeds the accumulator; the tax feeds nothing else.
 - **The creator never receives it**, has no claim on it, and has no path to it.
@@ -82,6 +93,10 @@ bug.** The accumulator has exactly one source, §2.
   applies to future earnings, never to what was already earned. Nothing a
   disqualified wallet stops earning goes to the creator; it stays with the
   pool's remaining eligible holders by the accumulator's own arithmetic.
+- Disqualification is **per wallet and permanent**. A disqualified wallet that
+  sells to zero and later rebuys is still disqualified: the new bag inherits
+  the old status. There is no path back to eligibility — not by time, not by
+  emptying the wallet, not by any admin or creator action (none exists).
 
 ## 4. The sell throttle — TWO gates, not one
 
@@ -106,7 +121,7 @@ the next sell opens a new window with a fresh base.
 > `test_hardWall_above20pct_reverts`, `test_hardWall_isCumulativeOnTheWindowBase`,
 > `test_hardWall_resetsAfter24h` and `test_disqualified_isStillBoundByTheHardWall`
 > fail under the remainder reading and pass under the window-open reading. The
-> other eighteen pass under both, which is right: they are not about the base.
+> other twenty pass under both, which is right: they are not about the base.
 
 ### 4.2 Gate 1 — the HARD WALL, 20%
 
@@ -114,9 +129,10 @@ Cumulative sells in the window may not exceed **20% of the base**. A sell that
 would push past it **reverts**. No override: no admin, no creator path, no
 exemption, and being disqualified does not lift it. Exactly 20% is allowed.
 
-The one thing that removes it is **the floor** (§4.6): a bag at or below 5% of
-the wallet's original buy is not walled at all. That is not an override — it is
-the rule's own boundary, and it is the holder's bag size, not anyone's decision.
+It applies only to a wallet whose **current holdings are worth $500 or more**
+(§4.6). Below that Bagwork does not see the sell at all. That is not an
+override — it is the rule's own boundary, and it is the holder's bag size, not
+anyone's decision.
 
 ### 4.3 Gate 2 — the SOFT LINE, 5%
 
@@ -128,13 +144,19 @@ than". Under 5%, reflections continue.
 Disqualification is **prospective only** (§3): it ends future earnings and
 leaves everything already earned claimable.
 
-It applies **regardless of bag size**. The floor (§4.6) lifts the wall, never
-the line: a wallet exiting a floor-lifted bag in one sell is over the line and
-is disqualified — prospectively — like any other wallet.
+It is measured only where Bagwork is tracking — a wallet whose current holdings
+are worth $500 or more (§4.6). A sub-floor sell is not tracked, so it cannot
+strike the line. (Revision 2 said the line applied "regardless of bag size".
+That was written against the old token-denominated floor and is superseded by
+"no tracking" below the $500 floor; the reading is flagged for confirmation in
+the appendix.)
 
-The 20% cap is absolute while the bag is above the floor. The 5% line is the
-disqualification trigger, always. They are two thresholds on one measured
-quantity, with two different consequences.
+Once struck, the line is **per wallet and permanent** (§3): the wallet stays
+disqualified through a full exit and any later rebuy.
+
+At or above the floor the 20% cap is absolute and the 5% line is the
+disqualification trigger. They are two thresholds on one measured quantity,
+with two different consequences. Below the floor, neither is measured.
 
 ### 4.4 Worked examples (base = 1,000 tokens)
 
@@ -150,9 +172,8 @@ quantity, with two different consequences.
 | 30, then 30 | both allowed | disqualified on the second (cumulative 60 > 50) |
 | 30, wait 24 h, 30 | both allowed | still eligible — new window, new base |
 
-Every row above is a bag **above the floor** (§4.6): the original buy is also
-1,000 tokens, so the bag never drops to 50. Below that, gate 1's column changes
-and gate 2's does not.
+Every row above is a wallet **at or above the $500 floor** (§4.6): the bag is
+worth well over $500 throughout. Below the floor neither column applies.
 
 The un-conflation in one line: **a 15% sell succeeds and disqualifies; a 25%
 sell reverts and does not.**
@@ -161,47 +182,57 @@ sell reverts and does not.**
 
 Never throttled, never disqualifying. The throttle is a **sell** throttle.
 
-### 4.6 The floor lifts the cap
+### 4.6 The floor — $500 of current holdings
 
-Without this, a holder who has sold down to dust is walled for ever: at 20% of
-a shrinking window base per day, a bag never reaches zero. So:
+Without a floor a holder who has sold down to dust is walled for ever: at 20%
+of a shrinking window base per day, a bag never reaches zero. The floor is a
+dollar figure on the bag as it stands, and it switches the whole mechanism off
+beneath it:
 
-- **Original buy** — the wallet's original buy amount, in tokens (assumption A2).
-- **The floor** — 5% of the original buy.
-- **Above the floor** (bag > floor): gate 1 applies in full.
-- **At or below the floor** (bag ≤ floor): **gate 1 is removed entirely.** The
-  holder may exit the remainder in a single transaction, whatever the window
-  has already counted — a wallet that hit the wall with the very sell that
-  crossed the floor sells the rest immediately, in the same window.
-- Evaluated per sell, on the bag **before** the sell. "Five percent or below"
-  is inclusive: a bag of exactly 5% is unwalled.
-- **The line is not lifted.** Gate 2 applies regardless of bag size. A 100%
-  exit from a floor-lifted bag is more than 5% of the window base and
-  disqualifies — prospectively (§3), so what was earned stays claimable.
-- Buying back above the floor re-applies gate 1. The window's cumulative count
-  is unchanged by buys (§4.1), so a wallet that exited inside a window and buys
-  back in waits for the next window before it can sell again.
+- **The wall applies only to a wallet whose current holdings are worth $500
+  or more.** "$500 or more" is inclusive: a bag worth exactly $500.00 is
+  walled.
+- **Below $500 a sell clips out in one transaction — no wall, no tax, no
+  tracking.** Bagwork does not see it: the sell pays no Bagwork tax, is not
+  counted against a window, does not open one, and does not move the 5% line.
+  The venue's platform fee is unaffected (§1): the exemption is Bagwork's, and
+  Bagwork does not reach the platform fee.
+- **Measured on current holdings**, at the moment of each sell, on the bag
+  **before** the sell. Not on lifetime buys — revision 2's assumption A2 is
+  retired, and nothing about a wallet's history needs recording for the floor.
+- **The rules compose.** A walled sell that lands the bag below $500 is
+  tracked (and disqualifies if it is over the line); from there the remainder
+  clips out, untaxed and untracked, in the same window whose wall the crossing
+  sell exhausted.
+- **Disqualification is untouched by the floor.** A disqualified wallet below
+  $500 clips out like any other; its status persists (§3), and a rebuy at or
+  above $500 is walled and still disqualified.
+- A wallet whose holdings rise to $500 or more — by buying, or by the price
+  moving — is tracked from its next sell.
 
-> Assumption A2 — "original buy amount" is the wallet's LIFETIME total of tokens
-> acquired through venue buys; a later buy raises it. A wallet that acquired
-> tokens only by transfer has an original buy of zero, and no non-empty bag is
-> at or below 5% of zero: such a wallet is walled until empty. That is the
-> fail-closed direction, and the reason this reading is preferred over "the
-> first buy only" (under which a 1-token first buy would make the floor
-> unreachable and a large first buy followed by transfers-in would make it
-> trivial). The suite funds each wallet with ONE buy, so every test holds under
-> either reading. Confirm.
+> Assumption A4 — valuation. The rule is stated in dollars and the chain cannot
+> read dollars. The venue's spot price turns tokens into quote units; turning
+> quote units into dollars needs a rate — exact for a dollar-pegged quote, a
+> policy reference or an oracle otherwise. Which rate, and whether the $500 is
+> fixed in quote units at creation (this repo's pattern for USD-denominated
+> on-chain parameters: `scripts/evm/deploy-launchpad.ts` derives `minBuyQuote`
+> from a USD floor and an operator-supplied rate) or read live, is a mechanism
+> decision this spec does not make (§6 item 8). The suite pins the rule against
+> the CONTRACT'S OWN valuation of a wallet and leaves the mechanism to the
+> binding. The $500 itself is decided; confirm the mechanism when it is chosen.
 
-Worked examples (original buy = 1,000 tokens; the window base is the bag when
-the window opened):
+Worked examples (the window base is the bag when the window opened):
 
-| Bag before the sell | Sells | Gate 1 | Gate 2 |
-| --- | --- | --- | --- |
-| 60 (6%), fresh window | 60 | **reverts**: above the floor, and 60 > 20% of 60 | — |
-| 60 (6%), fresh window | 12 | allowed (exactly 20%); bag is now 48, at or below the floor | disqualified (12 > 5% of 60) |
-| 48, same window | 48 | **allowed**: the cap is gone; the exhausted wall no longer matters | already disqualified |
-| 50 (exactly 5%), fresh window | 50 | allowed: the boundary is inclusive | disqualified (100% > 5%) |
-| 50 (exactly 5%), still eligible | 2 | allowed | still eligible (4%): the line keeps measuring |
+| Holdings before the sell | Sells | Gate 1 | Gate 2 | Bagwork tax |
+| --- | --- | --- | --- | --- |
+| $2,000 | 25% | **reverts** | — | — |
+| $2,000 | 20% | allowed | disqualified | charged |
+| $600 | 20% ($120) | allowed; the bag is now ~$480, below the floor | disqualified | charged |
+| ~$480, same window | 100% | **allowed**: no wall | not measured (already disqualified either way) | **none** |
+| $300, never sold before | 100% | allowed: no wall | not measured — still eligible | none |
+| $300, again the same day | 100% | allowed: nothing was tracked | still eligible | none |
+| that wallet, next day, rebuys $2,000 | 25% | **reverts**: walled again | — | — |
+| a disqualified wallet, sold to zero, rebuys $2,000 | 20% | allowed | still disqualified: the bag inherits it | charged |
 
 ## 5. Invariants, and the test that pins each
 
@@ -225,16 +256,20 @@ the window opened):
 | I16 | the two gates are distinct | `test_gatesAreDistinct_15pctDisqualifies_25pctReverts` |
 | I17 | a disqualified wallet is still walled | `test_disqualified_isStillBoundByTheHardWall` |
 | I18 | disqualification is prospective: the pre-breach balance is claimed in full, then nothing more accrues | `test_disqualification_isProspective_accruedStaysClaimable` |
-| I19 | above the floor, a 25% sell reverts | `test_floor_wallHoldsAboveTheFloor_25pctReverts` |
-| I20 | at or below the floor, a 100% exit succeeds in one sell | `test_floor_liftsTheCap_belowTheFloor_100pctExitSucceeds` |
-| I21 | the floor is inclusive: exactly 5% of the original buy is unwalled | `test_floor_isInclusive_exactly5pctOfOriginalBuy_liftsTheCap` |
-| I22 | the floor lifts the wall, not the line | `test_floor_doesNotLiftTheLine_a100pctExitStillDisqualifies` |
+| I19 | at or above $500, a 25% sell reverts | `test_floor_wallHoldsAtOrAbove500Usd_25pctReverts` |
+| I20 | below $500, the whole bag clips out in one sell | `test_floor_below500Usd_clipsOutInOneSell` |
+| I21 | below $500, no Bagwork tax; the platform fee is unaffected | `test_floor_below500Usd_paysNoTax_platformFeeUnchanged` |
+| I22 | below $500, nothing is tracked: no disqualification, repeat clip-outs inside 24 h | `test_floor_below500Usd_isNotTracked_noDisqualification` |
+| I23 | the wall lands a bag below the floor; the remainder clips out untaxed in the same window | `test_floor_theWallLandsBelowIt_thenTheRemainderClipsOut` |
+| I24 | disqualification is per wallet: a rebuy after selling to zero inherits it | `test_disqualification_isPerWallet_aRebuyInheritsIt` |
 
 ## 6. Open decisions — NOT decided by this spec
 
 Stated so the implementer asks rather than assumes. None of them changes §1–§4.
 The founder confirmed on 2026-09-28 that these seven are still open; forfeiture,
-which was the eighth, is decided (§3: prospective only) and removed.
+which was the eighth, is decided (§3: prospective only) and removed. Revision 3
+adds an eighth of its own, item 8 — new, not on the founder's list, and not
+resolved here.
 
 1. **Chain.** The natural home is EVM: `contracts/evm/SigmaLaunchToken.sol`
    already models creation-time immutables with a creator who holds no
@@ -250,8 +285,8 @@ which was the eighth, is decided (§3: prospective only) and removed.
 4. **Sells vs. transfers.** The throttle measures venue sells. A wallet-to-wallet
    transfer to a fresh wallet that then sells is an evasion; whether transfers
    count, or fresh wallets inherit a window, is open. The floor (§4.6) adds a
-   second angle: transfers out shrink the bag toward the floor without any sell
-   being counted.
+   second angle: a bag split across wallets each worth under $500 clips out
+   piece by piece, untracked and untaxed.
 5. **Tax direction.** §2 reads "a swap pays" as both directions. If the tax is
    sells-only, say so; the executable spec's buy-side tax assertions then change.
 6. **Feature off.** §2 says `taxBps == 0` turns the feature off. The executable
@@ -264,6 +299,11 @@ which was the eighth, is decided (§3: prospective only) and removed.
    not the platform fee — but it is money to holders, and the gate scans by
    word. Per CLAUDE.md, when the contract lands that gate is updated
    deliberately, not read as a break.
+8. **Valuing holdings in dollars (new in revision 3).** The floor is $500 of
+   current holdings and the chain cannot read dollars. Spot price from the
+   venue, then quote-to-dollar by a pegged assumption, a policy reference, or
+   an oracle; fixed in quote units at creation or read live. Assumption A4
+   states what the suite pins meanwhile. Not decided here.
 
 ## 7. What this spec does not change
 
@@ -322,5 +362,23 @@ is the conflation the second block corrects. §4 is the corrected reading.
 > direction, whether zero tax disables the throttle, cashback-premise gate,
 > transfers versus sells, venue recognition, chain.
 
-Decision 1 is §3 and §4.3; decision 2 is §4.6. The seven items named open are
-§6, in full.
+Decision 1 is §3 and §4.3; decision 2 is §4.6 as it stood in revision 2. The
+seven items named open are §6, in full.
+
+### Decisions (2026-09-28, revision 3)
+
+> Floor: the wall only applies to wallets whose current holdings are five
+> hundred dollars or more. Anything below that clips out in one sell — no
+> wall, no tax, no tracking. The floor is measured on current holdings, not
+> lifetime buys, so A2 is retired.
+
+> Inheritance: disqualification is permanent and per-wallet. A disqualified
+> wallet that sells to zero and later rebuys is still disqualified — the new
+> bag inherits the old status. No path back to eligibility.
+
+The floor is §4.6 and supersedes revision 2's; inheritance is §3 and §4.3. One
+reading is flagged for confirmation: "no tracking" is taken to mean a sub-floor
+sell cannot strike the 5% line, which retires revision 2's "the line applies
+regardless of bag size" (a sentence written against the old token-denominated
+floor). If the line is meant to measure sub-floor sells after all, §4.3, §4.6
+and specs I22 and I23 change; nothing else does.
