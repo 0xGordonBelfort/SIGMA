@@ -78,10 +78,31 @@ alive.
   `ELEVENLABS_*`). It does **not** need the root `.env`. Always run it with
   `cwd = server/`.
 
-Secrets never live in git: committed files use `__PLACEHOLDER__` tokens or
-source the untracked `.env` at runtime. Rendered plists (with real values) are
-written to `~/Library/LaunchAgents/` — **outside** the repo — and `logs/` +
-`ops/launchd/*.plist` are gitignored.
+Secrets are *designed* not to live in git: committed files use
+`__PLACEHOLDER__` tokens or source the untracked `.env` at runtime. Rendered
+plists (with real values) are written to `~/Library/LaunchAgents/` —
+**outside** the repo — and `logs/` + `ops/launchd/*.plist` are gitignored.
+
+> ⚠️ **THIS PARAGRAPH USED TO CLAIM "Secrets never live in git", AND THAT WAS
+> FALSE FOR 17 DAYS.** A live Helius API key sat in plaintext in
+> `DEVNET_BETA_SOP.md:48` — inside a copy-pasteable "revive the indexer"
+> command, in the file most likely to be read by someone new — from `8aeb6226`
+> (2026-09-12) until it was scrubbed on 2026-09-29. A flat assurance in prose is
+> what stopped anyone from looking, which is the more expensive half of the
+> mistake.
+>
+> The design is now **enforced rather than asserted**:
+> `npm run verify:secrets` (`scripts/verify-no-committed-secrets.mjs`, in
+> `verify:all`) sweeps every tracked text file and fails on any credential
+> literal, with findings printed redacted so the scanner cannot itself become
+> the leak.
+>
+> **That gate keeps credentials out of FUTURE commits and nothing more.** The
+> Helius key remains in git history and in every clone taken before the scrub,
+> so it must be treated as disclosed and rotated at Helius. History was
+> deliberately NOT rewritten — that changes every commit hash from 8aeb6226
+> onward and breaks all clones and worktrees, while still not un-leaking
+> anything.
 
 ---
 
