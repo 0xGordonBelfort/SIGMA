@@ -472,6 +472,15 @@ describe("Big Red V2 — accrual, config & reclaim", () => {
     const vault = bigRedVaultPda(mint);
     const before = await connection.getBalance(vault);
 
+    // ⚠️ PAST THE SNIPE WINDOW, DELIBERATELY. S1 charges a decaying fee on the
+    // first SNIPE_FEE_WINDOW_SECONDS of a market, cut from the gross BEFORE the
+    // trade fee — so inside it the creator's 0.50% is 0.50% of what survives
+    // the tax, not of `solIn`. This spec measures the REDIRECT, not the fee
+    // schedule; when the fee landed it read 25,250,000 against the expected
+    // 50,000,000, which is 0.50% x the 4,950 bps tier exactly. The assertion
+    // below is unchanged — only the clock is.
+    await new Promise((r) => setTimeout(r, 4200));
+
     const solIn = sol(10);
     await buy(buyer, mint, solIn);
 
@@ -2925,15 +2934,444 @@ describe("S1+S3 — the open gate and the snipe fee, anchored together", () => {
     );
   });
 
-  // ⚠️ THE COUPLING TEST LANDS WITH S1'S FEE, IN THE NEXT COMMIT ON THIS BRANCH.
-  // "the snipe fee charges the opening rate in the first seconds after a delayed
-  // open" cannot pass until the fee is actually charged, and committing it red would
-  // be committing on red. It is written and waiting: a 10-second delay, a buy at the
-  // open, a buy 3.5s later, and an assertion that the first bought an order of
-  // magnitude less. That assertion is the one that would be UNSATISFIABLE if the fee
-  // were anchored to creation instead of to trading_starts_at — which is why the
-  // anchor is already in place here, in the same layout change, rather than waiting
-  // for the fee to arrive.
+  // ── S1 — THE DECAYING SNIPE FEE ────────────────────────────────────────────
+  //
+  // 99% at the open, halving each whole second, hard zero from 3s. Mirrored bit
+  // for bit from SigmaBondingCurve.snipeTaxBps, and anchored to
+  // `trading_starts_at` rather than to creation — which is the coupling the
+  // third spec below makes executable rather than asserted in a comment.
+  //
+  // It accrues to `lp_fee_reserve`, which is EVM's `snipeTaxToLp` deploy
+  // default: what the snipers pay seeds the pool the market graduates into.
+  // There is deliberately NO flag here. EVM's is an immutable constructor
+  // argument; the Solana twin would be a Config field, which is a second layout
+  // change and a parameter with no product decision behind it.
+
+  type Snap = Awaited<ReturnType<typeof snap>>;
+
+  /** One consistent view of every account a buy moves. */
+  async function snap(mint: PublicKey, buyer: PublicKey, creator: PublicKey) {
+    const market = marketPda(mint);
+    const m = await lpAccount.market.fetch(market);
+    return {
+      curve: BigInt(m.realSolReserves.toString()),
+      lp: BigInt(m.lpFeeReserve.toString()),
+      treas: BigInt(m.protocolFeeReserve.toString()),
+      tokensLeft: BigInt(m.realTokenReserves.toString()),
+      // ⚠️ NO EXPLICIT COMMITMENT, AND THAT IS THE WHOLE FIX. `fetch` above reads
+      // at the provider's commitment, which Anchor defaults to "processed";
+      // asking getBalance for "confirmed" reads a LAGGING view, so the account
+      // deltas were real while every wallet delta came back zero. Two levels in
+      // one snapshot is the defect — not which level.
+      marketLamports: BigInt(await connection.getBalance(market)),
+      buyerLamports: BigInt(await connection.getBalance(buyer)),
+      creatorLamports: BigInt(await connection.getBalance(creator)),
+      // ⚠️ RENT, NOT A FEE, AND IT HAS TO BE NAMED RATHER THAN TOLERATED.
+      // `buy` carries `contribution` as init_if_needed (lib.rs Buy, ordinal 8),
+      // so a buyer's FIRST purchase on a market also funds an 82-byte PDA out of
+      // their own wallet: (128 + 82) x 6960 = 1,461,600 lamports. The
+      // conservation assertion below came up exactly that much short, and the
+      // wrong repair is a bigger tolerance — a tolerance that swallows 1.46e6
+      // also swallows a real leak. Snapshot the account instead.
+      contributionLamports: BigInt(
+        await connection.getBalance(contributionPda(market, buyer))
+      ),
+    };
+  }
+
+  /** What the program actually charged, derived from ON-CHAIN DELTAS ALONE.
+   *
+   *  Never from the implementation's own arithmetic: a test that recomputes the
+   *  formula under test agrees with itself by construction, which is precisely
+   *  how verify-quote-registry passed a wrong graduation bar for three review
+   *  rounds. `fee` is recovered from the creator's leg, the one slice that
+   *  actually leaves during bonding — floor(fee * 50/130), so the recovery
+   *  carries up to ~3 lamports of rounding. Every assertion below separates by
+   *  1e8 lamports or more. */
+  function charges(before: Snap, after: Snap) {
+    const dCurve = after.curve - before.curve; // sol_for_curve
+    const dLp = after.lp - before.lp; // lp_cut + snipe_fee
+    const dTreas = after.treas - before.treas; // referral + treasury legs
+    const creatorPaid = after.creatorLamports - before.creatorLamports;
+    // ⚠️ THE FLOOR THAT CAUGHT THIS HELPER LYING. The creator's leg moves on
+    // every fee-bearing buy, so a zero here is a STALE SNAPSHOT, not a free
+    // trade — and a stale snapshot makes `fee` zero, `lpCut` zero with it, and
+    // `snipe = dLp - 0` just the LP leg. Which reads as a fee being charged
+    // when none is: four of these specs passed green against a program with no
+    // snipe fee in it at all, the first time they ran. See `buySettled`.
+    assert.isTrue(
+      creatorPaid > 0n,
+      "STALE SNAPSHOT: the creator's fee leg did not move on a buy, so every number " +
+        "derived from it is zero and `snipe` collapses to the LP leg — a false PASS, " +
+        "not a false fail. Read balances only after the tx is confirmed."
+    );
+    const fee = (creatorPaid * 130n) / 50n;
+    const lpCut = (fee * 20n) / 130n;
+    return {
+      dCurve,
+      dLp,
+      dTreas,
+      creatorPaid,
+      fee,
+      snipe: dLp - lpCut,
+      charged: dCurve + fee, // the gross the curve actually consumed
+      marketDelta: after.marketLamports - before.marketLamports,
+    };
+  }
+
+  /** Sleep until the VALIDATOR'S clock passes the market's open.
+   *
+   *  Wall clock is not the chain's clock, and a 3-second fee window has no room
+   *  for the drift between them — a blind setTimeout can land the "buy at the
+   *  open" spec after the fee it exists to observe has already expired. */
+  async function waitForOpen(mint: PublicKey) {
+    const openAt = Number((await lpAccount.market.fetch(marketPda(mint))).tradingStartsAt);
+    for (let i = 0; i < 200; i++) {
+      const t = await connection.getBlockTime(await connection.getSlot("confirmed"));
+      if (t !== null && t >= openAt) return;
+      await sleep(200);
+    }
+    throw new Error("the validator's clock never reached trading_starts_at");
+  }
+
+  /** A buy, durably landed before anything reads a balance.
+   *
+   *  ⚠️ THE FALSE PASS THIS PAIR OF FIXES CAME OUT OF, recorded because the
+   *  failure mode is invisible: on their first run FOUR of the specs below
+   *  passed GREEN against a program that charged no snipe fee at all.
+   *  `lpAccount.market.fetch` reads at the provider's commitment ("processed"
+   *  by Anchor default) while `snap` asked getBalance for "confirmed", which
+   *  LAGS it. Account deltas were real, every wallet delta was zero, so the
+   *  derived `fee` was zero, `lpCut` with it, and `snipe = dLp - 0` was just
+   *  the LP leg — a positive number, read as "a fee was charged".
+   *
+   *  `snap` now reads one level throughout; this confirms the write on top of
+   *  that, so the snapshot can never be taken mid-flight. */
+  async function buySettled(buyer: Keypair, mint: PublicKey, solIn: BN) {
+    const sig = await buy(buyer, mint, solIn);
+    await connection.confirmTransaction(sig, "confirmed");
+    return sig;
+  }
+
+  /** Airdrop past whatever a single faucet request will serve. */
+  async function fund(pubkey: PublicKey, amountSol: number) {
+    try {
+      await airdrop(pubkey, amountSol);
+    } catch {
+      let left = amountSol;
+      while (left > 0) {
+        const chunk = Math.min(1000, left);
+        await airdrop(pubkey, chunk);
+        left -= chunk;
+      }
+    }
+  }
+
+  it("the snipe fee fires at the open, and every lamport of it is funded", async () => {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await airdrop(buyer.publicKey, 60);
+    const mint = await createLaunch(creator, 0);
+    // Created BEFORE the snapshot so its rent is not mistaken for a charge.
+    await createAssociatedTokenAccountIdempotent(connection, buyer, mint, buyer.publicKey);
+    const before = await snap(mint, buyer.publicKey, creator.publicKey);
+    await buySettled(buyer, mint, sol(20));
+    const after = await snap(mint, buyer.publicKey, creator.publicKey);
+    const c = charges(before, after);
+
+    assert.isTrue(
+      c.snipe > 0n,
+      "NON-VACUITY FAILURE, which is not a pass: the buy landed with no snipe fee at " +
+        "all. Either the fee is not charged, or this tx took longer than the 3s window " +
+        "to confirm and the spec proved nothing. Re-run before reading it as a defect."
+    );
+    // HELD in the market PDA exactly as the LP and treasury legs are — accrued
+    // against lamports that actually arrived, not conjured into a counter.
+    assert.equal(
+      c.marketDelta.toString(),
+      (c.dCurve + c.dLp + c.dTreas).toString(),
+      "the market PDA's lamports moved by something other than the sum of the three " +
+        "reserves it tracks — the snipe fee was accrued without being funded"
+    );
+    // And nothing vanished: what left the buyer is what reached the market plus
+    // the single leg that leaves during bonding, to within signature fees.
+    const spent = before.buyerLamports - after.buyerLamports;
+    const rent = after.contributionLamports - before.contributionLamports;
+    assert.equal(
+      rent.toString(),
+      "1461600",
+      "the contribution PDA's rent is not the 82-byte exemption minimum — if this " +
+        "number moved, the residual below is absorbing something else too"
+    );
+    const slack = spent - (c.marketDelta + c.creatorPaid + rent);
+    // What is left is signature fees and nothing else: two transactions, at most
+    // four signatures, 5,000 lamports each. Four orders of magnitude below the
+    // smallest tax any firing tier can produce on this buy.
+    assert.isTrue(
+      slack >= 0n && slack <= 20_000n,
+      `buyer -${spent}, market +${c.marketDelta}, creator +${c.creatorPaid}, ` +
+        `contribution rent +${rent}: ${slack} lamports went somewhere unaccounted`
+    );
+  });
+
+  it("the fee decays to nothing — a buy past the window is untaxed", async () => {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await airdrop(buyer.publicKey, 60);
+    const mint = await createLaunch(creator, 0);
+    await createAssociatedTokenAccountIdempotent(connection, buyer, mint, buyer.publicKey);
+    await sleep(4200); // SNIPE_FEE_WINDOW_SECONDS is 3; this is past it
+    const before = await snap(mint, buyer.publicKey, creator.publicKey);
+    await buySettled(buyer, mint, sol(20));
+    const after = await snap(mint, buyer.publicKey, creator.publicKey);
+    const c = charges(before, after);
+    // The SMALLEST tier that can fire is 2475 bps, which on a 20-SOL buy is
+    // ~4.95e9 lamports. The bar here is 1e5 — four orders of magnitude above the
+    // rounding in `charges`, four below the smallest possible real tax.
+    assert.isTrue(
+      c.snipe < 100_000n,
+      `a buy 4s after the open still paid ${c.snipe} lamports of snipe fee — the ` +
+        "window does not close, so the fee is a permanent surcharge rather than an anti-snipe"
+    );
+  });
+
+  it("THE COUPLING: the fee is anchored to the OPEN, so a delayed launch still opens taxed", async () => {
+    // ⚠️ THIS IS THE SPEC THAT MAKES S1 AND S3 ONE CHANGE.
+    // The fee decays over 3 seconds. Anchored to CREATION, a launch delayed 8
+    // seconds opens with the tax already at zero, and this assertion is not
+    // merely failing — it is UNSATISFIABLE, for every delayed launch there will
+    // ever be. That is EVM's E3 defect in its Solana form, and the reason
+    // `trading_starts_at` had to exist before the fee could be charged at all.
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await airdrop(buyer.publicKey, 60);
+    const mint = await createLaunch(creator, 8);
+    await createAssociatedTokenAccountIdempotent(connection, buyer, mint, buyer.publicKey);
+    await waitForOpen(mint);
+    const before = await snap(mint, buyer.publicKey, creator.publicKey);
+    await buySettled(buyer, mint, sol(20));
+    const after = await snap(mint, buyer.publicKey, creator.publicKey);
+    const c = charges(before, after);
+    assert.isTrue(
+      c.snipe > 0n,
+      "the FIRST buy of a launch delayed 8 seconds paid NO snipe fee. The fee is " +
+        "anchored to created_at rather than trading_starts_at: 8s is past " +
+        "SNIPE_FEE_WINDOW_SECONDS, so the tax had decayed to zero before anyone was " +
+        "allowed to trade. Every delayed launch would ship with the anti-snipe silently off."
+    );
+  });
+
+  it("THE CLAMP: a curve-exhausting buy taxes the CHARGE, not the SEND", async () => {
+    // ⚠️ THE MONEY-PATH ASSERTION, AND THE ONE EVM GOT WRONG.
+    //
+    // Solana has no refund: what the curve declines to consume simply never
+    // leaves the buyer's wallet. So the defect's shape here is that the TAX is
+    // cut from the full `sol_in` while the trade fee is re-based onto the
+    // clamped `charged` — the buyer is taxed 99% on lamports the program
+    // itself decided not to spend. Unbounded in their own amount in.
+    //
+    // Exhausting the curve costs ~85 SOL of principal, ~86.1 gross. At the
+    // opening tier only 1% of a send survives the tax, so one buy that BOTH
+    // exhausts the curve AND lands inside the 3s window needs ~8,612 SOL —
+    // which is exactly the whale this fee exists to price.
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await fund(buyer.publicKey, 25_000);
+    const mint = await createLaunch(creator, 0);
+    await createAssociatedTokenAccountIdempotent(connection, buyer, mint, buyer.publicKey);
+    const sendLamports = 20_000n * BigInt(LAMPORTS_PER_SOL);
+    const before = await snap(mint, buyer.publicKey, creator.publicKey);
+    await buySettled(buyer, mint, new BN(sendLamports.toString()));
+    const after = await snap(mint, buyer.publicKey, creator.publicKey);
+    const c = charges(before, after);
+    const spent = before.buyerLamports - after.buyerLamports;
+
+    assert.equal(
+      after.tokensLeft.toString(),
+      "0",
+      "FIXTURE BROKEN: the buy did not exhaust the curve, so the clamp never ran and " +
+        "this spec asserts nothing about it"
+    );
+    assert.isTrue(
+      c.snipe > 0n,
+      "NON-VACUITY FAILURE: no snipe fee was charged, so the clamp x tax interaction " +
+        "was never exercised. The tx must confirm inside the 3s window — re-run."
+    );
+
+    // THE ASSERTION. Charged correctly, the tax is a slice of the EXECUTED
+    // gross, so even the 99% tier makes the total 100x what the curve consumed.
+    // Taxing the SEND instead costs 0.99 x 20,000 = 19,800 SOL against a
+    // ceiling here of ~8,698. Every firing tier separates by more than 4x.
+    assert.isTrue(
+      spent <= c.charged * 101n,
+      `the buyer spent ${spent} lamports to consume ${c.charged}. The snipe fee was ` +
+        "cut from the full sol_in and never re-derived onto the clamped charge, so the " +
+        "buyer paid the opening tax on lamports the curve declined to spend — " +
+        "unbounded in their own amount in, and deterministic on the buy that exhausts " +
+        "the curve, which is the largest of every launch."
+    );
+    assert.isTrue(
+      spent < sendLamports / 2n,
+      `${spent} of ${sendLamports} lamports left the wallet on a clamped fill — the ` +
+        "unexecuted remainder is supposed to stay put"
+    );
+  });
+
+  it("a SELL is never taxed — the fee prices entering early, not exiting", async () => {
+    const creator = Keypair.generate();
+    const trader = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await airdrop(trader.publicKey, 60);
+    const mint = await createLaunch(creator, 0);
+    const traderToken = await createAssociatedTokenAccountIdempotent(
+      connection, trader, mint, trader.publicKey
+    );
+    await buySettled(trader, mint, sol(20)); // at the open, so this one IS taxed
+    const held = await tokenBal(traderToken);
+    assert.isTrue(held > 0n, "fixture: the opening buy delivered no tokens to sell back");
+    const before = await snap(mint, trader.publicKey, creator.publicKey);
+    const { creator: mktCreator } = await lpAccount.market.fetch(marketPda(mint));
+    await launchpad.methods
+      .sell(new BN(held.toString()), new BN(0))
+      .accountsPartial({
+        config: lpConfig(),
+        market: marketPda(mint),
+        vaultToken: vaultTokenPda(mint),
+        vault: vaultAuthPda(mint),
+        user: trader.publicKey,
+        userToken: traderToken,
+        treasury,
+        creator: mktCreator,
+        bigRedVault: bigRedVaultPda(mint),
+        tokenProgram: TOKEN_PROGRAM_ID,
+        mint,
+      })
+      .signers([trader])
+      .rpc();
+    const after = await snap(mint, trader.publicKey, creator.publicKey);
+    const grossOut = before.curve - after.curve;
+    const dLp = after.lp - before.lp;
+    assert.isTrue(grossOut > 0n, "fixture: the sell moved nothing out of the curve");
+    // The LP leg on a sell is 0.20% of the gross out. 50x that is still only
+    // 10% of it, while the smallest snipe tier is 24.75% — so this bar cannot
+    // be cleared by a taxed sell at any tier.
+    assert.isTrue(
+      dLp * 50n < grossOut,
+      `a sell inside the window moved ${dLp} into lp_fee_reserve against ${grossOut} ` +
+        "of gross out — the snipe fee was applied to an EXIT, which taxes the victims " +
+        "of the snipe rather than the snipers"
+    );
+  });
+
+  it("buy_v2 charges the same fee on the quote path", async () => {
+    // The quote path is a separate ~200-line instruction, so "buy is fixed"
+    // says nothing about it — buy_v2 shipped WITHOUT the clamp that `buy` had
+    // documented at length, and a quote market was ungraduatable as a result.
+    //
+    // The 12-second delay is the fixture, not the feature: a quote market takes
+    // a mint, an init_quote_config, three ATAs and a mintTo to stand up, which
+    // is far more than 3 seconds of setup. The delay holds the market closed
+    // through all of it so the first buy still lands inside the fee window.
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await airdrop(buyer.publicKey, 20);
+    const quoteMint = await createMint(
+      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, 9
+    );
+    const mint = await createLaunch(creator, 12);
+    await launchpad.methods
+      .initQuoteConfig()
+      .accountsPartial({
+        market: marketPda(mint),
+        quoteMint,
+        quoteConfig: quoteConfigPda(mint),
+        quoteVault: quoteVaultPda(mint),
+        bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+        bigRedVault: bigRedVaultPda(mint),
+        creator: creator.publicKey,
+        quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([creator])
+      .rpc();
+    const buyerQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, buyer.publicKey
+    );
+    const creatorQuote = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, creator.publicKey
+    );
+    const buyerToken = await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, mint, buyer.publicKey
+    );
+    await mintTo(
+      connection, (provider.wallet as any).payer, quoteMint, buyerQuote,
+      provider.wallet.publicKey, 20_000_000_000
+    );
+    await waitForOpen(mint);
+
+    const m0 = await lpAccount.market.fetch(marketPda(mint));
+    const vaultBefore = await tokenBal(quoteVaultPda(mint));
+    const creatorQuoteBefore = await tokenBal(creatorQuote);
+    await launchpad.methods
+      .buyV2(new BN(10_000_000_000), new BN(0))
+      .accountsPartial({
+        config: lpConfig(),
+        market: marketPda(mint),
+        quoteConfig: quoteConfigPda(mint),
+        mint,
+        quoteMint,
+        vaultToken: vaultTokenPda(mint),
+        vault: vaultAuthPda(mint),
+        quoteVault: quoteVaultPda(mint),
+        bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+        bigRedState: bigRedStatePda(mint),
+        user: buyer.publicKey,
+        userToken: buyerToken,
+        userQuote: buyerQuote,
+        creator: creator.publicKey,
+        creatorQuote,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([buyer])
+      .rpc();
+    const m1 = await lpAccount.market.fetch(marketPda(mint));
+
+    const dCurve = BigInt(m1.realSolReserves.toString()) - BigInt(m0.realSolReserves.toString());
+    const dLp = BigInt(m1.lpFeeReserve.toString()) - BigInt(m0.lpFeeReserve.toString());
+    const dTreas =
+      BigInt(m1.protocolFeeReserve.toString()) - BigInt(m0.protocolFeeReserve.toString());
+    const creatorGot = (await tokenBal(creatorQuote)) - creatorQuoteBefore;
+    // The same staleness floor `charges` carries: a zero creator leg makes the
+    // whole derivation zero, and `snipe` would then just be the LP leg.
+    assert.isTrue(
+      creatorGot > 0n,
+      "STALE SNAPSHOT: the creator's quote leg did not move on a buy_v2, so every " +
+        "number derived from it is zero and `snipe` collapses to the LP leg"
+    );
+    const fee = (creatorGot * 130n) / 50n;
+    const snipe = dLp - (fee * 20n) / 130n;
+
+    assert.isTrue(
+      snipe > 0n,
+      "buy_v2 charged no snipe fee on the first buy of a market that had only just " +
+        "opened. The quote path is a separate instruction and does not inherit `buy`'s " +
+        "fee any more than it inherited its clamp."
+    );
+    // Held in the QUOTE vault, the quote analogue of the market PDA's lamports.
+    assert.equal(
+      ((await tokenBal(quoteVaultPda(mint))) - vaultBefore).toString(),
+      (dCurve + dLp + dTreas).toString(),
+      "the quote vault received something other than principal + the two held legs — " +
+        "the snipe fee was accrued in a counter nothing funded"
+    );
+  });
 
   it("a delay above the 24h cap is refused", async () => {
     const creator = Keypair.generate();

@@ -25,6 +25,19 @@ pub struct TradeEvent {
     pub virtual_sol: u64,
     pub virtual_token: u64,
     pub real_sol_reserves: u64,
+    /// The snipe fee this trade paid, in the market's own denomination. Zero on
+    /// every sell (the fee prices entering early, never exiting) and on any buy
+    /// past SNIPE_FEE_WINDOW_SECONDS.
+    ///
+    /// APPENDED, and that is what makes it safe: scripts/sigma-indexer.ts
+    /// decodes this event by fixed offsets behind a `buf.length >=` guard, so a
+    /// longer struct is read exactly as before and a shorter one still decodes.
+    /// Not yet READ anywhere — landing it in the DB is a Prisma migration and
+    /// migrations are out of scope by standing instruction. It is emitted now
+    /// regardless, because events are not retroactive: a tax charged before this
+    /// field exists is unattributable forever, visible only as an unexplained
+    /// delta in lp_fee_reserve.
+    pub snipe_fee: u64,
 }
 
 #[event]

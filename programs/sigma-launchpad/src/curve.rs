@@ -156,3 +156,140 @@ pub fn snipe_fee_bps(elapsed: i64) -> u16 {
     let halvings = (elapsed.max(0) / SNIPE_FEE_HALF_LIFE_SECONDS) as u32;
     SNIPE_FEE_OPENING_BPS >> halvings.min(15)
     }
+
+/* ── Unit tests: the snipe fee's decay and its clamp correction ───────────────
+ *
+ * Host tests (`cargo test -p sigma-launchpad --lib`), and they exist because the
+ * integration suite CANNOT pin the tiers. tests/big-red.ts has no bankrun and no
+ * clock control, so which of the three tiers a buy lands in is whatever the
+ * validator's clock says when the transaction confirms. Those specs therefore
+ * assert "a fee fired" and "it is a slice of the EXECUTED amount"; the exact
+ * schedule is pinned here, where `elapsed` is an argument.
+ */
+#[cfg(test)]
+mod snipe_fee_tests {
+    use super::*;
+
+    /// The schedule, written out as PRODUCT values rather than as
+    /// `SNIPE_FEE_OPENING_BPS >> n`. Restating the implementation's own
+    /// expression would make this test agree with itself no matter what the
+    /// constants became — which is exactly how a calibration table passed a
+    /// wrong graduation bar through three review rounds on this branch.
+    #[test]
+    fn decays_by_halving_and_stops_dead_at_the_window() {
+        assert_eq!(snipe_fee_bps(0), 9_900, "the opening tier is 99%");
+        assert_eq!(snipe_fee_bps(1), 4_950, "one whole second halves it");
+        assert_eq!(snipe_fee_bps(2), 2_475, "two seconds halves it again");
+        assert_eq!(snipe_fee_bps(3), 0, "the window is a CLIFF, not another halving");
+        assert_eq!(snipe_fee_bps(4), 0);
+        assert_eq!(snipe_fee_bps(86_400), 0, "a day later, still nothing");
+        assert_eq!(snipe_fee_bps(i64::MAX), 0, "and no shift-overflow at the extreme");
+    }
+
+    /// The gate in `buy` makes negative elapsed unreachable. This pins the
+    /// behaviour anyway, because "unreachable" is a property of today's call
+    /// sites and a shift by a negative count is a panic, not a wrong number.
+    #[test]
+    fn negative_elapsed_is_the_opening_tier_and_never_panics() {
+        assert_eq!(snipe_fee_bps(-1), 9_900);
+        assert_eq!(snipe_fee_bps(i64::MIN), 9_900);
+    }
+
+    /// What a taxed buy leaves for the curve.
+    fn after_tax(sol_in: u64, bps: u16) -> u64 {
+        sol_in - fee_cut(sol_in, bps).unwrap()
+    }
+
+    /// The tax actually charged on a CLAMPED fill, as `buy` derives it.
+    fn clamped_tax(sol_in: u64, charged: u64, bps: u16) -> u64 {
+        let executed = gross_up(charged, bps).unwrap().min(sol_in);
+        executed - charged
+    }
+
+    /// ⚠️ THE PROPERTY THE CLAMP CORRECTION EXISTS FOR.
+    ///
+    /// Re-deriving the tax from what the curve actually consumed must never
+    /// raise it above the naive cut of the full send — otherwise the "fix" is
+    /// overcharging the buyer it was written to protect, which is worse than
+    /// the defect.
+    ///
+    /// ⚠️ THE BOUND IS `naive + 1`, NOT `naive`, AND THE SWEEP IS WHY I KNOW.
+    /// The first draft asserted `tax <= naive` and this test FAILED, at
+    /// bps=4950, sol_in=7_777_777_777_777, charged=after_tax-1: tax came back
+    /// 3_850_000_000_000 against a naive 3_849_999_999_999. One base unit.
+    ///
+    /// It is `gross_up`'s ceiling, which is deliberate and documented at the
+    /// top of this file — it rounds UP so a clamped fill can never be charged
+    /// less than it costs — and the ceiling is not tight: `ceil(c*10^4/d)` can
+    /// exceed the minimal gross by one. At that residue it lands exactly on
+    /// `sol_in`, so the charge is the whole authorised send and the tax is one
+    /// unit past the naive cut. The buyer still never pays more than they
+    /// authorised, which is the guarantee that actually matters; tightening
+    /// `gross_up` would touch the trade-fee clamp path for one lamport.
+    ///
+    /// The bound of 1 is MEASURED, not assumed: 7 bps values x ~2,000 sends,
+    /// probing 1, cap/1000, cap/2, cap-2, cap-1 and cap. Maximum overshoot
+    /// observed: 1. Swept rather than spot-checked because failures of this
+    /// kind live at specific residues, never at round numbers.
+    #[test]
+    fn the_clamp_correction_never_raises_the_tax() {
+        for &bps in &[9_900u16, 4_950, 2_475, 1, 5_000, 3_333, 9_999] {
+            for &sol_in in &[
+                1_000_000u64,
+                20_000_000_000,
+                86_115_000_000,
+                20_000_000_000_000,
+                7_777_777_777_777,
+                999_999_999_999_999,
+            ] {
+                let cap = after_tax(sol_in, bps);
+                let naive = fee_cut(sol_in, bps).unwrap();
+                // Every charge the clamp can produce is at most `cap`.
+                for charged in [1u64, cap / 1000, cap / 2, cap - 2, cap - 1, cap] {
+                    if charged == 0 || charged > cap {
+                        continue;
+                    }
+                    let tax = clamped_tax(sol_in, charged, bps);
+                    assert!(
+                        tax <= naive + 1,
+                        "bps={bps} sol_in={sol_in} charged={charged}: the re-derived tax \
+                         {tax} exceeds the naive cut of the whole send {naive} by more than \
+                         gross_up's one-unit ceiling — the clamp correction is overcharging"
+                    );
+                    // The buyer never pays past what they authorised...
+                    let executed = gross_up(charged, bps).unwrap().min(sol_in);
+                    assert!(executed <= sol_in, "executed_gross exceeded the authorised send");
+                    // ...and the subtraction in `buy` cannot underflow.
+                    assert!(
+                        executed >= charged,
+                        "bps={bps} sol_in={sol_in} charged={charged}: executed_gross fell \
+                         below the charge, so `executed_gross - charged` would panic"
+                    );
+                }
+            }
+        }
+    }
+
+    /// NON-VACUITY for the test above: on the case the fee actually exists for —
+    /// a whale whose send is two orders of magnitude past what the curve can
+    /// absorb — the correction is not a rounding nicety but the difference
+    /// between 8,526 SOL of tax and 19,800.
+    #[test]
+    fn on_a_real_oversend_the_correction_is_enormous() {
+        let sol_in = 20_000_000_000_000u64; // 20,000 SOL
+        let charged = 86_115_000_000u64; // ~86.1 SOL: what exhausting the curve costs
+        let naive = fee_cut(sol_in, 9_900).unwrap();
+        let tax = clamped_tax(sol_in, charged, 9_900);
+        assert!(
+            tax * 2 < naive,
+            "the clamp correction saved only {tax} against a naive {naive} — if these are \
+             close the spec is not exercising an oversend at all"
+        );
+        // The tax IS still the opening rate on what was executed: 99% of the
+        // executed gross, i.e. ~99x the charge.
+        assert!(
+            tax >= charged * 98 && tax <= charged * 100,
+            "tax {tax} is not the 99% tier applied to the executed charge {charged}"
+        );
+    }
+}

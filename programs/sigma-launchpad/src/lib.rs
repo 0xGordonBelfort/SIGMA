@@ -353,18 +353,21 @@ pub mod sigma_launchpad {
         // that was fixed before it was written, in the file that fixed it.
         require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         let mode = ctx.accounts.market.launch_mode;
-        {
+        // Seconds since the market OPENED — the snipe fee's epoch, and the one
+        // quantity the gate below has to hand back rather than discard.
+        let since_open = {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Active && !m.finalized, LaunchpadError::NotActive);
             // ⚠️ THE OPEN GATE. Every swap, both directions — a gate on buy alone
             // leaves the pre-open window one-directional, which is not a closed
             // market. Placed with the other lifecycle guards so a closed market and
             // a graduated one are refused at the same point.
-            require!(
-                Clock::get()?.unix_timestamp >= m.trading_starts_at,
-                LaunchpadError::TradingNotOpen
-            );
-        }
+            let now = Clock::get()?.unix_timestamp;
+            require!(now >= m.trading_starts_at, LaunchpadError::TradingNotOpen);
+            // Non-negative BECAUSE of the require above; `snipe_fee_bps` clamps
+            // anyway rather than trusting a caller-visible invariant.
+            now.checked_sub(m.trading_starts_at).ok_or(LaunchpadError::MathOverflow)?
+        };
         require!(sol_in >= MIN_BUY_LAMPORTS, LaunchpadError::TradeTooSmall);
 
         // ── Fixed-raise presale: a capped contribution, not a curve trade. ──
@@ -423,9 +426,23 @@ pub mod sigma_launchpad {
         // The amount the fee is actually charged ON. Equals sol_in on a normal
         // buy, and the CLAMPED total on a curve-exhausting one — see below.
         // Every downstream slice of the fee must use this, not sol_in.
-        let mut fee_base = sol_in;
+        // ── THE SNIPE FEE: OFF THE GROSS, AND BEFORE THE TRADE FEE ──
+        // It prices entering early, so it must not be discounted by the trade
+        // fee that follows it. Anchored to the OPEN and not to creation: with a
+        // creation anchor any delay >= SNIPE_FEE_WINDOW_SECONDS means trading
+        // opens after the fee has already decayed to zero, and the anti-snipe is
+        // dead code for every delayed launch. That is EVM's E3 defect; see the
+        // COUPLING spec in tests/big-red.ts, which is unsatisfiable under it.
+        let tax_bps = curve::snipe_fee_bps(since_open);
+        let mut snipe_fee = if tax_bps == 0 {
+            0
+        } else {
+            curve::fee_cut(sol_in, tax_bps)?
+        };
+        let after_tax = sol_in.checked_sub(snipe_fee).ok_or(LaunchpadError::MathOverflow)?;
+        let mut fee_base = after_tax;
         let mut fee = curve::fee_cut(fee_base, trade_fee_bps)?;
-        let mut sol_for_curve = sol_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+        let mut sol_for_curve = after_tax.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
         let mut tokens_out = curve::buy_tokens_out(virtual_sol, virtual_token, sol_for_curve)?;
         // ── CLAMPING THE TOKENS MUST ALSO CLAMP THE CHARGE ──
         // This fork was branched before the original fixed exactly this, and
@@ -448,10 +465,34 @@ pub mod sigma_launchpad {
         if tokens_out > curve_tokens_left {
             tokens_out = curve_tokens_left; // never over-sell the curve
             let needed = curve::sol_in_for_tokens(virtual_sol, virtual_token, tokens_out)?;
-            let charged = curve::gross_up(needed, trade_fee_bps)?.min(sol_in);
+            // `.min(after_tax)`, NOT `.min(sol_in)`: the taxed lamports are not
+            // available to the curve, so after_tax is the real ceiling on what
+            // this fill can be charged.
+            let charged = curve::gross_up(needed, trade_fee_bps)?.min(after_tax);
             fee_base = charged;
             fee = curve::fee_cut(fee_base, trade_fee_bps)?;
             sol_for_curve = charged.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+            // ⚠️ THE SNIPE FEE MUST FOLLOW THE CHARGE, NOT THE SEND.
+            // `fee` is re-based onto `charged` three lines up. Leaving the tax
+            // cut from the full `sol_in` taxes lamports the program itself
+            // declined to spend — and unlike EVM there is no refund here to
+            // make it visible: the un-executed remainder simply never leaves the
+            // buyer, so an over-taxed sniper sees only a number they cannot
+            // check. It is unbounded in their own `sol_in` and deterministic on
+            // the buy that exhausts the curve, which is the largest of every
+            // launch. EVM had exactly this defect (SigmaBondingCurve._buy) and
+            // it cost 10.97 ETH on a 50 ETH send at the 2s tier.
+            //
+            // `gross_up` is the exact ceiling inverse of `fee_cut`, so
+            // executed_gross - charged is the tax on the executed amount alone.
+            let executed_gross = if tax_bps == 0 {
+                charged
+            } else {
+                curve::gross_up(charged, tax_bps)?.min(sol_in)
+            };
+            snipe_fee = executed_gross
+                .checked_sub(charged)
+                .ok_or(LaunchpadError::MathOverflow)?;
         }
         require!(tokens_out > 0, LaunchpadError::InsufficientCurveTokens);
         require!(tokens_out >= min_tokens_out, LaunchpadError::SlippageExceeded);
@@ -477,9 +518,14 @@ pub mod sigma_launchpad {
             .referral
             .checked_add(legs.treasury)
             .ok_or(LaunchpadError::MathOverflow)?;
+        // The snipe fee is HELD, exactly like the LP and treasury legs: it rides
+        // into the Market PDA now and is released by `graduate` into the pool
+        // seed. Accruing it without funding it would leave lp_fee_reserve
+        // claiming lamports the PDA does not hold.
         let to_market = sol_for_curve
             .checked_add(lp_cut)
             .and_then(|v| v.checked_add(treasury_cut))
+            .and_then(|v| v.checked_add(snipe_fee))
             .ok_or(LaunchpadError::MathOverflow)?;
         system_program::transfer(
             CpiContext::new(
@@ -571,7 +617,18 @@ pub mod sigma_launchpad {
         m.real_token_reserves = m.real_token_reserves.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
         // Tracked apart from real_sol_reserves so the graduation trigger keeps
         // meaning "curve principal", not "principal plus accumulated fees".
-        m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+        //
+        // THE SNIPE FEE LANDS HERE, which is EVM's `snipeTaxToLp` deploy
+        // default: what the snipers pay seeds the pool the market graduates
+        // into, rather than leaving as protocol revenue. There is deliberately
+        // NO flag — EVM's is an immutable constructor argument, and the Solana
+        // twin would be a new Config field, i.e. a second layout change and a
+        // parameter with no product decision behind it.
+        m.lp_fee_reserve = m
+            .lp_fee_reserve
+            .checked_add(lp_cut)
+            .and_then(|v| v.checked_add(snipe_fee))
+            .ok_or(LaunchpadError::MathOverflow)?;
         // Every trade resets the stall clock — that is what makes the
         // sweep measure staleness rather than age.
         m.last_activity_at = Clock::get()?.unix_timestamp;
@@ -593,6 +650,10 @@ pub mod sigma_launchpad {
             virtual_sol: m.virtual_sol,
             virtual_token: m.virtual_token,
             real_sol_reserves: m.real_sol_reserves,
+            // NOT folded into sol_amount. That field is what the curve consumed
+            // and the indexer reads it straight into raisedLamports and volume;
+            // the tax is neither. EVM's Trade event splits them the same way.
+            snipe_fee,
         });
         Ok(())
     }
@@ -759,6 +820,9 @@ pub mod sigma_launchpad {
             virtual_sol: m.virtual_sol,
             virtual_token: m.virtual_token,
             real_sol_reserves: m.real_sol_reserves,
+            // A sell is never sniped. Taxing the exit would charge the victims
+            // of the snipe rather than the snipers.
+            snipe_fee: 0,
         });
         Ok(())
     }
@@ -1849,7 +1913,11 @@ pub mod sigma_launchpad {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
         let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
         require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
-        {
+        // Seconds since the market OPENED — the snipe fee's epoch, identical to
+        // v1's. The quote path is a separate instruction and inherits nothing
+        // from `buy` by being next to it: it shipped without `buy`'s clamp and a
+        // quote market was ungraduatable for it.
+        let since_open = {
             let m = &ctx.accounts.market;
             require!(
                 m.status == MarketStatus::Active && !m.finalized,
@@ -1859,15 +1927,14 @@ pub mod sigma_launchpad {
             // leaves the pre-open window one-directional, which is not a closed
             // market. Placed with the other lifecycle guards so a closed market and
             // a graduated one are refused at the same point.
-            require!(
-                Clock::get()?.unix_timestamp >= m.trading_starts_at,
-                LaunchpadError::TradingNotOpen
-            );
+            let now = Clock::get()?.unix_timestamp;
+            require!(now >= m.trading_starts_at, LaunchpadError::TradingNotOpen);
             require!(
                 matches!(m.launch_mode, LaunchMode::FairLaunch),
                 LaunchpadError::QuoteBuyFairLaunchOnly
             );
-        }
+            now.checked_sub(m.trading_starts_at).ok_or(LaunchpadError::MathOverflow)?
+        };
         // The quote asset is the MARKET'S, never the caller's: QuoteConfig is
         // seeds-bound to this market and the mint is checked against it, so a
         // caller cannot pay in an asset of their choosing.
@@ -1898,9 +1965,22 @@ pub mod sigma_launchpad {
 
         // The amount the fee is charged ON — `quote_in` on a normal buy, the
         // CLAMPED total on a curve-exhausting one. Every leg derives from it.
-        let mut fee_base = quote_in;
+        // ── THE SNIPE FEE, IN PAIR-ASSET BASE UNITS ──
+        // Same shape as v1's, and correct at this scale only because
+        // `init_quote_config` admits 9-decimal pair assets alone
+        // (QUOTE_DECIMALS_SUPPORTED) — the fee is a bps CUT rather than an
+        // absolute amount, so it is actually scale-free, but the surrounding
+        // MIN_BUY floor it interacts with is not.
+        let tax_bps = curve::snipe_fee_bps(since_open);
+        let mut snipe_fee = if tax_bps == 0 {
+            0
+        } else {
+            curve::fee_cut(quote_in, tax_bps)?
+        };
+        let after_tax = quote_in.checked_sub(snipe_fee).ok_or(LaunchpadError::MathOverflow)?;
+        let mut fee_base = after_tax;
         let mut fee = curve::fee_cut(fee_base, trade_fee_bps)?;
-        let mut quote_for_curve = quote_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+        let mut quote_for_curve = after_tax.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
         let mut tokens_out = curve::buy_tokens_out(virtual_quote, virtual_token, quote_for_curve)?;
 
         // ── THE GRADUATING BUY. WITHOUT THIS CLAMP A QUOTE MARKET CANNOT
@@ -1926,10 +2006,22 @@ pub mod sigma_launchpad {
         if tokens_out > real_token_reserves {
             tokens_out = real_token_reserves; // never over-sell the curve
             let needed = curve::sol_in_for_tokens(virtual_quote, virtual_token, tokens_out)?;
-            let charged = curve::gross_up(needed, trade_fee_bps)?.min(quote_in);
+            // `.min(after_tax)` — the taxed units are not available to the curve.
+            let charged = curve::gross_up(needed, trade_fee_bps)?.min(after_tax);
             fee_base = charged;
             fee = curve::fee_cut(fee_base, trade_fee_bps)?;
             quote_for_curve = charged.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+            // ⚠️ THE SNIPE FEE MUST FOLLOW THE CHARGE, NOT THE SEND — the same
+            // correction v1 carries, and it has to be written twice because the
+            // two instructions share no buy body. See the long note in `buy`.
+            let executed_gross = if tax_bps == 0 {
+                charged
+            } else {
+                curve::gross_up(charged, tax_bps)?.min(quote_in)
+            };
+            snipe_fee = executed_gross
+                .checked_sub(charged)
+                .ok_or(LaunchpadError::MathOverflow)?;
         }
         require!(tokens_out > 0, LaunchpadError::InsufficientCurveTokens);
         require!(tokens_out >= min_tokens_out, LaunchpadError::SlippageExceeded);
@@ -1942,9 +2034,12 @@ pub mod sigma_launchpad {
             .referral
             .checked_add(legs.treasury)
             .ok_or(LaunchpadError::MathOverflow)?;
+        // The snipe fee is held here exactly as it is held in the Market PDA's
+        // lamports on a SOL market — the quote vault is that PDA's analogue.
         let to_vault = quote_for_curve
             .checked_add(lp_cut)
             .and_then(|v| v.checked_add(treasury_cut))
+            .and_then(|v| v.checked_add(snipe_fee))
             .ok_or(LaunchpadError::MathOverflow)?;
 
         let qdec = ctx.accounts.quote_config.quote_decimals;
@@ -2019,7 +2114,12 @@ pub mod sigma_launchpad {
         m.virtual_token = m.virtual_token.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
         m.real_sol_reserves = m.real_sol_reserves.checked_add(quote_for_curve).ok_or(LaunchpadError::MathOverflow)?;
         m.real_token_reserves = m.real_token_reserves.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
-        m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+        // lp_cut + the snipe fee, exactly as v1 accrues them.
+        m.lp_fee_reserve = m
+            .lp_fee_reserve
+            .checked_add(lp_cut)
+            .and_then(|v| v.checked_add(snipe_fee))
+            .ok_or(LaunchpadError::MathOverflow)?;
         m.protocol_fee_reserve = m.protocol_fee_reserve.checked_add(treasury_cut).ok_or(LaunchpadError::MathOverflow)?;
         m.last_activity_at = Clock::get()?.unix_timestamp;
         emit!(TradeEvent {
@@ -2031,6 +2131,7 @@ pub mod sigma_launchpad {
             virtual_sol: m.virtual_sol,
             virtual_token: m.virtual_token,
             real_sol_reserves: m.real_sol_reserves,
+            snipe_fee,
         });
         Ok(())
     }
@@ -2183,6 +2284,7 @@ pub mod sigma_launchpad {
             virtual_sol: m.virtual_sol,
             virtual_token: m.virtual_token,
             real_sol_reserves: m.real_sol_reserves,
+            snipe_fee: 0,
         });
         Ok(())
     }
