@@ -37,7 +37,7 @@ const check = (ok: boolean, msg: string, detail?: string) => {
  *  "not graduated" for a graduated account, which is the very confusion the
  *  test exists to catch. */
 function marketAccount(opts: { graduated: boolean; virtualSol: bigint; virtualToken: bigint }) {
-  const b = Buffer.alloc(8 + 190);
+  const b = Buffer.alloc(8 + 206);
   Buffer.from(MARKET_ACCOUNT_DISCRIMINATOR).copy(b, 0);
   b[72] = 0; // launch_mode = FairLaunch
   b.writeBigUInt64LE(opts.virtualSol, 73);

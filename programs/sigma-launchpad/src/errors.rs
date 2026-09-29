@@ -131,4 +131,8 @@ pub enum LaunchpadError {
     QuoteMarketUseV2,
     #[msg("this pair asset's decimals are not 9: the curve's scale constants are lamport literals, so its graduation bar would be wrong by 10^(9-decimals)")]
     QuoteScaleUnsupported,
+    #[msg("trading has not opened on this market yet: every swap is refused before Market.trading_starts_at")]
+    TradingNotOpen,
+    #[msg("launch delay exceeds MAX_LAUNCH_DELAY_SECONDS (24 hours)")]
+    DelayTooLong,
 }

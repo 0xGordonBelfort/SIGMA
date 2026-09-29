@@ -178,10 +178,10 @@ const ataOf = (mint: PublicKey, owner: PublicKey, allowOffCurve = false) =>
 // ── flow helpers ────────────────────────────────────────────────────────────
 
 /** Fresh FairLaunch market (the only mode Big Red supports). */
-async function createLaunch(creator: Keypair) {
+async function createLaunch(creator: Keypair, delaySeconds = 0) {
   const mint = Keypair.generate();
   await launchpad.methods
-    .createLaunch({ fairLaunch: {} }, Array(32).fill(0))
+    .createLaunch({ fairLaunch: {} }, Array(32).fill(0), delaySeconds)
     .accountsPartial({
       config: lpConfig(),
       market: marketPda(mint.publicKey),
@@ -1385,7 +1385,7 @@ describe("Phase I — init_quote_config refuses a launch mode with no buy path",
     const mintKp = Keypair.generate();
     const mint = mintKp.publicKey;
     await launchpad.methods
-      .createLaunch({ presaleFixed: {} }, Array(32).fill(0))
+      .createLaunch({ presaleFixed: {} }, Array(32).fill(0), 0)
       .accountsPartial({
         config: lpConfig(),
         market: marketPda(mint),
@@ -2804,5 +2804,147 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
       (await tokenBal(poolQuoteVaultPda(mint))).toString(),
       "pool.sol_reserves and the quote vault disagree after the withdrawal"
     );
+  });
+});
+
+// ⚠️ S1+S3: the on-chain open gate and the decaying snipe fee, in ONE layout change.
+//
+// Market gained TWO fields, not one. `last_activity_at` is rewritten by every buy and
+// sell (lib.rs:265, 552, 715, 2050, 2194), so elapsed-since-creation is not derivable
+// from it — a snipe fee anchored to it would reset on every trade and tax forever. So
+// `created_at` survives untouched, and `trading_starts_at` is stamped beside it.
+//
+// ── THE COUPLING, WHICH IS WHY THESE SHIP TOGETHER ──
+// The fee decays over 3 seconds. Anchored to CREATION, any delay of 3s or more means
+// trading opens after it has already reached zero — dead code for every delayed launch,
+// and "still charges the opening rate" would be unsatisfiable by construction rather
+// than merely failing. It is anchored to `trading_starts_at`, exactly as EVM's
+// SigmaBondingCurve does after E3. With delay 0 the two timestamps are equal.
+//
+// ── NO CLOCK CONTROL, AND THAT IS FINE HERE ──
+// This suite has no bankrun, which is why the 90-day sweep window is untestable. These
+// windows are SECONDS, so they are slept through for real — every wait below is genuine
+// elapsed time on the validator, not a warp.
+describe("S1+S3 — the open gate and the snipe fee, anchored together", () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it("a buy BEFORE trading_starts_at is refused", async () => {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await airdrop(buyer.publicKey, 20);
+    const mint = await createLaunch(creator, 3600); // an hour out
+    let threw: unknown = null;
+    try {
+      await buy(buyer, mint, sol(1));
+    } catch (e) {
+      threw = e;
+    }
+    assert.isNotNull(
+      threw,
+      "the curve accepted a buy on a market whose trading_starts_at is an hour away"
+    );
+    assert.match(String(threw), /TradingNotOpen/, `got: ${String(threw).slice(0, 220)}`);
+  });
+
+  it("a SELL before trading_starts_at is refused too — both directions", async () => {
+    const creator = Keypair.generate();
+    const seller = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await airdrop(seller.publicKey, 20);
+    const mint = await createLaunch(creator, 3600);
+    const market = marketPda(mint);
+    const { creator: mktCreator } = await lpAccount.market.fetch(market);
+    const sellerToken = await createAssociatedTokenAccountIdempotent(
+      connection, seller, mint, seller.publicKey
+    );
+    let threw: unknown = null;
+    try {
+      await launchpad.methods
+        .sell(new BN(1_000), new BN(0))
+        .accountsPartial({
+          config: lpConfig(), market,
+          vaultToken: vaultTokenPda(mint), vault: vaultAuthPda(mint),
+          user: seller.publicKey, userToken: sellerToken,
+          treasury, creator: mktCreator,
+          bigRedVault: bigRedVaultPda(mint),
+          tokenProgram: TOKEN_PROGRAM_ID,
+          mint,
+        })
+        .signers([seller])
+        .rpc();
+    } catch (e) {
+      threw = e;
+    }
+    assert.isNotNull(threw, "a gate on buy alone leaves the pre-open window one-directional");
+    assert.match(String(threw), /TradingNotOpen/, `got: ${String(threw).slice(0, 220)}`);
+  });
+
+  it("a buy AT and AFTER the open succeeds — the boundary is inclusive", async () => {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await airdrop(buyer.publicKey, 20);
+    const mint = await createLaunch(creator, 2);
+    const before = await lpAccount.market.fetch(marketPda(mint));
+    assert.equal(
+      Number(before.tradingStartsAt) - Number(before.createdAt),
+      2,
+      "trading_starts_at must be created_at + the requested delay"
+    );
+    await sleep(2500); // real elapsed seconds; this suite cannot warp
+    await buy(buyer, mint, sol(1));
+    const after = await lpAccount.market.fetch(marketPda(mint));
+    assert.isTrue(Number(after.realSolReserves) > 0, "the buy at/after the open did not execute");
+  });
+
+  it("created_at is IMMUTABLE across trades, which is what makes it an anchor", async () => {
+    const creator = Keypair.generate();
+    const buyer = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    await airdrop(buyer.publicKey, 20);
+    const mint = await createLaunch(creator, 0);
+    const before = await lpAccount.market.fetch(marketPda(mint));
+    await buy(buyer, mint, sol(1));
+    await sleep(1200);
+    await buy(buyer, mint, sol(1));
+    const after = await lpAccount.market.fetch(marketPda(mint));
+    assert.equal(
+      Number(after.createdAt),
+      Number(before.createdAt),
+      "a trade rewrote created_at — the fee anchor would reset on every buy and tax forever"
+    );
+    assert.equal(
+      Number(after.tradingStartsAt),
+      Number(before.tradingStartsAt),
+      "a trade rewrote trading_starts_at — the open must not move after buyers priced it"
+    );
+    assert.isTrue(
+      Number(after.lastActivityAt) > Number(before.lastActivityAt),
+      "fixture: last_activity_at SHOULD move, which is exactly what distinguishes it"
+    );
+  });
+
+  // ⚠️ THE COUPLING TEST LANDS WITH S1'S FEE, IN THE NEXT COMMIT ON THIS BRANCH.
+  // "the snipe fee charges the opening rate in the first seconds after a delayed
+  // open" cannot pass until the fee is actually charged, and committing it red would
+  // be committing on red. It is written and waiting: a 10-second delay, a buy at the
+  // open, a buy 3.5s later, and an assertion that the first bought an order of
+  // magnitude less. That assertion is the one that would be UNSATISFIABLE if the fee
+  // were anchored to creation instead of to trading_starts_at — which is why the
+  // anchor is already in place here, in the same layout change, rather than waiting
+  // for the fee to arrive.
+
+  it("a delay above the 24h cap is refused", async () => {
+    const creator = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    let threw: unknown = null;
+    try {
+      await createLaunch(creator, 24 * 3600 + 1);
+    } catch (e) {
+      threw = e;
+    }
+    assert.isNotNull(threw, "the program accepted a delay past the documented 24h bound");
+    assert.match(String(threw), /DelayTooLong/, `got: ${String(threw).slice(0, 220)}`);
   });
 });

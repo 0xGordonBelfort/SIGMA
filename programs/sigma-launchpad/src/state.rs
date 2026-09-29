@@ -131,6 +131,29 @@ pub struct Market {
     /// graduates.
     pub protocol_fee_reserve: u64,
 
+    /// Unix seconds the market was CREATED, and never written again.
+    ///
+    /// ⚠️ NOT `last_activity_at`, AND THE DIFFERENCE IS THE WHOLE POINT.
+    /// That field is rewritten by every buy and sell (lib.rs:265, 552, 715, 2050,
+    /// 2194) because `sweep_stalled_lp_reserve` measures STALENESS. So
+    /// elapsed-since-creation is not derivable from it: a fee anchored there would
+    /// reset on every trade and charge the opening rate forever. Two clocks, two
+    /// jobs — exactly as the EVM curve carries `createdAt` beside `lastActivityAt`.
+    pub created_at: i64,
+
+    /// Unix seconds before which EVERY swap on this market is refused. Stamped once
+    /// as `created_at + delay_seconds` and never written again — a movable open
+    /// would let a creator re-close a market buyers had already priced.
+    ///
+    /// ⚠️ ALSO THE SNIPE-FEE ANCHOR, AND IT HAS TO BE.
+    /// The fee decays over SNIPE_FEE_WINDOW_SECONDS. Anchored to creation, any delay
+    /// at or past that window means trading opens after the fee has already reached
+    /// zero — dead code for every delayed launch. Anchoring here makes "early" mean
+    /// early relative to the actual open. With `delay_seconds == 0` the two
+    /// timestamps are equal and the behaviour is what it was before either existed.
+    /// This is the same coupling EVM's SigmaBondingCurve fixed in E3.
+    pub trading_starts_at: i64,
+
     // ── NO BIG RED FIELDS HERE, DELIBERATELY. ──
     // They used to be four appended fields, taking Market from 190 bytes to 202.
     // This fork is designed to deploy AT THE MAIN LAUNCHPAD'S PROGRAM ID, and
@@ -139,7 +162,17 @@ pub struct Market {
     // 198 bytes by the main program could not be read by this one: it failed
     // AccountDidNotDeserialize and every buy, sell, graduate and migrate on that
     // market stopped working, permanently, with no way for the account to grow
-    // itself. Markets like that already exist on devnet.
+    // itself.
+    //
+    // ⚠️ THE DEVNET HALF OF THAT WARNING IS NO LONGER TRUE, AND IT GATED A REAL
+    // CHANGE. It used to read "Markets like that already exist on devnet." Measured
+    // 2026-09-29 against the deployed program id: getProgramAccounts returns ONE
+    // account of 134 bytes — the Config PDA (8 + 126) — and ZERO Markets. The devnet
+    // state was reset since this was written, and verify-fork-parity.mjs is gone
+    // because Phase C merged the crates, so the byte-identity-across-two-programs
+    // constraint is historical too. The two fields above were appended on that
+    // evidence rather than on the assumption that appending was still unsafe.
+    // The reasoning stands for any FUTURE append: check before growing this struct.
     //
     // They live in the sibling BigRedState PDA below. Market's layout is now
     // BYTE-IDENTICAL between the two programs, so the break is not merely fixed

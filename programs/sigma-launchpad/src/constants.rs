@@ -41,6 +41,29 @@ pub const GRADUATION_SOL_THRESHOLD: u64 = 85 * 1_000_000_000; // ~85 SOL
 /// scale round, not an edit to this line.
 pub const QUOTE_DECIMALS_SUPPORTED: u8 = 9;
 
+/// Longest launch delay a creator may set, in seconds.
+///
+/// ⚠️ LIFTED, NOT CHOSEN. src/app/api/launchpad/metadata/route.ts:333 rejects
+/// `launchTimerHours` outside 0..24 — the advisory off-chain timer this gate
+/// replaces — and EVM's SigmaBondingCurve.MAX_LAUNCH_DELAY is the same 24 hours,
+/// lifted from the same place. Relocating an existing bound introduces no new
+/// parameter. 0 is allowed and means "open immediately".
+pub const MAX_LAUNCH_DELAY_SECONDS: i64 = 24 * 60 * 60;
+
+/// The opening snipe fee, in bps, charged on a buy at the instant trading opens and
+/// halving every SNIPE_FEE_HALF_LIFE_SECONDS until it reaches zero.
+///
+/// ⚠️ MIRRORED FROM EVM, WHICH IS WHERE THIS SHAPE ALREADY SHIPPED.
+/// SigmaBondingCurve.sol: SNIPE_TAX_OPENING_BPS = 9_900, SNIPE_TAX_WINDOW = 3
+/// seconds, SNIPE_TAX_HALF_LIFE = 1 second. Solana had no anti-snipe at all; these
+/// are that same curve, not a new calibration. Keeping the two chains on one shape
+/// is the point — a creator should not get a different product per chain.
+pub const SNIPE_FEE_OPENING_BPS: u16 = 9_900;
+/// Seconds after the OPEN during which any fee is charged at all.
+pub const SNIPE_FEE_WINDOW_SECONDS: i64 = 3;
+/// Seconds per halving inside that window.
+pub const SNIPE_FEE_HALF_LIFE_SECONDS: i64 = 1;
+
 /// Fixed-raise presale hard cap.
 pub const PRESALE_FIXED_TARGET_LAMPORTS: u64 = 1_000 * 1_000_000_000; // 1,000 SOL
 

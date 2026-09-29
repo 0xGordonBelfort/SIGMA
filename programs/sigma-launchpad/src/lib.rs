@@ -201,8 +201,17 @@ pub mod sigma_launchpad {
         ctx: Context<CreateLaunch>,
         mode: LaunchMode,
         whitelist_root: [u8; 32],
+        // Seconds to hold trading closed after creation, 0..=MAX_LAUNCH_DELAY_SECONDS.
+        // 0 opens immediately, which is what every launch did before this existed.
+        // A plain comment, not a doc comment: `///` on a parameter desugars to
+        // `#[doc]`, which Rust rejects there and Anchor's derive then panics on.
+        delay_seconds: u32,
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        require!(
+            (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
+            LaunchpadError::DelayTooLong
+        );
         let cfg = &ctx.accounts.config;
 
         // Mint the full supply into the vault token account, then lock the mint.
@@ -262,7 +271,15 @@ pub mod sigma_launchpad {
         m.migrated = false;
         m.lp_reserved_sol = 0;
         m.lp_fee_reserve = 0;
-        m.last_activity_at = Clock::get()?.unix_timestamp;
+        let now = Clock::get()?.unix_timestamp;
+        m.last_activity_at = now;
+        // Two more clocks, and they are never written again. `created_at` survives
+        // trades so elapsed-since-creation stays derivable; `trading_starts_at` is
+        // the open AND the snipe-fee anchor. See state.rs for why both are needed.
+        m.created_at = now;
+        m.trading_starts_at = now
+            .checked_add(delay_seconds as i64)
+            .ok_or(LaunchpadError::MathOverflow)?;
         m.protocol_fee_reserve = 0;
         m.vault_bump = ctx.bumps.vault;
         m.bump = ctx.bumps.market;
@@ -339,6 +356,14 @@ pub mod sigma_launchpad {
         {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Active && !m.finalized, LaunchpadError::NotActive);
+            // ⚠️ THE OPEN GATE. Every swap, both directions — a gate on buy alone
+            // leaves the pre-open window one-directional, which is not a closed
+            // market. Placed with the other lifecycle guards so a closed market and
+            // a graduated one are refused at the same point.
+            require!(
+                Clock::get()?.unix_timestamp >= m.trading_starts_at,
+                LaunchpadError::TradingNotOpen
+            );
         }
         require!(sol_in >= MIN_BUY_LAMPORTS, LaunchpadError::TradeTooSmall);
 
@@ -607,6 +632,14 @@ pub mod sigma_launchpad {
         {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Active && !m.finalized, LaunchpadError::NotActive);
+            // ⚠️ THE OPEN GATE. Every swap, both directions — a gate on buy alone
+            // leaves the pre-open window one-directional, which is not a closed
+            // market. Placed with the other lifecycle guards so a closed market and
+            // a graduated one are refused at the same point.
+            require!(
+                Clock::get()?.unix_timestamp >= m.trading_starts_at,
+                LaunchpadError::TradingNotOpen
+            );
             require!(!matches!(m.launch_mode, LaunchMode::PresaleFixed), LaunchpadError::SellDisabled);
         }
         require!(tokens_in > 0, LaunchpadError::TradeTooSmall);
@@ -1822,6 +1855,14 @@ pub mod sigma_launchpad {
                 m.status == MarketStatus::Active && !m.finalized,
                 LaunchpadError::NotActive
             );
+            // ⚠️ THE OPEN GATE. Every swap, both directions — a gate on buy alone
+            // leaves the pre-open window one-directional, which is not a closed
+            // market. Placed with the other lifecycle guards so a closed market and
+            // a graduated one are refused at the same point.
+            require!(
+                Clock::get()?.unix_timestamp >= m.trading_starts_at,
+                LaunchpadError::TradingNotOpen
+            );
             require!(
                 matches!(m.launch_mode, LaunchMode::FairLaunch),
                 LaunchpadError::QuoteBuyFairLaunchOnly
@@ -2020,6 +2061,14 @@ pub mod sigma_launchpad {
             require!(
                 m.status == MarketStatus::Active && !m.finalized,
                 LaunchpadError::NotActive
+            );
+            // ⚠️ THE OPEN GATE. Every swap, both directions — a gate on buy alone
+            // leaves the pre-open window one-directional, which is not a closed
+            // market. Placed with the other lifecycle guards so a closed market and
+            // a graduated one are refused at the same point.
+            require!(
+                Clock::get()?.unix_timestamp >= m.trading_starts_at,
+                LaunchpadError::TradingNotOpen
             );
             require!(
                 matches!(m.launch_mode, LaunchMode::FairLaunch),

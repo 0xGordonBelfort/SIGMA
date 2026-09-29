@@ -78,6 +78,8 @@ export interface SigmaMarketSnapshot {
    *  reserve if the market stalls. The creator's leg is the only one paid in
    *  real time during bonding. */
   protocolFeeReserve: bigint;
+  createdAt: bigint;
+  tradingStartsAt: bigint;
   /** MarketStatus — Active=0, Graduated=1. */
   status: "active" | "graduated";
   /** True once the curve is locked (post-graduation). */
@@ -137,7 +139,7 @@ function toBuffer(data: Buffer | Uint8Array): Buffer {
 //   lp_reserved_tokens[8] fixed_raise_target[8] total_contributed[8]
 //   whitelist_root[32] status[1] finalized[1] migrated[1]
 //   lp_reserved_sol[8] lp_fee_reserve[8] vault_bump[1] bump[1] created_at[8]
-//   protocol_fee_reserve[8] = 8 + 190 bytes.  (created_at was renamed
+//   protocol_fee_reserve[8] created_at[8] trading_starts_at[8] = 8 + 206 bytes.  (created_at was renamed
 //   last_activity_at; same slot, same width.)
 //
 // ⚠️ LAYOUT GREW on the 1.30%-split rewrite: `lp_fee_reserve` was inserted
@@ -149,7 +151,10 @@ function toBuffer(data: Buffer | Uint8Array): Buffer {
 // readBigUInt64LE calls below — not struct-relative.) That is the correct behaviour for a
 // devnet-only program being redeployed; it is NOT safe as an in-place upgrade
 // over live markets, which is why state.rs says so at the field.
-const MARKET_ACCOUNT_LEN = 8 + 190;
+// 8 + 206 since S3: `created_at` and `trading_starts_at` appended after
+// protocol_fee_reserve (state.rs). The check below is `<`, so a LONGER account still
+// decodes — every offset above is unchanged, which is the property appending buys.
+const MARKET_ACCOUNT_LEN = 8 + 206;
 
 export function decodeMarketAccount(
   data: Buffer | Uint8Array
@@ -186,6 +191,10 @@ export function decodeMarketAccount(
     // them into one; the layout claim now stands on the single crate itself.
     lastActivityAt: bytes.readBigInt64LE(182),
     protocolFeeReserve: bytes.readBigUInt64LE(190),
+    /** Creation time, never rewritten by a trade — unlike lastActivityAt. */
+    createdAt: bytes.readBigInt64LE(198),
+    /** Unix seconds before which every swap is refused, and the snipe-fee anchor. */
+    tradingStartsAt: bytes.readBigInt64LE(206),
   };
 }
 

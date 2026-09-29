@@ -48,7 +48,7 @@ const check = (ok: boolean, msg: string, detail?: string) => {
  * calls use. protocol_fee_reserve is the last field, at 190, in an 8+190 account.
  */
 function marketAccount(protocolFeeReserve: bigint): Buffer {
-  const b = Buffer.alloc(8 + 190);
+  const b = Buffer.alloc(8 + 206);
   // ⚠️ THE DISCRIMINATOR IS NOT OPTIONAL. decodeMarketAccount returns null without
   //    it, so an all-zero buffer decodes to NOTHING — which the first version of
   // this fixture did, making every assertion below pass over an empty sum. The

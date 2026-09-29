@@ -8,6 +8,7 @@ use anchor_lang::prelude::*;
 use anchor_lang::solana_program::hash::hashv;
 
 use crate::constants::BPS_DENOMINATOR;
+use crate::constants::{SNIPE_FEE_HALF_LIFE_SECONDS, SNIPE_FEE_OPENING_BPS, SNIPE_FEE_WINDOW_SECONDS};
 use crate::errors::LaunchpadError;
 
 /// Fee cut: `amount * bps / 10_000`, floored.
@@ -138,3 +139,20 @@ pub fn verify_merkle(root: &[u8; 32], leaf: [u8; 32], proof: &[[u8; 32]]) -> boo
 pub fn whitelist_leaf(wallet: &Pubkey) -> [u8; 32] {
     hashv(&[wallet.as_ref()]).to_bytes()
 }
+
+/// The snipe fee in bps, `elapsed` seconds after the market OPENED.
+///
+/// ⚠️ MIRRORS EVM's `snipeTaxBps` (SigmaBondingCurve.sol) BIT FOR BIT: the opening
+/// rate halves every half-life and is zero once the window has passed. Solana had
+/// no anti-snipe at all before this; the shape is lifted rather than designed, so
+/// the same launch behaves the same way on both chains.
+///
+/// Measured FROM THE OPEN, not from creation — see Market.trading_starts_at. A
+/// negative elapsed cannot reach here: every caller is behind the open gate.
+pub fn snipe_fee_bps(elapsed: i64) -> u16 {
+    if elapsed >= SNIPE_FEE_WINDOW_SECONDS {
+        return 0;
+    }
+    let halvings = (elapsed.max(0) / SNIPE_FEE_HALF_LIFE_SECONDS) as u32;
+    SNIPE_FEE_OPENING_BPS >> halvings.min(15)
+    }
