@@ -17,7 +17,7 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-prediction_escrow = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
+prediction_escrow = "j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma"
 # ⚠️ TWO CRATES WERE DELETED HERE (Phase C, 2026-09-21).
 #   `sigma_launchpad_bigred` — Big Red now lives in `sigma-launchpad` itself.
 #   `sigma_dex_testonly`     — a byte-identical copy of sigma-dex whose ONLY
@@ -30,7 +30,7 @@ prediction_escrow = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
 # be deliberately withheld. That is the better outcome — the firing tests now
 # exercise the program that actually ships rather than a mirror of it, and there
 # is no second copy to drift out of sync when one is fixed and the other is not.
-sigma_dex = "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
+sigma_dex = "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma"
 # ⚠️ MUST EQUAL `declare_id!` in programs/sigma-launchpad/src/lib.rs, and it did
 # NOT for a while — declare_id moved to v2 for the Phase I deploy and this said
 # v1. It was inert only by luck: `anchor.workspace.X` (node_modules/@coral-xyz/
@@ -43,12 +43,12 @@ sigma_dex = "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
 # `anchor keys sync` also rewrites declare_id! FROM here, so a stale value does
 # not just mislead, it can propagate backwards into the source.
 # scripts/verify-launchpad-id-parity.ts now gates it.
-sigma_launchpad = "G9EfRXpp8vioiwqPffEfYaiMggr4F2CAB2iAwrMUzc8c"
-bounty_escrow = "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"
+sigma_launchpad = "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma"
+bounty_escrow = "j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma"
 
 [programs.devnet]
-prediction_escrow = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
-bounty_escrow = "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"
+prediction_escrow = "j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma"
+bounty_escrow = "j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma"
 
 [registry]
 url = "https://api.apr.dev"

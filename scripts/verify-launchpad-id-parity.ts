@@ -79,6 +79,13 @@ const PRIOR_LAUNCHPAD_IDS = [
   "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE",
   "61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW",
   "Ax1eYH4pVkvv27wVWJd3UWvHZ1Bazd35QoGmrd7UDxYC",
+  // APPENDED, not inserted: §E's POS_PRIOR fixture indexes this array at [1],
+  // so the order is load-bearing. G9Ef became a prior when declare_id! moved to
+  // the mined vanity id — recording it is the point of the switch, because §F is
+  // the only check that can see a superseded deploy keypair and it fires ONLY on
+  // a prior. Adding it also made §D flag two files that had every right to hold
+  // the then-current id; both were cleared in the same commit.
+  "G9EfRXpp8vioiwqPffEfYaiMggr4F2CAB2iAwrMUzc8c",
 ];
 
 /** Identifiers that NAME the launchpad's program id. A base58 literal bound to

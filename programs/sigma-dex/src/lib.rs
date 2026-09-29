@@ -75,7 +75,7 @@ use errors::DexError;
 use events::*;
 use state::*;
 
-declare_id!("3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"); // devnet deploy keypair
+declare_id!("dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma"); // devnet deploy keypair
 
 #[program]
 pub mod sigma_dex {

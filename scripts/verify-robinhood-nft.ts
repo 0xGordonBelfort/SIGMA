@@ -598,6 +598,35 @@ check(
     /openUnverified/.test(wl),
     "and an unreachable RPC is reported as could-not-tell, not folded into open"
   );
+  // ⚠️ THE FLAG IS ONLY WORTH ITS SIGNAL, SO PIN BOTH ENDS.
+  // `openUnverified` is the ONLY trace left when NEXT_PUBLIC_SIGMA_PROGRAM_ID is
+  // unset or wrong: programs.ts resolves it at module scope, falls back to a
+  // sentinel, and deriveSigmaMarket then derives every PDA under
+  // PublicKey.default and finds nothing. The route correctly reports
+  // could-not-tell — and the launch timer is silently unenforced on every UI
+  // surface. Measured, not theorised: the first run of devnet-read-mirror.ts hit
+  // exactly this.
+  //
+  // So this asserts the flag is DERIVED from the verification result rather than
+  // hardcoded (a `openUnverified: false` literal would satisfy the check above),
+  // and that verify:env still carries the existence check that catches the
+  // set-but-wrong half. That gate needs an RPC and so lives outside verify:all;
+  // hollowing it out would leave nothing checking the value at all.
+  check(
+    /openUnverified:\s*!open\.verified/.test(wl),
+    "and that flag is DERIVED from the chain read, not a hardcoded false"
+  );
+  {
+    const env = stripComments(read("scripts/verify-launchpad-env.ts"));
+    check(
+      /getAccountInfo\(pidKey\)/.test(env),
+      "Solana: verify:env still asks the chain whether a program EXISTS at the configured id"
+    );
+    check(
+      /\.executable/.test(env),
+      "and whether it is executable — a stranded id resolves but is dead code"
+    );
+  }
 }
 
 console.log(

@@ -23,7 +23,7 @@ pub const LP_MINT_SEED: &[u8] = b"lp_mint";
 /// path that cannot be retried, with the market already finalized.
 /// scripts/verify-launchpad-id-parity.ts now asserts the two agree.
 pub const LAUNCHPAD_PROGRAM_ID: Pubkey =
-    pubkey!("G9EfRXpp8vioiwqPffEfYaiMggr4F2CAB2iAwrMUzc8c");
+    pubkey!("NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma");
 /// Mirror of the launchpad's `MARKET_SEED` — used to re-derive its market PDA
 /// when authenticating the `seed_pool` caller. Keep in lockstep with
 /// sigma-launchpad/src/constants.rs (`MARKET_SEED = b"market"`).

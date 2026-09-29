@@ -186,6 +186,48 @@ tail -n 40 logs/indexer.log logs/realtime.log
   `pm2 startup`). Same env rules: inject the indexer's env at process start;
   run realtime with `cwd=server/` so its dotenv finds `server/.env`.
 
+## ⛔ OPEN INFRA ITEM — nothing alerts on `openUnverified`, and it is the only signal
+
+**Status: NOT fixed in code, and deliberately not half-built.** The code side is
+done and gated; the missing half is monitoring, which is infrastructure.
+
+`NEXT_PUBLIC_SIGMA_PROGRAM_ID` is resolved at MODULE scope in
+`src/lib/solana/programs.ts`. Unset or wrong, it falls back to a sentinel,
+`deriveSigmaMarket` derives every PDA under `PublicKey.default`, and the chain
+read in `/api/launchpad/whitelist/check` finds nothing. The route then answers
+`allowed: true` with **`openUnverified: true`** — correct behaviour, because the
+program is the arbiter and failing closed would disable the buy button across
+every launch during any RPC blip. But it means **the creator's launch timer is
+silently unenforced on every UI surface**, and that flag is the only trace.
+
+This is measured, not theorised: the first run of `scripts/devnet-read-mirror.ts`
+returned `openUnverified: true` for markets that demonstrably existed, because
+the var is absent from the repo-root `.env`.
+
+**What is already covered:**
+- `verify:robinhood-nft` pins that the route emits the flag AND derives it from
+  the chain read (`openUnverified: !open.verified`), so it cannot become a
+  hardcoded `false`.
+- `npm run verify:env` answers the "set but WRONG" half properly — it asserts the
+  value is present and not a Vercel `[SENSITIVE]` redaction, that a program
+  account **exists** at that id, that it is **executable**, and that the id is not
+  one of the stranded 2026-09-12 ids. It needs an RPC, so it sits OUTSIDE
+  `verify:all` by design. **Run it against the pulled production env before any
+  flag flip**, not after.
+
+**What is missing, and is infra:** nothing consumes `openUnverified`. There is no
+counter, no log alert, no dashboard. The fix is an alert on that field appearing
+`true` in responses from that route — a rate above ~0 means the program id is
+misconfigured or the RPC is down, and in either case the timer is not being
+enforced. Adding a bigger retry or a longer timeout would be worse than useless:
+it would read as a fix while changing nothing about the silence.
+
+Interim mitigation that needs no code: keep `NEXT_PUBLIC_SIGMA_PROGRAM_ID` set in
+every Vercel environment (it is currently absent from one of the three pulled
+env files) and re-run `npm run verify:env` after any change to it.
+
+---
+
 ## ⛔ OPEN INFRA ITEM — no aggregate spend ceiling on the paid AI routes
 
 **Status: NOT fixed in code, and deliberately not half-built.** Recorded here so

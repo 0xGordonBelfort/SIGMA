@@ -161,7 +161,13 @@ const BAD_QUERY = 'https://example.com/rpc?session=0123456789abcdef0123456789abc
 const OK_PLACE = 'SOLANA_RPC_URL="https://devnet.helius-rpc.com/?api-key=__HELIUS_API_KEY__"';
 const OK_ELIDE = '`https://devnet.helius-rpc.com/?api-key=…`';
 const OK_ENV = 'const k = process.env.HELIUS_API_KEY;';
-const OK_PUBKEY = 'declare_id!("G9EfRXpp8vioiwqPffEfYaiMggr4F2CAB2iAwrMUzc8c");';
+// ⚠️ NOT A LAUNCHPAD ID, AND THAT IS DELIBERATE. This fixture only needs "a
+// base58 pubkey is not a credential"; using the launchpad's own id made this
+// file trip verify-launchpad-id-parity §D the moment that id was superseded and
+// added to PRIOR_LAUNCHPAD_IDS. Two gates, one literal, and the coupling was
+// invisible until the switch. The platform treasury is id-stable and is the same
+// pubkey the parity gate uses for its own negative fixture.
+const OK_PUBKEY = 'const TREASURY = new PublicKey("3ZjdGtXAhygDtqgkK21bbbScjV7QRGsEGJifM298ukDa");';
 check(scanText("f", BAD_UUID).length === 1, "a UUID api-key in an RPC URL is caught");
 check(scanText("f", BAD_HEX).length === 1, "a 32-hex access_token is caught");
 check(scanText("f", BAD_QUERY).length === 1, "a long hex blob in ANY url query is caught");

@@ -7,7 +7,7 @@
  * the provider wallet as upgrade authority, so start the validator with:
  *
  *   solana-test-validator --reset --quiet \
- *     --upgradeable-program 4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD \
+ *     --upgradeable-program j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma \
  *       target/deploy/bounty_escrow.so $(solana-keygen pubkey ~/.config/solana/id.json)
  *
  *   ANCHOR_PROVIDER_URL=http://127.0.0.1:8899 ANCHOR_WALLET=~/.config/solana/id.json \

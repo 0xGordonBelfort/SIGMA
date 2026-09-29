@@ -90,10 +90,10 @@ LIVE=0; [ "${CONFIRM:-}" = "DEPLOY-MAINNET" ] && LIVE=1
 # stale entry is reported as drift before anything is rewritten.
 # scripts/verify-launchpad-id-parity.ts gates the launchpad row directly.
 WHITELIST=(
- "sigma_launchpad|programs/sigma-launchpad|target/deploy/sigma_launchpad.so|programs/sigma-launchpad/src/lib.rs|G9EfRXpp8vioiwqPffEfYaiMggr4F2CAB2iAwrMUzc8c"
- "sigma_dex|programs/sigma-dex|target/deploy/sigma_dex.so|programs/sigma-dex/src/lib.rs|3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
- "bounty_escrow|programs/bounty-escrow|target/deploy/bounty_escrow.so|programs/bounty-escrow/src/lib.rs|4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"
- "prediction_escrow|programs/prediction-escrow|target/deploy/prediction_escrow.so|programs/prediction-escrow/src/lib.rs|5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
+ "sigma_launchpad|programs/sigma-launchpad|target/deploy/sigma_launchpad.so|programs/sigma-launchpad/src/lib.rs|NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma"
+ "sigma_dex|programs/sigma-dex|target/deploy/sigma_dex.so|programs/sigma-dex/src/lib.rs|dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma"
+ "bounty_escrow|programs/bounty-escrow|target/deploy/bounty_escrow.so|programs/bounty-escrow/src/lib.rs|j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma"
+ "prediction_escrow|programs/prediction-escrow|target/deploy/prediction_escrow.so|programs/prediction-escrow/src/lib.rs|j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma"
  "diamonds_settlement|src/lib/diamonds/onchain/program/programs/diamonds-settlement|src/lib/diamonds/onchain/program/target/deploy/diamonds_settlement.so|src/lib/diamonds/onchain/program/programs/diamonds-settlement/src/lib.rs|7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J"
 )
 FORBIDDEN=("sigma_dex_testonly" "sigma_launchpad_bigred")

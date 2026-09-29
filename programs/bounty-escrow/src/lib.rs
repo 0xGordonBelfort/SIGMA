@@ -60,7 +60,7 @@ use errors::BountyError;
 use events::*;
 use state::*;
 
-declare_id!("4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"); // devnet deploy keypair
+declare_id!("j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma"); // devnet deploy keypair
 
 #[program]
 pub mod bounty_escrow {
