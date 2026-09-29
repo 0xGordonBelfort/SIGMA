@@ -6,8 +6,8 @@
 > then `--verify=0xd6bbbb600953e5778b080773912f695491ec0444`. 4663 is **mainnet** and the
 > deploy needs a funded key — ask the founder first, never deploy unprompted. Also pending:
 > all 4 Solana program keypairs mined — files sit in an EPHEMERAL scratchpad, MOVE THEM
-> somewhere durable before the session ends or the grind is lost — and `feat/launch-guards` needs rebasing onto `d8731e6f`
-> (two files conflict: `programs/sigma-launchpad/src/lib.rs`, `tests/big-red.ts`).
+> somewhere durable before the session ends or the grind is lost. `feat/launch-guards` is
+> already rebased onto `d8731e6f` and re-verified (verify:all 1,588; localnet 70/0).
 
 Sigma has **two long-running sidecars** that index chain activity and serve
 realtime. If either dies (crash *or* machine reboot), it stays dead silently and
