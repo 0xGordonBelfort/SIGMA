@@ -9,6 +9,23 @@
 > somewhere durable before the session ends or the grind is lost. `feat/launch-guards` is
 > already rebased onto `d8731e6f` and re-verified (verify:all 1,588; localnet 70/0).
 
+> **NEXT WORK — Solana S1+S3, as ONE pass.** The decaying snipe fee and
+> `trading_starts_at`, mirroring EVM E2/E3. One `Market` layout change, not two: it
+> needs `trading_starts_at` AND a `created_at` that survives, because
+> `last_activity_at` is reset by every trade (lib.rs:265, 552, 715, 2050, 2194) so
+> elapsed-since-creation is not derivable today. Anchor the fee to `trading_starts_at`,
+> as EVM does — anchoring to creation makes the fee dead code for any delay past the
+> window, which is the defect E3 caught on the EVM side.
+>
+> **Fold the advisory-route fix into that same pass, not a later cleanup.**
+> `api/launchpad/whitelist/check/route.ts:73` enforces `launchOpensAt` off-chain and
+> `src/lib/launchpad/whitelist.ts:32` calls it "advisory" in its own words; its only
+> callers are UI components, so a direct program call ignores it. Once
+> `trading_starts_at` is on chain, that route becomes a MIRROR of it exactly as
+> `evm/record/route.ts` now mirrors `tradingStartsAt` — same hole, different costume.
+> Pin it with the same gate shape (verify-robinhood-nft binds both derivations;
+> verify-curve-parity §7 binds client ABIs to the contract).
+
 Sigma has **two long-running sidecars** that index chain activity and serve
 realtime. If either dies (crash *or* machine reboot), it stays dead silently and
 **trades / graduations stop indexing**. This doc gives you two ways to keep them
