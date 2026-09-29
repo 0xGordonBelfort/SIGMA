@@ -32,11 +32,13 @@ import {Test} from "forge-std/Test.sol";
 /// balance stays claimable and is paid in full) and PER WALLET (a rebuy after
 /// selling to zero inherits it); transfers taxed but never throttled, the tax
 /// carved from the amount moved so the sender parts with exactly what it sent
-/// and the receiver gets the net (decided 2026-09-29). Not pinned: the reward
-/// asset, the venue mechanics, the accumulator arithmetic, and HOW holdings are
-/// valued in dollars — the floor specs judge by the contract's OWN valuation
-/// (_holdingsUsd). Those are open in spec §6 and the hooks are written so
-/// either answer binds.
+/// and the receiver gets the net (decided 2026-09-29); the accumulator holds
+/// and pays the LAUNCH TOKEN — it grows by exactly each tax in tokens, and a
+/// claim grows the claimer's balance by exactly the amount paid, untaxed
+/// (decided 2026-09-29). Not pinned: the venue mechanics, the accumulator's
+/// pro-rata arithmetic, and HOW holdings are valued in dollars — the floor
+/// specs judge by the contract's OWN valuation (_holdingsUsd). Those are open
+/// in spec §6 and the hooks are written so either answer binds.
 ///
 /// ── THE MEASUREMENT (spec §4.1, assumption A1 — confirmed 2026-09-28) ──
 /// The window opens on a wallet's first sell and lasts 24 h; the BASE is the
@@ -103,19 +105,22 @@ abstract contract BagworkSpec is Test {
 
     function _balance(address wallet) internal view virtual returns (uint256);
 
-    /// Reflections `wallet` could claim right now, in the reward asset's units.
+    /// Reflections `wallet` could claim right now, in LAUNCH TOKENS — the
+    /// reward asset, decided 2026-09-29 (spec §3).
     function _claimable(address wallet) internal view virtual returns (uint256);
 
     /// Claims everything `wallet` can claim, as `wallet`, and returns the amount
-    /// paid in the reward asset's units. MUST succeed for a disqualified wallet
-    /// with a non-zero balance — disqualification is prospective (spec §3).
+    /// paid, in launch tokens: the wallet's balance grows by exactly `paid`, and
+    /// the payout is not a taxed movement (spec §3, reading A6). MUST succeed
+    /// for a disqualified wallet with a non-zero balance — disqualification is
+    /// prospective.
     function _claim(address wallet) internal virtual returns (uint256 paid);
 
     /// Has gate 2 struck this wallet?
     function _disqualified(address wallet) internal view virtual returns (bool);
 
-    /// Cumulative tax routed into the reflection pool since deployment, in the
-    /// reward asset's units. Monotone non-decreasing.
+    /// Cumulative tax routed into the reflection pool since deployment, in
+    /// launch tokens. Monotone non-decreasing; unchanged by claims.
     function _accumulator() internal view virtual returns (uint256);
 
     /// Everything Bagwork has ever paid the CREATOR as creator. Must stay 0.
@@ -408,8 +413,10 @@ abstract contract BagworkSpec is Test {
         uint256 atBreach = _claimable(ALICE);
         assertGe(atBreach, accrued, "the breach forfeited reflections already earned");
 
+        uint256 bal0 = _balance(ALICE);
         uint256 paid = _claim(ALICE);
         assertEq(paid, atBreach, "a disqualified wallet must be paid its whole pre-breach balance");
+        assertEq(_balance(ALICE) - bal0, paid, "and paid in launch tokens: the balance grows by exactly the amount paid");
         assertEq(_claimable(ALICE), 0, "claiming must drain the balance");
         assertTrue(_disqualified(ALICE), "claiming must not restore eligibility");
 
@@ -559,7 +566,7 @@ abstract contract BagworkSpec is Test {
         uint256 acc0 = _accumulator();
         uint256 tax = _transferTaxPaid(ALICE, BOB, x);
         assertEq(tax, _pct(x, MAX_TAX_BPS), "a transfer must be taxed at exactly the creator rate");
-        assertGt(_accumulator(), acc0, "the transfer's tax must land in the accumulator");
+        assertEq(_accumulator() - acc0, tax, "the accumulator holds launch tokens: it grows by exactly the transfer's tax");
         assertEq(_creatorProceedsFromBagwork(), 0, "and never with the creator");
     }
 
@@ -592,7 +599,7 @@ abstract contract BagworkSpec is Test {
         uint256 acc0 = _accumulator();
         uint256 tax = _transferTaxPaid(BOB, CAROL, bag);
         assertEq(tax, _pct(bag, MAX_TAX_BPS), "a sub-floor transfer must be taxed at the creator rate");
-        assertGt(_accumulator(), acc0, "and the tax must reach the accumulator");
+        assertEq(_accumulator() - acc0, tax, "and the accumulator grows by exactly it, in launch tokens");
         assertEq(_balance(BOB), 0, "the whole bag left in one transfer");
     }
 
@@ -625,11 +632,16 @@ abstract contract BagworkSpec is Test {
         uint256 transferTax = _transferTaxPaid(ALICE, CAROL, slice);
         assertEq(transferTax, _pct(slice, MAX_TAX_BPS), "the transfer to the fresh wallet is taxed");
         uint256 acc1 = _accumulator();
-        assertGt(acc1, acc0, "and that tax reached the accumulator");
+        assertEq(acc1 - acc0, transferTax, "and the accumulator grew by exactly it, in launch tokens");
         assertLt(_holdingsUsd(CAROL), FLOOR_USD, "precondition: the fresh wallet is below the floor");
 
-        assertTrue(_trySell(CAROL, _balance(CAROL)), "the fresh wallet clips out in one sell: no wall");
-        assertGt(_accumulator(), acc1, "and pays the tax again on the sell");
+        uint256 carolBag = _balance(CAROL);
+        assertTrue(_trySell(CAROL, carolBag), "the fresh wallet clips out in one sell: no wall");
+        assertEq(
+            _accumulator() - acc1,
+            _pct(carolBag, MAX_TAX_BPS),
+            "and pays the tax again on the sell: the creator rate on the tokens sold, in launch tokens"
+        );
         assertTrue(_disqualified(CAROL), "and is disqualified: 100% is over the line");
 
         assertFalse(_disqualified(ALICE), "the whale's transfer was not a sell");
@@ -637,5 +649,27 @@ abstract contract BagworkSpec is Test {
             _trySell(ALICE, _pct(_balance(ALICE), 2_500)),
             "and the whale is still walled: the transfer bought no way past the wall"
         );
+    }
+
+    /* ── §3 The reward asset is the launch token ─────────────────────────── */
+
+    /// I30 — reflections are paid in the launch token, and the payout is not a
+    /// taxed movement: the claimer's balance grows by exactly what was paid,
+    /// the accumulator's cumulative intake is unchanged by a claim, and
+    /// claiming is not a sell.
+    function test_claim_paysLaunchTokens_untaxed() public {
+        _aliceFunded(MAX_TAX_BPS);
+        _buy(BOB, QUOTE_IN); // a taxed movement by someone else: ALICE accrues
+        uint256 owed = _claimable(ALICE);
+        assertGt(owed, 0, "precondition: ALICE accrued reflections");
+        uint256 bal0 = _balance(ALICE);
+        uint256 acc0 = _accumulator();
+
+        uint256 paid = _claim(ALICE);
+        assertEq(paid, owed, "a claim pays everything claimable");
+        assertEq(_balance(ALICE) - bal0, paid, "in LAUNCH TOKENS: the balance grows by exactly the amount paid");
+        assertEq(_accumulator(), acc0, "a payout is the tax's destination, not a taxed movement");
+        assertEq(_claimable(ALICE), 0, "and drains the balance");
+        assertFalse(_disqualified(ALICE), "claiming is not a sell");
     }
 }

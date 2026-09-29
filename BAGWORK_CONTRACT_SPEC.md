@@ -49,6 +49,13 @@ gets the net, the same as a sell's proceeds (§2 — assumption A5 becomes a
 decision, and the suite now pins that exact convention); and the tax direction
 is both directions, in and out, which closes that item (§6 is down to six).
 
+**Decision (2026-09-29, later): the reward asset is the launch token.** The
+accumulator holds launch tokens and reflections pay out in launch tokens (§3);
+every tax — buy, sell, transfer — is collected in the launch token and nothing
+is ever converted (§2). A claim's payout is the tax's destination, not a taxed
+movement (§3, reading A6). The suite pins the unit and grows to thirty specs.
+§6 stands at four items, with a note on the count that the founder should read.
+
 **Provenance.** The draft being written in the "Holder reflection and
 sell-throttle system" session (2026-09-28, chat only, nothing on disk) states the
 throttle as ONE gate — "may sell up to 20% of its current balance per 24-hour
@@ -66,7 +73,7 @@ document is the corrected version, and the draft is superseded by it.
 | Rate | 1.30% of every swap (130 bps) | 0–3% (0–300 bps) of every token movement — sell, buy or transfer — chosen by the creator |
 | Set by | the protocol; the creator's cut is derived from it | the creator, once, at token creation |
 | Changeable | by the protocol's own config, not by Bagwork | **never** — immutable, no setter, no admin path |
-| Destination | the venue's own fee legs (creator / referral / house / LP) | the **reflection accumulator**, and from there holders |
+| Destination | the venue's own fee legs (creator / referral / house / LP) | the **reflection accumulator** — a launch-token balance — and from there holders, in launch tokens |
 | Defined in | `src/lib/launchpad/fees.ts` and the curve / DEX programs | this spec |
 
 The platform fee is shipped and committed. It is the revenue model. **Bagwork
@@ -101,10 +108,10 @@ bug.** The accumulator has exactly one source, §2.
   free — a whale spins up a wallet, moves $500 into it, clips it out, repeats.
   Taxing the transfer closes that at the source, with no list of addresses and
   nobody to keep it. Transfers are taxed but **not throttled** (§4.5).
-- A transfer's tax is necessarily collected **in the launch token** — that is
-  the only thing moving. If the reward asset (§6 item 3) is the quote asset,
-  the implementation must convert that tax at the venue or hold it; if it is
-  the launch token, nothing converts. Noted, not decided.
+- **Every tax is collected in the launch token** (the reward asset, decided
+  2026-09-29 — §3): a buy's from the tokens received, a sell's from the tokens
+  sold before they reach the venue, a transfer's from the amount moved. Nothing
+  is converted at the venue and nothing is ever held in the quote asset.
 - It is the **sole funding source** of the reflection accumulator. Nothing else
   feeds the accumulator; the tax feeds nothing else.
 - **The creator never receives it**, has no claim on it, and has no path to it.
@@ -122,6 +129,16 @@ bug.** The accumulator has exactly one source, §2.
 ## 3. The reflection accumulator
 
 - Funded by §2 only.
+- **Holds the launch token and pays the launch token** (decided 2026-09-29:
+  "Native token it is"). Every tax is collected in launch tokens (§2), the
+  accumulator is a launch-token balance the contract holds, and a claim moves
+  launch tokens from it to the holder. Nothing is converted at the venue, so
+  the accumulator never touches the quote asset or the platform fee's path.
+- **A claim is the tax's destination, not a taxed movement** (reading A6). The
+  payout itself is not taxed: taxing it would route a slice of every claim back
+  into the accumulator, make "a claim pays what is claimable" false, and tax
+  the same tokens twice on their way to the same holder. Pinned by I30; say if
+  it should be otherwise.
 - Routes to holders pro-rata, claim-based. The accounting pattern (one global
   reward-per-token index updated on every taxed movement, per-holder checkpoints)
   is the implementer's; this spec constrains sources, destinations and
@@ -316,28 +333,40 @@ Worked examples (the window base is the bag when the window opened):
 | I15 | disqualification is permanent | `test_disqualification_isPermanent` |
 | I16 | the two gates are distinct | `test_gatesAreDistinct_15pctDisqualifies_25pctReverts` |
 | I17 | a disqualified wallet is still walled | `test_disqualified_isStillBoundByTheHardWall` |
-| I18 | disqualification is prospective: the pre-breach balance is claimed in full, then nothing more accrues | `test_disqualification_isProspective_accruedStaysClaimable` |
+| I18 | disqualification is prospective: the pre-breach balance is claimed in full, in launch tokens, then nothing more accrues | `test_disqualification_isProspective_accruedStaysClaimable` |
 | I19 | at or above $500, a 25% sell reverts | `test_floor_wallHoldsAtOrAbove500Usd_25pctReverts` |
 | I20 | below $500, the whole bag clips out in one sell | `test_floor_below500Usd_clipsOutInOneSell` |
 | I21 | below $500 the sell is still taxed; the platform fee accrues too | `test_floor_below500Usd_sellIsTaxed_platformFeeToo` |
 | I22 | below $500 the line still measures: a 100% exit disqualifies; the wall stays lifted for a rebuy | `test_floor_below500Usd_lineStillMeasures_100pctExitDisqualifies` |
 | I23 | the wall lands a bag below the floor; the remainder clips out in one sell, taxed, in the same window | `test_floor_theWallLandsBelowIt_thenTheRemainderClipsOut` |
 | I24 | disqualification is per wallet: a rebuy after selling to zero inherits it | `test_disqualification_isPerWallet_aRebuyInheritsIt` |
-| I25 | a transfer is taxed at the creator rate, carved from the amount moved: the sender parts with exactly what it sent, the receiver gets the net, the accumulator gets the difference | `test_transfer_isTaxedAtTheCreatorRate_intoTheAccumulator` |
+| I25 | a transfer is taxed at the creator rate, carved from the amount moved: the sender parts with exactly what it sent, the receiver gets the net, the accumulator grows by exactly the difference, in launch tokens | `test_transfer_isTaxedAtTheCreatorRate_intoTheAccumulator` |
 | I26 | the transfer tax is linear in `taxBps`, and zero at zero | `test_transfer_taxIsLinearInRate_andZeroAtZero` |
-| I27 | a sub-floor holder transferring out still pays the tax | `test_transfer_belowTheFloor_stillPaysTheTax` |
+| I27 | a sub-floor holder transferring out still pays the tax, and the accumulator grows by exactly it | `test_transfer_belowTheFloor_stillPaysTheTax` |
 | I28 | a transfer is not throttled and disqualifies nobody: 100% out in one transaction | `test_transfer_isNotThrottled_andDoesNotDisqualify` |
-| I29 | laundering through a fresh wallet is taxed on the transfer and again on the sell; the whale stays walled | `test_launder_viaFreshWallet_isTaxedTwice_andTheWhaleStaysWalled` |
+| I29 | laundering through a fresh wallet is taxed on the transfer and again on the sell, both in launch tokens at the creator rate; the whale stays walled | `test_launder_viaFreshWallet_isTaxedTwice_andTheWhaleStaysWalled` |
+| I30 | reflections pay out in launch tokens: a claim grows the claimer's balance by exactly the amount paid, and the payout is not a taxed movement | `test_claim_paysLaunchTokens_untaxed` |
 
 ## 6. Open decisions — NOT decided by this spec
 
 Stated so the implementer asks rather than assumes. None of them changes §1–§4.
-Six items. Resolved and removed, in order: forfeiture (revision 2, §3:
+**Four items.** Resolved and removed, in order: forfeiture (revision 2, §3:
 prospective only); **transfers versus sells** (revision 4, §2: transfers are
-sells for tax purposes; the throttle stays a sell throttle, §4.5); and **tax
-direction** (2026-09-29: both directions, in and out — §2's "sell to the pair,
-buy from the pair, or transfer" is the rule, and the suite's buy-side tax
-assertions I4, I6 and I12 stand).
+sells for tax purposes; the throttle stays a sell throttle, §4.5); **tax
+direction** (2026-09-29: both directions, in and out — the suite's buy-side tax
+assertions I4, I6 and I12 stand); and the **reward asset** (2026-09-29: the
+launch token, §3). The Cashback-premise gate, formerly listed here, is an
+implementation step rather than a decision and has moved to §7.
+
+> ⚠️ A count the founder should see. The message that closed the reward asset
+> called it "the last open item" and the spec "complete — six decisions, all
+> decided, nothing left to flag". Six decisions have been made and no reading
+> is flagged. But the founder's own list of 2026-09-28 named seven open items;
+> since then two closed (tax direction, reward asset) and one was reclassified
+> (the Cashback gate), which leaves the four below. Each changes what gets
+> built — where it lives, what a "sell" is, what zero tax switches off, and
+> how $500 is read on chain — and none is decided by inference here. They can
+> be closed in one message; they cannot be closed by this document.
 
 1. **Chain.** The natural home is EVM: `contracts/evm/SigmaLaunchToken.sol`
    already models creation-time immutables with a creator who holds no
@@ -345,25 +374,15 @@ assertions I4, I6 and I12 stand).
    the programs refuse Token-2022 transfer hooks and fees outright
    (`reject_hazardous_mint_extensions`) — so a Solana Bagwork would have to
    live venue-side. Not decided here.
-2. **Venue recognition.** A sell is a swap at the venue. Before graduation the
-   venue is the curve, after it the pool; how Bagwork learns which addresses are
-   venues, and who may tell it, is open — but it must not be a creator path.
-3. **Reward asset.** Whether reflections are paid in the quote asset or the
-   launch token. The executable spec is written to be agnostic. Revision 4
-   adds a constraint without deciding it: a transfer's tax is collected in the
-   launch token (§2), so a quote-denominated reward asset means converting
-   that tax at the venue or holding it.
-4. **Feature off.** §2 says `taxBps == 0` turns the feature off. The executable
+2. **Venue recognition.** The tax no longer needs it (every movement is taxed),
+   but the throttle does: a "sell" is a movement to a venue, and only sells are
+   walled or measured. Before graduation the venue is the curve, after it the
+   pool; how Bagwork learns which addresses are venues, and who may tell it, is
+   open — but it must not be a creator path.
+3. **Feature off.** §2 says `taxBps == 0` turns the feature off. The executable
    spec reads that as the throttle off too (assumption A3). If the throttle
    should apply at zero tax, one test flips.
-5. **The Cashback premise.** `scripts/verify-fee-invariants.ts` asserts that no
-   program or contract implements cashback and treats that as the premise of
-   every check below it. Bagwork is not Cashback — Cashback rebates the
-   **platform fee** to holders; Bagwork reflects a **creator-set tax** that is
-   not the platform fee — but it is money to holders, and the gate scans by
-   word. Per CLAUDE.md, when the contract lands that gate is updated
-   deliberately, not read as a break.
-6. **Valuing holdings in dollars (new in revision 3, assumption A4).** The
+4. **Valuing holdings in dollars (new in revision 3, assumption A4).** The
    floor is $500 of current holdings and the chain cannot read dollars. Spot
    price from the venue, then quote-to-dollar by a pegged assumption, a policy
    reference, or an oracle; fixed in quote units at creation or read live.
@@ -375,6 +394,14 @@ The 130 bps platform total, its per-tier splits, the curve's snipe tax, and the
 fee paths of `SigmaBondingCurve.sol`, `SigmaPool.sol`, `sigma-launchpad` and
 `sigma-dex`. If implementing Bagwork requires editing any of those files, that
 edit is a separate decision with its own gates.
+
+One implementation step travels with the contract and is not a decision: the
+**Cashback-premise gate**. `scripts/verify-fee-invariants.ts` asserts that no
+program or contract implements cashback and treats that as the premise of every
+check below it. Bagwork is not Cashback — Cashback rebates the **platform fee**
+to holders; Bagwork reflects a **creator-set tax** that is not the platform fee
+— but it is money to holders and the gate scans by word. Per CLAUDE.md, when
+the contract lands that gate is updated deliberately, not read as a break.
 
 ---
 
@@ -483,6 +510,20 @@ direction" — and both were confirmed the next day, below.
 The floor confirmation is §4.3 and §4.6 as they already read. A5 is decided in
 §2 and the suite now pins the receiver-gets-the-net convention exactly (I25,
 I26, I27, I29 measure the tax as what was sent minus what arrived, with the
-sender parting with exactly what it sent). Tax direction is removed from §6,
-which stands at six items: chain, venue recognition, reward asset, feature off,
-the Cashback premise, and dollar valuation (A4).
+sender parting with exactly what it sent). Tax direction is removed from §6.
+
+### Decision (2026-09-29, later): the reward asset
+
+> Native token it is — the accumulator holds launch tokens, reflection pays out
+> in launch tokens, and the sell restraints you just named are the whole
+> product: five percent exits you from reflection, twenty percent per
+> twenty-four hours caps the dump, and the five-hundred-dollar floor lifts the
+> wall once you're past it.
+> That's the last open item closed. The spec's complete — six decisions, all
+> decided, nothing left to flag.
+
+The reward asset is §3, and the suite now pins the unit: I25, I27 and I29
+measure the accumulator's growth in launch tokens exactly, and I18 and I30 pin
+that a claim grows the claimer's balance by exactly what was paid, untaxed
+(reading A6). On "the last open item": see the note at the top of §6 — by the
+founder's own list of the day before, four remain.
