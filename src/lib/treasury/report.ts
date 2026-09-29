@@ -137,6 +137,11 @@ const MARKETS_ABI = [
       { name: "migrated", type: "bool" },
       { name: "lastActivityAt", type: "uint64" },
       { name: "pool", type: "address" },
+      // Appended with Market.tradingStartsAt (E3, the on-chain launch delay).
+      // verify-indexer requires THIS file to mirror the struct exactly — the other
+      // two positional consumers may declare a prefix — and it caught the omission
+      // as "17 vs 18" rather than letting a short tuple decode silently.
+      { name: "tradingStartsAt", type: "uint64" },
     ],
   },
 ] as const;

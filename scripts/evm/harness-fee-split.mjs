@@ -72,7 +72,12 @@ const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
 const NO_REFERRER = encAddr("0x0000000000000000000000000000000000000000");
 
 const SEL = {
-  createLaunch: sel("createLaunch(string,string,uint16,uint256)"),
+  // ⚠️ FIVE PARAMETERS SINCE E3. The selector is a hash of the whole signature, so
+  // the four-arg spelling below did not "call createLaunch with a missing argument"
+  // — it named a function that does not exist, the call hit the fallback and
+  // reverted with no data. verify-attestation caught it as a harness that exits
+  // non-zero; nothing about the revert said "wrong arity".
+  createLaunch: sel("createLaunch(string,string,uint16,uint256,uint32)"),
   buy: sel("buy(address,uint256,address)"),
   graduate: sel("graduate(address)"),
   claimable: sel("claimable(address)"),
@@ -85,8 +90,10 @@ const SEL = {
   quoteBuy: sel("quoteBuy(address,uint256)"),
 };
 
-/** ABI-encode createLaunch(string,string,uint16,uint256) — two dynamic head
- *  slots followed by two static ones, so the dynamic offsets start at 4*32. */
+/** ABI-encode createLaunch(string,string,uint16,uint256,uint32) — two dynamic head
+ *  slots followed by THREE static ones, so the dynamic offsets start at 5*32.
+ *  E3 added delaySeconds; HEAD moved with it, because an offset computed from the
+ *  old 4*32 would point into the middle of the head and decode garbage lengths. */
 /** Selector -> custom-error name, so a check can assert WHICH guard fired.
  *  "it reverted" is not the same claim as "it reverted for the reason this
  *  section is about" — see the NotActive check below. */
@@ -109,10 +116,10 @@ const revertName = (r) => {
   return ERR[rv.slice(0, 10)] ?? `unknown(${rv.slice(0, 10) || "no data"})`;
 };
 
-function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap) {
+function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap, delaySeconds = 0) {
   const nameBytes = Buffer.from(name, "utf8");
   const symBytes = Buffer.from(symbol, "utf8");
-  const HEAD = 4 * 32;
+  const HEAD = 5 * 32; // two dynamic offsets + buybackBps + autoTriggerMcap + delaySeconds
   const nameOff = HEAD;
   const symOff = HEAD + 32 + Math.ceil(nameBytes.length / 32) * 32;
   const enc = (b) =>
@@ -123,6 +130,7 @@ function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap) {
     encUint(symOff) +
     encUint(buybackBps) +
     encUint(autoTriggerMcap) +
+    encUint(delaySeconds) +
     enc(nameBytes) +
     enc(symBytes)
   );

@@ -571,10 +571,23 @@ console.log("\n── 5c. The permissionless migrate path is discoverable ──
   // Appended, never inserted: the getter returns a tuple read positionally.
   const structBody = curveSrc2.match(/struct Market \{[\s\S]*?\n    \}/)?.[0] ?? "";
   check(structBody.length > 0, "the Market struct was found");
+  // ⚠️ THE TAIL, IN ORDER — AND THE BRITTLENESS IS THE POINT.
+  // This pinned `address pool;` as the last field. E3 appended
+  // `uint64 tradingStartsAt;` and this check went red, which is exactly what it is
+  // for: it forces whoever grows the struct to come here and say so, rather than
+  // letting an append slide past and an INSERT slide past with it. Naming the last
+  // two rather than only the last means an insertion between them is caught too.
+  //
+  // Growing the struct means appending to this list. Reordering it to make a red
+  // check green would be reordering the struct's positional contract.
+  const STRUCT_TAIL = ["address pool;", "uint64 tradingStartsAt;"];
+  const tailFound = [...structBody.matchAll(/^\s*(address|bool|uint\d+|uint256)\s+\w+;/gm)]
+    .map((m) => m[0].trim())
+    .slice(-STRUCT_TAIL.length);
   check(
-    structBody.trimEnd().endsWith("address pool;\n    }") ||
-      /address pool;\s*\}$/.test(structBody.trimEnd()),
-    "and it is the LAST field — an inserted one silently re-indexes every positional reader"
+    JSON.stringify(tailFound) === JSON.stringify(STRUCT_TAIL),
+    `and the struct's last ${STRUCT_TAIL.length} fields are unchanged and in order — an inserted one silently re-indexes every positional reader`,
+    `expected [${STRUCT_TAIL.join(" | ")}], found [${tailFound.join(" | ")}]`
   );
 
   check(

@@ -7,6 +7,10 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// E1: create a market and take the creator's first position in ONE transaction.
 ///
+/// Every call here passes delaySeconds = 0. E3 added an on-chain open time and the
+/// clock gate binds launchAndBuy too, so a non-zero delay would revert the creator's
+/// buy — asserted in test/evm/TradingStartsAt.t.sol, not here.
+///
 /// ── WHY THIS CANNOT BE DONE FROM OUTSIDE ──
 /// `createLaunch` is not payable and `buy` is a separate function, so an EOA needs
 /// two transactions. Between them sits a public mempool and an opening snipe tax
@@ -45,7 +49,7 @@ contract LaunchAndBuyTest is Test {
 
     function test_CreatesAndBuysInOneCall() public {
         vm.prank(CREATOR);
-        address token = curve.launchAndBuy{value: BUY}("Test", "TST", 0, 0, 0);
+        address token = curve.launchAndBuy{value: BUY}("Test", "TST", 0, 0, 0, 0);
 
         assertTrue(token != address(0), "no token was created");
         assertGt(
@@ -65,11 +69,11 @@ contract LaunchAndBuyTest is Test {
     /// the only way to state "untaxed" without restating the tax formula here.
     function test_CreatorPaysNoSnipeTax() public {
         vm.prank(CREATOR);
-        address atomic = curve.launchAndBuy{value: BUY}("A", "A", 0, 0, 0);
+        address atomic = curve.launchAndBuy{value: BUY}("A", "A", 0, 0, 0, 0);
         uint256 atomicTokens = IERC20(atomic).balanceOf(CREATOR);
 
         vm.prank(CREATOR);
-        address separate = curve.createLaunch("B", "B", 0, 0);
+        address separate = curve.createLaunch("B", "B", 0, 0, 0);
         vm.warp(block.timestamp + 10); // past SNIPE_TAX_WINDOW, so tax is 0
         vm.prank(CREATOR);
         curve.buy{value: BUY}(separate, 0, address(0));
@@ -87,7 +91,7 @@ contract LaunchAndBuyTest is Test {
     /// tax has been removed rather than bypassed for one party.
     function test_ThirdPartyInSameBlockStillPaysFullTax() public {
         vm.prank(CREATOR);
-        address token = curve.launchAndBuy{value: BUY}("A", "A", 0, 0, 0);
+        address token = curve.launchAndBuy{value: BUY}("A", "A", 0, 0, 0, 0);
         uint256 creatorTokens = IERC20(token).balanceOf(CREATOR);
 
         // Same block, same spend, no warp: snipeTaxBps(0) is the opening rate.
@@ -114,21 +118,21 @@ contract LaunchAndBuyTest is Test {
         uint256 before = curve.launchCount();
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBondingCurve.SlippageExceeded.selector);
-        curve.launchAndBuy{value: BUY}("A", "A", 0, 0, type(uint256).max);
+        curve.launchAndBuy{value: BUY}("A", "A", 0, 0, type(uint256).max, 0);
         assertEq(curve.launchCount(), before, "the launch survived a reverted buy");
     }
 
     function test_RefusesBelowMinimumBuy() public {
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBondingCurve.TradeTooSmall.selector);
-        curve.launchAndBuy{value: 0}("A", "A", 0, 0, 0);
+        curve.launchAndBuy{value: 0}("A", "A", 0, 0, 0, 0);
     }
 
     /// createLaunch keeps working untouched — the additive path must not change the
     /// existing one, which is the only reason this is low risk.
     function test_PlainCreateLaunchStillWorks() public {
         vm.prank(CREATOR);
-        address token = curve.createLaunch("A", "A", 0, 0);
+        address token = curve.createLaunch("A", "A", 0, 0, 0);
         assertTrue(token != address(0));
         assertEq(IERC20(token).balanceOf(CREATOR), 0, "createLaunch must not buy");
     }

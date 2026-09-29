@@ -45,7 +45,8 @@ contract FeeSplitTest is Test {
     /// A fresh market with the snipe tax warped out of the way.
     function _market() internal returns (address token) {
         vm.prank(CREATOR);
-        token = curve.createLaunch("Test", "TST", 0, 0);
+        // delay 0: this suite measures the fee split, not the clock gate.
+        token = curve.createLaunch("Test", "TST", 0, 0, 0);
         // snipeTaxBps() returns 0 once elapsed >= SNIPE_TAX_WINDOW (3s). Without
         // this warp the 99% opening tax dwarfs the split under test and every
         // expectation below would be measuring the tax, not the fee.
@@ -62,7 +63,13 @@ contract FeeSplitTest is Test {
         view
         returns (uint256 lpRes, uint256 protoRes, uint256 realQuote)
     {
-        ( , , , , realQuote, , , lpRes, protoRes, , , , , , , , ) = curve.markets(token);
+        // ⚠️ ONE MORE SLOT: Market gained `tradingStartsAt`, APPENDED. Appending leaves
+        // every index above where it was — index-based readers
+        // (src/lib/treasury/report.ts m[8], harness-fee-split.mjs readMarketField)
+        // are untouched — but an exact-arity destructure like this one has to grow.
+        // It failed to compile rather than silently re-binding, which is the reason
+        // the struct's own comment insists new fields go at the end.
+        ( , , , , realQuote, , , lpRes, protoRes, , , , , , , , , ) = curve.markets(token);
     }
 
     /// Four legs, pinned to absolute values on both Tier 1 surfaces. A

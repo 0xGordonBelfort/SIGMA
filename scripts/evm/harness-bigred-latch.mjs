@@ -54,7 +54,12 @@ const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
 const NO_REFERRER = encAddr("0x0000000000000000000000000000000000000000");
 
 const SEL = {
-  createLaunch: sel("createLaunch(string,string,uint16,uint256)"),
+  // ⚠️ FIVE PARAMETERS SINCE E3. A selector hashes the WHOLE signature, so the
+  // four-arg spelling did not call createLaunch with an argument missing — it named
+  // a function that does not exist, hit the fallback, and reverted with no data.
+  // verify-attestation caught it as a harness exiting non-zero; the revert itself
+  // said only "unknown(0x)".
+  createLaunch: sel("createLaunch(string,string,uint16,uint256,uint32)"),
   markets: sel("markets(address)"),
   buy: sel("buy(address,uint256,address)"),
   graduate: sel("graduate(address)"),
@@ -111,10 +116,12 @@ const ERR = {
   [sel("NothingToClaim()")]: "NothingToClaim",
 };
 
-function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap) {
+function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap, delaySeconds = 0) {
   const nb = Buffer.from(name, "utf8");
   const sb = Buffer.from(symbol, "utf8");
-  const HEAD = 4 * 32;
+  // 5*32 since E3: two dynamic offsets + buybackBps + autoTriggerMcap + delaySeconds.
+  // An offset still computed from 4*32 points into the head and decodes garbage.
+  const HEAD = 5 * 32;
   const enc = (b) =>
     encUint(b.length) + Buffer.concat([b, Buffer.alloc((32 - (b.length % 32)) % 32)]).toString("hex");
   return (
@@ -123,6 +130,7 @@ function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap) {
     encUint(HEAD + 32 + Math.ceil(nb.length / 32) * 32) +
     encUint(buybackBps) +
     encUint(autoTriggerMcap) +
+    encUint(delaySeconds) +
     enc(nb) +
     enc(sb)
   );

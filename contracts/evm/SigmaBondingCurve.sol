@@ -147,6 +147,10 @@ contract SigmaBondingCurve {
     error AlreadyExists();
     error UnknownMarket();
     error TradeTooSmall();
+    /// @notice A swap was attempted before `Market.tradingStartsAt`.
+    error TradingNotOpen();
+    /// @notice A launch delay above MAX_LAUNCH_DELAY was requested.
+    error DelayTooLong();
     error SlippageExceeded();
     error InsufficientCurveTokens();
     error NotGraduatable();
@@ -196,6 +200,16 @@ contract SigmaBondingCurve {
     /// @notice Opening rate, 99%. Decays by half each whole second and is hard
     ///         cut to zero once the window closes, so it reaches zero at 3s
     ///         rather than merely approaching it.
+    /// @notice Longest launch delay a creator may set.
+    ///
+    /// ⚠️ LIFTED, NOT CHOSEN. `launchTimerHours` in
+    /// src/app/api/launchpad/evm/record/route.ts:109 is
+    /// `z.number().int().min(0).max(24)` — the advisory off-chain field this gate
+    /// replaces. Relocating its existing bound introduces no new parameter; picking
+    /// a fresh number would have. 0 is allowed and means "open immediately", which
+    /// is the behaviour every launch had before this existed.
+    uint32 public constant MAX_LAUNCH_DELAY = 24 hours;
+
     uint16 public constant SNIPE_TAX_OPENING_BPS = 9_900;
     uint32 public constant SNIPE_TAX_WINDOW = 3 seconds;
     uint32 public constant SNIPE_TAX_HALF_LIFE = 1 seconds;
@@ -325,6 +339,26 @@ contract SigmaBondingCurve {
         /// tuple and callers read it positionally, so a field added anywhere
         /// else silently re-indexes every reader.
         address pool;
+        /// @dev Unix seconds before which EVERY swap on this market reverts. Stamped
+        ///      once at creation as `block.timestamp + delaySeconds` and never
+        ///      written again — a mutable open time would let a creator re-close a
+        ///      market buyers had already priced.
+        ///
+        /// ⚠️ ALSO THE SNIPE-TAX EPOCH, WHICH `createdAt` USED TO BE.
+        /// The tax is measured from HERE, not from creation. With the old anchor a
+        /// delay of 3 seconds or more meant trading opened after the tax had already
+        /// decayed to zero, so E3 would have silently disabled it — the two features
+        /// cancelling rather than composing. "Early" means early relative to the
+        /// actual open. With `delaySeconds == 0` the two timestamps are equal and the
+        /// behaviour is identical to before this field existed, which is what
+        /// test_ZeroDelayIsTodaysBehaviour pins.
+        ///
+        /// APPENDED for the same reason `lastActivityAt` and `pool` were: the
+        /// `markets(address)` getter's tuple is consumed positionally
+        /// (scripts/evm/harness-fee-split.mjs reads fields 4, 7 and 8;
+        /// src/lib/treasury/report.ts reads m[8]). Appending leaves every existing
+        /// index where it was; inserting would silently renumber them.
+        uint64 tradingStartsAt;
     }
 
     mapping(address => Market) public markets;
@@ -483,9 +517,10 @@ contract SigmaBondingCurve {
         string calldata name_,
         string calldata symbol_,
         uint16 bigRedBuybackBps,
-        uint256 bigRedAutoTriggerMcap
+        uint256 bigRedAutoTriggerMcap,
+        uint32 delaySeconds
     ) external nonReentrant returns (address token) {
-        return _createLaunch(name_, symbol_, bigRedBuybackBps, bigRedAutoTriggerMcap);
+        return _createLaunch(name_, symbol_, bigRedBuybackBps, bigRedAutoTriggerMcap, delaySeconds);
     }
 
     /// @notice Create a market AND take the creator's first position, in one call.
@@ -521,9 +556,10 @@ contract SigmaBondingCurve {
         string calldata symbol_,
         uint16 bigRedBuybackBps,
         uint256 bigRedAutoTriggerMcap,
-        uint256 minTokensOut
+        uint256 minTokensOut,
+        uint32 delaySeconds
     ) external payable nonReentrant returns (address token) {
-        token = _createLaunch(name_, symbol_, bigRedBuybackBps, bigRedAutoTriggerMcap);
+        token = _createLaunch(name_, symbol_, bigRedBuybackBps, bigRedAutoTriggerMcap, delaySeconds);
         // No referrer: there is no one to attribute the creator's own first buy to,
         // and passing the creator would fold to treasury anyway (see _routeFee).
         _buy(token, msg.value, minTokensOut, address(0), false);
@@ -533,9 +569,11 @@ contract SigmaBondingCurve {
         string calldata name_,
         string calldata symbol_,
         uint16 bigRedBuybackBps,
-        uint256 bigRedAutoTriggerMcap
+        uint256 bigRedAutoTriggerMcap,
+        uint32 delaySeconds
     ) internal returns (address token) {
         if (paused) revert Paused();
+        if (delaySeconds > MAX_LAUNCH_DELAY) revert DelayTooLong();
 
         SigmaLaunchToken t = new SigmaLaunchToken(name_, symbol_, TOTAL_SUPPLY, msg.sender);
         token = address(t);
@@ -550,6 +588,10 @@ contract SigmaBondingCurve {
         m.realTokenReserves = CURVE_TOKENS;
         m.lpReservedTokens = LP_RESERVED_TOKENS;
         m.createdAt = uint64(block.timestamp);
+        // The open, and the snipe-tax epoch with it. Equal to createdAt when the
+        // creator asks for no delay, so a zero-delay launch behaves exactly as it
+        // did before this field existed.
+        m.tradingStartsAt = uint64(block.timestamp) + delaySeconds;
         // The stall clock starts here and is reset by every trade below.
         m.lastActivityAt = uint64(block.timestamp);
         // A vault is attached only when the creator actually asked for one.
@@ -612,11 +654,23 @@ contract SigmaBondingCurve {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated || m.finalized) revert NotActive();
+        // ⚠️ THE CLOCK GATE, AND IT BINDS launchAndBuy TOO. E1 exempts the creator
+        // from the snipe TAX, never from the open — a creator buying in the creation
+        // block of a delayed launch is buying into a closed market, and the delay
+        // would be advisory for exactly the party who set it. One gate, no special
+        // case: test_LaunchAndBuyRespectsTheGate asserts the whole call reverts, which
+        // atomically undoes the launch as well.
+        if (block.timestamp < m.tradingStartsAt) revert TradingNotOpen();
         if (quoteIn < minBuyQuote) revert TradeTooSmall();
 
         // Snipe tax first, off the gross. It is a tax on entering early, so it
         // must not be discounted by the trade fee that follows it.
-        uint16 taxBps = applySnipeTax ? snipeTaxBps(uint64(block.timestamp) - m.createdAt) : 0;
+        // Anchored to the OPEN, not to creation. See Market.tradingStartsAt: with the
+        // old createdAt anchor, any delay >= SNIPE_TAX_WINDOW meant trading opened
+        // after the tax had already decayed to zero. The gate above guarantees
+        // block.timestamp >= tradingStartsAt here, so this cannot underflow.
+        uint16 taxBps =
+            applySnipeTax ? snipeTaxBps(uint64(block.timestamp) - m.tradingStartsAt) : 0;
         uint256 snipeTax = taxBps == 0 ? 0 : feeCut(quoteIn, taxBps);
         uint256 afterTax = quoteIn - snipeTax;
 
@@ -708,6 +762,9 @@ contract SigmaBondingCurve {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated || m.finalized) revert NotActive();
+        // Both directions. A gate on buy alone leaves the pre-open window
+        // one-directional, which is not a closed market.
+        if (block.timestamp < m.tradingStartsAt) revert TradingNotOpen();
         if (tokensIn == 0) revert TradeTooSmall();
 
         uint256 quoteOutGross = sellQuoteOut(m.virtualQuote, m.virtualToken, tokensIn);
@@ -975,7 +1032,16 @@ contract SigmaBondingCurve {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated || m.finalized) revert NotActive();
-        uint16 taxBps = snipeTaxBps(uint64(block.timestamp) - m.createdAt);
+        // ⚠️ GUARDED, BECAUSE THIS VIEW HAS NO CLOCK GATE. Before the open,
+        // block.timestamp < tradingStartsAt and the unsigned subtraction would
+        // revert — turning a price preview into an error for every pre-open market,
+        // which is precisely when a UI most wants to show one. Quoting elapsed 0
+        // returns the opening rate, which is what a buyer would actually pay at the
+        // open, so the preview stays honest rather than optimistic.
+        uint64 sinceOpen = uint64(block.timestamp) < m.tradingStartsAt
+            ? 0
+            : uint64(block.timestamp) - m.tradingStartsAt;
+        uint16 taxBps = snipeTaxBps(sinceOpen);
         snipeTax = taxBps == 0 ? 0 : feeCut(quoteIn, taxBps);
         uint256 afterTax = quoteIn - snipeTax;
         fee = feeCut(afterTax, TRADE_FEE_BPS);
