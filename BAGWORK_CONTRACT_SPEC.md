@@ -41,6 +41,14 @@ sell or transfer pays the tax, and a sub-floor sell is still measured against
 the 5% line (§4.6). That also settles the reading flagged in revision 3. The
 suite grows to twenty-nine specs; §6 is back to seven open items.
 
+**Confirmations (2026-09-29).** The founder confirmed all three readings left
+open by revision 4, verbatim in the appendix: the floor lifts the wall only, so
+the tax and the 5% line apply below $500 and a sub-floor full exit disqualifies
+(§4.3, §4.6); a transfer's tax is carved from the amount moved and the receiver
+gets the net, the same as a sell's proceeds (§2 — assumption A5 becomes a
+decision, and the suite now pins that exact convention); and the tax direction
+is both directions, in and out, which closes that item (§6 is down to six).
+
 **Provenance.** The draft being written in the "Holder reflection and
 sell-throttle system" session (2026-09-28, chat only, nothing on disk) states the
 throttle as ONE gate — "may sell up to 20% of its current balance per 24-hour
@@ -103,12 +111,13 @@ bug.** The accumulator has exactly one source, §2.
   A creator who holds the token is an ordinary holder for reflection purposes —
   paid pro-rata like anyone, never paid as creator.
 
-> Assumption A5 — who bears a transfer's tax. Read as: the tax is carved from
-> the amount moved, so the receiver gets the net — the same shape as a sell,
-> whose proceeds are net of tax. The suite is written so either convention
-> binds: it pins that what left the sender minus what reached the receiver IS
-> the tax at the creator's rate, that neither party keeps it, and that the
-> accumulator received it. Confirm.
+> Decided 2026-09-29 (was assumption A5) — who bears a transfer's tax. The tax
+> is **carved from the amount moved: the receiver gets the net**, the same
+> shape as a sell, whose proceeds are net of tax. The sender parts with exactly
+> what it sent; the receiver gets exactly that minus the tax at the creator's
+> rate; the accumulator receives the difference. The suite pins that convention
+> and no other: a binding in which the sender is debited the tax on top fails
+> five specs (measured against a throwaway double, never committed).
 
 ## 3. The reflection accumulator
 
@@ -181,7 +190,9 @@ the wall only (§4.6), so a sub-floor 100% exit is over the line and disqualifie
 (Revision 3 read "no tracking" as lifting the line too, and flagged it; the
 founder's revision-4 words — "the floor only lifts the wall, never the tax" and
 "lifts the wall only" — settle it the other way, back to revision 2's
-"regardless of bag size".)
+"regardless of bag size". **Confirmed by the founder 2026-09-29:** "the tax and
+the five-percent line still apply below five hundred, so a sub-floor full exit
+disqualifies".)
 
 Only sells strike it. A transfer of any size — 100% of a bag included — is
 taxed (§2) and does not disqualify (§4.5).
@@ -237,8 +248,8 @@ wall**:
   changes: the sell **pays the tax** (§2) and **is measured against the 5%
   line** (§4.3), so a sub-floor 100% exit is taxed and disqualifies. Revision 3
   said "no tax, no tracking" here; both are withdrawn by the founder's
-  revision-4 decision ("the floor only lifts the wall, never the tax"). The
-  venue's platform fee is unaffected either way (§1).
+  revision-4 decision ("the floor only lifts the wall, never the tax"),
+  confirmed 2026-09-29. The venue's platform fee is unaffected either way (§1).
 - **Measured on current holdings**, at the moment of each sell, on the bag
   **before** the sell. Not on lifetime buys — revision 2's assumption A2 is
   retired, and nothing about a wallet's history needs recording for the floor.
@@ -312,7 +323,7 @@ Worked examples (the window base is the bag when the window opened):
 | I22 | below $500 the line still measures: a 100% exit disqualifies; the wall stays lifted for a rebuy | `test_floor_below500Usd_lineStillMeasures_100pctExitDisqualifies` |
 | I23 | the wall lands a bag below the floor; the remainder clips out in one sell, taxed, in the same window | `test_floor_theWallLandsBelowIt_thenTheRemainderClipsOut` |
 | I24 | disqualification is per wallet: a rebuy after selling to zero inherits it | `test_disqualification_isPerWallet_aRebuyInheritsIt` |
-| I25 | a transfer is taxed at the creator rate; the tax is what left minus what arrived, kept by neither party, landed in the accumulator | `test_transfer_isTaxedAtTheCreatorRate_intoTheAccumulator` |
+| I25 | a transfer is taxed at the creator rate, carved from the amount moved: the sender parts with exactly what it sent, the receiver gets the net, the accumulator gets the difference | `test_transfer_isTaxedAtTheCreatorRate_intoTheAccumulator` |
 | I26 | the transfer tax is linear in `taxBps`, and zero at zero | `test_transfer_taxIsLinearInRate_andZeroAtZero` |
 | I27 | a sub-floor holder transferring out still pays the tax | `test_transfer_belowTheFloor_stillPaysTheTax` |
 | I28 | a transfer is not throttled and disqualifies nobody: 100% out in one transaction | `test_transfer_isNotThrottled_andDoesNotDisqualify` |
@@ -321,10 +332,12 @@ Worked examples (the window base is the bag when the window opened):
 ## 6. Open decisions — NOT decided by this spec
 
 Stated so the implementer asks rather than assumes. None of them changes §1–§4.
-Seven items, matching the founder's revision-4 list exactly. Resolved and
-removed: forfeiture (revision 2, §3: prospective only) and **transfers versus
-sells** (revision 4, §2: transfers are sells for tax purposes; the throttle stays
-a sell throttle, §4.5).
+Six items. Resolved and removed, in order: forfeiture (revision 2, §3:
+prospective only); **transfers versus sells** (revision 4, §2: transfers are
+sells for tax purposes; the throttle stays a sell throttle, §4.5); and **tax
+direction** (2026-09-29: both directions, in and out — §2's "sell to the pair,
+buy from the pair, or transfer" is the rule, and the suite's buy-side tax
+assertions I4, I6 and I12 stand).
 
 1. **Chain.** The natural home is EVM: `contracts/evm/SigmaLaunchToken.sol`
    already models creation-time immutables with a creator who holds no
@@ -340,23 +353,17 @@ a sell throttle, §4.5).
    adds a constraint without deciding it: a transfer's tax is collected in the
    launch token (§2), so a quote-denominated reward asset means converting
    that tax at the venue or holding it.
-4. **Tax direction.** §2 reads "a swap pays" as both directions, and the
-   founder's revision-4 words — "sells, buys, and transfers alike. One rule, no
-   exceptions" — read the same way; yet the same message lists tax direction
-   as still open. Kept open at the founder's word. If sells-only is meant, the
-   suite's buy-side tax assertions (I4, I6, I12) change; the transfer specs do
-   not.
-5. **Feature off.** §2 says `taxBps == 0` turns the feature off. The executable
+4. **Feature off.** §2 says `taxBps == 0` turns the feature off. The executable
    spec reads that as the throttle off too (assumption A3). If the throttle
    should apply at zero tax, one test flips.
-6. **The Cashback premise.** `scripts/verify-fee-invariants.ts` asserts that no
+5. **The Cashback premise.** `scripts/verify-fee-invariants.ts` asserts that no
    program or contract implements cashback and treats that as the premise of
    every check below it. Bagwork is not Cashback — Cashback rebates the
    **platform fee** to holders; Bagwork reflects a **creator-set tax** that is
    not the platform fee — but it is money to holders, and the gate scans by
    word. Per CLAUDE.md, when the contract lands that gate is updated
    deliberately, not read as a break.
-7. **Valuing holdings in dollars (new in revision 3, assumption A4).** The
+6. **Valuing holdings in dollars (new in revision 3, assumption A4).** The
    floor is $500 of current holdings and the chain cannot read dollars. Spot
    price from the venue, then quote-to-dollar by a pegged assumption, a policy
    reference, or an oracle; fixed in quote units at creation or read live.
@@ -460,7 +467,22 @@ withdrawn with it. §4.3, §4.6 and specs I21–I23 now read that way.
 > throttle, cashback-premise gate, venue recognition, chain, on-chain dollar
 > valuation (A4).
 
-The tax rule is §2; "lifts the wall only" is §4.2, §4.3 and §4.6; the seven
-items named open are §6, in full. Two readings are flagged: A5 (who bears a
-transfer's tax, §2) and the standing of "tax direction" in §6 item 4, which the
-decision's own words appear to settle.
+The tax rule is §2; "lifts the wall only" is §4.2, §4.3 and §4.6. Two readings
+were flagged here — A5 (who bears a transfer's tax) and the standing of "tax
+direction" — and both were confirmed the next day, below.
+
+### Confirmations (2026-09-29)
+
+> The floor reading stands — "lifts the wall only" means the tax and the
+> five-percent line still apply below five hundred, so a sub-floor full exit
+> disqualifies. That's the right call and it matches what we decided.
+> On the two flags: the transfer tax is carved from the amount moved, receiver
+> gets the net — same as a sell's proceeds. And tax direction is both
+> directions, in and out; close that item, it's not open anymore.
+
+The floor confirmation is §4.3 and §4.6 as they already read. A5 is decided in
+§2 and the suite now pins the receiver-gets-the-net convention exactly (I25,
+I26, I27, I29 measure the tax as what was sent minus what arrived, with the
+sender parting with exactly what it sent). Tax direction is removed from §6,
+which stands at six items: chain, venue recognition, reward asset, feature off,
+the Cashback premise, and dollar valuation (A4).

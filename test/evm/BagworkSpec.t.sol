@@ -30,12 +30,13 @@ import {Test} from "forge-std/Test.sol";
 /// sell is still taxed and still measured; a SOFT LINE at 5% that permanently
 /// DISQUALIFIES while the sell goes through — PROSPECTIVELY (the pre-breach
 /// balance stays claimable and is paid in full) and PER WALLET (a rebuy after
-/// selling to zero inherits it); transfers taxed but never throttled. Not
-/// pinned: the reward asset, the venue mechanics, the accumulator arithmetic,
-/// which side of a transfer bears its tax (spec A5 — the specs hold under
-/// either), and HOW holdings are valued in dollars — the floor specs judge by
-/// the contract's OWN valuation (_holdingsUsd). Those are open in spec §6 and
-/// the hooks are written so either answer binds.
+/// selling to zero inherits it); transfers taxed but never throttled, the tax
+/// carved from the amount moved so the sender parts with exactly what it sent
+/// and the receiver gets the net (decided 2026-09-29). Not pinned: the reward
+/// asset, the venue mechanics, the accumulator arithmetic, and HOW holdings are
+/// valued in dollars — the floor specs judge by the contract's OWN valuation
+/// (_holdingsUsd). Those are open in spec §6 and the hooks are written so
+/// either answer binds.
 ///
 /// ── THE MEASUREMENT (spec §4.1, assumption A1 — confirmed 2026-09-28) ──
 /// The window opens on a wallet's first sell and lasts 24 h; the BASE is the
@@ -96,8 +97,8 @@ abstract contract BagworkSpec is Test {
 
     /// `from` moves `tokens` to `to` by a plain token transfer — NOT through the
     /// venue. Taxed like any movement (spec §2); never throttled (spec §4.5).
-    /// Which party bears the tax is the binding's (spec A5): the specs pin only
-    /// that what left `from` minus what reached `to` is the tax.
+    /// The tax is carved from the amount moved (spec §2, decided 2026-09-29):
+    /// `from` parts with exactly `tokens`, `to` receives `tokens` minus the tax.
     function _transfer(address from, address to, uint256 tokens) internal virtual;
 
     function _balance(address wallet) internal view virtual returns (uint256);
@@ -534,18 +535,19 @@ abstract contract BagworkSpec is Test {
 
     /* ── §2 The tax fires on every movement: transfers ──────────────────── */
 
-    /// The tax a transfer of `tokens` paid, measured the only way that holds
-    /// under either bearing convention (spec A5): what left the sender minus
-    /// what reached the receiver.
+    /// The tax a transfer of `tokens` paid. Decided 2026-09-29 (spec §2): the
+    /// tax is carved from the amount moved, so the sender parts with EXACTLY
+    /// `tokens` and the receiver gets `tokens` minus the tax. Pinned to that
+    /// convention: a binding that debits the sender the tax on top fails here.
     function _transferTaxPaid(address from, address to, uint256 tokens) internal returns (uint256 tax) {
         uint256 a0 = _balance(from);
         uint256 b0 = _balance(to);
         _transfer(from, to, tokens);
         uint256 loss = a0 - _balance(from);
         uint256 gain = _balance(to) - b0;
-        assertGe(loss, tokens, "the sender must part with at least what it sent");
+        assertEq(loss, tokens, "the sender parts with exactly what it sent: the tax is carved from the amount moved");
         assertLe(gain, tokens, "the receiver must not receive more than was sent");
-        tax = loss - gain;
+        tax = tokens - gain;
     }
 
     /// I25 — a plain transfer is taxed at the creator rate; the tax is kept by
