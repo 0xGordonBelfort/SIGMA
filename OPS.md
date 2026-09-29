@@ -5,8 +5,8 @@
 > proxy `0x4e59b448…4956C`. Run `npx tsx scripts/evm/deploy-create2-factory.ts --deploy`
 > then `--verify=0xd6bbbb600953e5778b080773912f695491ec0444`. 4663 is **mainnet** and the
 > deploy needs a funded key — ask the founder first, never deploy unprompted. Also pending:
-> 2 of 4 Solana program keypairs mined (grind running, files in an EPHEMERAL scratchpad —
-> move them somewhere durable), and `feat/launch-guards` needs rebasing onto `d8731e6f`
+> all 4 Solana program keypairs mined — files sit in an EPHEMERAL scratchpad, MOVE THEM
+> somewhere durable before the session ends or the grind is lost — and `feat/launch-guards` needs rebasing onto `d8731e6f`
 > (two files conflict: `programs/sigma-launchpad/src/lib.rs`, `tests/big-red.ts`).
 
 Sigma has **two long-running sidecars** that index chain activity and serve
