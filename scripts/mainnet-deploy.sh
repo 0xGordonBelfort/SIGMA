@@ -201,16 +201,59 @@ else
   say "   ✓ funded"
 fi
 
-step "4 · fresh mainnet keypairs"
+step "4 · mainnet keypairs — supplied, never invented"
+# ⚠️ THIS STEP USED TO FILL A GAP INSTEAD OF STOPPING AT ONE.
+# A missing keypair was met with `solana-keygen new`, silently. That is the one
+# path in this script that substitutes a value rather than refusing — and the
+# value it substitutes is a program's permanent mainnet ADDRESS.
+#
+# Address mining is a standing product requirement: every deployed Sigma program
+# id is pre-mined to end in "Sigma", and vanity-free addresses are explicitly not
+# an acceptable substitute. An auto-generated key breaks that rule by DEFAULT, on
+# mainnet, at deploy time, with no warning — and it cannot be undone afterwards,
+# because the address is the program.
+#
+# So: a key must be SUPPLIED. Shipping a program on a generated key is still
+# allowed, but it has to be said out loud, per program, by name:
+#
+#   ALLOW_GENERATED_KEYS="diamonds_settlement" CONFIRM=… ./scripts/mainnet-deploy.sh
+#
+# Naming it is the point. "I accept a non-vanity id for THIS program" is a
+# decision; a filename that happened not to exist is not.
 mkdir -p "$KEYS_DIR"; chmod 700 "$KEYS_DIR"
+ALLOW_GENERATED_KEYS="${ALLOW_GENERATED_KEYS:-}"
 for e in "${WHITELIST[@]}"; do
   IFS='|' read -r NAME DIR SO IDFILE OLDID <<<"$e"
   KP="$KEYS_DIR/${NAME}-mainnet.json"
   if [ -f "$KP" ]; then
-    say "   · $NAME: keypair exists, reusing $(solana-keygen pubkey "$KP")"
+    PK="$(solana-keygen pubkey "$KP")"
+    case "$PK" in
+      *Sigma) say "   · $NAME: supplied, $PK  ✓ carries the motif" ;;
+      *)      say "   · $NAME: supplied, $PK  ⚠ does NOT end in 'Sigma'" ;;
+    esac
   else
-    run solana-keygen new --no-bip39-passphrase --silent --outfile "$KP"
-    [ "$LIVE" = "1" ] && say "   ✓ $NAME: $(solana-keygen pubkey "$KP")"
+    # Word-boundary match, so "diamonds_settlement" cannot be satisfied by a
+    # substring of some other name and an empty list can never match anything.
+    case " $ALLOW_GENERATED_KEYS " in
+      *" $NAME "*)
+        say "   ⚠ $NAME: NO supplied keypair, and ALLOW_GENERATED_KEYS names it."
+        say "     Generating one. This program ships on a NON-VANITY mainnet address,"
+        say "     permanently, by explicit choice."
+        run solana-keygen new --no-bip39-passphrase --silent --outfile "$KP"
+        [ "$LIVE" = "1" ] && say "   ✓ $NAME: $(solana-keygen pubkey "$KP")"
+        ;;
+      *)
+        die "$NAME has no mainnet keypair at
+       $KP
+     and this step no longer invents one. Its address would be permanent and
+     would not carry the required 'Sigma' motif.
+
+     Either supply the mined key:
+       cp <mined-key>.json '$KP' && chmod 600 '$KP'
+     or accept a generated id for this program, explicitly, by name:
+       ALLOW_GENERATED_KEYS=\"$NAME\" $0"
+        ;;
+    esac
   fi
 done
 
