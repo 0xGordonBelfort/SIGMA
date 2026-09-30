@@ -18,7 +18,8 @@ use anchor_spl::token_interface::{
     TransferChecked,
 };
 use anchor_spl::token_interface::spl_token_2022::extension::{
-    BaseStateWithExtensions, ExtensionType, StateWithExtensions,
+    transfer_fee::TransferFeeConfig, transfer_hook::TransferHook, BaseStateWithExtensions,
+    ExtensionType, StateWithExtensions,
 };
 
 /// ── WHICH TOKEN-2022 MINTS MAY BACK A POOL ──────────────────────────────────
@@ -47,6 +48,20 @@ use anchor_spl::token_interface::spl_token_2022::extension::{
 /// accepts both programs, so that sentence stopped being true the moment the types
 /// changed. None of TransferFee, TransferHook, PermanentDelegate or Pausable is an
 /// "authority", so all four sail past both existing checks.
+///
+/// ── SIGMA'S OWN EXTENSIONS ARE ADMITTED (2026-09-30, BAGWORK_CONTRACT_SPEC.md §7) ──
+/// "The reject_hazardous_mint_extensions guard exists to keep unknown
+/// extensions out of the pool — Sigma's own hook is a known, audited extension,
+/// not a hazard." A Bagwork launch mint carries exactly two: a transfer hook
+/// whose program is sigma-bagwork with its authority BURNED (it cannot be
+/// repointed after the pool is live, which was the hazard), and a transfer-fee
+/// config whose authority is BURNED and whose withdraw authority is the Bagwork
+/// config PDA (the rate cannot drift, and nobody but the accumulator collects).
+/// Both accounting hazards the docblock above names are met on the DEX side:
+/// every reserve write on this mint credits what ARRIVED (`swap`,
+/// `add_liquidity`), and every transfer of it passes the hook's accounts
+/// (`transfer_pool_token`). Any other hook, any other fee config, any mutable
+/// authority on either: refused exactly as before.
 fn reject_hazardous_mint_extensions(mint: &AccountInfo) -> Result<()> {
     // A legacy SPL mint has no extension data by construction — nothing to read.
     if *mint.owner == anchor_spl::token::ID {
@@ -54,14 +69,64 @@ fn reject_hazardous_mint_extensions(mint: &AccountInfo) -> Result<()> {
     }
     let data = mint.try_borrow_data()?;
     let state = StateWithExtensions::<anchor_spl::token_interface::spl_token_2022::state::Mint>::unpack(&data)?;
+    let (bagwork_config, _) =
+        Pubkey::find_program_address(&[BAGWORK_CONFIG_SEED, mint.key.as_ref()], &BAGWORK_PROGRAM_ID);
     for ext in state.get_extension_types()? {
         match ext {
-            ExtensionType::TransferFeeConfig => return Err(DexError::MintHasTransferFee.into()),
-            ExtensionType::TransferHook => return Err(DexError::MintHasTransferHook.into()),
+            ExtensionType::TransferFeeConfig => {
+                let f = state.get_extension::<TransferFeeConfig>()?;
+                let sigmas_own = Option::<Pubkey>::from(f.transfer_fee_config_authority).is_none()
+                    && Option::<Pubkey>::from(f.withdraw_withheld_authority) == Some(bagwork_config);
+                if !sigmas_own {
+                    return Err(DexError::MintHasTransferFee.into());
+                }
+            }
+            ExtensionType::TransferHook => {
+                let h = state.get_extension::<TransferHook>()?;
+                let sigmas_own = Option::<Pubkey>::from(h.program_id) == Some(BAGWORK_PROGRAM_ID)
+                    && Option::<Pubkey>::from(h.authority).is_none();
+                if !sigmas_own {
+                    return Err(DexError::MintHasTransferHook.into());
+                }
+            }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// Move the pool's token. A Bagwork mint carries Sigma's transfer hook, and
+/// Token-2022 needs the hook's accounts appended to the transfer: they are
+/// resolved from `extra` — the instruction's REMAINING accounts, which a
+/// Bagwork caller passes (the client resolves them off the mint's validation
+/// account) and every other caller leaves empty. A legacy or hook-less mint
+/// ignores `extra` entirely, so no existing caller and no existing pool
+/// changes. Named accounts stay where they are: nothing is inserted, nothing
+/// is appended, no ordinal moves.
+#[allow(clippy::too_many_arguments)]
+fn transfer_pool_token<'info>(
+    token_program: &AccountInfo<'info>,
+    from: AccountInfo<'info>,
+    mint: AccountInfo<'info>,
+    to: AccountInfo<'info>,
+    authority: AccountInfo<'info>,
+    extra: &[AccountInfo<'info>],
+    amount: u64,
+    decimals: u8,
+    signer_seeds: &[&[&[u8]]],
+) -> Result<()> {
+    anchor_spl::token_interface::spl_token_2022::onchain::invoke_transfer_checked(
+        token_program.key,
+        from,
+        mint,
+        to,
+        authority,
+        extra,
+        amount,
+        decimals,
+        signer_seeds,
+    )
+    .map_err(Into::into)
 }
 
 pub mod constants;
@@ -153,8 +218,8 @@ pub mod sigma_dex {
 
     /// Add liquidity. First deposit sets the price (sol_in : token_in). Later
     /// deposits must match the pool ratio (token_in derived from sol_in).
-    pub fn add_liquidity(
-        ctx: Context<ModifyLiquidity>,
+    pub fn add_liquidity<'info>(
+        ctx: Context<'_, '_, '_, 'info, ModifyLiquidity<'info>>,
         sol_in: u64,
         max_token_in: u64,
         min_lp_out: u64,
@@ -218,20 +283,37 @@ pub mod sigma_dex {
                 sol_in,
             )?;
         }
-        // Token in: provider → pool token vault.
-        token_interface::transfer_checked(
-            CpiContext::new(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.user_token.to_account_info(),
-                    mint: ctx.accounts.token_mint.to_account_info(),
-                    to: ctx.accounts.pool_token.to_account_info(),
-                    authority: ctx.accounts.user.to_account_info(),
-                },
-            ),
+        // Token in: provider → pool token vault. MEASURED: a Bagwork mint
+        // withholds its tax on the way in, so the vault receives the net of
+        // `token_in`; the LP is minted for what arrived and the reserve is
+        // credited with it. For a plain mint `received == token_in`.
+        let vault_before = ctx.accounts.pool_token.amount;
+        transfer_pool_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.user_token.to_account_info(),
+            ctx.accounts.token_mint.to_account_info(),
+            ctx.accounts.pool_token.to_account_info(),
+            ctx.accounts.user.to_account_info(),
+            ctx.remaining_accounts,
             token_in,
             ctx.accounts.token_mint.decimals,
+            &[],
         )?;
+        ctx.accounts.pool_token.reload()?;
+        let received = ctx
+            .accounts
+            .pool_token
+            .amount
+            .checked_sub(vault_before)
+            .ok_or(DexError::MathOverflow)?;
+        require!(received > 0, DexError::ZeroAmount);
+        let lp_out = if received == token_in {
+            lp_out
+        } else {
+            let lp = math::lp_to_mint(sol_in, received, sol_res, token_res, lp_supply, MIN_LIQUIDITY_LOCK)?;
+            require!(lp > 0 && lp >= min_lp_out, DexError::SlippageExceeded);
+            lp
+        };
         // LP out: mint to provider (signed by pool).
         let mint_key = ctx.accounts.token_mint.key();
         let pool_seeds: &[&[u8]] = &[POOL_SEED, mint_key.as_ref(), &[ctx.accounts.pool.bump]];
@@ -250,7 +332,7 @@ pub mod sigma_dex {
 
         let p = &mut ctx.accounts.pool;
         p.sol_reserves = p.sol_reserves.checked_add(sol_in).ok_or(DexError::MathOverflow)?;
-        p.token_reserves = p.token_reserves.checked_add(token_in).ok_or(DexError::MathOverflow)?;
+        p.token_reserves = p.token_reserves.checked_add(received).ok_or(DexError::MathOverflow)?;
         // On first deposit, also account the permanently-locked minimum.
         // (checked_add for consistency with the rest of the module — not
         // reachable today since lp_out + lock reconstructs to <= u64::MAX, but
@@ -266,7 +348,7 @@ pub mod sigma_dex {
             provider: ctx.accounts.user.key(),
             is_add: true,
             sol_amount: sol_in,
-            token_amount: token_in,
+            token_amount: received,
             lp_amount: lp_out,
             lp_supply: p.lp_supply,
         });
@@ -274,8 +356,8 @@ pub mod sigma_dex {
     }
 
     /// Remove liquidity — burn LP, withdraw pro-rata SOL + token.
-    pub fn remove_liquidity(
-        ctx: Context<ModifyLiquidity>,
+    pub fn remove_liquidity<'info>(
+        ctx: Context<'_, '_, '_, 'info, ModifyLiquidity<'info>>,
         lp_in: u64,
         min_sol_out: u64,
         min_token_out: u64,
@@ -305,19 +387,16 @@ pub mod sigma_dex {
         // Token out: pool vault → provider (signed by pool).
         let mint_key = ctx.accounts.token_mint.key();
         let pool_seeds: &[&[u8]] = &[POOL_SEED, mint_key.as_ref(), &[ctx.accounts.pool.bump]];
-        token_interface::transfer_checked(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.pool_token.to_account_info(),
-                    mint: ctx.accounts.token_mint.to_account_info(),
-                    to: ctx.accounts.user_token.to_account_info(),
-                    authority: ctx.accounts.pool.to_account_info(),
-                },
-                &[pool_seeds],
-            ),
+        transfer_pool_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.pool_token.to_account_info(),
+            ctx.accounts.token_mint.to_account_info(),
+            ctx.accounts.user_token.to_account_info(),
+            ctx.accounts.pool.to_account_info(),
+            ctx.remaining_accounts,
             token_out,
             ctx.accounts.token_mint.decimals,
+            &[pool_seeds],
         )?;
         // ── QUOTE / SOL OUT: the mirror of add_liquidity's deposit branch ──
         // ⚠️ WITHOUT THIS BRANCH A QUOTE POOL IS A ONE-WAY DOOR.
@@ -388,8 +467,8 @@ pub mod sigma_dex {
     /// (`creator == default`) routes the creator share to the House; an absent
     /// or self-referral routes the referral share to the House. `lp` absorbs the
     /// rounding remainder so reserve deltas exactly equal the lamports moved.
-    pub fn swap(
-        ctx: Context<Swap>,
+    pub fn swap<'info>(
+        ctx: Context<'_, '_, '_, 'info, Swap<'info>>,
         amount_in: u64,
         min_out: u64,
         sol_to_token: bool,
@@ -565,20 +644,19 @@ pub mod sigma_dex {
                 pay_from_user(q, &sys, &user_ai, &r,
                     ctx.accounts.referrer_quote.as_deref(), fees.referral)?;
             }
-            // pool → user (tokens), signed by the pool PDA.
-            token_interface::transfer_checked(
-                CpiContext::new_with_signer(
-                    ctx.accounts.token_program.to_account_info(),
-                    TransferChecked {
-                        from: ctx.accounts.pool_token.to_account_info(),
-                        mint: ctx.accounts.token_mint.to_account_info(),
-                        to: ctx.accounts.user_token.to_account_info(),
-                        authority: ctx.accounts.pool.to_account_info(),
-                    },
-                    &[pool_seeds],
-                ),
+            // pool → user (tokens), signed by the pool PDA. On a Bagwork mint
+            // the buyer receives the net of `out` (the tax is theirs, spec §2)
+            // and the pool gives up exactly `out`.
+            transfer_pool_token(
+                &ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.pool_token.to_account_info(),
+                ctx.accounts.token_mint.to_account_info(),
+                ctx.accounts.user_token.to_account_info(),
+                ctx.accounts.pool.to_account_info(),
+                ctx.remaining_accounts,
                 out,
                 ctx.accounts.token_mint.decimals,
+                &[pool_seeds],
             )?;
 
             let p = &mut ctx.accounts.pool;
@@ -587,28 +665,42 @@ pub mod sigma_dex {
             (out, fees)
         } else {
             // ── SELL: fee skimmed from the output SOL ──
-            let out_gross = math::swap_out(token_res, sol_res, amount_in, 0)?;
+            // ── MEASURE WHAT ARRIVES, THEN PRICE IT ──
+            // token in: user → pool vault, FIRST. A Bagwork mint withholds its
+            // tax on the way in, so the vault receives the NET of `amount_in`
+            // and that is what the curve prices and the reserve is credited
+            // with — crediting the requested amount is the "silent drain" this
+            // program's guard names. It is also where a Bagwork wall refuses a
+            // sale: inside this transfer, before any lamport has moved. For a
+            // plain mint `received == amount_in` and the arithmetic is what it was.
+            let vault_before = ctx.accounts.pool_token.amount;
+            transfer_pool_token(
+                &ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.user_token.to_account_info(),
+                ctx.accounts.token_mint.to_account_info(),
+                ctx.accounts.pool_token.to_account_info(),
+                ctx.accounts.user.to_account_info(),
+                ctx.remaining_accounts,
+                amount_in,
+                ctx.accounts.token_mint.decimals,
+                &[],
+            )?;
+            ctx.accounts.pool_token.reload()?;
+            let received = ctx
+                .accounts
+                .pool_token
+                .amount
+                .checked_sub(vault_before)
+                .ok_or(DexError::MathOverflow)?;
+            require!(received > 0, DexError::ZeroAmount);
+
+            let out_gross = math::swap_out(token_res, sol_res, received, 0)?;
             require!(out_gross > 0, DexError::ZeroOutput); // reject 0-output (dust / min_out=0)
             require!(out_gross < sol_res, DexError::SlippageExceeded);
             let mut fees = compute_fees(out_gross, &split, has_creator, referrer_kind)?;
             fold_sub_rent_fees(&mut fees, creator_lamports, referrer_lamports, rent_min)?;
             let trader_net = out_gross.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
             require!(trader_net >= min_out, DexError::SlippageExceeded);
-
-            // token in: user → pool vault.
-            token_interface::transfer_checked(
-                CpiContext::new(
-                    ctx.accounts.token_program.to_account_info(),
-                    TransferChecked {
-                        from: ctx.accounts.user_token.to_account_info(),
-                        mint: ctx.accounts.token_mint.to_account_info(),
-                        to: ctx.accounts.pool_token.to_account_info(),
-                        authority: ctx.accounts.user.to_account_info(),
-                    },
-                ),
-                amount_in,
-                ctx.accounts.token_mint.decimals,
-            )?;
             // SOL out from the pool PDA (each debit checks rent-exemption).
             pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &ctx.accounts.user.to_account_info(),
                 ctx.accounts.user_quote.as_deref(), trader_net)?;
@@ -628,7 +720,7 @@ pub mod sigma_dex {
             // SOL leaving the pool = trader_net + creator + ref + house = out_gross - lp.
             let sol_out = out_gross.checked_sub(fees.lp).ok_or(DexError::MathOverflow)?;
             let p = &mut ctx.accounts.pool;
-            p.token_reserves = p.token_reserves.checked_add(amount_in).ok_or(DexError::MathOverflow)?;
+            p.token_reserves = p.token_reserves.checked_add(received).ok_or(DexError::MathOverflow)?;
             p.sol_reserves = p.sol_reserves.checked_sub(sol_out).ok_or(DexError::MathOverflow)?;
             (trader_net, fees)
         };
@@ -834,6 +926,84 @@ pub mod sigma_dex {
     /// a pool with live reserves would reinterpret lamports already in it as
     /// quote base units — the same 100,000x revaluation `init_quote_config`
     /// refuses on the launchpad side.
+    /// Seed a pool the VENUE runs for itself: its dollar-stable pool, which
+    /// every Bagwork mint reads for SOL's dollar price (BAGWORK_CONTRACT_SPEC.md
+    /// §4.6: "SOL/USD from the SOL/USDC pool"). Authority-only, one-shot on an
+    /// empty SOL pool, and the liquidity is LOCKED exactly as a graduation seed
+    /// is — `graduated` is set so the pool trades and prices, and no LP token
+    /// is minted to anyone. Not a launch: `creator` stays default, so the
+    /// creator leg of its fee folds to the House. The mint must pass the same
+    /// extension guard every pool passes.
+    pub fn seed_venue_pool<'info>(
+        ctx: Context<'_, '_, '_, 'info, SeedVenuePool<'info>>,
+        sol_amount: u64,
+        token_amount: u64,
+    ) -> Result<()> {
+        require!(sol_amount > 0 && token_amount > 0, DexError::ZeroAmount);
+        require!(ctx.accounts.pool_quote.data_is_empty(), DexError::QuoteVaultMissing);
+        {
+            let p = &ctx.accounts.pool;
+            require!(!p.graduated, DexError::PoolExists);
+            require!(
+                p.lp_supply == 0 && p.sol_reserves == 0 && p.token_reserves == 0,
+                DexError::PoolNotEmpty
+            );
+        }
+        reject_hazardous_mint_extensions(&ctx.accounts.token_mint.to_account_info())?;
+        system_program::transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.to_account_info(),
+                system_program::Transfer {
+                    from: ctx.accounts.authority.to_account_info(),
+                    to: ctx.accounts.pool.to_account_info(),
+                },
+            ),
+            sol_amount,
+        )?;
+        let vault_before = ctx.accounts.pool_token.amount;
+        transfer_pool_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.authority_token.to_account_info(),
+            ctx.accounts.token_mint.to_account_info(),
+            ctx.accounts.pool_token.to_account_info(),
+            ctx.accounts.authority.to_account_info(),
+            ctx.remaining_accounts,
+            token_amount,
+            ctx.accounts.token_mint.decimals,
+            &[],
+        )?;
+        ctx.accounts.pool_token.reload()?;
+        let actual_token = ctx.accounts.pool_token.amount;
+        require!(actual_token > vault_before, DexError::ZeroAmount);
+        // The SOL-reserve convention: what the PDA holds above its rent.
+        let rent_min = Rent::get()?.minimum_balance(ctx.accounts.pool.to_account_info().data_len());
+        let actual_sol = ctx
+            .accounts
+            .pool
+            .to_account_info()
+            .lamports()
+            .checked_sub(rent_min)
+            .ok_or(DexError::InsufficientLiquidity)?;
+        let lp = math::integer_sqrt((actual_sol as u128).checked_mul(actual_token as u128).ok_or(DexError::MathOverflow)?);
+        let lp = u64::try_from(lp).map_err(|_| DexError::MathOverflow)?;
+        let p = &mut ctx.accounts.pool;
+        p.sol_reserves = actual_sol;
+        p.token_reserves = actual_token;
+        p.lp_supply = lp;
+        p.graduated = true;
+        p.creator = Pubkey::default();
+        emit!(LiquidityChanged {
+            pool: p.key(),
+            provider: ctx.accounts.authority.key(),
+            is_add: true,
+            sol_amount: actual_sol,
+            token_amount: actual_token,
+            lp_amount: lp,
+            lp_supply: lp,
+        });
+        Ok(())
+    }
+
     pub fn init_pool_quote(ctx: Context<InitPoolQuote>) -> Result<()> {
         let p = &ctx.accounts.pool;
         require!(!p.graduated, DexError::PoolExists);
@@ -1380,6 +1550,37 @@ pub struct SetPoolTier<'info> {
     pub pool: Account<'info, Pool>,
     pub token_mint: InterfaceAccount<'info, Mint>,
     pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct SeedVenuePool<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = authority @ DexError::Unauthorized)]
+    pub config: Box<Account<'info, Config>>,
+    #[account(mut)]
+    pub authority: Signer<'info>,
+    #[account(
+        mut,
+        seeds = [POOL_SEED, token_mint.key().as_ref()],
+        bump = pool.bump,
+        has_one = token_mint,
+    )]
+    pub pool: Box<Account<'info, Pool>>,
+    pub token_mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(
+        mut,
+        associated_token::mint = token_mint,
+        associated_token::authority = pool,
+        associated_token::token_program = token_program,
+    )]
+    pub pool_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(mut, token::mint = token_mint, token::authority = authority)]
+    pub authority_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: ["pool_quote", token_mint] — must be EMPTY: the venue's stable
+    /// pool is SOL-denominated by definition (it prices SOL).
+    #[account(seeds = [POOL_QUOTE_SEED, token_mint.key().as_ref()], bump)]
+    pub pool_quote: UncheckedAccount<'info>,
+    pub token_program: Interface<'info, TokenInterface>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]

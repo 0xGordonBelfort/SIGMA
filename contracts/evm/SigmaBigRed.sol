@@ -367,8 +367,20 @@ contract SigmaBigRed {
         // against SigmaPool, so a stale arity here compiles clean and reverts
         // only at runtime, with no fallback to absorb it. Big Red and the pool
         // must ship in the SAME deploy.
+        //
+        // MEASURE WHAT ARRIVES. A token that carves a tax from every movement
+        // (SigmaBagworkToken) delivers LESS than the pool's `out`, and LEG B
+        // approves and pairs what this returns — so returning the pool's own
+        // figure would approve tokens the vault does not hold and revert the
+        // liquidity add on every firing with a small buyback leg. The pool's
+        // figure is still held to the floor; what the vault can spend is what
+        // landed. Equal for a plain token.
+        uint256 held = IERC20(token).balanceOf(address(this));
         out = ISigmaPoolFull(p).swapQuoteForToken{value: quoteIn}(floor_, address(0));
         if (out < floor_) revert SlippageExceeded();
+        // The pool's figure passed the floor; what the vault can spend is what
+        // landed. Equal for a plain token.
+        out = IERC20(token).balanceOf(address(this)) - held;
     }
 
     /// @notice Fire the buyback. REPEATABLE — every firing spends whatever has

@@ -450,9 +450,20 @@ contract SigmaPool {
         _touch();
         if (!seeded) revert NotSeeded();
         if (tokensIn == 0) revert ZeroAmount();
+        // ── PRICE WHAT ARRIVED, NOT WHAT WAS SENT ──
+        // A token that carves a tax from the amount moved (SigmaBagworkToken)
+        // delivers the NET of `tokensIn`. Crediting `tokensIn` to the reserve
+        // would overstate it on every sell until the pool could not pay out
+        // what it claims to hold — the drain the DEX guard on Solana names.
+        // For a plain token `received == tokensIn` and nothing below changes.
+        // This is not Bagwork code and it exempts nothing: it is the pool
+        // refusing to believe a number it did not measure.
+        uint256 held = IERC20(token).balanceOf(address(this));
         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
+        uint256 received = IERC20(token).balanceOf(address(this)) - held;
+        if (received == 0) revert ZeroAmount();
 
-        uint256 gross = (reserveQuote * tokensIn) / (reserveToken + tokensIn);
+        uint256 gross = (reserveQuote * received) / (reserveToken + received);
         // ⚠️ REJECT A ZERO-OUTPUT SELL. The buy side has this
         // (`if (out == 0) revert ZeroAmount();`) and the sell side did not, so a
         // sell whose gross floors to 0 SUCCEEDED: the trader's tokens were
@@ -480,13 +491,15 @@ contract SigmaPool {
         if (out < minQuoteOut) revert SlippageExceeded();
 
         uint256 lpCut = _routeFee(fee, referrer);
-        reserveToken += tokensIn;
+        reserveToken += received;
         // The pool gives up `gross` and keeps the LP leg, exactly mirroring the
         // buy side.
         reserveQuote = reserveQuote - gross + lpCut;
 
         _send(msg.sender, out);
-        emit Swap(msg.sender, false, tokensIn, out, fee);
+        // `received`, not `tokensIn`: what the pool absorbed, so amountIn /
+        // amountOut is the price it actually traded at. Equal for a plain token.
+        emit Swap(msg.sender, false, received, out, fee);
     }
 
     /* ── Liquidity ─────────────────────────────────────────────────────── */
@@ -526,7 +539,21 @@ contract SigmaPool {
         // Take only the matching amounts; refund the rest of the ETH.
         uint256 quoteUsed = (minted * reserveQuote) / totalShares;
         uint256 tokensUsed = (minted * reserveToken) / totalShares;
+        uint256 held = IERC20(token).balanceOf(address(this));
         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensUsed)) revert TransferFailed();
+        uint256 received = IERC20(token).balanceOf(address(this)) - held;
+        if (received != tokensUsed) {
+            // A tax-on-movement token delivered less than was asked for. Mint
+            // shares for what ARRIVED, re-derived by the one minting rule
+            // above, and take the matching quote for that; the reserve below
+            // is credited with `received`, which is what the pool holds. A
+            // plain token never enters this branch.
+            minted = quoteAddLiquidity(msg.value, received);
+            if (minted == 0) revert ZeroAmount();
+            if (minted < minShares) revert SlippageExceeded();
+            quoteUsed = (minted * reserveQuote) / totalShares;
+            tokensUsed = received;
+        }
 
         // ── RECORD THE PRE-ADD DEPTH, AND DO NOT LET TRANCHES LAUNDER IT ──
         // Taken BEFORE the reserve grows. If an addition is already maturing,

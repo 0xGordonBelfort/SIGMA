@@ -131,4 +131,11 @@ pub enum LaunchpadError {
     QuoteMarketUseV2,
     #[msg("this pair asset's decimals are not 9: the curve's scale constants are lamport literals, so its graduation bar would be wrong by 10^(9-decimals)")]
     QuoteScaleUnsupported,
+    // ── Bagwork (BAGWORK_CONTRACT_SPEC.md) ──
+    #[msg("the reflection tax is bounded at 300 bps")]
+    BagworkTaxTooHigh,
+    #[msg("a Bagwork launch needs a fresh Token-2022 mint: supply 0, TOKEN_DECIMALS, mint authority = the market PDA, no freeze authority")]
+    BagworkMintNotFresh,
+    #[msg("nothing to claim")]
+    BagworkNothingToClaim,
 }

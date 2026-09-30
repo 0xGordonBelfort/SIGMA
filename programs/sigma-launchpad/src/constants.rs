@@ -225,3 +225,18 @@ pub const QUOTE_VAULT_SEED: &[u8] = b"quote_vault";
 /// the round trip is not repeated.
 pub const BIG_RED_VAULT_SEED: &[u8] = b"bigred_vault";
 
+// ──────────────────────────────────────────────────────────────────────────
+// Bagwork — BAGWORK_CONTRACT_SPEC.md. Rules live in programs/sigma-bagwork.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// PDA seed for the reflection accumulator's vault authority —
+/// ["bagwork_vault", mint], a PDA of THIS program that owns the ATA holding
+/// every collected tax and signs claim payouts. Here and not in the hook
+/// program because a transfer hook cannot itself transfer the mint it hooks
+/// (Solana refuses A→Token-2022→A re-entry), so the venue pays claims after
+/// the hook program settles them. Mirrored in sigma-bagwork's constants.
+pub const BAGWORK_VAULT_SEED: &[u8] = b"bagwork_vault";
+/// The spec's ceiling on the creator's reflection tax (§2). The hook program
+/// enforces it too; refusing here keeps the mint from being created at all.
+pub const BAGWORK_MAX_TAX_BPS: u16 = 300;
+

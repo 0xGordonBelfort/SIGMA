@@ -333,6 +333,10 @@ async function graduateAndMigrate(payer: Keypair, mint: PublicKey) {
       // initialised — but the ordinal is unconditional.
       payer: provider.wallet.publicKey,
       systemProgram: SystemProgram.programId,
+      // Bagwork (BAGWORK_CONTRACT_SPEC.md): two trailing optionals a plain
+      // launch leaves as None. Stated because Anchor's client cannot omit an optional it was not told about.
+      bagworkProgram: null,
+      bagworkConfig: null,
     })
     .rpc();
 }
@@ -2367,6 +2371,10 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
         quoteTokenProgram: TOKEN_PROGRAM_ID,
         payer: provider.wallet.publicKey,
         systemProgram: SystemProgram.programId,
+        // Bagwork (BAGWORK_CONTRACT_SPEC.md): two trailing optionals a plain
+        // launch leaves as None. Stated because Anchor's client cannot omit an optional it was not told about.
+        bagworkProgram: null,
+        bagworkConfig: null,
       })
       .rpc();
     return lpLeg;

@@ -68,7 +68,7 @@ const { stripComments } = require("./lib/strip-comments.mjs") as {
 
 const ROOT = path.resolve(__dirname, "..");
 const VERBOSE = process.argv.includes("--verbose");
-const IDL_NAMES = ["sigma_launchpad", "sigma_dex", "bounty_escrow", "prediction_escrow"];
+const IDL_NAMES = ["sigma_launchpad", "sigma_dex", "bounty_escrow", "prediction_escrow", "sigma_bagwork"];
 
 let failures = 0;
 const fail = (where: string, msg: string, detail?: string) => {

@@ -521,6 +521,10 @@ async function main() {
           // existence on a quote market. Unused on the SOL path.
           payer: payer.publicKey,
           systemProgram: SystemProgram.programId,
+          // Bagwork (BAGWORK_CONTRACT_SPEC.md): two trailing optionals a plain
+          // launch leaves as None. A Bagwork launch passes sigma_bagwork and its ["bagwork", mint] config here.
+          bagworkProgram: null,
+          bagworkConfig: null,
         } as any)
         .rpc();
       console.log(`     ✓ migrate ${sig}`);

@@ -26,15 +26,20 @@
 > holders, and the token is told which addresses those are at creation and at
 > graduation (A9, confirmed 2026-09-30, §4.5, I38).
 
-**Status: SPEC, NOT IMPLEMENTED (last revised 2026-09-30).** No contract, program, or test
-in this repository implements any of it — measured, not assumed: a grep of every
-branch, every worktree and every untracked file for `reflection accumulator`,
-`sell throttle`, `Bagwork tax` and `disqualif` finds nothing but this file, its
-executable half, and unrelated uses of the words. The executable half is
-[`test/evm/BagworkSpec.t.sol`](test/evm/BagworkSpec.t.sol): an **abstract**
-Foundry suite that compiles today and runs nothing until an implementation binds
-it. `scripts/evm/forge-test.mjs` refuses to run a Bagwork contract that has no
-binding, so the spec cannot be quietly left unbound.
+**Status: IMPLEMENTED ON BOTH CHAINS, NOTHING DEPLOYED (2026-09-30).** The build
+is described in [`docs/bagwork-architecture.md`](docs/bagwork-architecture.md) —
+where each rule lives, the decisions the spec left to the implementer, what was
+measured. On EVM the rules are `contracts/evm/SigmaBagworkToken.sol`'s own
+transfer path, created through `SigmaBondingCurve.createBagworkLaunch`; the
+executable half of this spec, [`test/evm/BagworkSpec.t.sol`](test/evm/BagworkSpec.t.sol),
+is bound to it by `test/evm/SigmaBagworkSpec.t.sol` and all thirty-eight run
+green, beside `test/evm/SigmaBagworkFalsification.t.sol`. On Solana the rules are
+`programs/sigma-bagwork`, the Token-2022 transfer hook on a mint that also
+carries Sigma's transfer-fee config (§7), reached through
+`sigma-launchpad::create_launch_bagwork`; the thirty-eight are mirrored by name
+in `tests/bagwork.ts`, with the clock-bound ones pinned in the program's own unit
+tests because the local validator cannot move its clock. §6's one open item
+stands open, as filed.
 
 **Revision 2 (2026-09-28, later the same day).** Two product decisions landed,
 quoted verbatim in the appendix: disqualification is **prospective only** (§3,

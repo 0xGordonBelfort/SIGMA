@@ -27,3 +27,6 @@ anchor-lang = { version = "0.31.1", features = ["init-if-needed"] }
 anchor-spl = "0.31.1"
 # Cross-program CPI: graduation seeds the pool on the Sigma DEX.
 sigma-dex = { path = "../sigma-dex", features = ["cpi"] }
+# Bagwork: `create_launch_bagwork` tells the hook program its counterparties,
+# `migrate` makes the graduation seed whole, `claim_reflections` settles a claim.
+sigma-bagwork = { path = "../sigma-bagwork", features = ["cpi"] }

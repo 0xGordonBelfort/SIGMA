@@ -645,6 +645,15 @@ function main() {
         `${rustFiles.length} .rs + ${solFiles.length} .sol)`,
       emptyCrates.length ? `crates contributing no files: ${emptyCrates.join(", ")}` : undefined
     );
+    // ── BAGWORK IS NOT CASHBACK, AND THE PREMISE STILL HOLDS (2026-09-30). ──
+    // contracts/evm/SigmaBagworkToken.sol and programs/sigma-bagwork pay
+    // holders — REFLECTIONS of a creator-set 0–300 bps tax on every movement of
+    // the launch token (BAGWORK_CONTRACT_SPEC.md §1), never a rebate of the
+    // 130 bps platform fee. Cashback is a rebate of the platform fee; the fee
+    // paths this section guards are untouched (the curve's, the pool's, the
+    // DEX's), and the popover still promises no rebate. The word scan below is
+    // therefore still the right premise, and it is updated here deliberately
+    // rather than read as a break, per CLAUDE.md and the spec's §7.
     const paying = programFiles.filter((f) => /cashback/i.test(readFileSync(join(ROOT, f), "utf8")));
     check(
       paying.length === 0,

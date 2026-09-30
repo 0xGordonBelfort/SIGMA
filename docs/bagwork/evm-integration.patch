@@ -1,0 +1,307 @@
+diff --git a/contracts/evm/SigmaBigRed.sol b/contracts/evm/SigmaBigRed.sol
+index 12ecfd98..c5c7e1ea 100644
+--- a/contracts/evm/SigmaBigRed.sol
++++ b/contracts/evm/SigmaBigRed.sol
+@@ -367,8 +367,20 @@ contract SigmaBigRed {
+         // against SigmaPool, so a stale arity here compiles clean and reverts
+         // only at runtime, with no fallback to absorb it. Big Red and the pool
+         // must ship in the SAME deploy.
++        //
++        // MEASURE WHAT ARRIVES. A token that carves a tax from every movement
++        // (SigmaBagworkToken) delivers LESS than the pool's `out`, and LEG B
++        // approves and pairs what this returns — so returning the pool's own
++        // figure would approve tokens the vault does not hold and revert the
++        // liquidity add on every firing with a small buyback leg. The pool's
++        // figure is still held to the floor; what the vault can spend is what
++        // landed. Equal for a plain token.
++        uint256 held = IERC20(token).balanceOf(address(this));
+         out = ISigmaPoolFull(p).swapQuoteForToken{value: quoteIn}(floor_, address(0));
+         if (out < floor_) revert SlippageExceeded();
++        // The pool's figure passed the floor; what the vault can spend is what
++        // landed. Equal for a plain token.
++        out = IERC20(token).balanceOf(address(this)) - held;
+     }
+ 
+     /// @notice Fire the buyback. REPEATABLE — every firing spends whatever has
+diff --git a/contracts/evm/SigmaBondingCurve.sol b/contracts/evm/SigmaBondingCurve.sol
+index ae61f15a..6aef74f1 100644
+--- a/contracts/evm/SigmaBondingCurve.sol
++++ b/contracts/evm/SigmaBondingCurve.sol
+@@ -34,6 +34,27 @@ interface ISigmaPool {
+     function seeded() external view returns (bool);
+ }
+ 
++/// Deploys Bagwork launch tokens (BAGWORK_CONTRACT_SPEC.md). Behind an
++/// interface for the same reason the Big Red factory is: the token's creation
++/// bytecode must not be inlined into the contract every trade touches.
++interface ISigmaBagworkFactory {
++    function create(
++        string calldata name,
++        string calldata symbol,
++        uint256 totalSupply,
++        address creator,
++        uint16 taxBps
++    ) external returns (address);
++}
++
++/// The two one-shot introductions a Bagwork token takes from its venue (spec
++/// §4.5, reading A9): the venue's reserves and its buyback vault are
++/// counterparties, not holders, and the token has to be told which they are.
++interface ISigmaBagworkToken {
++    function setPool(address pool) external;
++    function setBigRed(address bigRed) external;
++}
++
+ /// @title SigmaBondingCurve
+ /// @notice The EVM twin of `programs/sigma-launchpad` (Solana). One contract
+ ///         holds many markets, exactly as the Solana program holds many Market
+@@ -247,6 +268,23 @@ contract SigmaBondingCurve {
+     ///         accepts an address.
+     address public immutable poolFactory;
+ 
++    // ── Bagwork (BAGWORK_CONTRACT_SPEC.md) ──────────────────────────────────
++    /// @notice Deploys Bagwork launch tokens for `createBagworkLaunch`. Venue
++    ///         plumbing, set by the authority like `treasury`: it decides which
++    ///         token bytecode FUTURE Bagwork launches get and nothing about a
++    ///         token already created, whose rules are immutable.
++    address public bagworkFactory;
++    /// @notice The venue's own dollar-stable pool — a SigmaPool whose `token`
++    ///         is the dollar stable — read LIVE by every Bagwork token to value
++    ///         a bag against the $1,000 floor (spec §4.6). No external oracle.
++    ///         Read live rather than pinned per token so that retiring a stable
++    ///         or moving to a deeper pool re-points every token's dollar read
++    ///         at once instead of stranding old launches on a dead pool.
++    address public quoteUsdPool;
++    /// @notice Which markets are Bagwork launches — the tokens `_migrateInto`
++    ///         must introduce the pool to BEFORE the seed moves (A9).
++    mapping(address => bool) public isBagwork;
++
+     // ── Market (mirrors the Solana Market account, state.rs:44-77) ──────────
+     struct Market {
+         address token;
+@@ -360,6 +398,8 @@ contract SigmaBondingCurve {
+     event Claimed(address indexed who, uint256 amount);
+     event StalledReserveSwept(address indexed token, uint256 amount);
+     event ConfigUpdated(address treasury, uint16 graduationFeeBps, bool paused);
++    event BagworkConfigUpdated(address bagworkFactory, address quoteUsdPool);
++    event BagworkLaunch(address indexed token, uint16 taxBps);
+ 
+     modifier nonReentrant() {
+         if (_lock != 1) revert Reentrancy();
+@@ -489,6 +529,50 @@ contract SigmaBondingCurve {
+ 
+         SigmaLaunchToken t = new SigmaLaunchToken(name_, symbol_, TOTAL_SUPPLY, msg.sender);
+         token = address(t);
++        _registerMarket(token, bigRedBuybackBps, bigRedAutoTriggerMcap);
++    }
++
++    /// @notice Create a BAGWORK market: the same curve and the same fee model,
++    ///         with a token whose own transfer path carries the Bagwork rules
++    ///         (BAGWORK_CONTRACT_SPEC.md). `taxBps` is the creator's one
++    ///         choice, 0-300, immutable from here on; the throttle is not a
++    ///         choice and is on at every rate, zero included.
++    ///
++    /// The venue's introductions (A9) happen here and in `_migrateInto`: the
++    /// token learns the curve at construction (the curve is the factory's
++    /// caller and receives the supply), the Big Red vault just below, and the
++    /// pool at graduation. Nothing else about the launch differs, and
++    /// `createLaunch` stays exactly as it was for plain tokens.
++    function createBagworkLaunch(
++        string calldata name_,
++        string calldata symbol_,
++        uint16 bigRedBuybackBps,
++        uint256 bigRedAutoTriggerMcap,
++        uint16 taxBps
++    ) external nonReentrant returns (address token) {
++        if (paused) revert Paused();
++        // Refuse rather than create a token that cannot value a bag: the floor
++        // reads the venue's dollar-stable pool on every walled outflow.
++        if (bagworkFactory == address(0) || quoteUsdPool == address(0)) revert ZeroAddress();
++
++        token = ISigmaBagworkFactory(bagworkFactory).create(
++            name_, symbol_, TOTAL_SUPPLY, msg.sender, taxBps
++        );
++        // The factory mints the supply to its caller, so this contract is the
++        // curve's reserve exactly as for a plain token — verified, not assumed.
++        if (IERC20(token).balanceOf(address(this)) < TOTAL_SUPPLY) revert TransferFailed();
++        isBagwork[token] = true;
++        _registerMarket(token, bigRedBuybackBps, bigRedAutoTriggerMcap);
++        address vault = markets[token].bigRed;
++        if (vault != address(0)) ISigmaBagworkToken(token).setBigRed(vault);
++        emit BagworkLaunch(token, taxBps);
++    }
++
++    /// @dev Everything `createLaunch` did after minting the token. ONE
++    ///      implementation shared by both launch kinds so they cannot drift.
++    function _registerMarket(address token, uint16 bigRedBuybackBps, uint256 bigRedAutoTriggerMcap)
++        private
++    {
+         if (markets[token].token != address(0)) revert AlreadyExists();
+ 
+         Market storage m = markets[token];
+@@ -636,7 +720,22 @@ contract SigmaBondingCurve {
+         if (m.graduated || m.finalized) revert NotActive();
+         if (tokensIn == 0) revert TradeTooSmall();
+ 
+-        uint256 quoteOutGross = sellQuoteOut(m.virtualQuote, m.virtualToken, tokensIn);
++        // ── MEASURE WHAT ARRIVES, THEN PRICE IT ──
++        // A Bagwork token carves its tax from the amount moved (spec §2), so
++        // the curve receives the NET of `tokensIn`. The transfer therefore
++        // comes FIRST and the quote is computed on what actually landed —
++        // otherwise the reserve is credited with tokens that went to the
++        // accumulator and every later trade is priced against tokens the
++        // curve does not hold. For a plain SigmaLaunchToken `received ==
++        // tokensIn` and the arithmetic below is byte-for-byte what it was.
++        // It is also where a Bagwork token's 20% wall reverts a sale: inside
++        // this transferFrom, before anything here has moved.
++        uint256 held = IERC20(token).balanceOf(address(this));
++        if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
++        uint256 received = IERC20(token).balanceOf(address(this)) - held;
++        if (received == 0) revert TradeTooSmall();
++
++        uint256 quoteOutGross = sellQuoteOut(m.virtualQuote, m.virtualToken, received);
+         // CLAMP, do not revert. buyTokensOut floors in the buyer's favour, so k
+         // shrinks a little on every buy and the curve can owe the last holder
+         // one wei more than was ever paid in. Reverting on that made "sell
+@@ -648,14 +747,12 @@ contract SigmaBondingCurve {
+         uint256 quoteOut = quoteOutGross - fee;
+         if (quoteOut < minQuoteOut) revert SlippageExceeded();
+ 
+-        if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
+-
+         _routeFee(m, fee, 0, referrer);
+ 
+-        m.virtualToken += tokensIn;
++        m.virtualToken += received;
+         m.virtualQuote -= quoteOutGross;
+         m.realQuoteReserves -= quoteOutGross;
+-        m.realTokenReserves += tokensIn;
++        m.realTokenReserves += received;
+         // Reset the stall clock. sweepStalledReserve measures staleness, not
+         // age, so every trade has to push it forward or a live market
+         // eventually looks abandoned.
+@@ -668,7 +765,10 @@ contract SigmaBondingCurve {
+             msg.sender,
+             false,
+             quoteOut,
+-            tokensIn,
++            // What the curve absorbed. Equal to tokensIn for a plain token;
++            // net of the Bagwork tax for a Bagwork one, so quote/token from
++            // this event is the price the curve actually traded at.
++            received,
+             fee,
+             0,
+             m.virtualQuote,
+@@ -783,6 +883,11 @@ contract SigmaBondingCurve {
+         // which one ran.
+         m.pool = pool;
+ 
++        // A9: a Bagwork token is told its pool BEFORE the seed moves, so the
++        // move is the venue's own tokens between the venue's own accounts —
++        // untaxed, unmeasured — and not a sale by the curve to a stranger.
++        if (isBagwork[token]) ISigmaBagworkToken(token).setPool(pool);
++
+         if (!IERC20(token).transfer(pool, lpTokens)) revert TransferFailed();
+         _send(pool, lpQuote);
+         // CALL the pool, do not merely fund it. Assets sitting in a pool that
+@@ -885,12 +990,34 @@ contract SigmaBondingCurve {
+         authority = next;
+     }
+ 
++    /// @notice Name the venue's Bagwork factory and its dollar-stable pool.
++    ///         Venue plumbing for FUTURE Bagwork launches, not a Bagwork rule:
++    ///         no tax, wall, line or floor moves, and no token already created
++    ///         changes — except that every Bagwork token reads `quoteUsdPool`
++    ///         live, so rotating it re-points the floor's dollar read for all
++    ///         of them at once. See the field's docblock for why that is right.
++    function setBagworkConfig(address bagworkFactory_, address quoteUsdPool_) external onlyAuthority {
++        if (bagworkFactory_ == address(0) || quoteUsdPool_ == address(0)) revert ZeroAddress();
++        bagworkFactory = bagworkFactory_;
++        quoteUsdPool = quoteUsdPool_;
++        emit BagworkConfigUpdated(bagworkFactory_, quoteUsdPool_);
++    }
++
+     // ── Views ───────────────────────────────────────────────────────────────
+ 
+     function marketCount() external view returns (uint256) {
+         return allMarkets.length;
+     }
+ 
++    /// @notice The curve's virtual reserves: a Bagwork token's spot price
++    ///         before graduation (spec §4.6, "the token's price from its
++    ///         pool" — the curve IS the pool until the AMM exists).
++    function curveSpot(address token) external view returns (uint256 virtualQuote, uint256 virtualToken) {
++        Market storage m = markets[token];
++        if (m.token == address(0)) revert UnknownMarket();
++        return (m.virtualQuote, m.virtualToken);
++    }
++
+     /// @notice Quote a buy without sending value. The UI prices from this so the
+     ///         displayed total and the on-chain charge come from one source.
+     function quoteBuy(address token, uint256 quoteIn)
+diff --git a/contracts/evm/SigmaPool.sol b/contracts/evm/SigmaPool.sol
+index c6fbfd2f..33601ab8 100644
+--- a/contracts/evm/SigmaPool.sol
++++ b/contracts/evm/SigmaPool.sol
+@@ -450,9 +450,20 @@ contract SigmaPool {
+         _touch();
+         if (!seeded) revert NotSeeded();
+         if (tokensIn == 0) revert ZeroAmount();
++        // ── PRICE WHAT ARRIVED, NOT WHAT WAS SENT ──
++        // A token that carves a tax from the amount moved (SigmaBagworkToken)
++        // delivers the NET of `tokensIn`. Crediting `tokensIn` to the reserve
++        // would overstate it on every sell until the pool could not pay out
++        // what it claims to hold — the drain the DEX guard on Solana names.
++        // For a plain token `received == tokensIn` and nothing below changes.
++        // This is not Bagwork code and it exempts nothing: it is the pool
++        // refusing to believe a number it did not measure.
++        uint256 held = IERC20(token).balanceOf(address(this));
+         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
++        uint256 received = IERC20(token).balanceOf(address(this)) - held;
++        if (received == 0) revert ZeroAmount();
+ 
+-        uint256 gross = (reserveQuote * tokensIn) / (reserveToken + tokensIn);
++        uint256 gross = (reserveQuote * received) / (reserveToken + received);
+         // ⚠️ REJECT A ZERO-OUTPUT SELL. The buy side has this
+         // (`if (out == 0) revert ZeroAmount();`) and the sell side did not, so a
+         // sell whose gross floors to 0 SUCCEEDED: the trader's tokens were
+@@ -480,13 +491,15 @@ contract SigmaPool {
+         if (out < minQuoteOut) revert SlippageExceeded();
+ 
+         uint256 lpCut = _routeFee(fee, referrer);
+-        reserveToken += tokensIn;
++        reserveToken += received;
+         // The pool gives up `gross` and keeps the LP leg, exactly mirroring the
+         // buy side.
+         reserveQuote = reserveQuote - gross + lpCut;
+ 
+         _send(msg.sender, out);
+-        emit Swap(msg.sender, false, tokensIn, out, fee);
++        // `received`, not `tokensIn`: what the pool absorbed, so amountIn /
++        // amountOut is the price it actually traded at. Equal for a plain token.
++        emit Swap(msg.sender, false, received, out, fee);
+     }
+ 
+     /* ── Liquidity ─────────────────────────────────────────────────────── */
+@@ -526,7 +539,21 @@ contract SigmaPool {
+         // Take only the matching amounts; refund the rest of the ETH.
+         uint256 quoteUsed = (minted * reserveQuote) / totalShares;
+         uint256 tokensUsed = (minted * reserveToken) / totalShares;
++        uint256 held = IERC20(token).balanceOf(address(this));
+         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensUsed)) revert TransferFailed();
++        uint256 received = IERC20(token).balanceOf(address(this)) - held;
++        if (received != tokensUsed) {
++            // A tax-on-movement token delivered less than was asked for. Mint
++            // shares for what ARRIVED, re-derived by the one minting rule
++            // above, and take the matching quote for that; the reserve below
++            // is credited with `received`, which is what the pool holds. A
++            // plain token never enters this branch.
++            minted = quoteAddLiquidity(msg.value, received);
++            if (minted == 0) revert ZeroAmount();
++            if (minted < minShares) revert SlippageExceeded();
++            quoteUsed = (minted * reserveQuote) / totalShares;
++            tokensUsed = received;
++        }
+ 
+         // ── RECORD THE PRE-ADD DEPTH, AND DO NOT LET TRANCHES LAUNDER IT ──
+         // Taken BEFORE the reserve grows. If an addition is already maturing,

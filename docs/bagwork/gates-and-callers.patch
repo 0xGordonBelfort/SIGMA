@@ -1,0 +1,152 @@
+diff --git a/BAGWORK_CONTRACT_SPEC.md b/BAGWORK_CONTRACT_SPEC.md
+index c272158e..5291ff8e 100644
+--- a/BAGWORK_CONTRACT_SPEC.md
++++ b/BAGWORK_CONTRACT_SPEC.md
+@@ -26,15 +26,20 @@
+ > holders, and the token is told which addresses those are at creation and at
+ > graduation (A9, confirmed 2026-09-30, §4.5, I38).
+ 
+-**Status: SPEC, NOT IMPLEMENTED (last revised 2026-09-30).** No contract, program, or test
+-in this repository implements any of it — measured, not assumed: a grep of every
+-branch, every worktree and every untracked file for `reflection accumulator`,
+-`sell throttle`, `Bagwork tax` and `disqualif` finds nothing but this file, its
+-executable half, and unrelated uses of the words. The executable half is
+-[`test/evm/BagworkSpec.t.sol`](test/evm/BagworkSpec.t.sol): an **abstract**
+-Foundry suite that compiles today and runs nothing until an implementation binds
+-it. `scripts/evm/forge-test.mjs` refuses to run a Bagwork contract that has no
+-binding, so the spec cannot be quietly left unbound.
++**Status: IMPLEMENTED ON BOTH CHAINS, NOTHING DEPLOYED (2026-09-30).** The build
++is described in [`docs/bagwork-architecture.md`](docs/bagwork-architecture.md) —
++where each rule lives, the decisions the spec left to the implementer, what was
++measured. On EVM the rules are `contracts/evm/SigmaBagworkToken.sol`'s own
++transfer path, created through `SigmaBondingCurve.createBagworkLaunch`; the
++executable half of this spec, [`test/evm/BagworkSpec.t.sol`](test/evm/BagworkSpec.t.sol),
++is bound to it by `test/evm/SigmaBagworkSpec.t.sol` and all thirty-eight run
++green, beside `test/evm/SigmaBagworkFalsification.t.sol`. On Solana the rules are
++`programs/sigma-bagwork`, the Token-2022 transfer hook on a mint that also
++carries Sigma's transfer-fee config (§7), reached through
++`sigma-launchpad::create_launch_bagwork`; the thirty-eight are mirrored by name
++in `tests/bagwork.ts`, with the clock-bound ones pinned in the program's own unit
++tests because the local validator cannot move its clock. §6's one open item
++stands open, as filed.
+ 
+ **Revision 2 (2026-09-28, later the same day).** Two product decisions landed,
+ quoted verbatim in the appendix: disqualification is **prospective only** (§3,
+diff --git a/CLAUDE.md b/CLAUDE.md
+index b1e01a6a..4378f7cd 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -12,7 +12,7 @@ Meme token launchpad on Solana and Ethereum/Robinhood. We own the liquidity pool
+ Big Red is the flagship, not the only contract. The contract layer also includes:
+ - **Golden Hour** — timed launch mechanic
+ - **Cashback** — fee rebate to holders
+-- **Bagwork** — a creator-set 0–3% reflection tax on every token movement (sells, buys and transfers alike, on the bonding curve and on the AMM alike), immutable at creation, reflected to holders in the launch token through an accumulator, with a two-gate throttle on every movement **out** of a wallet — a sale on either venue or a transfer, no venue check: a 20% hard wall per window that reverts, the window running 24 h from the wallet's last outflow, lifted (and only the wall) while a wallet's current holdings are worth under $1,000, valued live from the venue's own pools; and a 5% line — moving out more than that in a window permanently ends future reflections for that wallet, rebuys included, while everything already earned stays claimable. The rules follow the wallet, not the pool: no AMM-only path around them. Zero tax switches off the reflections only; the throttle stays on. Separate from the platform fee (1.30% on every swap, fixed; the creator's cut comes out of it): no shared state, no interaction. Both chains ship together, same rules: enforced in the token's transfer function on EVM and by Sigma's own transfer hook and transfer-fee config on the mint on Solana, the fee rate fixed at creation with its authority burned (decided: the DEX guard admits Sigma's own extensions and keeps refusing unknown ones; the venue's reserves and the accumulator are counterparties, not holders). Spec: `BAGWORK_CONTRACT_SPEC.md` (last revised 2026-09-30). **Not** the Bag Work bounty board below — same word, different thing. Not implemented yet.
++- **Bagwork** — a creator-set 0–3% reflection tax on every token movement (sells, buys and transfers alike, on the bonding curve and on the AMM alike), immutable at creation, reflected to holders in the launch token through an accumulator, with a two-gate throttle on every movement **out** of a wallet — a sale on either venue or a transfer, no venue check: a 20% hard wall per window that reverts, the window running 24 h from the wallet's last outflow, lifted (and only the wall) while a wallet's current holdings are worth under $1,000, valued live from the venue's own pools; and a 5% line — moving out more than that in a window permanently ends future reflections for that wallet, rebuys included, while everything already earned stays claimable. The rules follow the wallet, not the pool: no AMM-only path around them. Zero tax switches off the reflections only; the throttle stays on. Separate from the platform fee (1.30% on every swap, fixed; the creator's cut comes out of it): no shared state, no interaction. Both chains ship together, same rules: enforced in the token's transfer function on EVM and by Sigma's own transfer hook and transfer-fee config on the mint on Solana, the fee rate fixed at creation with its authority burned (decided: the DEX guard admits Sigma's own extensions and keeps refusing unknown ones; the venue's reserves and the accumulator are counterparties, not holders). Spec: `BAGWORK_CONTRACT_SPEC.md` (last revised 2026-09-30). **Not** the Bag Work bounty board below — same word, different thing. Implemented on both chains, nothing deployed: `contracts/evm/SigmaBagworkToken.sol` (created by `SigmaBondingCurve.createBagworkLaunch`) and `programs/sigma-bagwork` (the mint's transfer hook, created by `sigma-launchpad::create_launch_bagwork`); where each rule lives and what it costs is `docs/bagwork-architecture.md`.
+ - More contracts incoming as the backend is built out
+ 
+ When scoping any diff, check whether it touches or conflicts with these before assuming Big Red is the only thing in play. One contract's design must not silently break another's assumptions.
+diff --git a/scripts/graduation-keeper.ts b/scripts/graduation-keeper.ts
+index 81733831..d3c25823 100644
+--- a/scripts/graduation-keeper.ts
++++ b/scripts/graduation-keeper.ts
+@@ -521,6 +521,10 @@ async function main() {
+           // existence on a quote market. Unused on the SOL path.
+           payer: payer.publicKey,
+           systemProgram: SystemProgram.programId,
++          // Bagwork (BAGWORK_CONTRACT_SPEC.md): two trailing optionals a plain
++          // launch leaves as None. A Bagwork launch passes sigma_bagwork and its ["bagwork", mint] config here.
++          bagworkProgram: null,
++          bagworkConfig: null,
+         } as any)
+         .rpc();
+       console.log(`     ✓ migrate ${sig}`);
+diff --git a/scripts/launchpad-e2e.ts b/scripts/launchpad-e2e.ts
+index 7ab901f2..8b6f3a41 100644
+--- a/scripts/launchpad-e2e.ts
++++ b/scripts/launchpad-e2e.ts
+@@ -314,6 +314,10 @@ async function main() {
+     // Rent payer for the PoolQuote pair on a quote market. Unused here.
+     payer: payer.publicKey,
+     systemProgram: SystemProgram.programId,
++    // Bagwork (BAGWORK_CONTRACT_SPEC.md): two trailing optionals a plain
++    // launch leaves as None. Stated because Anchor's client cannot omit an optional it was not told about.
++    bagworkProgram: null,
++    bagworkConfig: null,
+     } as any)
+     .rpc();
+   const p: any = await dexAccounts.pool.fetch(pool);
+diff --git a/scripts/verify-caller-accounts.ts b/scripts/verify-caller-accounts.ts
+index 0e252a40..1b5ea655 100644
+--- a/scripts/verify-caller-accounts.ts
++++ b/scripts/verify-caller-accounts.ts
+@@ -68,7 +68,7 @@ const { stripComments } = require("./lib/strip-comments.mjs") as {
+ 
+ const ROOT = path.resolve(__dirname, "..");
+ const VERBOSE = process.argv.includes("--verbose");
+-const IDL_NAMES = ["sigma_launchpad", "sigma_dex", "bounty_escrow", "prediction_escrow"];
++const IDL_NAMES = ["sigma_launchpad", "sigma_dex", "bounty_escrow", "prediction_escrow", "sigma_bagwork"];
+ 
+ let failures = 0;
+ const fail = (where: string, msg: string, detail?: string) => {
+diff --git a/scripts/verify-fee-invariants.ts b/scripts/verify-fee-invariants.ts
+index 152d72dc..4e5a1b56 100644
+--- a/scripts/verify-fee-invariants.ts
++++ b/scripts/verify-fee-invariants.ts
+@@ -645,6 +645,15 @@ function main() {
+         `${rustFiles.length} .rs + ${solFiles.length} .sol)`,
+       emptyCrates.length ? `crates contributing no files: ${emptyCrates.join(", ")}` : undefined
+     );
++    // ── BAGWORK IS NOT CASHBACK, AND THE PREMISE STILL HOLDS (2026-09-30). ──
++    // contracts/evm/SigmaBagworkToken.sol and programs/sigma-bagwork pay
++    // holders — REFLECTIONS of a creator-set 0–300 bps tax on every movement of
++    // the launch token (BAGWORK_CONTRACT_SPEC.md §1), never a rebate of the
++    // 130 bps platform fee. Cashback is a rebate of the platform fee; the fee
++    // paths this section guards are untouched (the curve's, the pool's, the
++    // DEX's), and the popover still promises no rebate. The word scan below is
++    // therefore still the right premise, and it is updated here deliberately
++    // rather than read as a break, per CLAUDE.md and the spec's §7.
+     const paying = programFiles.filter((f) => /cashback/i.test(readFileSync(join(ROOT, f), "utf8")));
+     check(
+       paying.length === 0,
+diff --git a/scripts/verify-stripper.mjs b/scripts/verify-stripper.mjs
+index 350f73e2..3f310224 100644
+--- a/scripts/verify-stripper.mjs
++++ b/scripts/verify-stripper.mjs
+@@ -274,7 +274,10 @@ console.log("\n── 5. Nothing that looks like a comment survives in the real
+ // The measure that matters: CODE survives in the files named here, and NO comment
+ // survives in any source a gate reads — that half derived below, not listed.
+ const REAL = [
+-  ["programs/sigma-dex/src/lib.rs", ".rs", "pub fn swap("],
++  // `swap` carries an explicit `'info` since Bagwork (2026-09-30): it hands the
++  // instruction's remaining accounts to a Token-2022 CPI, and those must share
++  // the named accounts' lifetime. The probe names the declaration as it is.
++  ["programs/sigma-dex/src/lib.rs", ".rs", "pub fn swap<'info>("],
+   ["programs/sigma-launchpad/src/lib.rs", ".rs", "fn split_trade_fee(fee: u64)"],
+   [bigRedPath("lib.rs"), ".rs", "pub fn execute_big_red("],
+   ["programs/sigma-launchpad/src/constants.rs", ".rs", "pub const TRADE_FEE_BPS: u16 = 130;"],
+diff --git a/tests/big-red.ts b/tests/big-red.ts
+index 8326dbbb..2d8852aa 100644
+--- a/tests/big-red.ts
++++ b/tests/big-red.ts
+@@ -333,6 +333,10 @@ async function graduateAndMigrate(payer: Keypair, mint: PublicKey) {
+       // initialised — but the ordinal is unconditional.
+       payer: provider.wallet.publicKey,
+       systemProgram: SystemProgram.programId,
++      // Bagwork (BAGWORK_CONTRACT_SPEC.md): two trailing optionals a plain
++      // launch leaves as None. Stated because Anchor's client cannot omit an optional it was not told about.
++      bagworkProgram: null,
++      bagworkConfig: null,
+     })
+     .rpc();
+ }
+@@ -2367,6 +2371,10 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
+         quoteTokenProgram: TOKEN_PROGRAM_ID,
+         payer: provider.wallet.publicKey,
+         systemProgram: SystemProgram.programId,
++        // Bagwork (BAGWORK_CONTRACT_SPEC.md): two trailing optionals a plain
++        // launch leaves as None. Stated because Anchor's client cannot omit an optional it was not told about.
++        bagworkProgram: null,
++        bagworkConfig: null,
+       })
+       .rpc();
+     return lpLeg;

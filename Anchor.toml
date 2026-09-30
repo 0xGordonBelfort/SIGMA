@@ -33,6 +33,9 @@ prediction_escrow = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
 sigma_dex = "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
 sigma_launchpad = "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE"
 bounty_escrow = "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"
+# Bagwork: the Token-2022 transfer hook for Bagwork launch mints (BAGWORK_CONTRACT_SPEC.md).
+# MUST EQUAL `declare_id!` in programs/sigma-bagwork/src/lib.rs.
+sigma_bagwork = "6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm"
 
 [programs.devnet]
 prediction_escrow = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"

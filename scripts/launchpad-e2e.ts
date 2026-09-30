@@ -314,6 +314,10 @@ async function main() {
     // Rent payer for the PoolQuote pair on a quote market. Unused here.
     payer: payer.publicKey,
     systemProgram: SystemProgram.programId,
+    // Bagwork (BAGWORK_CONTRACT_SPEC.md): two trailing optionals a plain
+    // launch leaves as None. Stated because Anchor's client cannot omit an optional it was not told about.
+    bagworkProgram: null,
+    bagworkConfig: null,
     } as any)
     .rpc();
   const p: any = await dexAccounts.pool.fetch(pool);

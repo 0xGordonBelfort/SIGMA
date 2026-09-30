@@ -31,6 +31,20 @@ pub const LAUNCHPAD_MARKET_SEED: &[u8] = b"market";
 
 pub const BPS_DENOMINATOR: u64 = 10_000;
 
+/// The Bagwork transfer-hook program — the ONE transfer hook, and the ONE
+/// transfer-fee config, a pool's mint may carry (BAGWORK_CONTRACT_SPEC.md §7;
+/// founder, 2026-09-30: "allow Sigma's own hook on Sigma's own launches").
+/// `reject_hazardous_mint_extensions` admits exactly the extension set a
+/// Bagwork launch mint carries — hook program == this id with its authority
+/// burned, fee config with its authority burned and its withdraw authority
+/// the Bagwork config PDA — and keeps refusing everything else.
+/// ⚠️ MUST MATCH programs/sigma-bagwork's `declare_id!`, the same way
+/// LAUNCHPAD_PROGRAM_ID above must match the launchpad's.
+pub const BAGWORK_PROGRAM_ID: Pubkey = pubkey!("6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm");
+/// Mirror of sigma-bagwork's BAGWORK_SEED: the config PDA ["bagwork", mint]
+/// that is also the mint's withdraw-withheld authority.
+pub const BAGWORK_CONFIG_SEED: &[u8] = b"bagwork";
+
 /// DEX (post-graduation) fees. MIRRORS the master revenue model in
 /// `src/lib/launchpad/fees.ts` — keep the two in lockstep. The fee tier
 /// depends on the token's market cap; the boundary is $15M.

@@ -87,3 +87,20 @@ pub struct QuoteConfigInitialised {
     pub quote_decimals: u8,
     pub quote_token_program: Pubkey,
 }
+
+// ── Bagwork (BAGWORK_CONTRACT_SPEC.md) ──────────────────────────────────────
+#[event]
+pub struct BagworkLaunched {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+    pub tax_bps: u16,
+}
+
+#[event]
+pub struct ReflectionsClaimed {
+    pub mint: Pubkey,
+    pub owner: Pubkey,
+    /// What the wallet netted, in the launch token, after the extension's
+    /// withheld slice on the grossed-up payout.
+    pub amount: u64,
+}
