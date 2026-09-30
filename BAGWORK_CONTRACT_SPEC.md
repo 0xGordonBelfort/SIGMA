@@ -16,8 +16,13 @@
 > exemption and no AMM-only path around the discipline. Build consequence: the
 > rules live where every movement passes — the launch token's own transfer
 > path — not in a venue's swap function; a build that hooks the curve's swap
-> leaves the AMM open, and the reverse. Pinned by I35–I37. The venue's reserves
-> are counterparties, not holders (reading A9, §4.5, I38).
+> leaves the AMM open, and the reverse. On EVM that path is the ERC-20's own
+> transfer function. On Solana a mint has no code and the SPL Token program
+> calls no one, so the venue's programs enforce at every sale and buy — and a
+> wallet-to-wallet transfer is invisible to them: the transfer rules hold on
+> Solana only if the mint carries the venue's own transfer hook (§6, §7).
+> Pinned by I35–I37. The venue's reserves are counterparties, not holders
+> (reading A9, §4.5, I38).
 
 **Status: SPEC, NOT IMPLEMENTED (last revised 2026-09-30).** No contract, program, or test
 in this repository implements any of it — measured, not assumed: a grep of every
@@ -120,6 +125,17 @@ reflection tax, the creator's only choice (§1); its per-chain figures are the
 creator's cut out of the 1.3%, clarified the same day (§1). The founder's message also
 lists three items as still open; §6 records them as listed. The suite grows to
 thirty-eight specs.
+
+**Decision (2026-09-30, later): both chains, together.** Chain and feature-off
+are closed as decided. "Both chains, same spec — EVM and Solana ship together,
+not EVM-first-then-Solana"; the rules are identical on both, and the Solana
+side enforces them venue-side, which the founder calls an implementation
+detail (§7). One consequence is stated in §6 and §7 because the Solana build
+cannot meet this spec without it: a venue sees the sales and buys it performs,
+not wallet-to-wallet transfers, so on Solana the transfer rules (§2, §4.5)
+hold only if the mint itself sees its transfers — a Token-2022 transfer hook,
+which the DEX program refuses today. §6 holds that and the price-read
+hardening, nothing else.
 
 **Provenance.** The draft being written in the "Holder reflection and
 sell-throttle system" session (2026-09-28, chat only, nothing on disk) states the
@@ -601,31 +617,54 @@ Worked examples (the window base is the bag when the window opened):
 | I37 | after graduation the floor and the tax bind on the AMM: a sub-floor bag clips out in one AMM sale, taxed at the creator rate, disqualified, the pool's own fee accruing beside it | `test_venue_afterGraduation_theFloorAndTheTaxBindOnTheAmm` |
 | I38 | the venue's reserves are counterparties, not holders (A9): neither the curve's nor the pool's earns reflections or is measured | `test_venue_reservesAreCounterparties_notHolders` |
 
-## 6. Open items — as the founder lists them (2026-09-30)
+Both chains, one table (decided 2026-09-30). The Foundry suite is the EVM
+binding's; the Solana build binds the same thirty-eight, by the same names, in
+the localnet suite against the programs — and the transfer rows (I25–I29, and
+the transfer-route assertions of I3 and I32–I36) bind there only once the mint
+can see its own transfers (§6, item 2).
 
-The founder's message of 2026-09-30 names three items as still open, and this
-section records them as listed. Two of them carry decisions already made and
-restated in the same message, and nothing in either reads as undecided; the
-third is an implementation-time question, not a spec decision.
+## 6. Open items — two, both implementation-time
 
-1. **Chain.** EVM first (decided 2026-09-29, §7). The open part is the later
-   build: a Solana Bagwork is venue-side, "a different architecture", and gets
-   its own spec when it is scheduled. Nothing here is written for it.
-2. **Feature off.** Zero tax disables the reflection pool only; the wall and
-   the line stay on (decided 2026-09-29, §2, I3). Listed because the founder
-   lists it; nothing in it is undecided as written.
-3. **Hardening the live pool-price read** against a single-transaction push
-   under $1,000 (§4.6, A4, consequence 2). Implementation-time, owned by the
-   implementer: a time-weighted read of the venue's own pools is still "live,
-   from our own pools" and uses no external oracle; whether "live" is meant to
-   exclude it is the question to put to the founder when the read is chosen.
+Chain and feature-off are closed (2026-09-30, later): both chains ship
+together, same rules, same spec (§7); zero tax disables the reflection pool
+only, and the wall and the line stay on (§2, I3). What remains is not a
+product decision in the founder's words. Both items are stated because the
+build cannot meet this spec without settling them.
+
+1. **Hardening the live pool-price read** against a single-transaction push
+   under $1,000 (§4.6, A4, consequence 2). Owned by the implementer: a
+   time-weighted read of the venue's own pools is still "live, from our own
+   pools" and uses no external oracle; whether "live" is meant to exclude it
+   is the question to put to the founder when the read is chosen.
+2. **Solana: the mint must see its own transfers, or the transfer rules do
+   not hold there.** The founder's framing: "the Solana side needs venue-side
+   enforcement, since a launch token can't observe its own transfers. That's
+   an implementation detail, not a product decision — the rules are identical
+   on both chains." Venue-side enforcement reaches every sale and every buy —
+   the venue's programs perform them — and no wallet-to-wallet transfer, which
+   the SPL Token program performs without calling anyone. With venue-side
+   enforcement alone, a Solana transfer is neither taxed (§2) nor throttled
+   (§4.5): the laundering path revision 4 closed reopens — a whale moves
+   sub-$1,000 slices to fresh wallets for free, each clips out with no wall,
+   taxed once, and the whale's own wall is never touched — and the 20% wall is
+   a wall on sales only. "Same rules, same spec" on Solana therefore needs the
+   mint itself to enforce on transfer: a Token-2022 mint carrying the venue's
+   own transfer-hook program (the reserves and the accumulator exempt, A9),
+   which `reject_hazardous_mint_extensions` in `programs/sigma-dex` refuses
+   today for every mint it pools, alongside transfer fees. Allowing Sigma's own
+   hook on Sigma's own launches is the one thing the Solana build needs
+   settled; whether that is an implementation detail is the founder's call,
+   and this spec does not make it. Until it is settled, the transfer specs
+   have no Solana binding (§5), and the Solana rules are the EVM rules minus
+   transfers.
 
 Resolved and removed, in order: forfeiture (revision 2, §3); transfers versus
 sells (revision 4, §2; throttled alike 2026-09-29, §4.5); tax direction
 (2026-09-29); the reward asset (2026-09-29, §3); venue recognition (2026-09-29:
 no venue check; 2026-09-30: both venues bind — the callout at the top);
 on-chain dollar valuation (2026-09-29, §4.6); the floor's figure ($1,000,
-2026-09-30, §4.6); the rolling clock (A8, confirmed 2026-09-30, §4.1). The
+2026-09-30, §4.6); the rolling clock (A8, confirmed 2026-09-30, §4.1); chain
+(2026-09-30: both chains, together, §7); feature off (2026-09-29, §2). The
 Cashback-premise gate is an implementation step, §7.
 
 Readings the suite pins that the founder has not stated in so many words, each
@@ -640,15 +679,22 @@ fee paths of `SigmaBondingCurve.sol`, `SigmaPool.sol`, `sigma-launchpad` and
 `sigma-dex`. If implementing Bagwork requires editing any of those files, that
 edit is a separate decision with its own gates.
 
-**Chain: EVM first** (decided 2026-09-29). This suite is already Foundry;
-`contracts/evm/SigmaLaunchToken.sol` already models creation-time immutables
-with a creator who holds no privileges; and an ERC-20 sees every transfer of
-itself, which §4.5 now requires. On Solana an SPL launch token cannot observe
-its own transfers — the programs refuse Token-2022 transfer hooks and fees
-(`reject_hazardous_mint_extensions`) — so a Solana Bagwork lives venue-side, is
-"a different architecture" in the founder's words, and is a later, separate
-build with its own spec. Nothing here is written for it, and nothing in
-`sigma-launchpad` or `sigma-dex` changes for this one.
+**Both chains, together** (decided 2026-09-30, superseding "EVM first" of the
+day before): "EVM and Solana ship together, not EVM-first-then-Solana" — one
+spec, identical rules. Where they are enforced differs, and the founder calls
+that an implementation detail. On EVM the launch token's own transfer function
+sees every movement — `contracts/evm/SigmaLaunchToken.sol` already models
+creation-time immutables with a creator who holds no privileges — so the tax,
+the wall, the line and the floor live there, and every venue's swap passes
+through them. On Solana a mint has no code and the SPL Token program calls no
+one, so the venue's programs enforce at every sale and buy: `sigma-launchpad`
+before graduation, `sigma-dex` after — their swap paths gain Bagwork's
+enforcement; their fee paths stay as they are. What those programs cannot see
+is a wallet-to-wallet transfer (§6, item 2): for the transfer rules to hold on
+Solana the mint must carry the venue's own transfer hook, which
+`reject_hazardous_mint_extensions` in `sigma-dex` refuses today. The Solana
+build mirrors the thirty-eight specs in the localnet suite by the same names
+(§5).
 
 **The AMM is bound, and that is a build requirement, not a change to the pool's
 fee path** (decided 2026-09-30). The pool's 130 bps and its splits are
@@ -951,3 +997,41 @@ creator's cut out of the fixed 1.3%, they match the creator leg
 10 bps referral carved from the creator's leg on EVM — and, in the founder's
 own words, they change nothing in the Bagwork spec. The question §1 held open
 for a day is closed; §2–§7 are untouched.
+
+### Decision (2026-09-30, later): both chains, together
+
+> Both chains, same spec — EVM and Solana ship together, not
+> EVM-first-then-Solana. The spec already covers both: the tax fires on every
+> movement, the wall, the line, the floor, all venue-agnostic.
+> The only real difference is the Solana side needs venue-side enforcement,
+> since a launch token can't observe its own transfers. That's an
+> implementation detail, not a product decision — the rules are identical on
+> both chains.
+> Send him: close chain and feature-off as decided. Both chains ship together,
+> same rules, same spec.
+
+The founder then asked —
+
+> What do you mean a launch token can't reserve its own? I don't get, what do
+> you mean by that?
+
+— and was told:
+
+> A Solana token is just a mint — it has no code of its own. The SPL Token
+> program handles transfers, and it doesn't call back into anything. So a
+> Bagwork contract can't watch transfers happen; it only sees what it's told.
+> On EVM, the token contract itself runs the transfer logic, so it can enforce
+> the tax and the wall directly inside the transfer function.
+> On Solana, the enforcement has to live in the venue — the DEX or launchpad —
+> which sees the movement and applies the rules at that point. Same rules,
+> different place they get enforced.
+
+Chain and feature-off are closed; "EVM first" is superseded; §6 and §7 read
+accordingly. The explanation the founder was given is right about sales and
+buys and wrong about transfers: the venue sees the movements it performs, and
+a wallet-to-wallet transfer is not one of them — the SPL Token program moves
+the tokens and tells no one. Venue-side enforcement alone therefore leaves a
+Solana transfer untaxed and unthrottled, the exact path revision 4 closed. This
+spec keeps the rules identical, as decided, and states in §6 what that costs
+on Solana: a Token-2022 mint carrying the venue's own transfer hook, which the
+DEX program refuses today. Nothing else changes; the suite is untouched.
