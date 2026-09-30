@@ -4,8 +4,8 @@ pragma solidity ^0.8.26;
 import {Test} from "forge-std/Test.sol";
 
 /// The executable half of BAGWORK_CONTRACT_SPEC.md — the Bagwork CONTRACT
-/// (creator-set swap tax reflected to holders, two-gate sell throttle), NOT the
-/// Bag Work bounty board.
+/// (creator-set tax on every token movement reflected to holders, two-gate
+/// throttle on every movement OUT of a wallet), NOT the Bag Work bounty board.
 ///
 /// ── ABSTRACT ON PURPOSE. NOTHING HERE RUNS UNTIL AN IMPLEMENTATION BINDS IT. ──
 /// No contract implements Bagwork yet (spec §0). A test that imported one would
@@ -17,7 +17,7 @@ import {Test} from "forge-std/Test.sol";
 ///
 ///     contract SigmaBagworkSpecTest is BagworkSpec { …bind the hooks… }
 ///
-/// and all twenty-nine specs run against the real thing. scripts/evm/forge-test.mjs
+/// and all thirty-one specs run against the real thing. scripts/evm/forge-test.mjs
 /// refuses to run while a Bagwork contract exists under contracts/evm with no
 /// such binding, so this file cannot be left silently dormant.
 ///
@@ -27,26 +27,38 @@ import {Test} from "forge-std/Test.sol";
 /// movement of the token (sell, buy, transfer) with no exemption; a HARD WALL
 /// at 20% of the window base that REVERTS for a wallet whose current holdings
 /// are worth $500 or more and is lifted below that — the wall ONLY: a sub-floor
-/// sell is still taxed and still measured; a SOFT LINE at 5% that permanently
-/// DISQUALIFIES while the sell goes through — PROSPECTIVELY (the pre-breach
-/// balance stays claimable and is paid in full) and PER WALLET (a rebuy after
-/// selling to zero inherits it); transfers taxed but never throttled, the tax
-/// carved from the amount moved so the sender parts with exactly what it sent
-/// and the receiver gets the net (decided 2026-09-29); the accumulator holds
-/// and pays the LAUNCH TOKEN — it grows by exactly each tax in tokens, and a
-/// claim grows the claimer's balance by exactly the amount paid, untaxed
-/// (decided 2026-09-29). Not pinned: the venue mechanics, the accumulator's
-/// pro-rata arithmetic, and HOW holdings are valued in dollars — the floor
-/// specs judge by the contract's OWN valuation (_holdingsUsd). Those are open
-/// in spec §6 and the hooks are written so either answer binds.
+/// outflow is still taxed and still measured; a SOFT LINE at 5% that
+/// permanently DISQUALIFIES while the outflow goes through — PROSPECTIVELY
+/// (the pre-breach balance stays claimable and is paid in full) and PER WALLET
+/// (a rebuy after selling to zero inherits it); both gates measure OUTFLOWS —
+/// a sell at the venue or a transfer to another wallet, alike, in one window
+/// against one base, with no venue check (decided 2026-09-29, reversing
+/// revision 4's "taxed but not throttled"); receiving is never an outflow; the
+/// transfer tax carved from the amount moved so the sender parts with exactly
+/// what it sent and the receiver gets the net (decided 2026-09-29); the
+/// accumulator holds and pays the LAUNCH TOKEN — it grows by exactly each tax
+/// in tokens, and a claim grows the claimer's balance by exactly the amount
+/// paid, untaxed (decided 2026-09-29); at zero tax the reflection pool is off
+/// and the throttle stays ON, both gates, both routes — it is a separate
+/// anti-dump mechanism, not part of the tax system (decided 2026-09-29, the
+/// founder's last word on it, superseding the same day's "switches the
+/// throttle off too"); and holdings are valued LIVE from the venue's own
+/// pools, so the floor follows the price (decided 2026-09-29) — the floor
+/// specs judge by the contract's OWN valuation (_holdingsUsd) and I31 pins
+/// that it moves with the pool. Not pinned: the venue mechanics, the
+/// accumulator's pro-rata arithmetic, and the pool-reading arithmetic itself —
+/// the hooks are written so any of those bind.
 ///
 /// ── THE MEASUREMENT (spec §4.1, assumption A1 — confirmed 2026-09-28) ──
-/// The window opens on a wallet's first sell and lasts 24 h; the BASE is the
-/// balance at that moment; every sell in the window accumulates against it.
-/// Four specs fail under the other reading (20% of whatever is left, again and
+/// The window opens on a wallet's first outflow and lasts 24 h; the BASE is
+/// the balance at that moment; every outflow in the window — sells and
+/// transfers out alike (spec §4.1, reading A7) — accumulates against it.
+/// Five specs fail under the other reading (20% of whatever is left, again and
 /// again): test_hardWall_above20pct_reverts, test_hardWall_isCumulativeOnTheWindowBase,
-/// test_hardWall_resetsAfter24h and test_disqualified_isStillBoundByTheHardWall.
-/// Measured against a throwaway binding of each reading, never committed.
+/// test_hardWall_resetsAfter24h, test_disqualified_isStillBoundByTheHardWall
+/// and test_transfer_isAnOutflow_walledAndMeasuredLikeASell's shared-total
+/// assertion. Measured against a throwaway binding of each reading, never
+/// committed.
 abstract contract BagworkSpec is Test {
     uint256 internal constant BPS = 10_000;
     uint16 internal constant MAX_TAX_BPS = 300; // spec §2
@@ -89,18 +101,32 @@ abstract contract BagworkSpec is Test {
     function _buyWorth(address wallet, uint256 usdE6) internal virtual;
 
     /// The contract's own valuation of `wallet`'s current holdings, in
-    /// micro-dollars — the figure the floor is judged on. HOW it is computed
-    /// (spot price, rate, oracle) is the binding's; see spec §4.6 / A4.
+    /// micro-dollars — the figure the floor is judged on. Decided 2026-09-29
+    /// (spec §4.6, was A4): LIVE, from the venue's own pools — the token's
+    /// price from its pool, the quote's dollar price from the venue's own
+    /// dollar-stable pool, multiplied; no external oracle, no fixed rate. The
+    /// pool-reading arithmetic is the binding's; I31 pins that the figure
+    /// follows the pool.
     function _holdingsUsd(address wallet) internal view virtual returns (uint256);
+
+    /// Move the token's spot price in ITS OWN pool down by at least `bps` of
+    /// the current price, by whatever the venue allows — a third party's dump,
+    /// a liquidity move — without touching any wallet the spec is watching.
+    /// The specs never read the price; they read the valuation that follows
+    /// from it (_holdingsUsd). Spec §4.6, decided 2026-09-29.
+    function _crashTokenPrice(uint256 bps) internal virtual;
 
     /// `wallet` sells exactly `tokens` through a venue swap. MUST revert when
     /// gate 1 refuses it. Reverting for any other reason is a binding bug.
     function _sell(address wallet, uint256 tokens) internal virtual;
 
     /// `from` moves `tokens` to `to` by a plain token transfer — NOT through the
-    /// venue. Taxed like any movement (spec §2); never throttled (spec §4.5).
-    /// The tax is carved from the amount moved (spec §2, decided 2026-09-29):
-    /// `from` parts with exactly `tokens`, `to` receives `tokens` minus the tax.
+    /// venue. Taxed like any movement (spec §2) and THROTTLED like a sell (spec
+    /// §4.5, decided 2026-09-29): an outflow, walled and measured, with no
+    /// venue check. MUST revert when gate 1 refuses it; reverting for any
+    /// other reason is a binding bug. The tax is carved from the amount moved
+    /// (spec §2, decided 2026-09-29): `from` parts with exactly `tokens`, `to`
+    /// receives `tokens` minus the tax.
     function _transfer(address from, address to, uint256 tokens) internal virtual;
 
     function _balance(address wallet) internal view virtual returns (uint256);
@@ -140,12 +166,18 @@ abstract contract BagworkSpec is Test {
     // sell-down helper's second window never opened and the wall reverted on
     // the second sell. The cheatcode reads the warped value each time.
 
-    /// External re-entry so a revert anywhere inside `_sell` — approve, router,
-    /// venue — is caught as one outcome. `vm.expectRevert` would bind to the
-    /// first external call the binding happens to make, which is not the point.
+    /// External re-entry so a revert anywhere inside `_sell` / `_transfer` —
+    /// approve, router, venue, token — is caught as one outcome.
+    /// `vm.expectRevert` would bind to the first external call the binding
+    /// happens to make, which is not the point.
     function __spec_sell(address wallet, uint256 tokens) external {
         require(msg.sender == address(this), "spec: internal");
         _sell(wallet, tokens);
+    }
+
+    function __spec_transfer(address from, address to, uint256 tokens) external {
+        require(msg.sender == address(this), "spec: internal");
+        _transfer(from, to, tokens);
     }
 
     function __spec_deploy(uint16 taxBps) external {
@@ -155,6 +187,14 @@ abstract contract BagworkSpec is Test {
 
     function _trySell(address wallet, uint256 tokens) internal returns (bool ok) {
         try this.__spec_sell(wallet, tokens) {
+            ok = true;
+        } catch {
+            ok = false;
+        }
+    }
+
+    function _tryTransfer(address from, address to, uint256 tokens) internal returns (bool ok) {
+        try this.__spec_transfer(from, to, tokens) {
             ok = true;
         } catch {
             ok = false;
@@ -193,7 +233,7 @@ abstract contract BagworkSpec is Test {
         assertTrue(_tryDeploy(MAX_TAX_BPS), "300 bps is the ceiling and must deploy");
         assertEq(_taxBps(), MAX_TAX_BPS);
         assertFalse(_tryDeploy(MAX_TAX_BPS + 1), "301 bps must be refused at creation");
-        assertTrue(_tryDeploy(0), "0 bps (feature off) must deploy");
+        assertTrue(_tryDeploy(0), "0 bps (reflections off) must deploy");
         assertEq(_taxBps(), 0);
     }
 
@@ -210,14 +250,23 @@ abstract contract BagworkSpec is Test {
         assertEq(_taxBps(), 250, "taxBps moved after trading / a window rollover");
     }
 
-    /// I3 — assumption A3: at zero tax nothing accrues AND the throttle is off.
-    function test_taxZero_isFeatureOff() public {
+    /// I3 — decided 2026-09-29 (was assumption A3, the other way): zero tax
+    /// switches off the REFLECTIONS ONLY — nothing accrues, nothing is owed —
+    /// and the throttle stays on, both gates, by sale or by transfer. "The
+    /// throttle is not part of the tax system. It's a separate anti-dump
+    /// mechanism that protects the market regardless of whether the creator
+    /// wants reflections."
+    function test_taxZero_isReflectionsOff_theThrottleStaysOn() public {
         uint256 base = _aliceFunded(0);
         assertEq(_accumulator(), 0, "a buy at 0 bps must route nothing to the accumulator");
-        // The whole balance in one sell: gate 1 would refuse 100% if it were live.
-        assertTrue(_trySell(ALICE, base), "at 0 bps the feature is off: no wall");
-        assertFalse(_disqualified(ALICE), "at 0 bps the feature is off: no line");
-        assertEq(_accumulator(), 0);
+        assertFalse(_trySell(ALICE, _pct(base, 2_500)), "at 0 bps the wall is still up: 25% by sale must revert");
+        assertFalse(_tryTransfer(ALICE, BOB, _pct(base, 2_500)), "and 25% by transfer must revert");
+        assertEq(_balance(ALICE), base, "a reverted outflow must move nothing");
+        assertTrue(_trySell(ALICE, _pct(base, 1_000)), "10% is under the wall: allowed");
+        assertTrue(_disqualified(ALICE), "and over the line: the line still strikes at 0 bps");
+        _buy(BOB, QUOTE_IN); // a movement by someone else, untaxed
+        assertEq(_accumulator(), 0, "zero tax is the reflection pool off: nothing ever accrues");
+        assertEq(_claimable(BOB), 0, "and nobody is owed anything");
     }
 
     /// I4 — same swap, three rates: the accumulator's take scales with taxBps.
@@ -540,7 +589,7 @@ abstract contract BagworkSpec is Test {
         );
     }
 
-    /* ── §2 The tax fires on every movement: transfers ──────────────────── */
+    /* ── §2 / §4.5 Transfers: taxed like every movement, throttled on the way out ── */
 
     /// The tax a transfer of `tokens` paid. Decided 2026-09-29 (spec §2): the
     /// tax is carved from the amount moved, so the sender parts with EXACTLY
@@ -586,12 +635,13 @@ abstract contract BagworkSpec is Test {
         _deploy(0);
         _buy(ALICE, QUOTE_IN);
         uint256 acc0 = _accumulator();
-        assertEq(_transferTaxPaid(ALICE, BOB, x), 0, "at 0 bps the feature is off: a transfer pays nothing");
+        assertEq(_transferTaxPaid(ALICE, BOB, x), 0, "at 0 bps the tax is off: a transfer pays nothing");
         assertEq(_accumulator(), acc0);
     }
 
     /// I27 — the floor lifts the wall, never the tax: a sub-floor holder
-    /// transferring out pays it in full.
+    /// transferring out pays it in full — and the floor lifts the wall ONLY:
+    /// 100% out is over the line, transfer or sale.
     function test_transfer_belowTheFloor_stillPaysTheTax() public {
         _deploy(MAX_TAX_BPS);
         _fundBelow(BOB, 300_000_000);
@@ -600,29 +650,44 @@ abstract contract BagworkSpec is Test {
         uint256 tax = _transferTaxPaid(BOB, CAROL, bag);
         assertEq(tax, _pct(bag, MAX_TAX_BPS), "a sub-floor transfer must be taxed at the creator rate");
         assertEq(_accumulator() - acc0, tax, "and the accumulator grows by exactly it, in launch tokens");
-        assertEq(_balance(BOB), 0, "the whole bag left in one transfer");
+        assertEq(_balance(BOB), 0, "the whole bag left in one transfer: below the floor, no wall");
+        assertTrue(_disqualified(BOB), "and 100% out is over the line: a transfer out is measured, floor or no floor");
+        assertFalse(_disqualified(CAROL), "receiving is not an outflow");
     }
 
-    /// I28 — transfers are not sells for the throttle: 100% of a walled bag
-    /// leaves in one transaction, and neither wallet is disqualified by it.
-    function test_transfer_isNotThrottled_andDoesNotDisqualify() public {
+    /// I28 — a transfer out is an OUTFLOW for the throttle (decided 2026-09-29,
+    /// reversing revision 4's "taxed but not throttled", which this spec pinned
+    /// until then): walled at or above the floor exactly like a sell, measured
+    /// against the line exactly like a sell, in the same window against the
+    /// same base (spec §4.1, reading A7). Receiving is not an outflow.
+    function test_transfer_isAnOutflow_walledAndMeasuredLikeASell() public {
         _deploy(MAX_TAX_BPS);
         _fundAbove(ALICE, 2_000_000_000);
         uint256 bag = _balance(ALICE);
-        _transfer(ALICE, BOB, bag); // reverting here fails the test outright
-        assertEq(_balance(ALICE), 0, "a transfer of the whole bag must not be walled");
-        assertFalse(_disqualified(ALICE), "sending 100% is not a sell: the line does not measure it");
-        assertFalse(_disqualified(BOB), "nor does receiving");
-        // The receiver's bag is a normal bag: at or above the floor, it is walled.
-        assertGe(_holdingsUsd(BOB), FLOOR_USD, "precondition: the received bag is worth $500 or more");
-        assertFalse(_trySell(BOB, _pct(_balance(BOB), 2_500)), "the receiver is walled like any holder");
+        assertFalse(_tryTransfer(ALICE, BOB, _pct(bag, 2_500)), "25% out by transfer must revert: the wall asks no venue");
+        assertEq(_balance(ALICE), bag, "a reverted transfer must move nothing");
+        assertFalse(_disqualified(ALICE), "a reverted transfer disqualifies nobody");
+
+        uint256 x = _pct(bag, 1_000); // 10%: under the wall, over the line
+        uint256 acc0 = _accumulator();
+        uint256 tax = _transferTaxPaid(ALICE, BOB, x);
+        assertEq(tax, _pct(x, MAX_TAX_BPS), "the allowed transfer is taxed at the creator rate");
+        assertEq(_accumulator() - acc0, tax, "into the accumulator, in launch tokens");
+        assertTrue(_disqualified(ALICE), "10% out by transfer is over the line: the sender is disqualified");
+        assertFalse(_disqualified(BOB), "receiving is not an outflow: the receiver is not");
+
+        // One window, one base, one total (A7): the transfer and a sell share the 20%.
+        assertTrue(_trySell(ALICE, _pct(bag, HARD_WALL_BPS) - x), "10% by transfer then 10% by sale is exactly 20%: allowed");
+        assertFalse(_trySell(ALICE, 1), "1 wei past a cumulative 20% must revert by sale");
+        assertFalse(_tryTransfer(ALICE, BOB, 1), "and by transfer: sells and transfers share the window");
     }
 
     /// I29 — the laundering path the universal tax closes. A whale moves a
     /// sub-floor slice to a fresh wallet, which clips it out: the transfer is
-    /// taxed, the sell is taxed again, the fresh wallet is disqualified, and
-    /// the whale is still walled. Laundering costs at least what dumping costs
-    /// and buys nothing.
+    /// taxed, the sell is taxed again, the fresh wallet is disqualified, the
+    /// whale is disqualified too (10% out is over the line, transfer or sale —
+    /// decided 2026-09-29) and is still walled. Laundering costs at least what
+    /// dumping costs and buys nothing.
     function test_launder_viaFreshWallet_isTaxedTwice_andTheWhaleStaysWalled() public {
         _deploy(MAX_TAX_BPS);
         _fundAbove(ALICE, 2_000_000_000); // the whale
@@ -644,11 +709,34 @@ abstract contract BagworkSpec is Test {
         );
         assertTrue(_disqualified(CAROL), "and is disqualified: 100% is over the line");
 
-        assertFalse(_disqualified(ALICE), "the whale's transfer was not a sell");
+        assertTrue(_disqualified(ALICE), "the whale's transfer is an outflow over the line: 10% of the bag");
         assertFalse(
             _trySell(ALICE, _pct(_balance(ALICE), 2_500)),
-            "and the whale is still walled: the transfer bought no way past the wall"
+            "and the whale is still walled: the transfer spent half the window and bought no way past the wall"
         );
+    }
+
+    /* ── §4.6 Valuation is live, from the venue's own pools ──────────────── */
+
+    /// I31 — decided 2026-09-29 (was assumption A4): the floor reads the bag's
+    /// worth LIVE from the venue's own pools, not a rate fixed at creation. The
+    /// same bag, untouched, is walled at $600 and clips out after the pool
+    /// price falls 30%: the wall followed the price down, and only the price
+    /// moved. (The rising direction follows from the same read: a bag pushed
+    /// to $500 or more by the price is walled from its next outflow.)
+    function test_floor_readsLivePoolPrices_aPriceDropLiftsTheWall() public {
+        _deploy(MAX_TAX_BPS);
+        _fundAbove(ALICE, 600_000_000);
+        uint256 bag = _balance(ALICE);
+        assertFalse(_trySell(ALICE, _pct(bag, 2_500)), "precondition: at $600 the wall holds");
+        uint256 worthBefore = _holdingsUsd(ALICE);
+
+        _crashTokenPrice(3_000); // the pool moves; ALICE does nothing
+        assertEq(_balance(ALICE), bag, "precondition: the bag is untouched");
+        assertLt(_holdingsUsd(ALICE), worthBefore, "the contract's valuation must follow the pool down: it is read live");
+        assertLt(_holdingsUsd(ALICE), FLOOR_USD, "binding: a 30% drop from $600 must land below the $500 floor");
+        assertTrue(_trySell(ALICE, bag), "below the floor, read live, the whole bag clips out in one sell");
+        assertEq(_balance(ALICE), 0);
     }
 
     /* ── §3 The reward asset is the launch token ─────────────────────────── */

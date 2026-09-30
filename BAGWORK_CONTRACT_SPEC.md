@@ -3,10 +3,10 @@
 > ⚠️ **NOT the Bag Work bounty board.** `BAG_WORK.md`, `/bag-work` and
 > `src/lib/bagwork/` are the hiring platform. This document is the **Bagwork
 > smart contract**: a creator-chosen tax on every movement of the token that
-> funds holder reflections, guarded by a two-gate sell throttle. Same word,
-> different thing.
+> funds holder reflections, guarded by a two-gate throttle on every movement out
+> of a wallet. Same word, different thing.
 
-**Status: SPEC, NOT IMPLEMENTED (2026-09-28).** No contract, program, or test
+**Status: SPEC COMPLETE (2026-09-29), NOT IMPLEMENTED.** No contract, program, or test
 in this repository implements any of it — measured, not assumed: a grep of every
 branch, every worktree and every untracked file for `reflection accumulator`,
 `sell throttle`, `Bagwork tax` and `disqualif` finds nothing but this file, its
@@ -54,7 +54,29 @@ accumulator holds launch tokens and reflections pay out in launch tokens (§3);
 every tax — buy, sell, transfer — is collected in the launch token and nothing
 is ever converted (§2). A claim's payout is the tax's destination, not a taxed
 movement (§3, reading A6). The suite pins the unit and grows to thirty specs.
-§6 stands at four items, with a note on the count that the founder should read.
+§6 stood at four items, with a note on the count that the founder should read;
+they closed the same day, next.
+
+**Decisions (2026-09-29, closing): the spec is complete.** The founder closed
+the four remaining items in one message, verbatim in the appendix. **Chain:**
+EVM first; a Solana Bagwork is venue-side, "a different architecture", and a
+later, separate build (§7). **Venue recognition:** not needed — "the throttle
+measures any movement out of the wallet", a sale or a transfer alike, with no
+venue check (§4, §4.5). That **reverses revision 4's "taxed but not
+throttled"**: a transfer out is now walled and measured exactly like a sale,
+and I28, which pinned the exemption, now pins its absence. **Feature off:** the
+closing message said zero tax switches the throttle off too; the founder's next
+message, the same day, superseded it — zero tax disables the reflection pool
+only and both gates stay on, because the throttle is a separate anti-dump
+mechanism, not part of the tax system (§2, §4 — assumption A3 becomes a
+decision, the other way from what the suite had assumed, and I3 flips).
+**Valuation:** live, from the venue's own pools — the token's price from its
+pool, the quote's dollar price from the venue's own dollar-stable pool,
+multiplied; no external oracle, no fixed rate (§4.6 — assumption A4 becomes a
+decision). The suite grows to thirty-one specs. §6 is empty. Two readings the
+founder has not stated in so many words stay marked where they live — A6 (§3)
+and A7 (§4.1) — and the consequences of the closing decisions are stated where
+they bite (§4.5, §4.6); none is an open item.
 
 **Provenance.** The draft being written in the "Holder reflection and
 sell-throttle system" session (2026-09-28, chat only, nothing on disk) states the
@@ -94,7 +116,17 @@ bug.** The accumulator has exactly one source, §2.
 - It is set by the creator **at token creation** and is **immutable
   thereafter**: no setter, no admin path, no upgrade hook, no creator privilege.
   The creator holds no power over it after the constructor returns.
-- `taxBps == 0` means **the feature is off**.
+- `taxBps == 0` means **the reflections are off** — no tax is collected,
+  nothing accrues, nothing is paid — and **the throttle stays on**, both gates
+  (decided 2026-09-29: "zero tax disables the reflection pool only. The
+  twenty-percent wall and five-percent disqualification stay on"). The
+  throttle is not part of the tax system; it is a separate anti-dump mechanism
+  that protects the market whether or not the creator wants reflections. The
+  creator may opt out of reflections; the creator may not remove the sell
+  discipline. (The founder's closing message of the same day said the
+  opposite — "switches the throttle off too" — and was superseded by the next
+  one; both are in the appendix, and the later governs.) Measured against a
+  throwaway binding of the superseded reading: I3 alone fails.
 - **It triggers on any balance-changing movement of the token** — a sell to
   the pair, a buy from the pair, or a transfer between wallets. Same rate, same
   destination (the accumulator), same immutability. **One rule, no
@@ -107,7 +139,8 @@ bug.** The accumulator has exactly one source, §2.
   does. Why: a $500 floor that exempted transfers made fresh-wallet laundering
   free — a whale spins up a wallet, moves $500 into it, clips it out, repeats.
   Taxing the transfer closes that at the source, with no list of addresses and
-  nobody to keep it. Transfers are taxed but **not throttled** (§4.5).
+  nobody to keep it. Transfers out are taxed **and throttled** (§4.5, decided
+  2026-09-29): the throttle measures any movement out of the wallet.
 - **Every tax is collected in the launch token** (the reward asset, decided
   2026-09-29 — §3): a buy's from the tokens received, a sell's from the tokens
   sold before they reach the venue, a transfer's from the amount moved. Nothing
@@ -144,7 +177,7 @@ bug.** The accumulator has exactly one source, §2.
   is the implementer's; this spec constrains sources, destinations and
   eligibility, not the arithmetic.
 - A holder can lose eligibility **permanently** (§4, gate 2), and the loss is
-  **prospective only.** From the breaching sell forward the wallet earns
+  **prospective only.** From the breaching outflow forward the wallet earns
   nothing new. Everything accrued and unclaimed before that moment **stays
   claimable**, and a claim by a disqualified wallet pays it in full. Forfeiture
   applies to future earnings, never to what was already earned. Nothing a
@@ -157,18 +190,27 @@ bug.** The accumulator has exactly one source, §2.
 
 ## 4. The sell throttle — TWO gates, not one
 
-Lives entirely inside Bagwork. Unaffected by the platform fee: it measures
-**tokens sold at the venue**, and the platform fee is charged on the quote leg by
-the venue. Transfers are taxed (§2) but are not sells for the throttle: they are
-neither walled nor measured against the line (§4.5).
+Lives entirely inside Bagwork. It measures **outflows**: every movement of
+tokens out of a wallet — a sale at the venue or a transfer to another wallet —
+with no venue check (decided 2026-09-29: "the tax fires on every
+balance-changing movement, so the throttle measures any movement out of the
+wallet — no venue check required"). "Sell" in this section means an outflow of
+either kind; the founder's name for the mechanism is kept. Unaffected by the
+platform fee, which the venue charges on the quote leg of a swap and which a
+transfer never meets. Buys and receipts are inflows: never walled, never
+measured (§4.5). And it is **not part of the tax system**: at `taxBps == 0`
+the reflections are off and both gates stay on (§2) — "a separate anti-dump
+mechanism that protects the market regardless of whether the creator wants
+reflections".
 
 ### 4.1 What is measured
 
-Per wallet, per **24-hour window**. A window opens at the wallet's first sell
-after the previous window expired (or its first sell ever) and lasts 24 hours.
-The **base** is the wallet's balance at the moment the window opens. Every sell
-inside the window accumulates against that one base. When the window expires,
-the next sell opens a new window with a fresh base.
+Per wallet, per **24-hour window**. A window opens at the wallet's first
+outflow after the previous window expired (or its first outflow ever) and lasts
+24 hours. The **base** is the wallet's balance at the moment the window opens.
+Every outflow inside the window — sales and transfers out alike, one running
+total — accumulates against that one base. When the window expires, the next
+outflow opens a new window with a fresh base.
 
 > Assumption A1 — "current balance" means the balance when the window opens.
 > The other reading, each sell measured against the balance at that moment,
@@ -178,31 +220,40 @@ the next sell opens a new window with a fresh base.
 > not read: against a throwaway binding of each reading (never committed),
 > `test_hardWall_above20pct_reverts`, `test_hardWall_isCumulativeOnTheWindowBase`,
 > `test_hardWall_resetsAfter24h` and `test_disqualified_isStillBoundByTheHardWall`
-> fail under the remainder reading and pass under the window-open reading. The
-> other twenty pass under both, which is right: they are not about the base.
+> fail under the remainder reading and pass under the window-open reading, and
+> since 2026-09-29 so does the shared-total assertion of
+> `test_transfer_isAnOutflow_walledAndMeasuredLikeASell`. The other twenty-six
+> pass under both, which is right: they are not about the base.
+
+> Reading A7 — one window, one total. Sales and transfers out share the window
+> and its base: 10% out by transfer and 10% by sale is 20%, and one more wei by
+> either route reverts. The other reading — a budget per route — would let a
+> wallet move 40% out per day, which is not "the throttle measures any movement
+> out of the wallet". Pinned by I28; say if it should be otherwise.
 
 ### 4.2 Gate 1 — the HARD WALL, 20%
 
-Cumulative sells in the window may not exceed **20% of the base**. A sell that
-would push past it **reverts**. No override: no admin, no creator path, no
-exemption, and being disqualified does not lift it. Exactly 20% is allowed.
+Cumulative outflows in the window may not exceed **20% of the base**. An
+outflow — a sale or a transfer — that would push past it **reverts**. No
+override: no admin, no creator path, no exemption, and being disqualified does
+not lift it. Exactly 20% is allowed.
 
 It applies only to a wallet whose **current holdings are worth $500 or more**
-(§4.6). Below that the wall is lifted — and only the wall: the sell is still
+(§4.6). Below that the wall is lifted — and only the wall: the outflow is still
 taxed and still measured against the line. That is not an override — it is the
 rule's own boundary, and it is the holder's bag size, not anyone's decision.
 
 ### 4.3 Gate 2 — the SOFT LINE, 5%
 
-If cumulative sells in the window exceed **5% of the base**, the wallet is
-**permanently disqualified from the reflection pool**. The sell itself is
+If cumulative outflows in the window exceed **5% of the base**, the wallet is
+**permanently disqualified from the reflection pool**. The outflow itself is
 **allowed** (subject only to gate 1). Exactly 5% does not disqualify — "more
 than". Under 5%, reflections continue.
 
 Disqualification is **prospective only** (§3): it ends future earnings and
 leaves everything already earned claimable.
 
-It is measured on **every sell**, above or below the $500 floor: the floor lifts
+It is measured on **every outflow**, above or below the $500 floor: the floor lifts
 the wall only (§4.6), so a sub-floor 100% exit is over the line and disqualifies.
 (Revision 3 read "no tracking" as lifting the line too, and flagged it; the
 founder's revision-4 words — "the floor only lifts the wall, never the tax" and
@@ -211,8 +262,18 @@ founder's revision-4 words — "the floor only lifts the wall, never the tax" an
 the five-percent line still apply below five hundred, so a sub-floor full exit
 disqualifies".)
 
-Only sells strike it. A transfer of any size — 100% of a bag included — is
-taxed (§2) and does not disqualify (§4.5).
+Every outflow strikes it: a sale at the venue or a transfer to another wallet,
+no venue check (decided 2026-09-29). Moving more than 5% of a bag to another
+wallet — one's own included — ends the sending wallet's future reflections, and
+100% of a bag by transfer is over the line like 100% by sale. Receiving is never
+an outflow: the receiver is untouched by the sender's breach. (Revision 4 read
+transfers as taxed but not measured, and this section said so until 2026-09-29;
+the founder's closing decision reversed it, §4.5.)
+
+It strikes at `taxBps == 0` too (§2): the flag is set and reads true. With the
+tax immutable at zero the token never has a pool, so there is nothing to
+forfeit — the rule is one rule, and a token launched without reflections
+carries the same sell discipline as any other.
 
 Once struck, the line is **per wallet and permanent** (§3): the wallet stays
 disqualified through a full exit and any later rebuy.
@@ -223,13 +284,13 @@ quantity, two consequences — one of them floor-dependent, the other not.
 
 ### 4.4 Worked examples (base = 1,000 tokens)
 
-| Sells in the window | Gate 1 | Gate 2 |
+| Outflows in the window (sale or transfer out) | Gate 1 | Gate 2 |
 | --- | --- | --- |
 | 50 | allowed | still eligible (exactly 5%) |
 | 50 + 1 wei | allowed | **disqualified** |
 | 150 | allowed | disqualified |
 | 200 | allowed (exactly 20%) | disqualified |
-| 200 + 1 wei | **reverts**, state unchanged | unchanged — a reverted sell disqualifies nobody |
+| 200 + 1 wei | **reverts**, state unchanged | unchanged — a reverted outflow disqualifies nobody |
 | 100, then 100 | both allowed (cumulative 200) | disqualified on the first |
 | 100, 100, then 1 wei | third **reverts** | — |
 | 30, then 30 | both allowed | disqualified on the second (cumulative 60 > 50) |
@@ -237,19 +298,41 @@ quantity, two consequences — one of them floor-dependent, the other not.
 
 Every row above is a wallet **at or above the $500 floor** (§4.6): the bag is
 worth well over $500 throughout. Below the floor, gate 1's column reads
-"allowed" in every row and gate 2's column is unchanged.
+"allowed" in every row and gate 2's column is unchanged. At `taxBps == 0` the
+table is unchanged in both columns (§2): only the tax is zero.
 
-The un-conflation in one line: **a 15% sell succeeds and disqualifies; a 25%
-sell reverts and does not.**
+The un-conflation in one line: **a 15% outflow succeeds and disqualifies; a 25%
+outflow reverts and does not** — by sale or by transfer.
 
-### 4.5 Buys and transfers
+### 4.5 Inflows and outflows — buys, receipts, transfers
 
-Never throttled, never disqualifying. The throttle is a **sell** throttle: a
-buy from the pair or a transfer between wallets neither opens a window, counts
-against one, nor strikes the line — a wallet may transfer 100% of its bag in one
-transaction. Both are **taxed** (§2). The tax and the throttle are two
-mechanisms with two triggers: the tax fires on every movement, the throttle on
-sells alone.
+**Inflows are never throttled, never disqualifying.** A buy from the pair or a
+transfer received neither opens a window, counts against one, nor strikes the
+line. Both are **taxed** (§2).
+
+**Transfers out are outflows** (decided 2026-09-29): walled at or above the
+floor and measured against the line exactly like a sale, in the same window
+against the same base (§4.1, A7). There is no venue check — the throttle does
+not ask where the tokens went, only that they left the wallet. So a wallet may
+not move 25% of a $2,000 bag to another wallet in one day, its owner's other
+wallet included, and moving more than 5% of it ends its future reflections.
+
+**This reverses revision 4**, which read transfers as taxed but not throttled
+and let 100% of a bag leave in one transaction; the founder's closing decision
+withdrew that ("the throttle measures any movement out of the wallet"), and I28
+now pins the opposite of what it pinned before. Consequences the implementer
+should know, none of them open: a holder consolidating wallets walks the same
+wall a seller does; a wallet-to-wallet gift over 5% costs the giver's
+eligibility; and because a transfer is taxed and throttled by the same rule as
+a sale, the contract needs no list of venue addresses, ever — before or after
+graduation.
+
+The tax and the throttle remain two mechanisms: the tax fires on every
+movement, in or out; the throttle on outflows alone.
+
+Measured, not read: against a throwaway binding of revision 4's reading
+(transfers taxed, never throttled — never committed) I3, I27, I28 and I29 fail
+and the other twenty-seven pass; against the decided rules all thirty-one pass.
 
 ### 4.6 The floor — $500 of current holdings
 
@@ -261,40 +344,65 @@ wall**:
 - **The wall applies only to a wallet whose current holdings are worth $500
   or more.** "$500 or more" is inclusive: a bag worth exactly $500.00 is
   walled.
-- **Below $500 a sell clips out in one transaction — no wall.** Nothing else
-  changes: the sell **pays the tax** (§2) and **is measured against the 5%
-  line** (§4.3), so a sub-floor 100% exit is taxed and disqualifies. Revision 3
-  said "no tax, no tracking" here; both are withdrawn by the founder's
-  revision-4 decision ("the floor only lifts the wall, never the tax"),
-  confirmed 2026-09-29. The venue's platform fee is unaffected either way (§1).
-- **Measured on current holdings**, at the moment of each sell, on the bag
-  **before** the sell. Not on lifetime buys — revision 2's assumption A2 is
-  retired, and nothing about a wallet's history needs recording for the floor.
-- **The rules compose.** A walled sell that lands the bag below $500 is
+- **Below $500 an outflow clips out in one transaction — no wall.** Nothing
+  else changes: it **pays the tax** (§2) and **is measured against the 5%
+  line** (§4.3), so a sub-floor 100% exit — sold or transferred — is taxed and
+  disqualifies. Revision 3 said "no tax, no tracking" here; both are withdrawn
+  by the founder's revision-4 decision ("the floor only lifts the wall, never
+  the tax"), confirmed 2026-09-29. The venue's platform fee is unaffected either
+  way (§1).
+- **Measured on current holdings**, at the moment of each outflow, on the bag
+  **before** it, at the pools' live prices (below). Not on lifetime buys —
+  revision 2's assumption A2 is retired, and nothing about a wallet's history
+  needs recording for the floor.
+- **The rules compose.** A walled outflow that lands the bag below $500 is
   measured (and disqualifies if it is over the line); from there the remainder
-  clips out — taxed, measured, and in one sell — in the same window whose wall
-  the crossing sell exhausted.
-- **Transfers ignore the floor in both directions.** A transfer is taxed at any
-  bag size and walled at none (§4.5). Splitting a bag into sub-floor wallets
-  therefore costs the tax on every transfer and again on every sell, and each
-  fresh wallet's exit disqualifies it: laundering costs at least what dumping
-  costs, and buys no eligibility.
+  clips out — taxed, measured, and in one movement — in the same window whose
+  wall the crossing outflow exhausted.
+- **Transfers out obey the floor exactly as sales do** (§4.5): taxed at any
+  bag size, walled at or above $500 and not below, measured everywhere.
+  Splitting a bag into sub-floor wallets therefore costs the tax on every
+  transfer and again on every sale, is walled at 20% a day while the source bag
+  is worth $500 or more, ends the source wallet's reflections past 5%, and
+  disqualifies each fresh wallet on its exit: laundering costs at least what
+  dumping costs, and buys nothing.
 - **Disqualification is untouched by the floor.** A disqualified wallet below
   $500 clips out like any other; its status persists (§3), and a rebuy at or
   above $500 is walled and still disqualified.
 - A wallet whose holdings rise to $500 or more — by buying, by transfers in,
-  or by the price moving — is walled from its next sell.
+  or by the price moving — is walled from its next outflow; one whose holdings
+  fall below it — by selling, by transferring out, or by the price moving — is
+  unwalled from its next. The valuation is live, so the price alone can do
+  either (I31).
 
-> Assumption A4 — valuation. The rule is stated in dollars and the chain cannot
-> read dollars. The venue's spot price turns tokens into quote units; turning
-> quote units into dollars needs a rate — exact for a dollar-pegged quote, a
-> policy reference or an oracle otherwise. Which rate, and whether the $500 is
-> fixed in quote units at creation (this repo's pattern for USD-denominated
-> on-chain parameters: `scripts/evm/deploy-launchpad.ts` derives `minBuyQuote`
-> from a USD floor and an operator-supplied rate) or read live, is a mechanism
-> decision this spec does not make (§6 item 8). The suite pins the rule against
-> the CONTRACT'S OWN valuation of a wallet and leaves the mechanism to the
-> binding. The $500 itself is decided; confirm the mechanism when it is chosen.
+> Decided 2026-09-29 (was assumption A4) — valuation is **live, from the
+> venue's own pools**. The token's price is read from the token's own pool and
+> the quote's dollar price from the venue's own dollar-stable pool — the
+> founder's words: "Token price from the token's pool, SOL/USD from the SOL/USDC
+> pool, multiply for the dollar value of holdings" — at the moment of each
+> outflow. **No external oracle. No fixed rate**: the $500 is not frozen into
+> quote units at creation (`scripts/evm/deploy-launchpad.ts` derives
+> `minBuyQuote` that way from an operator-supplied rate; the floor does not).
+> Three consequences follow, stated because they change what gets built, not
+> because they are open. (1) The chain is EVM first (§7), so "the SOL/USDC
+> pool" is the venue's own pool between the launch's quote asset and its dollar
+> stable; for a dollar-stable quote the second factor is one and only the
+> token's pool is read. Before graduation the token's pool is the curve, after
+> it the AMM pool — both are the venue's own. (2) A live spot price is a price
+> that can be moved inside a transaction: a holder can push their own bag under
+> $500 with a large sale on the same pool — or a flash-loaned one — and clip
+> out in the next call. The rule is decided and the suite pins it (I31 pins
+> that the valuation follows the pool; no spec fixes a rate). How the read is
+> hardened is the implementer's — a time-weighted read of the same pools is
+> still "live, from our own pools" and uses no external oracle — and is the
+> one thing to ask about at implementation if "live" is meant to exclude it.
+> (3) The wall can lift and re-arm within one window as the price moves: a bag
+> walled at $600 at its first outflow may be unwalled at its second an hour
+> later if the pool fell, because the floor is judged per outflow, not per
+> window. The suite pins the rule against the contract's OWN valuation and pins
+> that the valuation follows the pool; the pool-reading arithmetic is the
+> binding's. A binding that fixes the valuation at creation fails I31 alone
+> (measured against a throwaway double, never committed).
 
 Worked examples (the window base is the bag when the window opened):
 
@@ -308,9 +416,14 @@ Worked examples (the window base is the bag when the window opened):
 | $300, rebought the same day | sells 100% | allowed: the wall stays lifted | still disqualified (§3) | charged |
 | that wallet, next day, rebuys $2,000 | sells 25% | **reverts**: walled again | — | — |
 | a disqualified wallet, sold to zero, rebuys $2,000 | sells 20% | allowed | still disqualified: the bag inherits it | charged |
-| $2,000 | transfers 100% to a fresh wallet | not walled: transfers are not sells | not measured | **charged** on the transfer |
-| $300 | transfers 100% out | not walled | not measured | **charged**: the floor lifts the wall, never the tax |
-| a whale | transfers $300 to a fresh wallet, which sells 100% | neither is walled | the fresh wallet is disqualified; the whale is not | charged **twice** — on the transfer and on the sell |
+| $2,000 | transfers 25% to another wallet | **reverts**: an outflow is walled like a sale, venue or no venue | — | — |
+| $2,000 | transfers 10% to another wallet | allowed | **disqualified**: 10% out is over the line; the receiver is not | **charged**; the receiver gets the net |
+| that wallet, same window | sells 10% | allowed: 10% by transfer and 10% by sale is exactly 20% (A7) | already disqualified | charged |
+| that wallet, same window | sells or transfers 1 wei more | **reverts**: one window, one total | — | — |
+| $300 | transfers 100% out | allowed: no wall below the floor | **disqualified**: 100% out is over the line | **charged**: the floor lifts the wall, never the tax |
+| a $2,000 whale | transfers 10% ($200) to a fresh wallet, which sells 100% | the transfer is inside the wall; the fresh wallet's sale has none; the whale's next 25% sale **reverts** (cumulative 35%) | **both** disqualified: 10% out and 100% out are over the line | charged **twice** — on the transfer and on the sale |
+| $600 | none: the token's pool price falls 30% | the bag is now worth $420, read live — the wall is lifted | — | — |
+| that $420 bag | sells 100% | allowed: no wall | disqualified | charged |
 
 ## 5. Invariants, and the test that pins each
 
@@ -318,7 +431,7 @@ Worked examples (the window base is the bag when the window opened):
 | --- | --- | --- |
 | I1 | `taxBps ≤ 300`, refused above | `test_taxBps_isBoundedAt300` |
 | I2 | `taxBps` never moves after creation | `test_taxBps_isImmutableAcrossActivity` (+ review: no setter) |
-| I3 | `taxBps == 0` is the feature off | `test_taxZero_isFeatureOff` |
+| I3 | `taxBps == 0` is the reflections off — nothing accrues, nothing is owed — and the throttle stays on: the wall reverts and the line strikes, by sale or by transfer (decided 2026-09-29) | `test_taxZero_isReflectionsOff_theThrottleStaysOn` |
 | I4 | the tax is linear in `taxBps` | `test_tax_isLinearInRate` |
 | I5 | the creator receives none of it | `test_creator_receivesNoneOfTheTax` |
 | I6 | the platform fee is independent of the tax | `test_platformFee_isIndependentOfTheTax` |
@@ -342,51 +455,34 @@ Worked examples (the window base is the bag when the window opened):
 | I24 | disqualification is per wallet: a rebuy after selling to zero inherits it | `test_disqualification_isPerWallet_aRebuyInheritsIt` |
 | I25 | a transfer is taxed at the creator rate, carved from the amount moved: the sender parts with exactly what it sent, the receiver gets the net, the accumulator grows by exactly the difference, in launch tokens | `test_transfer_isTaxedAtTheCreatorRate_intoTheAccumulator` |
 | I26 | the transfer tax is linear in `taxBps`, and zero at zero | `test_transfer_taxIsLinearInRate_andZeroAtZero` |
-| I27 | a sub-floor holder transferring out still pays the tax, and the accumulator grows by exactly it | `test_transfer_belowTheFloor_stillPaysTheTax` |
-| I28 | a transfer is not throttled and disqualifies nobody: 100% out in one transaction | `test_transfer_isNotThrottled_andDoesNotDisqualify` |
-| I29 | laundering through a fresh wallet is taxed on the transfer and again on the sell, both in launch tokens at the creator rate; the whale stays walled | `test_launder_viaFreshWallet_isTaxedTwice_andTheWhaleStaysWalled` |
+| I27 | a sub-floor holder transferring out still pays the tax, the accumulator grows by exactly it, and 100% out is over the line: the sender is disqualified, the receiver is not | `test_transfer_belowTheFloor_stillPaysTheTax` |
+| I28 | a transfer out is an outflow: 25% reverts at or above the floor, 10% is allowed and disqualifies the sender (never the receiver), and sales and transfers share one window and one 20% (A7) | `test_transfer_isAnOutflow_walledAndMeasuredLikeASell` |
+| I29 | laundering through a fresh wallet is taxed on the transfer and again on the sale, both in launch tokens at the creator rate; 10% out is over the line, so the whale is disqualified too, and it stays walled | `test_launder_viaFreshWallet_isTaxedTwice_andTheWhaleStaysWalled` |
 | I30 | reflections pay out in launch tokens: a claim grows the claimer's balance by exactly the amount paid, and the payout is not a taxed movement | `test_claim_paysLaunchTokens_untaxed` |
+| I31 | the floor reads the pools live: an untouched $600 bag is walled, and clips out after the token's pool price falls 30% | `test_floor_readsLivePoolPrices_aPriceDropLiftsTheWall` |
 
-## 6. Open decisions — NOT decided by this spec
+## 6. Open decisions — none
 
-Stated so the implementer asks rather than assumes. None of them changes §1–§4.
-**Four items.** Resolved and removed, in order: forfeiture (revision 2, §3:
-prospective only); **transfers versus sells** (revision 4, §2: transfers are
-sells for tax purposes; the throttle stays a sell throttle, §4.5); **tax
-direction** (2026-09-29: both directions, in and out — the suite's buy-side tax
-assertions I4, I6 and I12 stand); and the **reward asset** (2026-09-29: the
-launch token, §3). The Cashback-premise gate, formerly listed here, is an
-implementation step rather than a decision and has moved to §7.
+Every decision this spec needed has been made by the founder, and each is
+quoted verbatim in the appendix. Resolved and removed, in order: **forfeiture**
+(revision 2, §3: prospective only); **transfers versus sells** (revision 4, §2:
+taxed alike; 2026-09-29, §4.5: throttled alike); **tax direction** (2026-09-29:
+both directions — the suite's buy-side tax assertions I4, I6 and I12 stand); the
+**reward asset** (2026-09-29: the launch token, §3); and, in the closing message
+of 2026-09-29: **chain** (EVM first, §7), **venue recognition** (not needed: the
+throttle measures any movement out of the wallet, §4 and §4.5), **feature off**
+(zero tax disables the reflection pool only; the wall and the line stay on, §2
+— was assumption A3, decided the other way in the founder's last message of the
+day, which superseded the closing message's contrary line) and **on-chain
+dollar valuation** (live, from the venue's own pools, §4.6 — was assumption A4).
+The Cashback-premise gate is an implementation step, §7.
 
-> ⚠️ A count the founder should see. The message that closed the reward asset
-> called it "the last open item" and the spec "complete — six decisions, all
-> decided, nothing left to flag". Six decisions have been made and no reading
-> is flagged. But the founder's own list of 2026-09-28 named seven open items;
-> since then two closed (tax direction, reward asset) and one was reclassified
-> (the Cashback gate), which leaves the four below. Each changes what gets
-> built — where it lives, what a "sell" is, what zero tax switches off, and
-> how $500 is read on chain — and none is decided by inference here. They can
-> be closed in one message; they cannot be closed by this document.
-
-1. **Chain.** The natural home is EVM: `contracts/evm/SigmaLaunchToken.sol`
-   already models creation-time immutables with a creator who holds no
-   privileges. On Solana an SPL launch token cannot observe its own transfers —
-   the programs refuse Token-2022 transfer hooks and fees outright
-   (`reject_hazardous_mint_extensions`) — so a Solana Bagwork would have to
-   live venue-side. Not decided here.
-2. **Venue recognition.** The tax no longer needs it (every movement is taxed),
-   but the throttle does: a "sell" is a movement to a venue, and only sells are
-   walled or measured. Before graduation the venue is the curve, after it the
-   pool; how Bagwork learns which addresses are venues, and who may tell it, is
-   open — but it must not be a creator path.
-3. **Feature off.** §2 says `taxBps == 0` turns the feature off. The executable
-   spec reads that as the throttle off too (assumption A3). If the throttle
-   should apply at zero tax, one test flips.
-4. **Valuing holdings in dollars (new in revision 3, assumption A4).** The
-   floor is $500 of current holdings and the chain cannot read dollars. Spot
-   price from the venue, then quote-to-dollar by a pegged assumption, a policy
-   reference, or an oracle; fixed in quote units at creation or read live.
-   Assumption A4 states what the suite pins meanwhile. Not decided here.
+Two readings the suite pins that the founder has not stated in so many words,
+each marked where it lives and each a one-line change if wrong: **A6** — a
+claim's payout is not a taxed movement (§3, I30); **A7** — sales and transfers
+out share one window and one total (§4.1, I28). Neither is an open decision;
+both are what the decided words imply and what the tests will hold an
+implementation to.
 
 ## 7. What this spec does not change
 
@@ -394,6 +490,16 @@ The 130 bps platform total, its per-tier splits, the curve's snipe tax, and the
 fee paths of `SigmaBondingCurve.sol`, `SigmaPool.sol`, `sigma-launchpad` and
 `sigma-dex`. If implementing Bagwork requires editing any of those files, that
 edit is a separate decision with its own gates.
+
+**Chain: EVM first** (decided 2026-09-29). This suite is already Foundry;
+`contracts/evm/SigmaLaunchToken.sol` already models creation-time immutables
+with a creator who holds no privileges; and an ERC-20 sees every transfer of
+itself, which §4.5 now requires. On Solana an SPL launch token cannot observe
+its own transfers — the programs refuse Token-2022 transfer hooks and fees
+(`reject_hazardous_mint_extensions`) — so a Solana Bagwork lives venue-side, is
+"a different architecture" in the founder's words, and is a later, separate
+build with its own spec. Nothing here is written for it, and nothing in
+`sigma-launchpad` or `sigma-dex` changes for this one.
 
 One implementation step travels with the contract and is not a decision: the
 **Cashback-premise gate**. `scripts/verify-fee-invariants.ts` asserts that no
@@ -525,5 +631,52 @@ sender parting with exactly what it sent). Tax direction is removed from §6.
 The reward asset is §3, and the suite now pins the unit: I25, I27 and I29
 measure the accumulator's growth in launch tokens exactly, and I18 and I30 pin
 that a claim grows the claimer's balance by exactly what was paid, untaxed
-(reading A6). On "the last open item": see the note at the top of §6 — by the
-founder's own list of the day before, four remain.
+(reading A6). On "the last open item": by the founder's own list of the day
+before, four remained, and §6 said so; they closed the same day, below.
+
+### Decisions (2026-09-29, closing): the four remaining items
+
+> The four items are all closed by decisions already made in this conversation
+> — he doesn't need to ask, he needs to fold these in.
+> Chain: EVM first. The abstract suite is already Foundry, and the Solana
+> venue-side path is a different architecture — a launch token can't observe
+> its own transfers, so that comes later as a separate build.
+> Venue recognition: not needed. The tax fires on every balance-changing
+> movement, so the throttle measures any movement out of the wallet — no venue
+> check required.
+> Feature off: zero tax switches the throttle off too. A sell wall with no
+> reward attached is a punishment with no upside.
+> Dollar valuation: live, from your own pools. Token price from the token's
+> pool, SOL/USD from the SOL/USDC pool, multiply for the dollar value of
+> holdings. No external oracle, no fixed rate.
+> Send him that as one message and the spec is complete.
+
+Chain is §7. Venue recognition is §4 and §4.5 — and it **reverses revision 4's
+"transfers are taxed but not throttled"**, which this document and I28 stated
+until this message; I28 now pins the opposite (a 25% transfer out reverts, a
+10% one disqualifies the sender and never the receiver, and a transfer and a
+sale share one window — reading A7), I27 and I29 gained the sender's
+disqualification, and I3 a transfer-out revert at zero tax. Measured against a
+throwaway binding of revision 4's reading, those four fail and nothing else
+does. Feature off: superseded by the next message, below.
+Valuation is §4.6 (A4 decided; I31 is new and pins that the floor follows the
+pool). The suite stands at thirty-one specs; §6 is empty.
+
+### Decision (2026-09-29, last): zero tax and the throttle
+
+> The zero-tax option is a real product choice, not a contradiction — the
+> creator can opt out of the whole system, and that's fine. But the throttle
+> is not part of the tax system. It's a separate anti-dump mechanism that
+> protects the market regardless of whether the creator wants reflections.
+> So the spec should say: zero tax disables the reflection pool only. The
+> twenty-percent wall and five-percent disqualification stay on. A creator who
+> turns off the tax doesn't get to remove the sell discipline too.
+> That's the clear line to give him.
+
+This supersedes the third item of the closing message above ("zero tax
+switches the throttle off too") and is §2 and §4. Assumption A3 — which the
+suite had read as the throttle off at zero since revision 1 — is decided the
+other way: I3 is rewritten to pin the wall reverting and the line striking at
+`taxBps == 0`, by sale and by transfer, with nothing accruing and nobody owed.
+Measured against a throwaway binding of the superseded reading, I3 alone
+fails. The spec is complete.
