@@ -116,7 +116,8 @@ and I34 keeps pinning it (§4.1). **The rules bind on the AMM** as on the curve
 at the top of this document and pinned by I35–I38; it raises one reading, A9
 (§4.5): the venue's reserves are counterparties, not holders. **The amendment**
 names the two streams — the platform fee, fixed and separate, and the
-reflection tax, the creator's only choice (§1). The founder's message also
+reflection tax, the creator's only choice (§1); its per-chain figures are the
+creator's cut out of the 1.3%, clarified the same day (§1). The founder's message also
 lists three items as still open; §6 records them as listed. The suite grows to
 thirty-eight specs.
 
@@ -161,13 +162,16 @@ token, funding the accumulator for holders, never the creator's. "The
 creator's choice is the reflection tax only. The platform fee is fixed and
 separate." This document calls the reflection tax the Bagwork tax in places —
 one thing, two names. The amendment also gives per-chain figures, "0.5% on
-Solana, 0.7% on EVM". The platform fee's split is not Bagwork's to specify; it
-lives in `src/lib/launchpad/fees.ts`, which at this commit charges 130 bps on
-both chains and splits it per chain (the creator's leg 50 bps on Solana and
-60 bps on EVM with the 10 bps referral carved from it; the house leg 50 and
-40). Those two figures do not name a single leg that file shows, so this spec
-records the words and changes no number; the founder can say which leg they
-name, and the answer changes nothing in §2–§7.
+Solana, 0.7% on EVM", and the founder's clarification the same day (verbatim
+in the appendix) says what they are: **the creator's cut** out of the 1.3% —
+half a percent on Solana, 0.7% on EVM to match launchpads there that pay
+creators more — with the rest divided so that the total is always 1.3%. That
+is what `src/lib/launchpad/fees.ts` shows at this commit: 130 bps on both
+chains; the creator's leg 50 bps on Solana; on EVM 60 bps plus the 10 bps
+referral "carved from the CREATOR's leg", 70 as the founder counts it. The
+platform fee's split is not Bagwork's to specify, and the founder's conclusion
+is this spec's: "the per-chain split is just how the 1.3% gets divided — it
+doesn't change the Bagwork spec." Nothing in §2–§7 moves.
 
 ## 2. The reflection tax
 
@@ -920,5 +924,30 @@ thirty-eight specs.
 fee into Bagwork before the amendment and nothing does after it; the amendment
 names the streams, and the spec adopts the names. The per-chain figures are
 recorded in §1 and applied nowhere: the platform fee's split is
-`src/lib/launchpad/fees.ts`'s, not Bagwork's, and the two figures do not name
-a single leg that file shows at this commit.
+`src/lib/launchpad/fees.ts`'s, not Bagwork's. What the two figures name, the
+founder said the same day, next.
+
+### Clarification (2026-09-30): the per-chain figures are the creator's cut
+
+> t's because, okay, the context there is 1.3 in total, and that's with the
+> platform fees and and our DEX fees, that's our entire platform uh and and
+> liquidity fee, right? Uh the way it breaks down is differently for EVM and
+> for Solana, okay? Solana creators, uh token creators, only receive half
+> percent, a .5 out of every 1.3. And then on the EVM side, we we had to be
+> more competitive because there's other creators on that side that have
+> larger creator fees, so we had to match them at a .7. And then the rest of
+> it breaks down, but it always comes to one 1.3 in total.
+>
+> That makes sense — the creator cut varies by chain to stay competitive, and
+> the platform keeps the rest so the total always lands at 1.3%.
+> The amendment insert stays the same: the platform fee is the fixed 1.3% with
+> the creator's cut coming out of it, and the reflection tax is the separate
+> zero-to-three percent the creator picks. The per-chain split is just how
+> the 1.3% gets divided — it doesn't change the Bagwork spec.
+
+(A voice transcript, quoted as sent.) §1 is updated: the figures are the
+creator's cut out of the fixed 1.3%, they match the creator leg
+`src/lib/launchpad/fees.ts` shows on each chain — 50 bps on Solana, 60 plus the
+10 bps referral carved from the creator's leg on EVM — and, in the founder's
+own words, they change nothing in the Bagwork spec. The question §1 held open
+for a day is closed; §2–§7 are untouched.
