@@ -18,9 +18,10 @@
 > path — not in a venue's swap function; a build that hooks the curve's swap
 > leaves the AMM open, and the reverse. On EVM that path is the ERC-20's own
 > transfer function. On Solana a mint has no code and the SPL Token program
-> calls no one, so the mint carries **Sigma's own transfer hook** (decided
-> 2026-09-30), invoked on every transfer of the mint, the venue's swaps
-> included — one rule set, one enforcement point per chain (§7). Pinned by
+> calls no one, so the mint carries **Sigma's own transfer hook and
+> transfer-fee config** (decided 2026-09-30) — the hook enforcing, the fee
+> collecting, on every transfer of the mint, the venue's swaps included — one
+> rule set, one enforcement point per chain (§7). Pinned by
 > I35–I37. The venue's reserves and the accumulator are counterparties, not
 > holders, and the token is told which addresses those are at creation and at
 > graduation (A9, confirmed 2026-09-30, §4.5, I38).
@@ -155,6 +156,18 @@ transfers needs Sigma's own transfer-fee config admitted beside the hook, or
 every transfer routed through Sigma's program; the decision is read as
 covering the fee config. §6 holds the price-read hardening alone.
 
+**Decision (2026-09-30, closing): A10 confirmed — the transfer-fee config,
+rate fixed at creation, authority burned.** "It keeps 'receiver gets the net'
+exact, standard wallet transfers keep working, and the withheld fees harvest
+straight into the accumulator … The one thing to nail: the fee rate is fixed
+at creation with the authority burned." §7 reads confirmed and states, with
+the founder's one thing, three more the extension's mechanics impose on the
+build: the maximum fee unbounded, the withdraw authority the accumulator's
+own, and the three untaxed movements — a claim's payout, graduation's seed,
+the venue's own moves — kept untaxed by construction, because the extension
+itself exempts nothing. §6 holds the price-read hardening alone; A6 is the one
+reading left.
+
 **Provenance.** The draft being written in the "Holder reflection and
 sell-throttle system" session (2026-09-28, chat only, nothing on disk) states the
 throttle as ONE gate — "may sell up to 20% of its current balance per 24-hour
@@ -212,7 +225,9 @@ doesn't change the Bagwork spec." Nothing in §2–§7 moves.
 - `taxBps` is in `[0, 300]`. A value above 300 is refused at creation.
 - It is set by the creator **at token creation** and is **immutable
   thereafter**: no setter, no admin path, no upgrade hook, no creator privilege.
-  The creator holds no power over it after the constructor returns.
+  The creator holds no power over it after the constructor returns. On
+  Solana the same immutability is the mint's transfer-fee config with its
+  authority burned at creation (§7, A10): the rate cannot drift.
 - `taxBps == 0` means **the reflections are off** — no tax is collected,
   nothing accrues, nothing is paid — and **the throttle stays on**, both gates
   (decided 2026-09-29: "zero tax disables the reflection pool only. The
@@ -668,11 +683,9 @@ on-chain dollar valuation (2026-09-29, §4.6); the floor's figure ($1,000,
 Solana transfer gap (2026-09-30, last: Sigma's own hook on Sigma's own
 launches, §7). The Cashback-premise gate is an implementation step, §7.
 
-Readings the founder has not stated in so many words, each marked where it
-lives and each a one-line change if wrong: **A6** — a claim's payout is not a
-taxed movement (§3, I30); **A10** — the hook decision covers Sigma's own
-transfer-fee config beside its hook, because a hook can refuse a transfer but
-not carve a tax from it (§7). A1, A7, A8 and A9 are confirmed.
+One reading the founder has not stated in so many words, marked where it lives
+and a one-line change if wrong: **A6** — a claim's payout is not a taxed
+movement (§3, I30). A1, A7, A8, A9 and A10 are confirmed.
 
 ## 7. What this spec does not change
 
@@ -708,17 +721,33 @@ are. What the decision costs the build, stated:
 2. The DEX's swap math becomes extension-aware for those mints: amounts
    measured as received, the hook's extra accounts passed on every transfer
    the venue performs.
-3. Reading A10. A transfer hook can refuse a transfer, not carve a tax from
-   it: Token-2022 invokes the hook after the amount has moved and lets it only
-   pass or fail. So the tax on Solana transfers needs one of two things — the
-   mint's own transfer-fee config (the rate fixed at creation with its
-   authority burned, withheld fees harvested into the accumulator; standard
-   wallet transfers keep working, and §2's "carved from the amount moved,
-   receiver gets the net" holds exactly), or every transfer routed through
-   Sigma's program with the hook refusing any other (standard wallet
-   transfers of the token then fail). The first is the reading pinned: the
-   founder's decision is read as admitting Sigma's own fee config beside its
-   hook, since the hook alone cannot collect. Say if not.
+3. A10, **confirmed 2026-09-30**: the tax on Solana is the mint's own
+   transfer-fee config — "the right call. It keeps 'receiver gets the net'
+   exact, standard wallet transfers keep working, and the withheld fees
+   harvest straight into the accumulator" — because a transfer hook can
+   refuse a transfer but not carve a tax from it (Token-2022 invokes the hook
+   after the amount has moved and lets it only pass or fail), and routing
+   every transfer through Sigma's program "breaks plain wallet-to-wallet
+   sends, which is a non-starter for a token people are supposed to actually
+   hold". The founder's one thing to nail, and three more the extension's
+   mechanics impose, stated as build requirements: (a) the fee rate is the
+   creator's `taxBps`, set at creation, and the config authority is burned at
+   creation — the rate cannot drift, which is §2's immutability on Solana;
+   (b) the extension's maximum fee is left unbounded, or a large enough
+   transfer pays less than the rate and I4's and I26's linearity fail exactly
+   where a whale would test them; (c) the withdraw-withheld authority is the
+   accumulator's own — the Bagwork program — never the creator, never an
+   admin key; withheld fees sit in the receiving accounts until harvested, so
+   the accumulator's balance lags the tax until the harvest crank runs, and
+   the Solana mirror of I25–I29 harvests before it asserts; (d) the extension
+   exempts nothing — every transfer of the mint pays — so the three movements
+   this spec says are not taxed must not be plain transfers of the mint on
+   Solana, or must be made whole: a claim's payout (A6, I18, I30),
+   graduation's seed (A9's corollary, I38) and any movement between the
+   venue's own accounts. Mint-and-burn for the venue's own movements, and
+   claims either grossed up by the rate with the returned fee kept out of the
+   accumulator's intake or paid by a fee-free path, are the implementer's to
+   choose; the invariants are not.
 
 The Solana build mirrors the thirty-eight specs in the localnet suite by the
 same names (§5).
@@ -1083,3 +1112,23 @@ it costs the build and reading A10: a hook refuses, it does not collect, so
 the decision is read as admitting Sigma's own transfer-fee config beside the
 hook. §6 holds one implementation-time item. The suite stands at thirty-eight
 specs.
+
+### Decision (2026-09-30, closing): A10 stands — the transfer-fee config
+
+> A10 stands — the transfer-fee config is the right call. It keeps "receiver
+> gets the net" exact, standard wallet transfers keep working, and the
+> withheld fees harvest straight into the accumulator. The alternative —
+> routing every transfer through Sigma's program — breaks plain
+> wallet-to-wallet sends, which is a non-starter for a token people are
+> supposed to actually hold.
+> The one thing to nail: the fee rate is fixed at creation with the authority
+> burned. That matches the creator's zero-to-three percent being immutable,
+> and it means the rate can't drift later.
+
+A10 is confirmed in §7, item 3, with the founder's one thing and three more
+the extension's mechanics impose: the maximum fee unbounded, the withdraw
+authority the accumulator's own, and the untaxed movements — a claim's payout,
+graduation's seed, the venue's own moves — kept untaxed by construction, since
+the extension exempts nothing. §2 notes that the burned authority is its
+immutability on Solana. A6 is the one reading left; §6 holds the price-read
+hardening alone. The suite is untouched.
