@@ -18,11 +18,12 @@
 > path — not in a venue's swap function; a build that hooks the curve's swap
 > leaves the AMM open, and the reverse. On EVM that path is the ERC-20's own
 > transfer function. On Solana a mint has no code and the SPL Token program
-> calls no one, so the venue's programs enforce at every sale and buy — and a
-> wallet-to-wallet transfer is invisible to them: the transfer rules hold on
-> Solana only if the mint carries the venue's own transfer hook (§6, §7).
-> Pinned by I35–I37. The venue's reserves are counterparties, not holders
-> (reading A9, §4.5, I38).
+> calls no one, so the mint carries **Sigma's own transfer hook** (decided
+> 2026-09-30), invoked on every transfer of the mint, the venue's swaps
+> included — one rule set, one enforcement point per chain (§7). Pinned by
+> I35–I37. The venue's reserves and the accumulator are counterparties, not
+> holders, and the token is told which addresses those are at creation and at
+> graduation (A9, confirmed 2026-09-30, §4.5, I38).
 
 **Status: SPEC, NOT IMPLEMENTED (last revised 2026-09-30).** No contract, program, or test
 in this repository implements any of it — measured, not assumed: a grep of every
@@ -136,6 +137,23 @@ not wallet-to-wallet transfers, so on Solana the transfer rules (§2, §4.5)
 hold only if the mint itself sees its transfers — a Token-2022 transfer hook,
 which the DEX program refuses today. §6 holds that and the price-read
 hardening, nothing else.
+
+**Decisions (2026-09-30, last): A9 confirmed, and Sigma's own hook on Sigma's
+own launches.** "A9 stands — the venue's reserves and the accumulator are
+counterparties, not holders … The token has to be told this at creation and
+graduation, or the contract treats them as regular wallets and the whole model
+breaks" (§4.5; I38 now also pins that graduation's own liquidity move is not a
+taxed movement). And the Solana transfer gap closes the way the rules
+require: "allow Sigma's own hook on Sigma's own launches. The
+reject_hazardous_mint_extensions guard exists to keep unknown extensions out of
+the pool — Sigma's own hook is a known, audited extension, not a hazard." §7
+states what that costs the build: the guard admits the extension set Sigma's
+own launch mints carry and keeps refusing everything else, and the DEX's swap
+math becomes extension-aware. One reading follows and is marked, A10 (§7): a
+hook can refuse a transfer but not carve a tax from it, so the tax on Solana
+transfers needs Sigma's own transfer-fee config admitted beside the hook, or
+every transfer routed through Sigma's program; the decision is read as
+covering the fee config. §6 holds the price-read hardening alone.
 
 **Provenance.** The draft being written in the "Holder reflection and
 sell-throttle system" session (2026-09-28, chat only, nothing on disk) states the
@@ -463,7 +481,10 @@ transfer-route assertions; the other twenty-nine pass. Against the decided
 rules all thirty-eight pass.
 
 > Reading A9 — the venue's reserves (raised by the 2026-09-30 decision that the
-> rules bind on the AMM). The bonding curve's token reserve, the AMM pool's,
+> rules bind on the AMM; **confirmed by the founder the same day**: "A9 stands
+> … the pool isn't a wallet that earns reflections, and the accumulator isn't
+> a holder either; it's the tax's destination. The token has to be told this
+> at creation and graduation"). The bonding curve's token reserve, the AMM pool's,
 > and the accumulator's own balance are **counterparties, not holders**: a
 > movement out of a reserve is a buy — an inflow to a wallet, never throttled,
 > taxed on the buyer's side (§2, above) — a movement out of the accumulator is a
@@ -478,7 +499,10 @@ rules all thirty-eight pass.
 > founder retired on 2026-09-29 — a wallet's outflow is throttled wherever it
 > goes, no check — it is the venue knowing its own contracts: set by the venue
 > at creation and at graduation, never by the creator, never a list anyone
-> keeps by hand. Say if it should be otherwise.
+> keeps by hand. Corollary, pinned by I38: graduation moves the venue's own
+> tokens from one of its accounts to another — the curve's reserve seeds the
+> pool — and nothing of a holder's moves, so it is not a taxed movement: the
+> accumulator is unchanged by it and nobody accrues on it.
 
 ### 4.6 The floor — $1,000 of current holdings
 
@@ -620,43 +644,19 @@ Worked examples (the window base is the bag when the window opened):
 Both chains, one table (decided 2026-09-30). The Foundry suite is the EVM
 binding's; the Solana build binds the same thirty-eight, by the same names, in
 the localnet suite against the programs — and the transfer rows (I25–I29, and
-the transfer-route assertions of I3 and I32–I36) bind there only once the mint
-can see its own transfers (§6, item 2).
+the transfer-route assertions of I3 and I32–I36) bind there through Sigma's
+own transfer hook on the mint (decided 2026-09-30, §7).
 
-## 6. Open items — two, both implementation-time
+## 6. Open items — one, implementation-time
 
-Chain and feature-off are closed (2026-09-30, later): both chains ship
-together, same rules, same spec (§7); zero tax disables the reflection pool
-only, and the wall and the line stay on (§2, I3). What remains is not a
-product decision in the founder's words. Both items are stated because the
-build cannot meet this spec without settling them.
+Everything the founder was asked has been decided. What remains is owned by
+the implementer and is stated so that it is not forgotten.
 
 1. **Hardening the live pool-price read** against a single-transaction push
-   under $1,000 (§4.6, A4, consequence 2). Owned by the implementer: a
-   time-weighted read of the venue's own pools is still "live, from our own
-   pools" and uses no external oracle; whether "live" is meant to exclude it
-   is the question to put to the founder when the read is chosen.
-2. **Solana: the mint must see its own transfers, or the transfer rules do
-   not hold there.** The founder's framing: "the Solana side needs venue-side
-   enforcement, since a launch token can't observe its own transfers. That's
-   an implementation detail, not a product decision — the rules are identical
-   on both chains." Venue-side enforcement reaches every sale and every buy —
-   the venue's programs perform them — and no wallet-to-wallet transfer, which
-   the SPL Token program performs without calling anyone. With venue-side
-   enforcement alone, a Solana transfer is neither taxed (§2) nor throttled
-   (§4.5): the laundering path revision 4 closed reopens — a whale moves
-   sub-$1,000 slices to fresh wallets for free, each clips out with no wall,
-   taxed once, and the whale's own wall is never touched — and the 20% wall is
-   a wall on sales only. "Same rules, same spec" on Solana therefore needs the
-   mint itself to enforce on transfer: a Token-2022 mint carrying the venue's
-   own transfer-hook program (the reserves and the accumulator exempt, A9),
-   which `reject_hazardous_mint_extensions` in `programs/sigma-dex` refuses
-   today for every mint it pools, alongside transfer fees. Allowing Sigma's own
-   hook on Sigma's own launches is the one thing the Solana build needs
-   settled; whether that is an implementation detail is the founder's call,
-   and this spec does not make it. Until it is settled, the transfer specs
-   have no Solana binding (§5), and the Solana rules are the EVM rules minus
-   transfers.
+   under $1,000 (§4.6, A4, consequence 2). A time-weighted read of the venue's
+   own pools is still "live, from our own pools" and uses no external oracle;
+   whether "live" is meant to exclude it is the question to put to the founder
+   when the read is chosen.
 
 Resolved and removed, in order: forfeiture (revision 2, §3); transfers versus
 sells (revision 4, §2; throttled alike 2026-09-29, §4.5); tax direction
@@ -664,13 +664,15 @@ sells (revision 4, §2; throttled alike 2026-09-29, §4.5); tax direction
 no venue check; 2026-09-30: both venues bind — the callout at the top);
 on-chain dollar valuation (2026-09-29, §4.6); the floor's figure ($1,000,
 2026-09-30, §4.6); the rolling clock (A8, confirmed 2026-09-30, §4.1); chain
-(2026-09-30: both chains, together, §7); feature off (2026-09-29, §2). The
-Cashback-premise gate is an implementation step, §7.
+(2026-09-30: both chains, together, §7); feature off (2026-09-29, §2); the
+Solana transfer gap (2026-09-30, last: Sigma's own hook on Sigma's own
+launches, §7). The Cashback-premise gate is an implementation step, §7.
 
-Readings the suite pins that the founder has not stated in so many words, each
-marked where it lives and each a one-line change if wrong: **A6** — a claim's
-payout is not a taxed movement (§3, I30); **A9** — the venue's reserves are
-counterparties, not holders (§4.5, I38). A1, A7 and A8 are confirmed.
+Readings the founder has not stated in so many words, each marked where it
+lives and each a one-line change if wrong: **A6** — a claim's payout is not a
+taxed movement (§3, I30); **A10** — the hook decision covers Sigma's own
+transfer-fee config beside its hook, because a hook can refuse a transfer but
+not carve a tax from it (§7). A1, A7, A8 and A9 are confirmed.
 
 ## 7. What this spec does not change
 
@@ -687,14 +689,39 @@ sees every movement — `contracts/evm/SigmaLaunchToken.sol` already models
 creation-time immutables with a creator who holds no privileges — so the tax,
 the wall, the line and the floor live there, and every venue's swap passes
 through them. On Solana a mint has no code and the SPL Token program calls no
-one, so the venue's programs enforce at every sale and buy: `sigma-launchpad`
-before graduation, `sigma-dex` after — their swap paths gain Bagwork's
-enforcement; their fee paths stay as they are. What those programs cannot see
-is a wallet-to-wallet transfer (§6, item 2): for the transfer rules to hold on
-Solana the mint must carry the venue's own transfer hook, which
-`reject_hazardous_mint_extensions` in `sigma-dex` refuses today. The Solana
-build mirrors the thirty-eight specs in the localnet suite by the same names
-(§5).
+one, so the mint carries **Sigma's own transfer hook** (decided 2026-09-30,
+last: "allow Sigma's own hook on Sigma's own launches … a known, audited
+extension, not a hazard"): a Token-2022 mint whose hook program is Sigma's,
+invoked on every transfer of the mint — a sale to the venue, a buy from it, a
+wallet-to-wallet transfer — so the rules have one enforcement point on Solana
+too, and the venue programs (`sigma-launchpad` before graduation, `sigma-dex`
+after) carry no rule logic, only the plumbing. Their fee paths stay as they
+are. What the decision costs the build, stated:
+
+1. `reject_hazardous_mint_extensions` in `programs/sigma-dex` refuses every
+   TransferHook and TransferFee extension today, because a pool that receives
+   less than its swap math assumed is mispriced or drained. It admits the
+   extension set Sigma's own launch mints carry — keyed to Sigma's own program
+   ids and configs, never to a creator's — and keeps refusing everything else.
+   That edit is the separate decision this section's first paragraph names,
+   and the founder has made it.
+2. The DEX's swap math becomes extension-aware for those mints: amounts
+   measured as received, the hook's extra accounts passed on every transfer
+   the venue performs.
+3. Reading A10. A transfer hook can refuse a transfer, not carve a tax from
+   it: Token-2022 invokes the hook after the amount has moved and lets it only
+   pass or fail. So the tax on Solana transfers needs one of two things — the
+   mint's own transfer-fee config (the rate fixed at creation with its
+   authority burned, withheld fees harvested into the accumulator; standard
+   wallet transfers keep working, and §2's "carved from the amount moved,
+   receiver gets the net" holds exactly), or every transfer routed through
+   Sigma's program with the hook refusing any other (standard wallet
+   transfers of the token then fail). The first is the reading pinned: the
+   founder's decision is read as admitting Sigma's own fee config beside its
+   hook, since the hook alone cannot collect. Say if not.
+
+The Solana build mirrors the thirty-eight specs in the localnet suite by the
+same names (§5).
 
 **The AMM is bound, and that is a build requirement, not a change to the pool's
 fee path** (decided 2026-09-30). The pool's 130 bps and its splits are
@@ -1035,3 +1062,24 @@ Solana transfer untaxed and unthrottled, the exact path revision 4 closed. This
 spec keeps the rules identical, as decided, and states in §6 what that costs
 on Solana: a Token-2022 mint carrying the venue's own transfer hook, which the
 DEX program refuses today. Nothing else changes; the suite is untouched.
+
+### Decisions (2026-09-30, last): A9 stands; Sigma's own hook on Sigma's own launches
+
+> A9 stands — the venue's reserves and the accumulator are counterparties, not
+> holders. The pool isn't a wallet that earns reflections, and the accumulator
+> isn't a holder either; it's the tax's destination. The token has to be told
+> this at creation and graduation, or the contract treats them as regular
+> wallets and the whole model breaks.
+> On the Solana transfer hook: allow Sigma's own hook on Sigma's own launches.
+> The reject_hazardous_mint_extensions guard exists to keep unknown extensions
+> out of the pool — Sigma's own hook is a known, audited extension, not a
+> hazard. The alternative is a Solana build that can't enforce the rules you
+> just decided, which defeats the point of shipping both chains together.
+
+A9 is confirmed (§4.5); I38 gains the corollary that graduation's own
+liquidity move is not a taxed movement — measured against a throwaway binding
+that taxes it, I38 alone fails. The hook decision is §7, with the three things
+it costs the build and reading A10: a hook refuses, it does not collect, so
+the decision is read as admitting Sigma's own transfer-fee config beside the
+hook. §6 holds one implementation-time item. The suite stands at thirty-eight
+specs.

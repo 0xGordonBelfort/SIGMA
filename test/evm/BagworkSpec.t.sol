@@ -83,8 +83,10 @@ import {Test} from "forge-std/Test.sol";
 /// graduation (test_venue_afterGraduation_theWallAndTheLineBindOnTheAmm,
 /// test_venue_theWindowFollowsTheWallet_acrossGraduation,
 /// test_venue_afterGraduation_theFloorAndTheTaxBindOnTheAmm). The venue's
-/// reserves are counterparties, not holders: they earn nothing, before or
-/// after graduation (reading A9, test_venue_reservesAreCounterparties_notHolders).
+/// reserves and the accumulator are counterparties, not holders: they earn
+/// nothing, before or after graduation, and graduation itself — the venue's
+/// tokens moving between its own accounts — is not a taxed movement (A9,
+/// confirmed 2026-09-30, test_venue_reservesAreCounterparties_notHolders).
 abstract contract BagworkSpec is Test {
     uint256 internal constant BPS = 10_000;
     uint16 internal constant MAX_TAX_BPS = 300; // spec §2
@@ -186,16 +188,19 @@ abstract contract BagworkSpec is Test {
     /// Graduates the market from the bonding curve to the AMM pool through the
     /// venue's own graduation path. Afterwards `_buy` / `_sell` are AMM swaps
     /// and `_platformFeeCollected` reads the pool's fee take. MUST NOT change
-    /// any watched wallet's balance. Spec: the rules follow the wallet, not
-    /// the pool (decided 2026-09-30) — I35–I38.
+    /// any watched wallet's balance, and MUST NOT grow the accumulator: the
+    /// venue's own tokens moving between its own accounts are not a taxed
+    /// movement (A9, confirmed 2026-09-30). Spec: the rules follow the wallet,
+    /// not the pool (decided 2026-09-30) — I35–I38.
     function _graduate() internal virtual;
 
     /// Has the market graduated to the AMM?
     function _graduated() internal view virtual returns (bool);
 
     /// The address holding the live venue's token reserve — the curve before
-    /// graduation, the pool after. Reading A9 (spec §4.5): a counterparty, not
-    /// a holder — it earns no reflections, and a movement out of it is a buy.
+    /// graduation, the pool after. A9, confirmed 2026-09-30 (spec §4.5): a
+    /// counterparty, not a holder — it earns no reflections, and a movement
+    /// out of it is a buy.
     function _venue() internal view virtual returns (address);
 
     /* ── Helpers ─────────────────────────────────────────────────────────── */
@@ -525,16 +530,22 @@ abstract contract BagworkSpec is Test {
         assertGt(_platformFeeCollected(), fee0, "the pool's own fee accrues beside it: two streams");
     }
 
-    /// I38 — reading A9: the venue's reserves are counterparties, not holders.
-    /// Neither the curve's reserve nor the pool's earns reflections, and
-    /// neither is measured: a movement out of a reserve is a buy.
+    /// I38 — A9, confirmed 2026-09-30: the venue's reserves are counterparties,
+    /// not holders. Neither the curve's reserve nor the pool's earns
+    /// reflections, neither is measured (a movement out of a reserve is a buy),
+    /// and graduation — the venue's tokens moving between its own accounts — is
+    /// not a taxed movement.
     function test_venue_reservesAreCounterparties_notHolders() public {
         _aliceFunded(MAX_TAX_BPS);
         _buy(BOB, QUOTE_IN); // taxed movements: holders accrue
         assertGt(_claimable(ALICE), 0, "precondition: a holder accrued");
         assertEq(_claimable(_venue()), 0, "the curve's reserve is not a holder: it earns nothing");
         assertFalse(_disqualified(_venue()), "and its outflows are buys: never measured");
+        uint256 acc0 = _accumulator();
+        uint256 owed0 = _claimable(ALICE);
         _graduate();
+        assertEq(_accumulator(), acc0, "graduation moves the venue's own tokens between its own accounts: not a taxed movement");
+        assertEq(_claimable(ALICE), owed0, "and nobody accrues on it");
         _buy(CAROL, QUOTE_IN);
         _sell(ALICE, _pct(_balance(ALICE), 100));
         assertEq(_claimable(_venue()), 0, "nor is the pool's reserve a holder");
