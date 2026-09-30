@@ -78,6 +78,19 @@ founder has not stated in so many words stay marked where they live — A6 (§3)
 and A7 (§4.1) — and the consequences of the closing decisions are stated where
 they bite (§4.5, §4.6); none is an open item.
 
+**Decision (2026-09-29, last): the rolling window.** "The twenty-four-hour
+window resets from the last triggered movement out of the wallet", both routes
+sharing one window — verbatim in the appendix. The founder asked for it as a
+stated assumption beside A1 and A7, and for a spec pinning that a transfer
+which hits the cap resets the window exactly as a sale does. It is reading A8
+(§4.1): the window stays live until 24 hours after the wallet's **last**
+outflow, and every outflow re-anchors that clock — the narrower reading, only
+a cap-hitting outflow re-anchors, is stated there with the hole it leaves and
+is the one thing left to say a word about. "Both routes share one window"
+confirms A7. The suite grows to thirty-four specs (I32 by sale, I33 by
+transfer, I34 any size). "That's the last mechanical rule. Everything else is
+decided."
+
 **Provenance.** The draft being written in the "Holder reflection and
 sell-throttle system" session (2026-09-28, chat only, nothing on disk) states the
 throttle as ONE gate — "may sell up to 20% of its current balance per 24-hour
@@ -206,11 +219,13 @@ reflections".
 ### 4.1 What is measured
 
 Per wallet, per **24-hour window**. A window opens at the wallet's first
-outflow after the previous window expired (or its first outflow ever) and lasts
-24 hours. The **base** is the wallet's balance at the moment the window opens.
-Every outflow inside the window — sales and transfers out alike, one running
-total — accumulates against that one base. When the window expires, the next
-outflow opens a new window with a fresh base.
+outflow when none is live (its first outflow ever, or the first that comes 24
+hours or more after the previous one) and **stays live until 24 hours after
+the wallet's last outflow in it** — every outflow re-anchors that clock (A8).
+The **base** is the wallet's balance at the moment the window opens. Every
+outflow inside the window — sales and transfers out alike, one running total
+— accumulates against that one base. When the window expires, the next outflow
+opens a new window with a fresh base.
 
 > Assumption A1 — "current balance" means the balance when the window opens.
 > The other reading, each sell measured against the balance at that moment,
@@ -221,22 +236,51 @@ outflow opens a new window with a fresh base.
 > `test_hardWall_above20pct_reverts`, `test_hardWall_isCumulativeOnTheWindowBase`,
 > `test_hardWall_resetsAfter24h` and `test_disqualified_isStillBoundByTheHardWall`
 > fail under the remainder reading and pass under the window-open reading, and
-> since 2026-09-29 so does the shared-total assertion of
-> `test_transfer_isAnOutflow_walledAndMeasuredLikeASell`. The other twenty-six
-> pass under both, which is right: they are not about the base.
+> since 2026-09-29 so do the shared-total assertion of
+> `test_transfer_isAnOutflow_walledAndMeasuredLikeASell` and the three clock
+> specs (I32–I34), whose hour-24 wei fits under a per-outflow wall. The other
+> twenty-six pass under both, which is right: they are not about the base.
 
 > Reading A7 — one window, one total. Sales and transfers out share the window
 > and its base: 10% out by transfer and 10% by sale is 20%, and one more wei by
 > either route reverts. The other reading — a budget per route — would let a
 > wallet move 40% out per day, which is not "the throttle measures any movement
-> out of the wallet". Pinned by I28; say if it should be otherwise.
+> out of the wallet". Pinned by I28. **Confirmed by the founder 2026-09-29:**
+> "Both routes share one window, so a whale can't sell twenty percent and then
+> transfer twenty percent an hour later to dodge the reset."
+
+> Reading A8 — the clock (stated 2026-09-29 as an assumption, at the founder's
+> request, beside A1 and A7). The window stays live until **24 hours after the
+> wallet's last outflow in it**, and every outflow re-anchors that clock: a
+> sale or a transfer, the one that hits the cap or one of any size. A new
+> window, with a fresh base, opens at the first outflow that comes 24 hours or
+> more after the previous one. Consequence: any two outflows less than 24
+> hours apart are in the same window, so together with everything between them
+> they are bounded by 20% of one base — hitting the cap at hour 23 and taking a
+> fresh 20% at hour 24 is impossible, because there is no next window until 24
+> quiet hours have passed. The founder's sentence names the outflow "that hits
+> the twenty-percent cap" as the one the clock runs from; the narrower reading
+> — only a cap-hitting outflow re-anchors, any other leaves the expiry at hour
+> 24 — is rejected on this ground: 20% minus one wei at hour 23 is not a cap
+> hit, the window would expire at hour 24, and a fresh 20% would follow an hour
+> later — 40% in an hour, dodged by a wei, and the rule would bind the holder
+> who presses "max" and not the whale who types 19.99%. The cost of the reading
+> pinned, stated: a 1% sale at hour 23 pushes the next fresh 20% to hour 47.
+> Pinned by I32 (the cap hit by sale), I33 (by transfer, which resets exactly
+> as a sale does — the founder's asked-for spec) and I34 (an outflow of any
+> size). Measured against throwaway bindings, never committed: with the
+> narrower reading I34 alone fails; with no rolling clock at all (expiry fixed
+> 24 hours after the window opened) I32, I33 and I34 fail. Say if the narrower
+> reading is the intended one; one spec flips.
 
 ### 4.2 Gate 1 — the HARD WALL, 20%
 
 Cumulative outflows in the window may not exceed **20% of the base**. An
 outflow — a sale or a transfer — that would push past it **reverts**. No
 override: no admin, no creator path, no exemption, and being disqualified does
-not lift it. Exactly 20% is allowed.
+not lift it. Exactly 20% is allowed. The window's clock runs from the wallet's
+last outflow (§4.1, A8): hitting the cap by sale or by transfer, or moving
+anything at all, puts the next fresh 20% twenty-four hours after that movement.
 
 It applies only to a wallet whose **current holdings are worth $500 or more**
 (§4.6). Below that the wall is lifted — and only the wall: the outflow is still
@@ -294,7 +338,11 @@ quantity, two consequences — one of them floor-dependent, the other not.
 | 100, then 100 | both allowed (cumulative 200) | disqualified on the first |
 | 100, 100, then 1 wei | third **reverts** | — |
 | 30, then 30 | both allowed | disqualified on the second (cumulative 60 > 50) |
-| 30, wait 24 h, 30 | both allowed | still eligible — new window, new base |
+| 30, 24 h later 30 | both allowed | still eligible — new window, new base |
+| 200 by sale, 1 h later 200 by transfer | second **reverts**: one window, both routes (A7) | disqualified on the first |
+| 100, 12 h later 100, 12 h later 1 wei | third **reverts**: the window runs 24 h from the last outflow (A8), so hour 24 is inside it | disqualified on the first |
+| 100, 12 h later 100 by transfer, 24 h after that 200 | all allowed: the transfer reset the clock exactly as a sale would; hour 36 is a fresh window | disqualified on the first |
+| 50, 23 h later 10, 1 h later 200 | third **reverts**: an outflow of any size re-anchors the clock (A8); 140 still fits, a fresh 20% comes 24 h after the last outflow | disqualified on the second (60 > 50) |
 
 Every row above is a wallet **at or above the $500 floor** (§4.6): the bag is
 worth well over $500 throughout. Below the floor, gate 1's column reads
@@ -316,6 +364,9 @@ against the same base (§4.1, A7). There is no venue check — the throttle does
 not ask where the tokens went, only that they left the wallet. So a wallet may
 not move 25% of a $2,000 bag to another wallet in one day, its owner's other
 wallet included, and moving more than 5% of it ends its future reflections.
+The clock is shared too: a whale that sells 20% cannot transfer 20% an hour
+later — it is one window, and it runs 24 hours from the last outflow by either
+route (A7, confirmed; A8).
 
 **This reverses revision 4**, which read transfers as taxed but not throttled
 and let 100% of a bag leave in one transaction; the founder's closing decision
@@ -331,8 +382,9 @@ The tax and the throttle remain two mechanisms: the tax fires on every
 movement, in or out; the throttle on outflows alone.
 
 Measured, not read: against a throwaway binding of revision 4's reading
-(transfers taxed, never throttled — never committed) I3, I27, I28 and I29 fail
-and the other twenty-seven pass; against the decided rules all thirty-one pass.
+(transfers taxed, never throttled — never committed) I3, I27, I28 and I29 fail,
+and so do the three clock specs I32–I34 at their transfer-route assertions; the
+other twenty-seven pass. Against the decided rules all thirty-four pass.
 
 ### 4.6 The floor — $500 of current holdings
 
@@ -460,6 +512,9 @@ Worked examples (the window base is the bag when the window opened):
 | I29 | laundering through a fresh wallet is taxed on the transfer and again on the sale, both in launch tokens at the creator rate; 10% out is over the line, so the whale is disqualified too, and it stays walled | `test_launder_viaFreshWallet_isTaxedTwice_andTheWhaleStaysWalled` |
 | I30 | reflections pay out in launch tokens: a claim grows the claimer's balance by exactly the amount paid, and the payout is not a taxed movement | `test_claim_paysLaunchTokens_untaxed` |
 | I31 | the floor reads the pools live: an untouched $600 bag is walled, and clips out after the token's pool price falls 30% | `test_floor_readsLivePoolPrices_aPriceDropLiftsTheWall` |
+| I32 | the window runs 24 h from the last outflow, by sale: a cap hit at hour 12 keeps hour 24 walled by either route; hour 36 is a fresh window | `test_window_runs24hFromTheLastOutflow_bySale` |
+| I33 | a transfer that hits the cap resets the window exactly as a sale would | `test_window_runs24hFromTheLastOutflow_aTransferHittingTheCapResetsItLikeASale` |
+| I34 | every outflow re-anchors the clock, not only a cap hit (A8): 1% at hour 23 keeps hour 24 in the same window — the old base's remainder fits, a new 20% does not | `test_window_anyOutflowReanchorsTheClock_notOnlyACapHit` |
 
 ## 6. Open decisions — none
 
@@ -479,10 +534,12 @@ The Cashback-premise gate is an implementation step, §7.
 
 Two readings the suite pins that the founder has not stated in so many words,
 each marked where it lives and each a one-line change if wrong: **A6** — a
-claim's payout is not a taxed movement (§3, I30); **A7** — sales and transfers
-out share one window and one total (§4.1, I28). Neither is an open decision;
-both are what the decided words imply and what the tests will hold an
-implementation to.
+claim's payout is not a taxed movement (§3, I30); **A8** — the window's clock
+runs from the wallet's last outflow of any size, not only from one that hits
+the cap (§4.1, I34; stated as an assumption at the founder's request, with the
+narrower reading and its hole beside it). A7 — one window, one total — was
+confirmed 2026-09-29. Neither reading is an open decision; both are what the
+decided words imply and what the tests will hold an implementation to.
 
 ## 7. What this spec does not change
 
@@ -657,8 +714,9 @@ until this message; I28 now pins the opposite (a 25% transfer out reverts, a
 10% one disqualifies the sender and never the receiver, and a transfer and a
 sale share one window — reading A7), I27 and I29 gained the sender's
 disqualification, and I3 a transfer-out revert at zero tax. Measured against a
-throwaway binding of revision 4's reading, those four fail and nothing else
-does. Feature off: superseded by the next message, below.
+throwaway binding of revision 4's reading, those four fail, and so do the three
+clock specs added later (I32–I34) at their transfer-route assertions; nothing
+else does. Feature off: superseded by the next message, below.
 Valuation is §4.6 (A4 decided; I31 is new and pins that the floor follows the
 pool). The suite stands at thirty-one specs; §6 is empty.
 
@@ -680,3 +738,26 @@ other way: I3 is rewritten to pin the wall reverting and the line striking at
 `taxBps == 0`, by sale and by transfer, with nothing accruing and nobody owed.
 Measured against a throwaway binding of the superseded reading, I3 alone
 fails. The spec is complete.
+
+### Decision (2026-09-29, last of all): the rolling window
+
+> Confirm the rolling window rule: the twenty-four-hour window resets from the
+> last triggered movement out of the wallet — a sell or a transfer that hits
+> the twenty-percent cap. Both routes share one window, so a whale can't sell
+> twenty percent and then transfer twenty percent an hour later to dodge the
+> reset. Fold this into the spec as a stated assumption alongside A1 and A7,
+> and add a spec pinning that a transfer crossing the wall resets the window
+> the same as a sell would.
+> That's the last mechanical rule. Everything else is decided.
+
+"Both routes share one window" confirms A7 (§4.1). The rolling window is
+reading A8 (§4.1), stated as the founder asked: the window stays live until 24
+hours after the wallet's last outflow, and every outflow re-anchors it. The
+sentence names the outflow "that hits the twenty-percent cap"; the reading
+pinned is the wider one, because the narrower leaves 20% minus one wei at hour
+23 free to take a fresh 20% at hour 24, and A8 says so. The asked-for spec is
+I33 (a transfer that hits the cap resets the window exactly as a sale would),
+beside I32 (the same by sale) and I34 (an outflow of any size re-anchors —
+the one spec that separates the two readings). Measured against throwaway
+bindings: the narrower reading fails I34 alone; no rolling clock at all fails
+I32, I33 and I34. The suite stands at thirty-four specs; §6 is empty.

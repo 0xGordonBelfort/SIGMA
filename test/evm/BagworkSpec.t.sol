@@ -17,7 +17,7 @@ import {Test} from "forge-std/Test.sol";
 ///
 ///     contract SigmaBagworkSpecTest is BagworkSpec { …bind the hooks… }
 ///
-/// and all thirty-one specs run against the real thing. scripts/evm/forge-test.mjs
+/// and all thirty-four specs run against the real thing. scripts/evm/forge-test.mjs
 /// refuses to run while a Bagwork contract exists under contracts/evm with no
 /// such binding, so this file cannot be left silently dormant.
 ///
@@ -33,7 +33,10 @@ import {Test} from "forge-std/Test.sol";
 /// (a rebuy after selling to zero inherits it); both gates measure OUTFLOWS —
 /// a sell at the venue or a transfer to another wallet, alike, in one window
 /// against one base, with no venue check (decided 2026-09-29, reversing
-/// revision 4's "taxed but not throttled"); receiving is never an outflow; the
+/// revision 4's "taxed but not throttled"; "both routes share one window",
+/// confirmed 2026-09-29); receiving is never an outflow; the window runs 24 h
+/// from the wallet's LAST outflow, any route, any size, so a transfer that
+/// hits the cap resets it exactly as a sale does (reading A8, 2026-09-29); the
 /// transfer tax carved from the amount moved so the sender parts with exactly
 /// what it sent and the receiver gets the net (decided 2026-09-29); the
 /// accumulator holds and pays the LAUNCH TOKEN — it grows by exactly each tax
@@ -53,12 +56,24 @@ import {Test} from "forge-std/Test.sol";
 /// The window opens on a wallet's first outflow and lasts 24 h; the BASE is
 /// the balance at that moment; every outflow in the window — sells and
 /// transfers out alike (spec §4.1, reading A7) — accumulates against it.
-/// Five specs fail under the other reading (20% of whatever is left, again and
+/// Eight specs fail under the other reading (20% of whatever is left, again and
 /// again): test_hardWall_above20pct_reverts, test_hardWall_isCumulativeOnTheWindowBase,
-/// test_hardWall_resetsAfter24h, test_disqualified_isStillBoundByTheHardWall
-/// and test_transfer_isAnOutflow_walledAndMeasuredLikeASell's shared-total
-/// assertion. Measured against a throwaway binding of each reading, never
-/// committed.
+/// test_hardWall_resetsAfter24h, test_disqualified_isStillBoundByTheHardWall,
+/// test_transfer_isAnOutflow_walledAndMeasuredLikeASell's shared-total
+/// assertion, and the three clock specs below. Measured against a throwaway
+/// binding of each reading, never committed.
+///
+/// ── THE CLOCK (spec §4.1, reading A8 — stated 2026-09-29) ──
+/// The window stays live until 24 h after the wallet's LAST outflow, not 24 h
+/// after it opened. A sale and a transfer re-anchor it alike
+/// (test_window_runs24hFromTheLastOutflow_bySale,
+/// test_window_runs24hFromTheLastOutflow_aTransferHittingTheCapResetsItLikeASale),
+/// and so does an outflow of any size
+/// (test_window_anyOutflowReanchorsTheClock_notOnlyACapHit). Under the
+/// narrower reading — only a cap-hitting outflow re-anchors — the last of
+/// those fails, and 20% minus one wei at hour 23 buys a fresh 20% at hour 24.
+/// With no rolling clock at all (expiry fixed 24 h after the window opened)
+/// all three fail.
 abstract contract BagworkSpec is Test {
     uint256 internal constant BPS = 10_000;
     uint16 internal constant MAX_TAX_BPS = 300; // spec §2
@@ -363,6 +378,72 @@ abstract contract BagworkSpec is Test {
         uint256 newBase = _balance(ALICE);
         assertTrue(_trySell(ALICE, _pct(newBase, HARD_WALL_BPS)), "a new window has a fresh 20% of the NEW base");
         assertFalse(_trySell(ALICE, 1), "and its own wall");
+    }
+
+    /* ── §4.1 The clock: the window runs 24 h from the last outflow (A8) ── */
+
+    /// I32 — the rolling clock, by sale: the window stays live until 24 h
+    /// after the wallet's LAST outflow, not 24 h after it opened. 10% at hour
+    /// 0 opens it; 10% at hour 12 hits the cap; hour 24 is only 12 h after
+    /// that, so nothing fits by either route; hour 36 is a fresh window.
+    function test_window_runs24hFromTheLastOutflow_bySale() public {
+        uint256 base = _aliceFunded(MAX_TAX_BPS);
+        uint256 x = _pct(base, 1_000);
+        _sell(ALICE, x); // hour 0: the window opens
+        vm.warp(vm.getBlockTimestamp() + 12 hours);
+        assertTrue(_trySell(ALICE, _pct(base, HARD_WALL_BPS) - x), "hour 12: the rest of the 20% is exactly the cap");
+        vm.warp(vm.getBlockTimestamp() + 12 hours); // hour 24
+        assertFalse(_trySell(ALICE, 1), "hour 24 is 24 h after the window opened but 12 h after the last outflow: still walled");
+        assertFalse(_tryTransfer(ALICE, BOB, 1), "by either route");
+        vm.warp(vm.getBlockTimestamp() + 12 hours - 1); // hour 36 less one second
+        assertFalse(_trySell(ALICE, 1), "23:59:59 after the last outflow is still inside the window");
+        vm.warp(vm.getBlockTimestamp() + 1); // hour 36
+        uint256 newBase = _balance(ALICE);
+        assertTrue(_trySell(ALICE, _pct(newBase, HARD_WALL_BPS)), "24 h after the last outflow: a fresh window, a fresh 20% of the NEW base");
+        assertFalse(_trySell(ALICE, 1), "and its own wall");
+    }
+
+    /// I33 — the founder's asked-for pin: a transfer that hits the cap resets
+    /// the window exactly as a sale would. The clock of I32 with the
+    /// cap-hitting outflow a transfer, and the fresh window then used by sale.
+    function test_window_runs24hFromTheLastOutflow_aTransferHittingTheCapResetsItLikeASale() public {
+        uint256 base = _aliceFunded(MAX_TAX_BPS);
+        uint256 x = _pct(base, 1_000);
+        _sell(ALICE, x); // hour 0: the window opens
+        vm.warp(vm.getBlockTimestamp() + 12 hours);
+        assertTrue(_tryTransfer(ALICE, BOB, _pct(base, HARD_WALL_BPS) - x), "hour 12: the rest of the 20% out by transfer is exactly the cap");
+        vm.warp(vm.getBlockTimestamp() + 12 hours); // hour 24
+        assertFalse(_trySell(ALICE, 1), "hour 24: the transfer re-anchored the clock; a sale is still walled");
+        assertFalse(_tryTransfer(ALICE, BOB, 1), "and so is a transfer");
+        vm.warp(vm.getBlockTimestamp() + 12 hours); // hour 36
+        assertTrue(_trySell(ALICE, _pct(_balance(ALICE), HARD_WALL_BPS)), "hour 36: 24 h after the transfer, a fresh 20%");
+        assertFalse(_trySell(ALICE, 1), "and its own wall");
+    }
+
+    /// I34 — reading A8, the part the founder's sentence does not spell out:
+    /// EVERY outflow re-anchors the clock, not only one that hits the cap. 5%
+    /// at hour 0, 1% at hour 23: hour 24 is one hour after the last outflow,
+    /// so it is the same window — the remaining 14% of the OLD base fits, 20%
+    /// of the new base does not, and the fresh window comes 24 h after
+    /// whichever outflow is last. Under the narrower reading 20% minus one wei
+    /// at hour 23 would not be a cap hit, the window would expire at hour 24,
+    /// and a fresh 20% would follow an hour later: 40% in an hour.
+    function test_window_anyOutflowReanchorsTheClock_notOnlyACapHit() public {
+        uint256 base = _aliceFunded(MAX_TAX_BPS);
+        _sell(ALICE, _pct(base, 500)); // hour 0: 5%, the window opens
+        vm.warp(vm.getBlockTimestamp() + 23 hours);
+        assertTrue(_trySell(ALICE, _pct(base, 100)), "hour 23: 1% is nowhere near the cap");
+        vm.warp(vm.getBlockTimestamp() + 1 hours); // hour 24
+        assertFalse(
+            _trySell(ALICE, _pct(_balance(ALICE), HARD_WALL_BPS)),
+            "hour 24 is one hour after the last outflow: the same window, and 20% of the new base does not fit"
+        );
+        assertFalse(_tryTransfer(ALICE, BOB, _pct(_balance(ALICE), HARD_WALL_BPS)), "by either route");
+        uint256 remaining = _pct(base, HARD_WALL_BPS) - _pct(base, 500) - _pct(base, 100);
+        assertTrue(_trySell(ALICE, remaining), "what fits is the rest of the OLD base's 20%");
+        assertFalse(_trySell(ALICE, 1), "and then nothing");
+        vm.warp(vm.getBlockTimestamp() + 24 hours); // hour 48: 24 h after the hour-24 outflow
+        assertTrue(_trySell(ALICE, _pct(_balance(ALICE), HARD_WALL_BPS)), "24 h after the last outflow: a fresh window");
     }
 
     /* ── §4.3 Gate 2, the soft line ──────────────────────────────────────── */
