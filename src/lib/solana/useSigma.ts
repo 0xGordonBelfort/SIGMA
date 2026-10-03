@@ -42,8 +42,13 @@ import {
   LAMPORTS_PER_SOL,
 } from "@solana/web3.js";
 import {
+  ExtensionType,
+  TOKEN_2022_PROGRAM_ID,
   createAssociatedTokenAccountIdempotentInstruction,
+  createInitializeMint2Instruction,
+  createInitializeTransferHookInstruction,
   getAssociatedTokenAddressSync,
+  getMintLen,
 } from "@solana/spl-token";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
@@ -59,17 +64,68 @@ import {
   LAUNCH_MODE_FAIR_LAUNCH,
   LAUNCH_MODE_PRESALE_FIXED,
   LAUNCH_MODE_PRESALE_WHITELIST,
+  LAUNCH_TOKEN_DECIMALS,
+  LEGACY_TOKEN_PROGRAM_ID,
   ZERO_WHITELIST_ROOT,
   buildBuyInstruction,
   buildClaimPresaleInstruction,
   buildCreateLaunchInstruction,
+  buildCreateLaunchMarketingInstruction,
   buildSellInstruction,
   deriveSigmaConfig,
   deriveSigmaContribution,
   deriveSigmaMarket,
+  deriveSigmaVault,
+  deriveSigmaVaultAuthority,
   isSigmaConfigured,
   missingProgramEnvKeys,
+  // ── Big Red ──
+  BIG_RED_BUYBACK_BPS_MAX,
+  BIG_RED_BUYBACK_BPS_MIN,
+  appendBigRedFireHookAccounts,
+  appendBigRedReclaimHookAccounts,
+  buildConfigureBigRedInstruction,
+  buildExecuteBigRedInstruction,
+  buildReclaimBigRedInstruction,
+  buildTopUpBigRedInstruction,
+  deriveBigRedVault,
+  describeBigRedBlocker,
+  isBigRedConfigured,
+  readBigRedChainView,
+  type BigRedChainRead,
+  type BigRedChainView,
 } from "./programs";
+import { deriveDexLpMint } from "./dexPrograms";
+// ── Gold (docs/TOKEN_CONTRACTS_SPEC.md §3) ──
+// A Gold launch mint carries the sigma-gold transfer hook; its hook accounts
+// are four PDAs of that program and are derived locally (no RPC), so the
+// first buy can create the buyer's ATA in the same transaction.
+import { buildCreateLaunchGoldInstruction } from "@/lib/gold/launch";
+import { appendGoldHookAccounts, isGoldHookProgram } from "@/lib/gold/hookAccounts";
+import { goldProgramId, isGoldProgramConfigured } from "@/lib/gold/pda";
+// ── Paper-hands hook (marketing allocation v2) ──
+// A launch mint that carries Sigma's transfer hook needs the hook's accounts
+// appended to every transfer, and a sell from a claimant may owe a prepaid
+// tax. Both are decided per mint at call time; a legacy mint takes none of
+// these branches and its transactions are byte-identical to before.
+import {
+  MintNotFoundError,
+  NotAMintError,
+  appendHookAccounts,
+  readMintTransferInfo,
+  type MintTransferInfo,
+} from "@/lib/marketing/client/hookAccounts";
+import {
+  buildPayPaperHandsTaxInstruction,
+  maxSellableWithTax,
+  quotePaperHandsTax,
+} from "@/lib/marketing/client/paperHands";
+import { logsFromSendError, parseProgramErrorFromLogs, type ProgramError } from "./txErrorLogs";
+import {
+  isMarketingProgramConfigured,
+  isPaperhandsProgramConfigured,
+  paperhandsProgramId,
+} from "@/lib/marketing/pda";
 import {
   DEFAULT_TRADE_FEE_BPS,
   decodeConfigAccount,
@@ -204,11 +260,45 @@ export class NotConfiguredError extends Error {
 export class TxError extends Error {
   code: string;
   signature?: string;
-  constructor(opts: { message: string; code: string; signature?: string }) {
+  /** The failed transaction's log lines when the sender had them (a
+   *  preflight failure carries them; a skip-preflight send does not until
+   *  the transaction is fetched back). Raw material for support. */
+  logs?: string[];
+  /** The program whose frame raised the error, parsed from `logs` by
+   *  src/lib/solana/txErrorLogs.ts — the key describeTxError.ts needs,
+   *  because custom codes collide across programs and the hook's error is
+   *  raised inside a Token-2022 CPI under someone else's instruction. */
+  programError?: ProgramError | null;
+  constructor(opts: {
+    message: string;
+    code: string;
+    signature?: string;
+    logs?: string[];
+    programError?: ProgramError | null;
+  }) {
     super(opts.message);
     this.name = "TxError";
     this.code = opts.code;
     this.signature = opts.signature;
+    this.logs = opts.logs;
+    this.programError = opts.programError;
+  }
+}
+
+/** The failed transaction's logs, fetched back for a transaction that landed
+ *  and errored (the skip-preflight path never simulated, so `conf.value.err`
+ *  is all the confirm returns). Best effort: null when the node cannot
+ *  serve it yet, and the caller falls through to a generic sentence rather
+ *  than guessing a program from the bare Custom code. */
+export async function fetchFailedTxLogs(connection: Connection, signature: string): Promise<string[] | null> {
+  try {
+    const tx = await connection.getTransaction(signature, {
+      commitment: "confirmed",
+      maxSupportedTransactionVersion: 0,
+    });
+    return tx?.meta?.logMessages ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -229,6 +319,21 @@ export interface SigmaTxResult {
    *  `null` when the read-back failed. Callers must treat that as "unknown"
    *  and NOT fall back to a local derivation — see /api/launchpad/metadata. */
   tradingStartsAt?: number | null;
+  /** Present on an OUTFLOW of a paper-hands-hooked mint that had to prepay
+   *  the tax — a curve `sell`, an AMM `swap` sell, or an `addLiquidity`
+   *  deposit: `excess` is the part of the outflow above the wallet's free 20%
+   *  for this 24-hour window, `tax` the base units that went to the founder
+   *  (ceil 33% of `excess`, never zero when present — the founder cannot
+   *  claim, so it never holds a row and never reaches this) in the SAME
+   *  transaction, in addition to the amount moved. Absent when no tax applied. */
+  paperHandsTax?: { excess: bigint; tax: bigint };
+  /** Present only on `createMarketingLaunch` with `firstBuySol > 0`. The
+   *  first buy on a hooked launch is a SECOND transaction (the launch plus a
+   *  buy does not fit the 1,232-byte legacy packet), sent after the launch
+   *  confirms. It carries its own signature, or the error it failed with —
+   *  never thrown, because the launch above it has already landed and a
+   *  thrown error would report a created coin as a failed launch. */
+  firstBuy?: { signature: string } | { error: string; code: string };
 }
 
 /** Optional slippage guard for `buy`. The value reaches the chain as
@@ -419,6 +524,197 @@ async function requireCreator(
   return new PublicKey(decoded.creator);
 }
 
+/* ── Mint facts every transfer depends on ────────────────────── */
+
+/**
+ * The mint's owner program and whether it carries the paper-hands hook.
+ * Read from the chain (cached per mint in hookAccounts.ts), never guessed:
+ * the ATA address, the `token_program` slot and the hook accounts all follow
+ * from it, and the wrong program fails the transaction with an Anchor error
+ * that names an account rather than the cause.
+ *
+ * A mint that does not exist or is not a mint is a TxError — the trade would
+ * fail on chain anyway. An RPC failure falls back to legacy SPL Token with no
+ * hook, which is exactly what every call site assumed before this read
+ * existed, so a flaky node degrades a legacy trade to its previous behaviour
+ * rather than blocking it.
+ */
+export async function readMintInfoOrLegacy(
+  connection: Connection,
+  mint: PublicKey
+): Promise<MintTransferInfo> {
+  try {
+    return await readMintTransferInfo(connection, mint);
+  } catch (e) {
+    if (e instanceof MintNotFoundError || e instanceof NotAMintError) {
+      throw new TxError({ message: e.message, code: e.code });
+    }
+    console.warn(
+      `[sigma] could not read mint ${mint.toBase58()} (${(e as Error).message}); ` +
+        `assuming legacy SPL Token with no transfer hook.`
+    );
+    return {
+      tokenProgram: LEGACY_TOKEN_PROGRAM_ID,
+      hooked: false,
+      hookProgram: null,
+      decimals: LAUNCH_TOKEN_DECIMALS,
+    };
+  }
+}
+
+/** A mint hooked by a program this client does not know cannot be moved
+ *  from here: Token-2022 will CPI that program with accounts we cannot
+ *  resolve, and the transfer fails inside it. Refuse before the wallet
+ *  prompt and say so. The client knows TWO hooks: paper-hands (`hooked`,
+ *  resolved off the validation account) and sigma-gold (derived locally in
+ *  src/lib/gold/hookAccounts.ts, docs/TOKEN_CONTRACTS_SPEC.md §3); every
+ *  trade path that passes here appends the matching list by the same
+ *  predicate. `isGoldHookProgram` is false while the Gold program id is
+ *  unconfigured, so a Gold mint on such a deployment is refused here rather
+ *  than sent without its accounts. (A launch from the unmerged Bagwork
+ *  branch would land here until its client ships; see spec §11.2.) */
+export function requireKnownHook(info: MintTransferInfo, mint: PublicKey): void {
+  if (info.hookProgram && !info.hooked && !isGoldHookProgram(info.hookProgram)) {
+    throw new TxError({
+      message:
+        `Mint ${mint.toBase58()} carries a transfer hook (${info.hookProgram.toBase58()}) ` +
+        `this client cannot serve, so its transfers are refused here.`,
+      code: "FOREIGN_TRANSFER_HOOK",
+    });
+  }
+}
+
+/**
+ * ── PAPER-HANDS PREPAY (spec §7.3) — the one implementation for every venue ──
+ *
+ * An outflow of a hooked mint from `user` (a curve sell, an AMM sell, a
+ * liquidity deposit) is measured by the hook against the wallet's row. When
+ * the wallet has claimed from the marketing allocation and this outflow
+ * pushes the 24-hour window past the free 20% of that claim, the hook
+ * refuses with PaperHandsTaxDue unless the excess was prepaid. Sigma's own
+ * paths prepay in the SAME transaction: `pay_paper_hands_tax` grants the
+ * allowance and moves ceil(33% × excess) to the founder, then the outflow
+ * lands inside it. Returned as instructions to PREPEND plus the figures the
+ * caller surfaces; a wallet that never claimed gets neither.
+ *
+ * Shared by useSigma.sell and useSigmaDex.swap/addLiquidity so the two
+ * venues cannot drift — the panel shows one tax line for both, and it is only
+ * true if both pay it.
+ *
+ * THE TAX LEAVES THE SAME ATA THE OUTFLOW DRAWS FROM, so the hold must cover
+ * `amount + tax`. A "sell 100%" sized to the balance therefore cannot pay:
+ * the tax transfer would pass and the sell would fail inside Token-2022 with
+ * an unexplained InsufficientFunds (0x1) after the wallet prompt. Refused
+ * here BY NAME, before the prompt, with the largest amount that does fit.
+ * The amount is NOT shrunk silently: the caller fixed its slippage floor
+ * from a quote of the original amount (a smaller fill trips SlippageExceeded
+ * on chain), and changing what the user signed is not ours to do.
+ */
+export async function buildPaperHandsPrepay(
+  connection: Connection,
+  a: {
+    mint: PublicKey;
+    user: PublicKey;
+    /** The user's ATA on `mint` — the tax's source and the outflow's. */
+    userToken: PublicKey;
+    /** Base units about to leave `userToken`. For a bounded outflow (an
+     *  `add_liquidity` whose fill is ≤ max_token_in) pass the BOUND: an
+     *  allowance that covers the bound covers the fill, and the unused part
+     *  stays on the row for the window; quoting on a snapshot of the fill
+     *  would under-prepay on adverse drift and be refused. */
+    amount: bigint;
+    tokenProgram: PublicKey;
+  }
+): Promise<{ ixs: TransactionInstruction[]; paperHandsTax?: { excess: bigint; tax: bigint } }> {
+  const quote = await quotePaperHandsTax({ connection, mint: a.mint, wallet: a.user, amount: a.amount });
+  if (!(quote.applies && quote.excess > 0n && quote.founder)) return { ixs: [] };
+  let balance: bigint | null = null;
+  try {
+    balance = BigInt((await connection.getTokenAccountBalance(a.userToken, "confirmed")).value.amount);
+  } catch {
+    // Unreadable → let the chain decide, as before this check existed.
+  }
+  if (balance !== null && balance < a.amount + quote.tax) {
+    const most = maxSellableWithTax(quote, balance);
+    throw new TxError({
+      code: "PAPER_HANDS_TAX_UNAFFORDABLE",
+      message:
+        `Moving ${a.amount} needs ${quote.tax} more for the paper-hands tax than this wallet holds ` +
+        `(${balance}) — the tax is paid from the same balance. The most you can move now is ${most}.`,
+    });
+  }
+  const ix = await buildPayPaperHandsTaxInstruction({
+    connection,
+    mint: a.mint,
+    payer: a.user,
+    founder: quote.founder,
+    excess: quote.excess,
+    payerToken: a.userToken,
+    tokenProgram: a.tokenProgram,
+  });
+  return { ixs: [ix], paperHandsTax: { excess: quote.excess, tax: quote.tax } };
+}
+
+/** `Market.trading_starts_at` as the program stamped it, or null when the
+ *  read failed — never a local derivation (see SigmaTxResult). */
+async function readTradingStartsAt(
+  connection: Connection,
+  mint: PublicKey
+): Promise<number | null> {
+  const [marketPda] = deriveSigmaMarket(mint);
+  return connection
+    .getAccountInfo(marketPda, "confirmed")
+    .then((acc) => {
+      if (!acc) return null;
+      const decoded = decodeMarketAccount(acc.data);
+      return decoded ? Number(decoded.tradingStartsAt) : null;
+    })
+    .catch(() => null);
+}
+
+/** Arguments to `createMarketingLaunch` — the union of createFairLaunch and
+ *  createPumpMax's inputs plus the founder's slider. */
+export interface CreateMarketingLaunchArgs {
+  kind: "FAIR_LAUNCH" | "PUMP_MAX";
+  /** 32-byte root → PresaleWhitelist (PUMP_MAX only, as createPumpMax). */
+  whitelistRoot?: Uint8Array | null;
+  /** Launch timer in SECONDS, 0..86_400. */
+  delaySeconds?: number;
+  /** Atomic first buy in SOL (FAIR_LAUNCH only); 0 to skip. */
+  firstBuySol?: number;
+  /** 1..MAX_ALLOCATION_BPS — TOTAL_SUPPLY × bps / 10_000 is minted into the
+   *  marketing vault on top of the curve's full supply. */
+  marketingBps: number;
+}
+
+/** Arguments to `createGoldLaunch` — the two creators' inputs plus the hour
+ *  (docs/TOKEN_CONTRACTS_SPEC.md §3). */
+export interface CreateGoldLaunchArgs {
+  kind: "FAIR_LAUNCH" | "PUMP_MAX";
+  /** 32-byte root → PresaleWhitelist (PUMP_MAX only, as createPumpMax). */
+  whitelistRoot?: Uint8Array | null;
+  /** Launch timer in SECONDS, 0..86_400. */
+  delaySeconds?: number;
+  /** First buy in SOL (FAIR_LAUNCH only), sent as a second transaction; 0 to skip. */
+  firstBuySol?: number;
+  /** The creator's hour, UTC 0..23, in which the creator leg is not charged. */
+  hourUtc: number;
+}
+
+/** Compute units for the hooked launch transaction. The default budget is
+ *  200k per instruction, and create_launch_marketing alone runs three
+ *  programs (launchpad → marketing → paper-hands) and inits five accounts,
+ *  which does not fit. Set explicitly so the launch does not fail on compute
+ *  after the wallet prompt; the priority fee scales with this limit, so it is
+ *  the smallest round figure the whole transaction fits under with margin. */
+const MARKETING_LAUNCH_COMPUTE_UNITS = 600_000;
+
+/** Compute units for a Big Red fire: two DEX swaps, an add_liquidity and up to
+ *  five token transfers in one instruction, each hooked on a paper-hands mint.
+ *  tests/big-red.ts fires under 400k and the hooked suite under 800k; the
+ *  marketing launch's figure sits between them and is the house round number. */
+const BIG_RED_FIRE_COMPUTE_UNITS = 600_000;
+
 /* ── Hook ────────────────────────────────────────────────────── */
 
 export interface UseSigmaApi {
@@ -472,6 +768,34 @@ export interface UseSigmaApi {
     delaySeconds?: number
   ) => Promise<SigmaTxResult>;
 
+  /** Launch WITH a marketing allocation — `create_launch_marketing` on a
+   *  Token-2022 mint the client creates in the same transaction, carrying
+   *  Sigma's paper-hands transfer hook (spec §7.1). Either launch kind, an
+   *  optional whitelist root and timer exactly as the two creators above.
+   *  The first buy is NOT atomic here: the hooked launch plus a buy exceeds
+   *  the 1,232-byte legacy packet, so it is a second transaction sent after
+   *  the launch confirms, reported in `SigmaTxResult.firstBuy` (signature or
+   *  error) rather than thrown. Throws TxError MARKETING_NOT_DEPLOYED /
+   *  PAPERHANDS_NOT_DEPLOYED when either program id is unconfigured. */
+  createMarketingLaunch: (
+    mint: Keypair,
+    args: CreateMarketingLaunchArgs
+  ) => Promise<SigmaTxResult>;
+
+  /** Launch as GOLD — `create_launch_gold` on a Token-2022 mint the client
+   *  creates in the same transaction, carrying Sigma's gold transfer hook
+   *  (docs/TOKEN_CONTRACTS_SPEC.md §3): every creator fee reflects to
+   *  enrolled holders and the creator's one UTC hour drops the creator leg.
+   *  Same shape as createMarketingLaunch, including the first buy as a
+   *  second transaction reported in `firstBuy`. Throws TxError
+   *  GOLD_NOT_DEPLOYED when the program id is unconfigured, and
+   *  GOLD_FIXED_RAISE for a PUMP_MAX launch with no whitelist root: a fixed
+   *  raise charges no trade fee, so there is no creator leg to reflect. */
+  createGoldLaunch: (
+    mint: Keypair,
+    args: CreateGoldLaunchArgs
+  ) => Promise<SigmaTxResult>;
+
   /** Buy on a live market (presale contribution OR fair-launch buy
    *  — same instruction, the program disambiguates on launch_mode).
    *  `opts.minTokensOut` (default 0n) reaches the chain as the
@@ -506,7 +830,52 @@ export interface UseSigmaApi {
   fetchContribution: (
     mint: PublicKey
   ) => Promise<SigmaContributionSnapshot | null>;
+
+  /* ── Big Red (docs/TOKEN_CONTRACTS_SPEC.md §1.3 / §6.4) ─────────────── */
+
+  /** `configure_big_red` — creator-signed. Enable/disable, set the split
+   *  (BIG_RED_BUYBACK_BPS_MIN..MAX when enabling) and the AUTO trigger in
+   *  LAMPORTS of pool reserves (0 = MANUAL only). The launch pipeline sends
+   *  this as the second transaction of a Big Red launch; the dashboard sends
+   *  it to change the split or disable before a reclaim. Once the AUTO latch
+   *  has fired the program accepts only `targetSol = 0n`; a non-zero target is
+   *  refused BEFORE the prompt with BIG_RED_AUTO_ALREADY_FIRED. */
+  configureBigRed: (
+    mint: PublicKey,
+    args: { enabled: boolean; buybackBps: number; targetSol: bigint }
+  ) => Promise<SigmaTxResult>;
+
+  /** `top_up_big_red` — permissionless refuel of the pot. `amount` is
+   *  lamports on a SOL market, pair-asset base units on a quote market (the
+   *  denomination is read from the chain, never assumed). */
+  topUpBigRed: (mint: PublicKey, amount: bigint) => Promise<SigmaTxResult>;
+
+  /** `execute_big_red` — the connected wallet cranks. MANUAL requires the
+   *  creator (or the config authority); AUTO is permissionless once the
+   *  trigger is met. Refuses BEFORE the prompt with BIG_RED_NOT_FIREABLE,
+   *  naming the program's gate, when planBigRedFire says the fire would be
+   *  refused. Hook accounts for BOTH rows are appended on a hooked mint. */
+  executeBigRed: (mint: PublicKey) => Promise<SigmaTxResult>;
+
+  /** `reclaim_big_red` — creator-signed. Returns the pot (and any token / LP
+   *  residue the vault holds) while Big Red is disabled or the market has no
+   *  live pool; refuses with BIG_RED_NOT_RECLAIMABLE otherwise. */
+  reclaimBigRed: (mint: PublicKey) => Promise<SigmaTxResult>;
+
+  /** The chain's view of a launch's Big Red, with the fire plan. The dashboard
+   *  reads it through /api/launchpad/[mint]/bigred (one shared decoder); the
+   *  hook exposes the same read for surfaces that already hold a wallet. */
+  readBigRed: (mint: PublicKey) => Promise<BigRedChainView>;
 }
+
+// The view itself is decoded by programs.ts (readBigRedChainView) so the
+// route, the keeper and this hook share one reader; re-exported for callers
+// that import the hook's types.
+export type { BigRedChainView } from "./programs";
+
+// The blocker sentences live beside the plan in programs.ts (the keeper is
+// Node and reads them too); re-exported for the dashboard panel.
+export { describeBigRedBlocker } from "./programs";
 
 export function useSigma(): UseSigmaApi {
   const wallet = useSigmaWallet();
@@ -607,9 +976,14 @@ export function useSigma(): UseSigmaApi {
       try {
         signature = await submitRawTransaction(connection, raw, plan);
       } catch (e) {
+        // The message stays as it was (other code regexes on it); the logs
+        // and the raising program ride alongside for describeTxError.
+        const logs = logsFromSendError(e);
         throw new TxError({
           message: `Send failed: ${(e as Error).message}`,
           code: "SEND_FAILED",
+          logs,
+          programError: parseProgramErrorFromLogs(logs),
         });
       }
 
@@ -626,10 +1000,16 @@ export function useSigma(): UseSigmaApi {
           "confirmed"
         );
         if (conf.value.err) {
+          // A skip-preflight send was never simulated, so the error here is
+          // the bare `{"InstructionError":[i,{"Custom":n}]}` — fetch the
+          // landed transaction's logs to name the program (best effort).
+          const logs = await fetchFailedTxLogs(connection, signature);
           throw new TxError({
             message: `Tx errored on-chain: ${JSON.stringify(conf.value.err)}`,
             code: "TX_ERROR",
             signature,
+            logs: logs ?? undefined,
+            programError: parseProgramErrorFromLogs(logs),
           });
         }
       } catch (e) {
@@ -655,9 +1035,17 @@ export function useSigma(): UseSigmaApi {
     async (
       mint: PublicKey,
       user: PublicKey,
-      opts: { assumeMissing?: boolean } = {}
+      opts: {
+        assumeMissing?: boolean;
+        /** The program that owns `mint`. The ATA ADDRESS depends on it, so a
+         *  Token-2022 mint derived with the legacy default gets an address
+         *  that is not its ATA — no throw, just the wrong pubkey. Defaults to
+         *  legacy so every existing caller is unchanged. */
+        tokenProgram?: PublicKey;
+      } = {}
     ): Promise<{ userToken: PublicKey; setupIxs: TransactionInstruction[] }> => {
-      const userToken = getAssociatedTokenAddressSync(mint, user);
+      const tokenProgram = opts.tokenProgram ?? LEGACY_TOKEN_PROGRAM_ID;
+      const userToken = getAssociatedTokenAddressSync(mint, user, false, tokenProgram);
       let exists = false;
       if (!opts.assumeMissing) {
         try {
@@ -678,7 +1066,8 @@ export function useSigma(): UseSigmaApi {
                 user,
                 userToken,
                 user,
-                mint
+                mint,
+                tokenProgram
               ),
             ],
       };
@@ -878,6 +1267,313 @@ export function useSigma(): UseSigmaApi {
     [createLaunch]
   );
 
+  /** The marketing-allocation launch (spec §7.1). One transaction:
+   *
+   *    createAccount(mint, Token-2022, space for [TransferHook])   ← mint signs
+   *    initializeTransferHook(mint, authority None, paper-hands)
+   *    initializeMint2(mint, 6, authority = market PDA, no freeze)
+   *    create_launch_marketing(mode, root, delay, bps)
+   *    [ATA + buy, for an atomic first buy]
+   *
+   *  The mint is created by the CLIENT, not `init`ed by the program, because
+   *  Anchor's `init` cannot add a transfer-hook extension; the program then
+   *  proves the mint is fresh and hooked by exactly the paper-hands program
+   *  before minting into it. The mint keypair still partial-signs — for the
+   *  createAccount, not for the launch instruction.
+   *
+   *  The hook's authority is None (PublicKey.default on the wire) so nobody
+   *  can ever re-point the hook — the program refuses a mutable authority. */
+  const createMarketingLaunch = useCallback(
+    async (mintKeypair: Keypair, args: CreateMarketingLaunchArgs): Promise<SigmaTxResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      // Both ids are accounts of the launch instruction and seeds of its
+      // PDAs; the builder refuses too, but naming the env key here is what
+      // the create form shows.
+      if (!isMarketingProgramConfigured()) {
+        throw new TxError({
+          message:
+            "The sigma-marketing program is not deployed on this cluster " +
+            "(NEXT_PUBLIC_SIGMA_MARKETING_PROGRAM_ID), so a marketing allocation cannot be created.",
+          code: "MARKETING_NOT_DEPLOYED",
+        });
+      }
+      if (!isPaperhandsProgramConfigured()) {
+        throw new TxError({
+          message:
+            "The sigma-paperhands program is not deployed on this cluster " +
+            "(NEXT_PUBLIC_SIGMA_PAPERHANDS_PROGRAM_ID), so a marketing allocation cannot be created.",
+          code: "PAPERHANDS_NOT_DEPLOYED",
+        });
+      }
+      const creator = new PublicKey(wallet.address);
+      const mint = mintKeypair.publicKey;
+      const delaySeconds = args.delaySeconds ?? 0;
+      const lamports = BigInt(Math.round((args.firstBuySol ?? 0) * LAMPORTS_PER_SOL));
+      // Same rule as createLaunch: the open gate binds the creator too, so a
+      // first buy under a timer would simply be refused TradingNotOpen —
+      // here as its own transaction, but still a buy the creator asked for
+      // and cannot get. Refuse the combination before the wallet prompt.
+      if (delaySeconds > 0 && lamports > 0n) {
+        throw new TxError({
+          message:
+            "A launch timer and an atomic first buy cannot be combined: the " +
+            "market is closed until the timer ends, so the first buy would " +
+            "revert and cancel the launch with it. Set one or the other.",
+          code: "DELAY_WITH_FIRST_BUY",
+        });
+      }
+      // Mode mapping exactly as createPumpMax / createFairLaunch.
+      const whitelistRoot = args.whitelistRoot ?? null;
+      const mode =
+        args.kind === "FAIR_LAUNCH"
+          ? LAUNCH_MODE_FAIR_LAUNCH
+          : whitelistRoot
+            ? LAUNCH_MODE_PRESALE_WHITELIST
+            : LAUNCH_MODE_PRESALE_FIXED;
+      const [market] = deriveSigmaMarket(mint);
+      const space = getMintLen([ExtensionType.TransferHook]);
+      let rent: number;
+      try {
+        rent = await connection.getMinimumBalanceForRentExemption(space, "confirmed");
+      } catch (e) {
+        throw new TxError({
+          message: `RPC unreachable reading rent: ${(e as Error).message}`,
+          code: "RPC_FAILED",
+        });
+      }
+      const instructions: TransactionInstruction[] = [
+        ComputeBudgetProgram.setComputeUnitLimit({ units: MARKETING_LAUNCH_COMPUTE_UNITS }),
+        SystemProgram.createAccount({
+          fromPubkey: creator,
+          newAccountPubkey: mint,
+          space,
+          lamports: rent,
+          programId: TOKEN_2022_PROGRAM_ID,
+        }),
+        createInitializeTransferHookInstruction(
+          mint,
+          PublicKey.default,
+          paperhandsProgramId(),
+          TOKEN_2022_PROGRAM_ID
+        ),
+        createInitializeMint2Instruction(
+          mint,
+          LAUNCH_TOKEN_DECIMALS,
+          market,
+          null,
+          TOKEN_2022_PROGRAM_ID
+        ),
+        buildCreateLaunchMarketingInstruction({
+          mint,
+          creator,
+          mode,
+          whitelistRoot: whitelistRoot ?? ZERO_WHITELIST_ROOT,
+          delaySeconds,
+          marketingBps: args.marketingBps,
+        }),
+      ];
+      const signature = await sendInstructions(instructions, wallet.address, [mintKeypair]);
+      const tradingStartsAt = await readTradingStartsAt(connection, mint);
+
+      // ── THE FIRST BUY: A SECOND TRANSACTION, NOT AN APPENDED INSTRUCTION ──
+      // createLaunch appends its first buy to the create and the two land
+      // atomically. That shape cannot ship here: the five launch instructions
+      // above plus an ATA, a buy with its four hook accounts and the two
+      // signatures serialize to 1,246 bytes (1,295 with a Jito tip) against
+      // the 1,232-byte legacy packet, so web3.js refuses it at serialization
+      // and the grinded mint has already been consumed. Two consequences,
+      // both accepted: the buy is no longer guaranteed first (it lands a slot
+      // or two after the open, so the snipe fee it pays is whatever has
+      // decayed by then rather than the opening rate), and its failure must
+      // not be a thrown error — the launch above has landed, and throwing
+      // would report a created coin as a failed launch and invite a retry
+      // that cannot re-create an initialised mint. The outcome rides in
+      // `firstBuy` instead. The hook accounts come from the resolver now: the
+      // launch has confirmed, so every account it needs exists.
+      let firstBuy: SigmaTxResult["firstBuy"];
+      if (lamports > 0n) {
+        try {
+          const treasury = await requireTreasury(connection);
+          const { userToken, setupIxs } = await ensureUserTokenAccount(mint, creator, {
+            assumeMissing: true,
+            tokenProgram: TOKEN_2022_PROGRAM_ID,
+          });
+          const buyIx = buildBuyInstruction({
+            mint,
+            user: creator,
+            userToken,
+            treasury,
+            // create_launch_marketing set market.creator to this signer.
+            creator,
+            solIn: lamports,
+            minTokensOut: 0n,
+            proof: [],
+            tokenProgram: TOKEN_2022_PROGRAM_ID,
+          });
+          // vault_token → creator's ATA, signed by the vault authority PDA —
+          // the source owner the hook keys its row on (it has none, so the
+          // hook passes), and the accounts must be present for Token-2022 to
+          // invoke it at all.
+          await appendHookAccounts(
+            connection,
+            buyIx,
+            mint,
+            deriveSigmaVault(mint)[0],
+            userToken,
+            deriveSigmaVaultAuthority(mint)[0]
+          );
+          firstBuy = { signature: await sendInstructions([...setupIxs, buyIx], wallet.address, []) };
+        } catch (e) {
+          const code =
+            e instanceof TxError
+              ? e.code
+              : typeof (e as { code?: unknown }).code === "string"
+                ? (e as { code: string }).code
+                : "UNKNOWN";
+          firstBuy = { error: (e as Error).message, code };
+        }
+      }
+      return {
+        signature,
+        mint: mint.toBase58(),
+        tradingStartsAt,
+        ...(firstBuy ? { firstBuy } : {}),
+      };
+    },
+    [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
+  );
+
+  const createGoldLaunch = useCallback(
+    async (mintKeypair: Keypair, args: CreateGoldLaunchArgs): Promise<SigmaTxResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      // The Gold program id is an account of the launch instruction and the
+      // seed of its PDAs; the builder refuses too, but naming the env key
+      // here is what the create form shows.
+      if (!isGoldProgramConfigured()) {
+        throw new TxError({
+          message:
+            "The sigma-gold program is not deployed on this cluster " +
+            "(NEXT_PUBLIC_SIGMA_GOLD_PROGRAM_ID), so a Gold launch cannot be created.",
+          code: "GOLD_NOT_DEPLOYED",
+        });
+      }
+      const creator = new PublicKey(wallet.address);
+      const mint = mintKeypair.publicKey;
+      const delaySeconds = args.delaySeconds ?? 0;
+      const lamports = BigInt(Math.round((args.firstBuySol ?? 0) * LAMPORTS_PER_SOL));
+      if (delaySeconds > 0 && lamports > 0n) {
+        throw new TxError({
+          message:
+            "A launch timer and an atomic first buy cannot be combined: the " +
+            "market is closed until the timer ends, so the first buy would " +
+            "revert and cancel the launch with it. Set one or the other.",
+          code: "DELAY_WITH_FIRST_BUY",
+        });
+      }
+      const whitelistRoot = args.whitelistRoot ?? null;
+      const mode =
+        args.kind === "FAIR_LAUNCH"
+          ? LAUNCH_MODE_FAIR_LAUNCH
+          : whitelistRoot
+            ? LAUNCH_MODE_PRESALE_WHITELIST
+            : LAUNCH_MODE_PRESALE_FIXED;
+      // The program refuses PresaleFixed (a fixed raise charges no trade fee,
+      // so there is no creator leg to reflect); say so before the prompt.
+      if (mode === LAUNCH_MODE_PRESALE_FIXED) {
+        throw new TxError({
+          message:
+            "A Gold launch reflects the creator's trade fee to holders, and a fixed-raise " +
+            "presale charges no trade fee. Use Gold with a Fair Launch or a whitelist presale.",
+          code: "GOLD_FIXED_RAISE",
+        });
+      }
+      const [market] = deriveSigmaMarket(mint);
+      const space = getMintLen([ExtensionType.TransferHook]);
+      let rent: number;
+      try {
+        rent = await connection.getMinimumBalanceForRentExemption(space, "confirmed");
+      } catch (e) {
+        throw new TxError({
+          message: `RPC unreachable reading rent: ${(e as Error).message}`,
+          code: "RPC_FAILED",
+        });
+      }
+      const instructions: TransactionInstruction[] = [
+        // One CPI fewer than the marketing launch, the same order of
+        // magnitude; the shared ceiling keeps the priority-fee maths in one place.
+        ComputeBudgetProgram.setComputeUnitLimit({ units: MARKETING_LAUNCH_COMPUTE_UNITS }),
+        SystemProgram.createAccount({
+          fromPubkey: creator,
+          newAccountPubkey: mint,
+          space,
+          lamports: rent,
+          programId: TOKEN_2022_PROGRAM_ID,
+        }),
+        // Authority None (PublicKey.default): nobody can ever repoint the hook.
+        createInitializeTransferHookInstruction(mint, PublicKey.default, goldProgramId(), TOKEN_2022_PROGRAM_ID),
+        createInitializeMint2Instruction(mint, LAUNCH_TOKEN_DECIMALS, market, null, TOKEN_2022_PROGRAM_ID),
+        buildCreateLaunchGoldInstruction({
+          mint,
+          creator,
+          mode,
+          whitelistRoot: whitelistRoot ?? ZERO_WHITELIST_ROOT,
+          delaySeconds,
+          hourUtc: args.hourUtc,
+        }),
+      ];
+      const signature = await sendInstructions(instructions, wallet.address, [mintKeypair]);
+      const tradingStartsAt = await readTradingStartsAt(connection, mint);
+
+      // The first buy is a second transaction for the same packet-size reason
+      // as the marketing launch (see createMarketingLaunch). The gold hook's
+      // accounts are derived locally, so the buyer's ATA may be created in
+      // this same transaction — the resolver never has to read it.
+      let firstBuy: SigmaTxResult["firstBuy"];
+      if (lamports > 0n) {
+        try {
+          const treasury = await requireTreasury(connection);
+          const { userToken, setupIxs } = await ensureUserTokenAccount(mint, creator, {
+            assumeMissing: true,
+            tokenProgram: TOKEN_2022_PROGRAM_ID,
+          });
+          const buyIx = buildBuyInstruction({
+            mint,
+            user: creator,
+            userToken,
+            treasury,
+            creator,
+            solIn: lamports,
+            minTokensOut: 0n,
+            proof: [],
+            tokenProgram: TOKEN_2022_PROGRAM_ID,
+          });
+          // vault_token → the creator's ATA: source owner the vault authority
+          // PDA (no row), destination owner the creator. These same accounts
+          // are what the launchpad reads the Gold vault from.
+          appendGoldHookAccounts(buyIx, mint, deriveSigmaVaultAuthority(mint)[0], creator);
+          firstBuy = { signature: await sendInstructions([...setupIxs, buyIx], wallet.address, []) };
+        } catch (e) {
+          const code =
+            e instanceof TxError
+              ? e.code
+              : typeof (e as { code?: unknown }).code === "string"
+                ? (e as { code: string }).code
+                : "UNKNOWN";
+          firstBuy = { error: (e as Error).message, code };
+        }
+      }
+      return {
+        signature,
+        mint: mint.toBase58(),
+        tradingStartsAt,
+        ...(firstBuy ? { firstBuy } : {}),
+      };
+    },
+    [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
+  );
+
   const buy = useCallback(
     async (
       mint: PublicKey,
@@ -945,7 +1641,13 @@ export function useSigma(): UseSigmaApi {
         requireTreasury(connection),
         requireCreator(connection, mint),
       ]);
-      const { userToken, setupIxs } = await ensureUserTokenAccount(mint, user);
+      // Which program owns the mint decides the ATA address and the
+      // token_program slot; whether it is hooked decides the extra accounts.
+      const mintInfo = await readMintInfoOrLegacy(connection, mint);
+      requireKnownHook(mintInfo, mint);
+      const { userToken, setupIxs } = await ensureUserTokenAccount(mint, user, {
+        tokenProgram: mintInfo.tokenProgram,
+      });
       const ix = buildBuyInstruction({
         mint,
         user,
@@ -954,6 +1656,7 @@ export function useSigma(): UseSigmaApi {
         creator: marketCreator,
         solIn: lamports,
         minTokensOut: opts.minTokensOut ?? 0n,
+        tokenProgram: mintInfo.tokenProgram,
         // WHITELIST PROOF (founder 2026-08-30). A FairLaunch or PresaleFixed
         // market takes an empty proof; a PresaleWhitelist market REJECTS one
         // (lib.rs:255-262 verifies against Market.whitelist_root), so now that
@@ -966,6 +1669,28 @@ export function useSigma(): UseSigmaApi {
         // than on our say-so.
         proof: await fetchWhitelistProof(mint.toBase58(), user.toBase58()),
       });
+      // A buy moves tokens vault_token → user_token, signed by the vault
+      // authority PDA — that PDA is the source OWNER the hook keys its row
+      // on (it has none, so the hook passes), and the accounts must still be
+      // present for Token-2022 to invoke it at all.
+      if (mintInfo.hooked) {
+        await appendHookAccounts(
+          connection,
+          ix,
+          mint,
+          deriveSigmaVault(mint)[0],
+          userToken,
+          deriveSigmaVaultAuthority(mint)[0]
+        );
+      } else if (isGoldHookProgram(mintInfo.hookProgram)) {
+        // A Gold mint's hook wants its config, vault and the two OWNERS' rows
+        // — derived locally, so no RPC and no ATA that must already exist.
+        // The launchpad reads the Gold vault out of these same accounts to
+        // route the creator leg (find_gold_route); without them a Gold buy
+        // is refused GoldAccountsMissing before any lamport moves. Owners,
+        // not token accounts: the vault authority PDA → the buyer.
+        appendGoldHookAccounts(ix, mint, deriveSigmaVaultAuthority(mint)[0], user);
+      }
       const signature = await sendInstructions(
         [...setupIxs, ix],
         wallet.address,
@@ -990,7 +1715,9 @@ export function useSigma(): UseSigmaApi {
         requireTreasury(connection),
         requireCreator(connection, mint),
       ]);
-      const userToken = getAssociatedTokenAddressSync(mint, user);
+      const mintInfo = await readMintInfoOrLegacy(connection, mint);
+      requireKnownHook(mintInfo, mint);
+      const userToken = getAssociatedTokenAddressSync(mint, user, false, mintInfo.tokenProgram);
       const ix = buildSellInstruction({
         mint,
         user,
@@ -999,14 +1726,48 @@ export function useSigma(): UseSigmaApi {
         creator: marketCreator,
         tokensIn,
         minSolOut: opts.minSolOut ?? 0n,
+        tokenProgram: mintInfo.tokenProgram,
       });
+      const instructions: TransactionInstruction[] = [];
+      let paperHandsTax: SigmaTxResult["paperHandsTax"];
+      if (mintInfo.hooked) {
+        // ── PAPER-HANDS PREPAY (spec §7.3) — see buildPaperHandsPrepay ──
+        // A sell is an outflow from the seller, so the hook measures it; the
+        // shared helper quotes, refuses an unaffordable sell-all by name, and
+        // hands back `pay_paper_hands_tax` to go BEFORE the sell. The tax
+        // comes out of the seller's balance ON TOP of `tokensIn`, and the
+        // result carries the figures for the caller to show. A wallet that
+        // never claimed gets no quote and no extra instruction.
+        const prepay = await buildPaperHandsPrepay(connection, {
+          mint,
+          user,
+          userToken,
+          amount: tokensIn,
+          tokenProgram: mintInfo.tokenProgram,
+        });
+        instructions.push(...prepay.ixs);
+        paperHandsTax = prepay.paperHandsTax;
+        // The sell itself: user_token → vault_token, owner = the seller.
+        await appendHookAccounts(connection, ix, mint, userToken, deriveSigmaVault(mint)[0], user);
+      } else if (isGoldHookProgram(mintInfo.hookProgram)) {
+        // user_token → vault_token: the seller → the vault authority PDA.
+        // No paper-hands prepay — that tax is a Marketing Allocation rule
+        // and a Gold mint carries no marketing row (one hook per mint, D2a);
+        // the `else` keeps the quote from ever running against one.
+        appendGoldHookAccounts(ix, mint, user, deriveSigmaVaultAuthority(mint)[0]);
+      }
+      instructions.push(ix);
       const signature = await sendInstructions(
-        [ix],
+        instructions,
         wallet.address,
         [],
         opts.execution
       );
-      return { signature, mint: mint.toBase58() };
+      return {
+        signature,
+        mint: mint.toBase58(),
+        ...(paperHandsTax ? { paperHandsTax } : {}),
+      };
     },
     [wallet.address, sendInstructions, connection]
   );
@@ -1018,15 +1779,319 @@ export function useSigma(): UseSigmaApi {
       const user = new PublicKey(wallet.address);
       // Presale contributors paid SOL only — their token ATA usually
       // doesn't exist yet when they come to claim.
-      const { userToken, setupIxs } = await ensureUserTokenAccount(mint, user);
-      const ix = buildClaimPresaleInstruction({ mint, user, userToken });
+      const mintInfo = await readMintInfoOrLegacy(connection, mint);
+      requireKnownHook(mintInfo, mint);
+      const { userToken, setupIxs } = await ensureUserTokenAccount(mint, user, {
+        tokenProgram: mintInfo.tokenProgram,
+      });
+      const ix = buildClaimPresaleInstruction({
+        mint,
+        user,
+        userToken,
+        tokenProgram: mintInfo.tokenProgram,
+      });
+      // vault_token → user_token, signed by the vault authority: same shape
+      // as a buy, same hook accounts.
+      if (mintInfo.hooked) {
+        await appendHookAccounts(
+          connection,
+          ix,
+          mint,
+          deriveSigmaVault(mint)[0],
+          userToken,
+          deriveSigmaVaultAuthority(mint)[0]
+        );
+      } else if (isGoldHookProgram(mintInfo.hookProgram)) {
+        // Gold: the vault authority PDA → the claimant, as a Gold buy.
+        appendGoldHookAccounts(ix, mint, deriveSigmaVaultAuthority(mint)[0], user);
+      }
       const signature = await sendInstructions(
         [...setupIxs, ix],
         wallet.address
       );
       return { signature, mint: mint.toBase58() };
     },
-    [wallet.address, sendInstructions, ensureUserTokenAccount]
+    [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
+  );
+
+  /* ── Big Red ────────────────────────────────────────────── */
+  //
+  // The creator's buyback, wired to the deployed program (spec §1.3 / §6.4).
+  // Every action reads the chain FIRST — Market, BigRedState, the vault, the
+  // QuoteConfig probe, the DEX pool and config, in one batched call — and runs
+  // planBigRedFire, the pure mirror of execute_big_red's gates, so a refusal
+  // names the real reason before the wallet prompt instead of the program's
+  // error code after a signature. The dashboard panel shows the same plan
+  // from /api/launchpad/[mint]/bigred, which runs the same function.
+
+  const readBigRed = useCallback(
+    async (mint: PublicKey): Promise<BigRedChainView> => {
+      let read: BigRedChainRead;
+      try {
+        read = await readBigRedChainView(connection, mint);
+      } catch (e) {
+        throw new TxError({
+          message: `RPC unreachable: ${(e as Error).message}`,
+          code: "RPC_FAILED",
+        });
+      }
+      if (read.ok) return read.view;
+      switch (read.reason) {
+        case "MARKET_NOT_FOUND":
+          throw new TxError({
+            message: `No on-chain market for mint ${mint.toBase58()}.`,
+            code: "MARKET_NOT_FOUND",
+          });
+        case "BIG_RED_STATE_MISSING":
+          throw new TxError({
+            message:
+              "This launch has no Big Red state account on chain — it predates Big Red, so it cannot be configured or fired.",
+            code: "BIG_RED_STATE_MISSING",
+          });
+        case "QUOTE_CONFIG_UNREADABLE":
+          throw new TxError({
+            message:
+              "This market's QuoteConfig could not be decoded; refusing to guess its denomination.",
+            code: "QUOTE_CONFIG_UNREADABLE",
+          });
+      }
+    },
+    [connection]
+  );
+
+  const configureBigRed = useCallback(
+    async (
+      mint: PublicKey,
+      args: { enabled: boolean; buybackBps: number; targetSol: bigint }
+    ): Promise<SigmaTxResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      // The product's slider (spec D5), refused here so a value the create form
+      // would not have offered cannot reach the chain from any other caller.
+      // Disabling takes any split — the program stores it inertly.
+      if (
+        args.enabled &&
+        (!Number.isInteger(args.buybackBps) ||
+          args.buybackBps < BIG_RED_BUYBACK_BPS_MIN ||
+          args.buybackBps > BIG_RED_BUYBACK_BPS_MAX)
+      ) {
+        throw new TxError({
+          message:
+            `The buyback split must be between ${BIG_RED_BUYBACK_BPS_MIN / 100}/${100 - BIG_RED_BUYBACK_BPS_MIN / 100} ` +
+            `and ${BIG_RED_BUYBACK_BPS_MAX / 100}/${100 - BIG_RED_BUYBACK_BPS_MAX / 100} (buyback/liquidity).`,
+          code: "BIG_RED_SPLIT_OUT_OF_RANGE",
+        });
+      }
+      const { market, state } = await readBigRed(mint);
+      if (market.creator !== wallet.address) {
+        throw new TxError({
+          message: "Only the token's creator can configure Big Red.",
+          code: "BIG_RED_NOT_CREATOR",
+        });
+      }
+      // D1: one destination per launch. A Gold market has a BigRedState too
+      // (create_launch_gold inits it through the shared open_market writer),
+      // so readBigRed cannot tell the two apart — and the program's GoldMarket
+      // refusal fires only when the mint rides as a remaining account (the
+      // builder now sends it; lib.rs refuse_gold_mint_if_passed). Mirror that
+      // gate here, off the mint's TransferHook, so the creator reads the
+      // reason before the wallet prompt rather than a program error after
+      // signing. Disabling is always allowed: it is the way back off.
+      if (args.enabled) {
+        const mintInfo = await readMintInfoOrLegacy(connection, mint);
+        if (isGoldHookProgram(mintInfo.hookProgram)) {
+          throw new TxError({
+            message:
+              "This is a Gold launch — its creator fee already reflects to holders on every trade, " +
+              "so Big Red cannot be enabled on it. The destination was chosen at creation.",
+            code: "GOLD_MARKET",
+          });
+        }
+      }
+      // configure_big_red's own gate (lib.rs: `auto_fired && target_sol != 0`
+      // → BigRedAutoAlreadyFired), mirrored here so the refusal lands before
+      // the signature. execute_big_red latches `auto_fired` and never zeroes
+      // `target_sol`, so a caller that echoes the chain's target back after
+      // the one-shot would be refused by the program after the creator has
+      // signed — and a Disable that fails that way also walls off Reclaim.
+      if (state.autoFired && args.targetSol !== 0n) {
+        throw new TxError({
+          message:
+            "The automatic trigger has already fired for this token — it is one-shot. " +
+            "Configure with the trigger cleared (target 0): the split and enable/disable still apply, and manual fires still work.",
+          code: "BIG_RED_AUTO_ALREADY_FIRED",
+        });
+      }
+      const ix = buildConfigureBigRedInstruction({
+        mint,
+        creator: new PublicKey(wallet.address),
+        enabled: args.enabled,
+        buybackBps: args.buybackBps,
+        targetSol: args.targetSol,
+      });
+      const signature = await sendInstructions([ix], wallet.address);
+      return { signature, mint: mint.toBase58() };
+    },
+    [wallet.address, sendInstructions, readBigRed, connection]
+  );
+
+  const topUpBigRed = useCallback(
+    async (mint: PublicKey, amount: bigint): Promise<SigmaTxResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      if (amount <= 0n) {
+        throw new TxError({ message: "Enter an amount above zero.", code: "AMOUNT_TOO_SMALL" });
+      }
+      const { quote } = await readBigRed(mint);
+      const ix = buildTopUpBigRedInstruction({
+        mint,
+        payer: new PublicKey(wallet.address),
+        amount,
+        quote,
+      });
+      const signature = await sendInstructions([ix], wallet.address);
+      return { signature, mint: mint.toBase58() };
+    },
+    [wallet.address, sendInstructions, readBigRed]
+  );
+
+  const executeBigRed = useCallback(
+    async (mint: PublicKey): Promise<SigmaTxResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      if (!isBigRedConfigured()) {
+        // The fire names the DEX program and its PDAs; with the id at the
+        // sentinel those derive under the System Program.
+        throw new TxError({
+          message:
+            "The Sigma DEX program id is not configured (NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID), so Big Red cannot fire against the pool.",
+          code: "BIG_RED_NOT_CONFIGURED",
+        });
+      }
+      const view = await readBigRed(mint);
+      const { market, plan, dexConfig, quote } = view;
+      if (!dexConfig) {
+        throw new TxError({
+          message: "The DEX config account could not be read, so the fire's treasury account is unknown.",
+          code: "DEX_CONFIG_UNREADABLE",
+        });
+      }
+      // Which path will the program take for THIS wallet? AUTO is permissionless;
+      // MANUAL needs the creator or the config authority. Refuse with the gate's
+      // own sentence rather than let the program say Unauthorized/Underfunded.
+      let isAuthority = false;
+      if (market.creator !== wallet.address) {
+        try {
+          isAuthority = (await fetchSigmaConfig(connection))?.authority === wallet.address;
+        } catch {
+          isAuthority = false;
+        }
+      }
+      const isKeeper = market.creator === wallet.address || isAuthority;
+      if (!isKeeper && !plan.canAutoFire) {
+        throw new TxError({
+          message:
+            "Only the token's creator can fire Big Red manually. " +
+            (plan.autoBlockers.length > 0
+              ? `Automatic fire is not available: ${describeBigRedBlocker(plan.autoBlockers[0]!)}`
+              : ""),
+          code: "BIG_RED_NOT_CREATOR",
+        });
+      }
+      if (isKeeper && !plan.canManualFire && !plan.canAutoFire) {
+        throw new TxError({
+          message: plan.manualBlockers.map(describeBigRedBlocker).join(" "),
+          code: "BIG_RED_NOT_FIREABLE",
+        });
+      }
+      const mintInfo = await readMintInfoOrLegacy(connection, mint);
+      requireKnownHook(mintInfo, mint);
+      const creator = new PublicKey(market.creator);
+      const ix = buildExecuteBigRedInstruction({
+        mint,
+        creator,
+        cranker: new PublicKey(wallet.address),
+        dexTreasury: new PublicKey(dexConfig.treasury),
+        tokenProgram: mintInfo.tokenProgram,
+        quote,
+      });
+      if (mintInfo.hooked) {
+        // BOTH rows — the pool's for the two swaps, the vault's for the LP
+        // deposit. See buildExecuteBigRedInstruction's docblock.
+        await appendBigRedFireHookAccounts(connection, ix, {
+          mint,
+          creator,
+          tokenProgram: mintInfo.tokenProgram,
+        });
+      }
+      // A fire is two DEX swaps, an add_liquidity and up to five transfers (plus
+      // the hook on each on a hooked mint) — far past the 200k default. The
+      // suites send it under 400k–800k; 600k is the house figure for a
+      // multi-program instruction.
+      const signature = await sendInstructions(
+        [ComputeBudgetProgram.setComputeUnitLimit({ units: BIG_RED_FIRE_COMPUTE_UNITS }), ix],
+        wallet.address
+      );
+      return { signature, mint: mint.toBase58() };
+    },
+    [wallet.address, sendInstructions, readBigRed, connection]
+  );
+
+  const reclaimBigRed = useCallback(
+    async (mint: PublicKey): Promise<SigmaTxResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      const { market, plan, quote } = await readBigRed(mint);
+      if (market.creator !== wallet.address) {
+        throw new TxError({
+          message: "Only the token's creator can reclaim the Big Red pot.",
+          code: "BIG_RED_NOT_CREATOR",
+        });
+      }
+      if (!plan.reclaimable) {
+        throw new TxError({
+          message:
+            "The pot cannot be reclaimed while Big Red is enabled on a live pool — fire it, or disable Big Red first.",
+          code: "BIG_RED_NOT_RECLAIMABLE",
+        });
+      }
+      const mintInfo = await readMintInfoOrLegacy(connection, mint);
+      requireKnownHook(mintInfo, mint);
+      const creator = new PublicKey(wallet.address);
+      const [vault] = deriveBigRedVault(mint);
+      const [lpMint] = deriveDexLpMint(mint);
+      // The residue slots are `associated_token::` accounts that must EXIST to
+      // deserialize, so each is passed only when the vault's ATA is on chain.
+      const vaultToken = getAssociatedTokenAddressSync(mint, vault, true, mintInfo.tokenProgram);
+      const vaultLp = getAssociatedTokenAddressSync(lpMint, vault, true, mintInfo.tokenProgram);
+      let residue = { tokens: false, lp: false };
+      try {
+        const [vt, vl] = await connection.getMultipleAccountsInfo([vaultToken, vaultLp], "confirmed");
+        residue = { tokens: vt !== null, lp: vl !== null };
+      } catch (e) {
+        throw new TxError({
+          message: `RPC unreachable: ${(e as Error).message}`,
+          code: "RPC_FAILED",
+        });
+      }
+      const ix = buildReclaimBigRedInstruction({
+        mint,
+        creator,
+        tokenProgram: mintInfo.tokenProgram,
+        residue,
+        quote,
+      });
+      if (mintInfo.hooked && residue.tokens) {
+        await appendBigRedReclaimHookAccounts(connection, ix, {
+          mint,
+          creator,
+          tokenProgram: mintInfo.tokenProgram,
+        });
+      }
+      const signature = await sendInstructions([ix], wallet.address);
+      return { signature, mint: mint.toBase58() };
+    },
+    [wallet.address, sendInstructions, readBigRed, connection]
   );
 
   /* ── Read side ──────────────────────────────────────────── */
@@ -1130,6 +2195,8 @@ export function useSigma(): UseSigmaApi {
     },
     createPumpMax,
     createFairLaunch,
+    createMarketingLaunch,
+    createGoldLaunch,
     buy,
     sell,
     claimPresale,
@@ -1137,6 +2204,12 @@ export function useSigma(): UseSigmaApi {
     quoteSell,
     fetchMarket,
     fetchContribution,
+    // Big Red
+    configureBigRed,
+    topUpBigRed,
+    executeBigRed,
+    reclaimBigRed,
+    readBigRed,
   };
 }
 

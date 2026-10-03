@@ -498,42 +498,44 @@ console.log("\n── 5d. Every bound the treasury report has is REPORTED ──
   }
 }
 
-console.log("\n── 5e. Cashback is refused where no program pays it ──");
+console.log("\n── 5e. Cashback is the default destination, not a refusal ──");
 {
-  // computeTradeFeesForTier zeroes the creator leg and renders that share as
-  // "cashback to traders" — while split_trade_fee pays market.creator their
-  // full 0.50% on every trade. A repo-wide grep of programs/ for "cashback"
-  // returns nothing: no program has ever paid one. The refusal used to sit
-  // inside the Robinhood branch, so a SOLANA launch with it on went through.
+  // ⚠️ DELIBERATELY INVERTED (docs/TOKEN_CONTRACTS_SPEC.md §1.1, §6.2). This
+  // section used to pin a REFUSAL: the create flow threw on `cashback` because
+  // computeTradeFeesForTier once re-labelled the creator leg "cashback to
+  // traders" while split_trade_fee paid the creator in full. The display lie
+  // is long fixed (verify:fees §4c still pins that no program pays a rebate),
+  // and Cashback now means what the chain does by default — the creator leg
+  // routes to the creator, nothing else — so it is the destination radio's
+  // DEFAULT (D1: Cashback · Gold · Big Red, exactly one). A refusal of the
+  // default would refuse every plain launch.
   const form = strip(read("src/components/launchpad/LaunchCreateInline.tsx"));
-  const robinhoodBranch = form.slice(form.indexOf("if (isRobinhood) {"));
   check(
-    /if \(cashback\) \{[\s\S]{0,300}?setError\([\s\S]{0,200}?return;/.test(form),
-    "the create flow REFUSES cashback outright"
+    /useState<FeeDestination>\(\s*"cashback"\s*\)/.test(form),
+    "the destination radio's initial state is \"cashback\" — the plain default"
   );
   check(
-    form.indexOf("if (cashback) {") < form.indexOf("if (isRobinhood) {"),
-    "and does so BEFORE the chain branch, so Solana is refused too"
+    /type FeeDestination = "cashback" \| "gold" \| "bigRed"/.test(form),
+    "and the destination is one of exactly three (D1)"
   );
-  // ⚠️ AND IT MUST BE ON THE SUBMIT PATH. The two checks above prove a refusal
-  // exists SOMEWHERE in a 2,700-line file and that its first occurrence
-  // textually precedes the first `if (isRobinhood) {`. Neither names the
-  // function it has to run in. A refusal sitting in a helper nothing calls
-  // satisfies both, and the flag is written by the API either way — which is
-  // why the server-side gate exists (see verify:fees §4c). Bind it to
-  // handleSubmit's body.
-  {
-    const subStart = form.search(/(async )?function handleSubmit|const handleSubmit/);
-    const body = subStart < 0 ? "" : form.slice(subStart, subStart + 6000);
-    check(subStart >= 0, "the submit handler was located");
-    check(
-      /if \(cashback\) \{/.test(body),
-      "and the cashback refusal is INSIDE it, not merely somewhere in the file"
-    );
-  }
+  // The refusal is GONE from the submit path — the thing §5e used to assert.
+  const subStart = form.search(/(async )?function handleSubmit|const handleSubmit/);
+  const body = subStart < 0 ? "" : form.slice(subStart, subStart + 8000);
+  check(subStart >= 0, "the submit handler was located");
   check(
-    !/unsupported\.push\("Cashback"\)/.test(robinhoodBranch),
-    "with no chain-specific copy left behind"
+    !/if \(cashback\) \{[\s\S]{0,300}?setError\(/.test(body),
+    "and it no longer refuses cashback — the default destination submits"
+  );
+  check(
+    !/unsupported\.push\("Cashback"\)/.test(form),
+    "with no chain-specific refusal copy left behind"
+  );
+  // Picking a destination turns the others off — one-of, not three toggles.
+  check(
+    /setDestination\("cashback"\)/.test(form) &&
+      /setDestination\("gold"\)/.test(form) &&
+      /setDestination\("bigRed"\)/.test(form),
+    "and each card sets the ONE destination rather than its own boolean"
   );
 }
 

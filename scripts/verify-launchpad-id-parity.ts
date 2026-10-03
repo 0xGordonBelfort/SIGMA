@@ -125,6 +125,18 @@ const BUILD_COUPLED: { file: string; what: string; re: RegExp; why: string }[] =
     why: "gates seed_pool via seeds::program — a graduating market's migrate CPI is rejected, on a one-shot path",
   },
   {
+    file: "programs/sigma-marketing/src/constants.rs",
+    what: "sigma-marketing LAUNCHPAD_PROGRAM_ID (compiled cross-pin)",
+    re: new RegExp(`pub const LAUNCHPAD_PROGRAM_ID: Pubkey\\s*=\\s*pubkey!\\("(${B58})"\\)`),
+    why: "create_allocation authenticates the Market PDA under this id — stale, every launchpad coin falls to the authority-only path and refuses its own founder with NotFounder",
+  },
+  {
+    file: "programs/sigma-gold/src/constants.rs",
+    what: "sigma-gold LAUNCHPAD_PROGRAM_ID (compiled cross-pin)",
+    re: new RegExp(`pub const LAUNCHPAD_PROGRAM_ID: Pubkey\\s*=\\s*pubkey!\\("(${B58})"\\)`),
+    why: "`initialize` admits only the Market PDA signing under this id — stale, every create_launch_gold fails its CPI with a seeds violation",
+  },
+  {
     file: "Anchor.toml",
     what: "[programs.localnet] sigma_launchpad",
     re: new RegExp(`^sigma_launchpad = "(${B58})"`, "m"),
@@ -378,6 +390,46 @@ console.log("\n── §F · the deploy keypair is not a superseded one ──")
     }
     check(checked > 0, `  └ ${checked} built crate(s) had their deploy keypair read`,
       "target/deploy exists but no crate keypair was readable — this section proved nothing");
+  }
+}
+
+// ═══ §G · the Gold program's id, pinned in three places ═════════════════════
+// The same cross-pin shape as §B, pointing the other way: sigma-gold declares
+// its id, and the launchpad (a crate dependency, but pinned as TEXT so this
+// gate reads it without a build), the DEX (no crate dependency — the id is how
+// it admits the hook and finds the vault) and Anchor.toml each restate it.
+// Any one of them stale is a trade that routes the creator leg to a vault
+// nobody owns, or a graduation refused as a foreign hook.
+console.log("\n── §G · the Gold program id is pinned equal across its three readers ──");
+{
+  const goldLib = read("programs/sigma-gold/src/lib.rs");
+  const GOLD_DECLARED = new RegExp(`declare_id!\\("(${B58})"\\)`).exec(goldLib)?.[1] ?? null;
+  check(GOLD_DECLARED !== null, "sigma-gold declare_id! is readable");
+  if (GOLD_DECLARED !== null) {
+    console.log(`        gold declare_id = ${GOLD_DECLARED}`);
+    const GOLD_PINS: { file: string; what: string; re: RegExp }[] = [
+      {
+        file: "programs/sigma-launchpad/src/constants.rs",
+        what: "sigma-launchpad GOLD_PROGRAM_ID",
+        re: new RegExp(`pub const GOLD_PROGRAM_ID: anchor_lang::prelude::Pubkey\\s*=\\s*anchor_lang::pubkey!\\("(${B58})"\\)`),
+      },
+      {
+        file: "programs/sigma-dex/src/constants.rs",
+        what: "sigma-dex GOLD_PROGRAM_ID",
+        re: new RegExp(`pub const GOLD_PROGRAM_ID: Pubkey\\s*=\\s*pubkey!\\("(${B58})"\\)`),
+      },
+      {
+        file: "Anchor.toml",
+        what: "[programs.localnet] sigma_gold",
+        re: new RegExp(`^sigma_gold = "(${B58})"`, "m"),
+      },
+    ];
+    for (const s of GOLD_PINS) {
+      const found = s.re.exec(read(s.file))?.[1] ?? null;
+      check(found !== null, `${s.file} — ${s.what} is readable`, "pattern did not match; if the constant was renamed, update this gate");
+      if (found === null) continue;
+      check(found === GOLD_DECLARED, `${s.file} — ${s.what} == gold declare_id`, `gold declares ${GOLD_DECLARED}, this says ${found}`);
+    }
   }
 }
 

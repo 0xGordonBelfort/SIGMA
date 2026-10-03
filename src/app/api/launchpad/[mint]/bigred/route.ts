@@ -1,0 +1,254 @@
+// /api/launchpad/[mint]/bigred — the CHAIN's view of a launch's Big Red,
+// read-only. The dashboard's Big Red panel renders from this and nothing else:
+// the pot is the vault's balance, the split is BigRedState.buyback_bps, the
+// AUTO latch is BigRedState.auto_fired, the trigger is target_sol, and every
+// disabled button's reason is the program's own gate (planBigRedFire), so the
+// panel can never show a number the chain does not hold.
+//
+// WHY A ROUTE AND NOT A CLIENT READ. The dashboard page is server-rendered
+// from TokenLaunch rows and the panel used to fill the split with a literal 50
+// and the pot with 0 — a confident number backed by no data. The panel already
+// fetched nothing itself, and the holders table beside it reads through a
+// per-mint route with a short cache, so this follows that pattern: one shared
+// decoder (src/lib/solana/programs.ts readBigRedChainView — the same function
+// the keeper and the hook use), one RPC batch per mint per TTL.
+//
+// HONEST STATES, not zeros. A fixture mint, an unconfigured program id, a
+// market this cluster has never seen, or a failed RPC read each answer with
+// `available: false` and a reason; the panel renders "unavailable" with that
+// reason rather than an empty pot. An RPC failure is a 503, because a 200
+// with fabricated figures is the failure this route exists to replace.
+//
+// NETWORK CAVEAT: getConnection() reads NEXT_PUBLIC_SOLANA_RPC_URL (devnet by
+// default, src/lib/solanaConfig.ts). The figures are that cluster's.
+
+import { NextResponse } from "next/server";
+import { PublicKey } from "@solana/web3.js";
+import { isEvmMintParam, isValidMintParam } from "@/lib/launchpad/mintParam";
+import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
+import { getConnection } from "@/lib/solanaConfig";
+import {
+  deriveBigRedVault,
+  isBigRedConfigured,
+  isSigmaConfigured,
+  missingProgramEnvKeys,
+  readBigRedChainView,
+  type BigRedBlocker,
+  type BigRedChainView,
+} from "@/lib/solana/programs";
+import { readMintTransferInfo } from "@/lib/marketing/client/hookAccounts";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+const CACHE_TTL_MS = 10_000;
+const MAX_CACHE_ENTRIES = 500;
+
+/** Why the chain view is not available. Rendered by the panel as copy. */
+export type BigRedUnavailableReason =
+  | "INVALID_MINT"
+  | "FIXTURE"
+  | "EVM_MINT"
+  | "PROGRAM_NOT_CONFIGURED"
+  | "MARKET_NOT_FOUND"
+  | "BIG_RED_STATE_MISSING"
+  | "QUOTE_CONFIG_UNREADABLE"
+  | "CHAIN_READ_FAILED";
+
+/** The chain view, with every u64 as a decimal string (JSON has no bigint). */
+export interface BigRedViewPayload {
+  creator: string;
+  marketStatus: "active" | "graduated";
+  migrated: boolean;
+  state: {
+    enabled: boolean;
+    /** The chain's split — the ONLY source for the panel's readout. */
+    buybackBps: number;
+    /** AUTO trigger, lamports of pool reserves; "0" = manual only. */
+    targetSol: string;
+    autoFired: boolean;
+  };
+  denomination: "sol" | "quote";
+  quote: { quoteMint: string; quoteTokenProgram: string; decimals: number } | null;
+  pool: {
+    graduated: boolean;
+    largeCap: boolean;
+    solReserves: string;
+    tokenReserves: string;
+    lpMint: string;
+  } | null;
+  /** The DEX Config's treasury — the fire's `dex_treasury` slot. */
+  dexTreasury: string | null;
+  vault: { address: string; lamports: string; rentFloor: string };
+  pot: {
+    /** Above the rent floor (SOL market) or the quote vault's balance. */
+    raw: string;
+    /** 0.5% of pool depth, the per-fire clamp. */
+    depthCap: string;
+    /** What one fire would deploy now: min(raw, depthCap). */
+    fireable: string;
+  };
+  plan: {
+    thresholdMet: boolean;
+    canAutoFire: boolean;
+    autoBlockers: BigRedBlocker[];
+    manualFloor: string;
+    canManualFire: boolean;
+    manualBlockers: BigRedBlocker[];
+    reclaimable: boolean;
+  };
+  mintInfo: { tokenProgram: string; hooked: boolean; hookProgram: string | null; decimals: number };
+}
+
+export interface BigRedReadPayload {
+  mint: string;
+  available: boolean;
+  reason?: BigRedUnavailableReason;
+  /** Set with PROGRAM_NOT_CONFIGURED — the env keys to fill. */
+  missingEnvKeys?: string[];
+  /** Set with CHAIN_READ_FAILED — the RPC's message, for support. */
+  error?: string;
+  view?: BigRedViewPayload;
+  fetchedAt: string;
+}
+
+const cache = new Map<string, { at: number; payload: BigRedReadPayload }>();
+const inflight = new Map<string, Promise<BigRedReadPayload>>();
+
+function putCache(mint: string, payload: BigRedReadPayload) {
+  // Never cache a failed read — it would pin an error for the whole TTL.
+  if (payload.reason === "CHAIN_READ_FAILED") return;
+  if (cache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(mint, { at: Date.now(), payload });
+}
+
+function serialize(mint: PublicKey, view: BigRedChainView, mintInfo: BigRedViewPayload["mintInfo"]): BigRedViewPayload {
+  const { market, state, quote, quoteDecimals, pool, dexConfig, plan, rentFloor, vaultLamports } = view;
+  return {
+    creator: market.creator,
+    marketStatus: market.status,
+    migrated: market.migrated,
+    state: {
+      enabled: state.enabled,
+      buybackBps: state.buybackBps,
+      targetSol: state.targetSol.toString(),
+      autoFired: state.autoFired,
+    },
+    denomination: quote ? "quote" : "sol",
+    quote: quote
+      ? {
+          quoteMint: quote.quoteMint.toBase58(),
+          quoteTokenProgram: quote.quoteTokenProgram.toBase58(),
+          decimals: quoteDecimals ?? 0,
+        }
+      : null,
+    pool: pool
+      ? {
+          graduated: pool.graduated,
+          largeCap: pool.largeCap,
+          solReserves: pool.solReserves.toString(),
+          tokenReserves: pool.tokenReserves.toString(),
+          lpMint: pool.lpMint,
+        }
+      : null,
+    dexTreasury: dexConfig?.treasury ?? null,
+    vault: {
+      address: deriveBigRedVault(mint)[0].toBase58(),
+      lamports: vaultLamports.toString(),
+      rentFloor: rentFloor.toString(),
+    },
+    pot: {
+      raw: plan.rawPot.toString(),
+      depthCap: plan.depthCap.toString(),
+      fireable: plan.pot.toString(),
+    },
+    plan: {
+      thresholdMet: plan.thresholdMet,
+      canAutoFire: plan.canAutoFire,
+      autoBlockers: plan.autoBlockers,
+      manualFloor: plan.manualFloor.toString(),
+      canManualFire: plan.canManualFire,
+      manualBlockers: plan.manualBlockers,
+      reclaimable: plan.reclaimable,
+    },
+    mintInfo,
+  };
+}
+
+async function readPayload(mintStr: string): Promise<BigRedReadPayload> {
+  const fetchedAt = new Date().toISOString();
+  if (!isSigmaConfigured() || !isBigRedConfigured()) {
+    // Say which keys, as the launchpad surfaces do; the panel shows them.
+    const missing = missingProgramEnvKeys().filter((k) => k.startsWith("NEXT_PUBLIC_SIGMA_PROGRAM_ID") || k === "NEXT_PUBLIC_PLATFORM_TREASURY");
+    if (!isBigRedConfigured()) missing.push("NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID");
+    return { mint: mintStr, available: false, reason: "PROGRAM_NOT_CONFIGURED", missingEnvKeys: missing, fetchedAt };
+  }
+  const mint = new PublicKey(mintStr);
+  const connection = getConnection();
+  const read = await readBigRedChainView(connection, mint);
+  if (!read.ok) return { mint: mintStr, available: false, reason: read.reason, fetchedAt };
+  // The mint's owner and hook, for the panel's fire path (hook accounts must
+  // be appended for a hooked mint). Immutable facts, cached per process.
+  const info = await readMintTransferInfo(connection, mint);
+  return {
+    mint: mintStr,
+    available: true,
+    view: serialize(mint, read.view, {
+      tokenProgram: info.tokenProgram.toBase58(),
+      hooked: info.hooked,
+      hookProgram: info.hookProgram?.toBase58() ?? null,
+      decimals: info.decimals,
+    }),
+    fetchedAt,
+  };
+}
+
+export async function GET(_req: Request, ctx: { params: Promise<{ mint: string }> }) {
+  const { mint } = await ctx.params;
+  const fetchedAt = new Date().toISOString();
+  if (!mint || !isValidMintParam(mint)) {
+    if (mint && isFixtureMint(mint)) {
+      // DEMO_MODE launches have no chain; say so rather than 404 or zeros.
+      return NextResponse.json<BigRedReadPayload>({ mint, available: false, reason: "FIXTURE", fetchedAt });
+    }
+    return NextResponse.json<BigRedReadPayload>(
+      { mint: mint ?? "", available: false, reason: "INVALID_MINT", fetchedAt },
+      { status: 400 }
+    );
+  }
+  if (isEvmMintParam(mint)) {
+    // Robinhood launches read their vault through useEvmBigRed (viem); this
+    // route decodes Solana accounts only.
+    return NextResponse.json<BigRedReadPayload>({ mint, available: false, reason: "EVM_MINT", fetchedAt });
+  }
+
+  const hit = cache.get(mint);
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return NextResponse.json(hit.payload);
+
+  let pending = inflight.get(mint);
+  if (!pending) {
+    pending = readPayload(mint).finally(() => inflight.delete(mint));
+    inflight.set(mint, pending);
+  }
+  try {
+    const payload = await pending;
+    putCache(mint, payload);
+    return NextResponse.json(payload);
+  } catch (e) {
+    // The RPC did not answer. Not cached, not 200: the panel shows
+    // "unavailable" with the message, never a zero pot.
+    return NextResponse.json<BigRedReadPayload>(
+      {
+        mint,
+        available: false,
+        reason: "CHAIN_READ_FAILED",
+        error: e instanceof Error ? e.message : String(e),
+        fetchedAt,
+      },
+      { status: 503 }
+    );
+  }
+}

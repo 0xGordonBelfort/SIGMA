@@ -83,7 +83,9 @@ interface MockSpec {
   liveMode?: "video" | "audio";
   /** Round 16: explicit launch-contract / pair flags so every corner-icon
    *  variant (one launch icon + optional USDC marker) is reviewable —
-   *  overrides the hash-derived features from terminalEntryFromLaunch. */
+   *  pins the flags the fixture launch object carries (terminalEntryFromLaunch
+   *  reads real flags and never hashes them; `gold` replaces the retired
+   *  standalone Golden Hour card). */
   features?: Partial<TerminalEntry["features"]>;
 }
 
@@ -92,22 +94,22 @@ const SPECS: MockSpec[] = [
   // Round 16: `features` pins the launch-contract/pair flags so every
   // corner-icon variant is on the board — each launch type solo, each
   // launch type + USDC, USDC-only, multi-flag (precedence check), none.
-  { mint: "9tYeUvHkQm4RfXw2AJcLbN8sDpGz5uEiK3oWsigma", ticker: "YEET",   name: "Yeet Protocol",   emoji: "🚀", creator: "yeetlord",   bucket: "new", mc: 84_000,  chg: 312.5,  volMult: 1.4,  holders: 320,    ageMs: 4.5 * MIN, features: { goldenHour: true, bigRed: false, tokenizedAgent: false, cashback: false, pairUsdc: false } },
-  { mint: "4kPmT7RfW2aJcYbN8sLdHqGz5uEiK9oXA1vQsigma", ticker: "GLIZZY", name: "Glizzy World",    emoji: "🌭", creator: "glizzygang", bucket: "new", mc: 156_000, chg: 91.7,   volMult: 0.9,  holders: 610,    ageMs: 26.4 * MIN, isLive: true, liveMode: "video", features: { goldenHour: false, bigRed: true, tokenizedAgent: false, cashback: false, pairUsdc: false } },
-  { mint: "7wQx3vKmT9RfB2aJcYbN4sLdHqGz8uEiK5oAsigma", ticker: "FOMO",   name: "Pure FOMO",       emoji: "🌋", creator: "fomofuel",   bucket: "new", mc: 310_000, chg: 228.4,  volMult: 1.1,  holders: 1_150,  ageMs: 73.2 * MIN, features: { goldenHour: false, bigRed: false, tokenizedAgent: true, cashback: false, pairUsdc: false } },
-  { mint: "2aJcYbN8sLdHqGz5uEiK4oXA1vQx9kPmT7Rsigma",  ticker: "NAP",    name: "Power Nap",       emoji: "😴", creator: "sleepycap",  bucket: "new", mc: 21_000,  chg: -42.1,  volMult: 0.6,  holders: 84,     ageMs: 11.6 * MIN, features: { goldenHour: false, bigRed: false, tokenizedAgent: false, cashback: true, pairUsdc: false } },
-  { mint: "8sLdHqGz5uEiK4oXA1vQx9kPmT7RfW2aJcYsigma",  ticker: "RATIO",  name: "Ratio King",      emoji: "⚖️", creator: "ratiokid",   bucket: "new", mc: 45_000,  chg: 12.9,   volMult: 0.8,  holders: 205,    ageMs: 48.8 * MIN, features: { goldenHour: false, bigRed: false, tokenizedAgent: false, cashback: false, pairUsdc: false } },
+  { mint: "9tYeUvHkQm4RfXw2AJcLbN8sDpGz5uEiK3oWsigma", ticker: "YEET",   name: "Yeet Protocol",   emoji: "🚀", creator: "yeetlord",   bucket: "new", mc: 84_000,  chg: 312.5,  volMult: 1.4,  holders: 320,    ageMs: 4.5 * MIN, features: { gold: true, bigRed: false, tokenizedAgent: false, cashback: false, pairUsdc: false } },
+  { mint: "4kPmT7RfW2aJcYbN8sLdHqGz5uEiK9oXA1vQsigma", ticker: "GLIZZY", name: "Glizzy World",    emoji: "🌭", creator: "glizzygang", bucket: "new", mc: 156_000, chg: 91.7,   volMult: 0.9,  holders: 610,    ageMs: 26.4 * MIN, isLive: true, liveMode: "video", features: { gold: false, bigRed: true, tokenizedAgent: false, cashback: false, pairUsdc: false } },
+  { mint: "7wQx3vKmT9RfB2aJcYbN4sLdHqGz8uEiK5oAsigma", ticker: "FOMO",   name: "Pure FOMO",       emoji: "🌋", creator: "fomofuel",   bucket: "new", mc: 310_000, chg: 228.4,  volMult: 1.1,  holders: 1_150,  ageMs: 73.2 * MIN, features: { gold: false, bigRed: false, tokenizedAgent: true, cashback: false, pairUsdc: false } },
+  { mint: "2aJcYbN8sLdHqGz5uEiK4oXA1vQx9kPmT7Rsigma",  ticker: "NAP",    name: "Power Nap",       emoji: "😴", creator: "sleepycap",  bucket: "new", mc: 21_000,  chg: -42.1,  volMult: 0.6,  holders: 84,     ageMs: 11.6 * MIN, features: { gold: false, bigRed: false, tokenizedAgent: false, cashback: true, pairUsdc: false } },
+  { mint: "8sLdHqGz5uEiK4oXA1vQx9kPmT7RfW2aJcYsigma",  ticker: "RATIO",  name: "Ratio King",      emoji: "⚖️", creator: "ratiokid",   bucket: "new", mc: 45_000,  chg: 12.9,   volMult: 0.8,  holders: 205,    ageMs: 48.8 * MIN, features: { gold: false, bigRed: false, tokenizedAgent: false, cashback: false, pairUsdc: false } },
   // ── RISING (mid curve) — hours old, momentum names ────────────────
-  { mint: "5uEiK4oXA1vQx9kPmT7RfW2aJcYbN8sLdHqsigma",  ticker: "SNIPE",  name: "Snipe City",      emoji: "🎯", creator: "snipecity",  bucket: "mid", mc: 6_400_000, chg: 88.3,  volMult: 0.7, holders: 8_400,  ageMs: 7.2 * HOUR, imageUrl: IMG_A, isLive: true, liveMode: "video", features: { goldenHour: true, bigRed: false, tokenizedAgent: false, cashback: false, pairUsdc: true } },
-  { mint: "3vQx9kPmT7RfW2aJcYbN8sLdHqGz5uEiK4osigma",  ticker: "DRIP",   name: "Drip God",        emoji: "💧", creator: "dripgod",    bucket: "mid", mc: 1_400_000, chg: 156.9, volMult: 1.2, holders: 3_900,  ageMs: 4.8 * HOUR, isLive: true, liveMode: "audio", features: { goldenHour: false, bigRed: true, tokenizedAgent: false, cashback: false, pairUsdc: true } },
-  { mint: "6oXA1vQx9kPmT7RfW2aJcYbN8sLdHqGz5uEsigma",  ticker: "TURBO",  name: "Turbo Turtle",    emoji: "🐢", creator: "turboshell", bucket: "mid", mc: 9_800_000, chg: 5.2,   volMult: 0.4, holders: 12_600, ageMs: 26.1 * HOUR, features: { goldenHour: false, bigRed: false, tokenizedAgent: true, cashback: false, pairUsdc: true } },
-  { mint: "1vQx9kPmT7RfW2aJcYbN8sLdHqGz5uEiK4oXsigma", ticker: "VIBES",  name: "Good Vibes Only", emoji: "🌴", creator: "vibecheck",  bucket: "mid", mc: 2_100_000, chg: -12.6, volMult: 0.5, holders: 5_200,  ageMs: 13.4 * HOUR, features: { goldenHour: false, bigRed: false, tokenizedAgent: false, cashback: false, pairUsdc: true } },
-  { mint: "0kPmT7RfW2aJcYbN8sLdHqGz5uEiK4oXA1vQsigma", ticker: "OWL",    name: "Night Owl",       emoji: "🦉", creator: "nightowl",   bucket: "mid", mc: 3_700_000, chg: -31.4, volMult: 0.6, holders: 6_800,  ageMs: 19.7 * HOUR, features: { goldenHour: true, bigRed: true, tokenizedAgent: true, cashback: true, pairUsdc: false } },
+  { mint: "5uEiK4oXA1vQx9kPmT7RfW2aJcYbN8sLdHqsigma",  ticker: "SNIPE",  name: "Snipe City",      emoji: "🎯", creator: "snipecity",  bucket: "mid", mc: 6_400_000, chg: 88.3,  volMult: 0.7, holders: 8_400,  ageMs: 7.2 * HOUR, imageUrl: IMG_A, isLive: true, liveMode: "video", features: { gold: true, bigRed: false, tokenizedAgent: false, cashback: false, pairUsdc: true } },
+  { mint: "3vQx9kPmT7RfW2aJcYbN8sLdHqGz5uEiK4osigma",  ticker: "DRIP",   name: "Drip God",        emoji: "💧", creator: "dripgod",    bucket: "mid", mc: 1_400_000, chg: 156.9, volMult: 1.2, holders: 3_900,  ageMs: 4.8 * HOUR, isLive: true, liveMode: "audio", features: { gold: false, bigRed: true, tokenizedAgent: false, cashback: false, pairUsdc: true } },
+  { mint: "6oXA1vQx9kPmT7RfW2aJcYbN8sLdHqGz5uEsigma",  ticker: "TURBO",  name: "Turbo Turtle",    emoji: "🐢", creator: "turboshell", bucket: "mid", mc: 9_800_000, chg: 5.2,   volMult: 0.4, holders: 12_600, ageMs: 26.1 * HOUR, features: { gold: false, bigRed: false, tokenizedAgent: true, cashback: false, pairUsdc: true } },
+  { mint: "1vQx9kPmT7RfW2aJcYbN8sLdHqGz5uEiK4oXsigma", ticker: "VIBES",  name: "Good Vibes Only", emoji: "🌴", creator: "vibecheck",  bucket: "mid", mc: 2_100_000, chg: -12.6, volMult: 0.5, holders: 5_200,  ageMs: 13.4 * HOUR, features: { gold: false, bigRed: false, tokenizedAgent: false, cashback: false, pairUsdc: true } },
+  { mint: "0kPmT7RfW2aJcYbN8sLdHqGz5uEiK4oXA1vQsigma", ticker: "OWL",    name: "Night Owl",       emoji: "🦉", creator: "nightowl",   bucket: "mid", mc: 3_700_000, chg: -31.4, volMult: 0.6, holders: 6_800,  ageMs: 19.7 * HOUR, features: { gold: true, bigRed: true, tokenizedAgent: true, cashback: true, pairUsdc: false } },
   // ── GRADUATED — days old, majors, calmer moves ────────────────────
-  { mint: "eW2aJcYbN8sLdHqGz5uEiK4oXA1vQx9kPmT7sigma", ticker: "MOG",    name: "Mog Supreme",      emoji: "😹", creator: "mogsupreme", bucket: "graduated", mc: 1_200_000_000, chg: 47.1,  volMult: 0.25, holders: 214_000, ageMs: 18 * DAY, imageUrl: IMG_B, isLive: true, liveMode: "video", features: { goldenHour: false, bigRed: true, tokenizedAgent: false, cashback: true, pairUsdc: false } },
-  { mint: "cYbN8sLdHqGz5uEiK4oXA1vQx9kPmT7RfW2asigma", ticker: "PEPE2",  name: "Pepe Reborn",      emoji: "🐸", creator: "pepereborn", bucket: "graduated", mc: 340_000_000,   chg: 12.4,  volMult: 0.18, holders: 96_000,  ageMs: 9 * DAY, features: { goldenHour: false, bigRed: false, tokenizedAgent: false, cashback: true, pairUsdc: true } },
-  { mint: "bN8sLdHqGz5uEiK4oXA1vQx9kPmT7RfW2aJcsigma", ticker: "DOGE2",  name: "Doge Millennium",  emoji: "🐕", creator: "dogemill",   bucket: "graduated", mc: 87_000_000,    chg: -6.8,  volMult: 0.12, holders: 41_000,  ageMs: 13 * DAY, features: { goldenHour: false, bigRed: false, tokenizedAgent: false, cashback: false, pairUsdc: false } },
-  { mint: "dHqGz5uEiK4oXA1vQx9kPmT7RfW2aJcYbN8ssigma", ticker: "LUNA9",  name: "Luna Nine",        emoji: "🌙", creator: "lunanine",   bucket: "graduated", mc: 41_000_000,    chg: -18.2, volMult: 0.09, holders: 28_500,  ageMs: 20 * DAY, features: { goldenHour: true, bigRed: false, tokenizedAgent: false, cashback: false, pairUsdc: true } },
+  { mint: "eW2aJcYbN8sLdHqGz5uEiK4oXA1vQx9kPmT7sigma", ticker: "MOG",    name: "Mog Supreme",      emoji: "😹", creator: "mogsupreme", bucket: "graduated", mc: 1_200_000_000, chg: 47.1,  volMult: 0.25, holders: 214_000, ageMs: 18 * DAY, imageUrl: IMG_B, isLive: true, liveMode: "video", features: { gold: false, bigRed: true, tokenizedAgent: false, cashback: true, pairUsdc: false } },
+  { mint: "cYbN8sLdHqGz5uEiK4oXA1vQx9kPmT7RfW2asigma", ticker: "PEPE2",  name: "Pepe Reborn",      emoji: "🐸", creator: "pepereborn", bucket: "graduated", mc: 340_000_000,   chg: 12.4,  volMult: 0.18, holders: 96_000,  ageMs: 9 * DAY, features: { gold: false, bigRed: false, tokenizedAgent: false, cashback: true, pairUsdc: true } },
+  { mint: "bN8sLdHqGz5uEiK4oXA1vQx9kPmT7RfW2aJcsigma", ticker: "DOGE2",  name: "Doge Millennium",  emoji: "🐕", creator: "dogemill",   bucket: "graduated", mc: 87_000_000,    chg: -6.8,  volMult: 0.12, holders: 41_000,  ageMs: 13 * DAY, features: { gold: false, bigRed: false, tokenizedAgent: false, cashback: false, pairUsdc: false } },
+  { mint: "dHqGz5uEiK4oXA1vQx9kPmT7RfW2aJcYbN8ssigma", ticker: "LUNA9",  name: "Luna Nine",        emoji: "🌙", creator: "lunanine",   bucket: "graduated", mc: 41_000_000,    chg: -18.2, volMult: 0.09, holders: 28_500,  ageMs: 20 * DAY, features: { gold: true, bigRed: false, tokenizedAgent: false, cashback: false, pairUsdc: true } },
 ];
 
 function specToLaunch(s: MockSpec, now: number): FakeSigmaLaunch {
@@ -168,7 +170,9 @@ export function TrenchesPreviewClient({
       // features, sparkline) deterministically from the mint.
       const entry = terminalEntryFromLaunch(specToLaunch(s, now), s.bucket);
       // Round 16: pin the launch-contract / pair flags per spec so every
-      // corner-icon variant is on the board (hash-derived flags underneath).
+      // corner-icon variant is on the board (the fold above defaults every
+      // flag to false — the plain Cashback destination — so a spec pins only
+      // what it wants to show).
       if (s.features) entry.features = { ...entry.features, ...s.features };
       cols[s.bucket].push(entry);
     }

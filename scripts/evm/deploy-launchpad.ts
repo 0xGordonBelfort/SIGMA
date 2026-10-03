@@ -266,11 +266,49 @@ async function main() {
       );
     }
   }
+  // ⚠️ THE THIRD FACTORY, SAME DISCIPLINE, DIFFERENT BINDING. goldFactory is
+  // not a constructor argument — the constructor's eight are encoded
+  // positionally by every suite and harness, so the curve takes it through a
+  // ONE-SHOT authority setter (setGoldFactory) after deploy. One-shot means a
+  // wrong address here is as permanent as a wrong bigRedFactory, so it gets
+  // the same shape test and code probe before anything is signed. Unset stays
+  // allowed (Gold is optional, not a fund trap); set-but-wrong does not.
+  const goldFactoryEnv = process.env.NEXT_PUBLIC_SIGMA_GOLD_FACTORY_EVM;
+  if (goldFactoryEnv && !/^0x[0-9a-fA-F]{40}$/.test(goldFactoryEnv)) {
+    die(`NEXT_PUBLIC_SIGMA_GOLD_FACTORY_EVM must be a 0x address, got "${goldFactoryEnv}"`);
+  }
+  if (goldFactoryEnv) {
+    const { createPublicClient: mkGoldClient, http: goldHttp } = await import("viem");
+    const goldProbe = mkGoldClient({ chain: robinhoodChain, transport: goldHttp() });
+    let goldCode: string | undefined;
+    let goldReadFailed: unknown = null;
+    try {
+      goldCode = await goldProbe.getCode({ address: goldFactoryEnv as `0x${string}` });
+    } catch (e) {
+      goldReadFailed = e;
+    }
+    if (goldReadFailed) {
+      die(
+        `Could not READ the Gold factory's code on chain ${robinhoodChain.id}.\n` +
+          `  ${goldReadFailed instanceof Error ? goldReadFailed.message : String(goldReadFailed)}\n` +
+          "  setGoldFactory is one-shot, so the deploy stops rather than proceed on an unverified address."
+      );
+    }
+    if (!goldCode || goldCode === "0x") {
+      die(
+        `NEXT_PUBLIC_SIGMA_GOLD_FACTORY_EVM (${goldFactoryEnv}) has NO CODE on chain ${robinhoodChain.id}.\n` +
+          "  A wrong-chain or EOA address makes every Gold launch revert, and setGoldFactory cannot be redone."
+      );
+    }
+  }
   console.log(
     `  Pool factory       ${poolFactoryEnv ?? "⚠️  UNSET (--no-pool-factory) — migrateStalled disabled, the raise would have ONE authority-gated exit"}`
   );
   console.log(
     `  Big Red factory    ${bigRedFactoryEnv ?? "(unset — Big Red unavailable)"}`
+  );
+  console.log(
+    `  Gold factory       ${goldFactoryEnv ?? "(unset — Gold unavailable)"}${goldFactoryEnv ? "   (set after deploy via setGoldFactory, one-shot)" : ""}`
   );
 
   if (!EXECUTE) {
@@ -322,6 +360,33 @@ async function main() {
 
   console.log(`\n✓ SigmaBondingCurve deployed at ${receipt.contractAddress}`);
   console.log(`  ${robinhoodChain.blockExplorers?.default.url}/address/${receipt.contractAddress}`);
+
+  // The one-shot Gold binding, sent by the deployer — which IS the authority,
+  // since the constructor above pinned `account.address` there. Done in the
+  // same run so a deploy never leaves a curve whose Gold factory is "set in
+  // the env but not on chain": the env var would read as configured while
+  // every Gold launch reverted ZeroAddress.
+  if (goldFactoryEnv && receipt.contractAddress) {
+    console.log("\n  binding the Gold factory (setGoldFactory, one-shot)…");
+    const bindHash = await walletClient.writeContract({
+      address: receipt.contractAddress,
+      abi: artifact.abi,
+      functionName: "setGoldFactory",
+      args: [goldFactoryEnv as `0x${string}`],
+    });
+    console.log(`  tx                 ${bindHash}`);
+    const bindReceipt = await publicClient.waitForTransactionReceipt({ hash: bindHash });
+    if (bindReceipt.status !== "success") {
+      die(
+        `setGoldFactory reverted. The curve is deployed WITHOUT Gold; call setGoldFactory(${goldFactoryEnv}) ` +
+          `from the authority to finish. ${robinhoodChain.blockExplorers?.default.url}/tx/${bindHash}`
+      );
+    }
+    console.log(`✓ Gold factory bound: ${goldFactoryEnv}`);
+  } else {
+    console.log("\n  Gold factory not bound (NEXT_PUBLIC_SIGMA_GOLD_FACTORY_EVM unset) — createGoldLaunch reverts until setGoldFactory is called.");
+  }
+
   console.log(`\n  Set this in your env so the app can find it:`);
   console.log(`    NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM=${receipt.contractAddress}\n`);
 }

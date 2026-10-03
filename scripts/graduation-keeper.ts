@@ -52,6 +52,23 @@
  *                                     or a path to a keypair json. Defaults to ~/.config/solana/id.json
  *   GRADUATION_SOL_THRESHOLD_SOL      override the eligibility threshold in SOL (default 85, must match
  *                                     GRADUATION_SOL_THRESHOLD in the program's constants.rs)
+ *   NEXT_PUBLIC_SIGMA_PAPERHANDS_PROGRAM_ID
+ *                                     [optional] Sigma's paper-hands transfer-hook program. The keeper
+ *                                     reads a mint's hook FROM THE MINT (so an unset value can never
+ *                                     drop the hook accounts); when set, a mint hooked by any OTHER
+ *                                     program is refused before `graduate` lands on it.
+ *
+ * ── HOOKED MINTS (marketing-allocation launches) ──
+ * A launch created with a Marketing Allocation is a Token-2022 mint carrying
+ * the paper-hands transfer hook. `init_pool` then needs the pool ATA derived
+ * under Token-2022, both instructions need `token_program` = Token-2022, and
+ * `migrate` — which moves the vault's tokens to the pool through
+ * `transfer_launch_token` — needs the hook's accounts appended as remaining
+ * accounts or Token-2022 fails inside the CPI. The token program and the hook
+ * are read from the mint account per market; a legacy mint takes the identical
+ * path with the legacy program and no appended accounts, so nothing about an
+ * existing launch changes. The mint is read BEFORE `graduate`, so a coin this
+ * keeper cannot migrate is skipped whole rather than left Graduated-but-stuck.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -66,14 +83,17 @@ import {
   PublicKey,
   SystemProgram,
   SYSVAR_RENT_PUBKEY,
+  Transaction,
 } from "@solana/web3.js";
 import {
-  TOKEN_PROGRAM_ID,
   ASSOCIATED_TOKEN_PROGRAM_ID,
+  addExtraAccountMetasForExecute,
   createAssociatedTokenAccountIdempotent,
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
 import { classifyMarketDenomination } from "../src/lib/launchpad/quoteDenomination";
+import { mintTransferInfoFromAccount } from "../src/lib/marketing/client/hookAccounts";
+import { isPaperhandsProgramConfigured, paperhandsProgramId } from "../src/lib/marketing/pda";
 
 const repo = path.resolve(__dirname, "..");
 const RPC = process.env.SOLANA_RPC_URL ?? "http://127.0.0.1:8899";
@@ -269,7 +289,8 @@ async function main() {
       [Buffer.from("lp_mint"), mint.toBuffer()],
       DEX_ID
     );
-    const poolToken = getAssociatedTokenAddressSync(mint, pool, true);
+    // `poolToken` is derived below, once the mint's token program is known —
+    // a hooked launch mint is Token-2022 and its ATA lives under that program.
 
     // ── IS THIS A QUOTE MARKET? ───────────────────────────────────────────
     // ⚠️ THE KEEPER IS THE ONLY THING THAT GRADUATES A MARKET IN PRODUCTION.
@@ -392,15 +413,47 @@ async function main() {
       continue;
     }
 
+    // ── WHICH TOKEN PROGRAM, AND IS THERE A HOOK? Read from the mint, here,
+    // before anything is sent. `graduate` moves no tokens and would land on a
+    // mint the next two steps cannot handle; a coin left Graduated with no
+    // pool is every holder's tokens frozen. Both facts are immutable on the
+    // mint, and both come from the chain rather than env so a missing env var
+    // cannot silently turn a hooked mint into "legacy, no hook".
+    let tokenProgram: PublicKey;
+    let hookProgram: PublicKey | null;
+    try {
+      const mintAcct = await connection.getAccountInfo(mint, "confirmed");
+      if (!mintAcct) throw new Error("mint account not found");
+      const info = mintTransferInfoFromAccount(mint, mintAcct); // throws NotAMintError on a non-token owner
+      tokenProgram = info.tokenProgram;
+      hookProgram = info.hookProgram;
+    } catch (e) {
+      console.log(
+        `  · ${short}: cannot read the mint, skipping — ${e instanceof Error ? e.message : e}`
+      );
+      skipped++;
+      continue;
+    }
+    if (hookProgram && isPaperhandsProgramConfigured() && !hookProgram.equals(paperhandsProgramId())) {
+      // The DEX admits exactly one hook (its PAPERHANDS_PROGRAM_ID pin), so
+      // `migrate` would fail inside seed_pool anyway — refuse BEFORE graduate.
+      console.log(
+        `  · ${short}: foreign transfer hook ${hookProgram.toBase58()} — refusing to graduate`
+      );
+      skipped++;
+      continue;
+    }
+    const poolToken = getAssociatedTokenAddressSync(mint, pool, true, tokenProgram);
+
     const need = [
       !isGraduated ? "graduate" : null,
       "init_pool?",
       "migrate",
     ].filter(Boolean);
     console.log(
-      `  → ${short}: eligible (${(reserves / scale).toFixed(2)} ${unit}) — ${need.join(
-        " → "
-      )}`
+      `  → ${short}: eligible (${(reserves / scale).toFixed(2)} ${unit})${
+        hookProgram ? " — Token-2022, paper-hands hook" : ""
+      } — ${need.join(" → ")}`
     );
     if (!EXECUTE) {
       graduated++;
@@ -485,7 +538,7 @@ async function main() {
             lpMint,
             poolToken,
             payer: payer.publicKey,
-            tokenProgram: TOKEN_PROGRAM_ID,
+            tokenProgram,
             associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
             systemProgram: SystemProgram.programId,
             rent: SYSVAR_RENT_PUBKEY,
@@ -497,7 +550,11 @@ async function main() {
       }
 
       // 3. migrate — launchpad CPIs into the DEX seed_pool, locks liquidity.
-      const sig = await launchpad.methods
+      // Built as an instruction so a hooked mint's accounts can be appended
+      // (`transfer_launch_token` forwards remaining_accounts into the
+      // Token-2022 transfer); a legacy mint appends nothing and goes out as
+      // the same single-instruction transaction `.rpc()` used to send.
+      const migrateIx = await launchpad.methods
         .migrate()
         .accountsPartial({
           config: lpConfig,
@@ -509,7 +566,7 @@ async function main() {
           dexConfig,
           pool,
           poolToken,
-          tokenProgram: TOKEN_PROGRAM_ID,
+          tokenProgram,
           // Phase I. `quote_config` and `pool_quote` are required and
           // seeds-bound so Anchor derives them; these four are Optional and
           // must be STATED.
@@ -522,7 +579,24 @@ async function main() {
           payer: payer.publicKey,
           systemProgram: SystemProgram.programId,
         } as any)
-        .rpc();
+        .instruction();
+      if (hookProgram) {
+        // The transfer inside migrate is vault_token → pool_token, authorised
+        // by the vault authority PDA — the tuple the resolver reconstructs
+        // the hook's Execute from (the same one the localnet suite passes).
+        await addExtraAccountMetasForExecute(
+          connection,
+          migrateIx,
+          hookProgram,
+          vaultToken,
+          mint,
+          poolToken,
+          vaultAuth,
+          0n,
+          "confirmed"
+        );
+      }
+      const sig = await provider.sendAndConfirm(new Transaction().add(migrateIx), [payer]);
       console.log(`     ✓ migrate ${sig}`);
       migrated++;
     } catch (e) {

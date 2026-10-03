@@ -40,6 +40,10 @@ const BOARD_INCLUDE = {
   _count: { select: { trades: true } },
   // 1:1 auto-created community — drives the card's community chip + /c/[mint] link.
   community: { select: { memberCount: true, minHoldRaw: true } },
+  // 1:1 optional marketing campaign — its PRESENCE is the Marketing glyph
+  // (docs/TOKEN_CONTRACTS_SPEC.md §6.1). Nothing on TokenLaunch itself records
+  // an allocation, so without this include the flag could only be false.
+  marketingCampaign: { select: { id: true } },
 } satisfies Prisma.TokenLaunchInclude;
 
 type BoardRow = Prisma.TokenLaunchGetPayload<{ include: typeof BOARD_INCLUDE }>;
@@ -164,13 +168,24 @@ function serializeBoardToken(
     risk: { insiderPct: 0, snipers: 0, bundlePct: 0 },
     engagement: { hearts: 0, diamonds: 0, views: 0, retweets: 0, comments: 0 },
 
+    // RAW flags off the row, never hashed. The "none of the three destinations
+    // → Cashback" default is the badge resolver's to derive, not this route's.
     features: {
       cashback: row.cashback,
+      gold: row.gold,
       bigRed: row.bigRedButton,
+      // Legacy standalone card — the resolver reads it as Gold.
       goldenHour: row.goldenHour,
       tokenizedAgent: row.tokenizedAgent,
+      // Relation presence, loaded by BOARD_INCLUDE above.
+      marketing: row.marketingCampaign != null,
       pairUsdc: row.pairUsdc,
     },
+    // Nullable, and null is "not recorded" on every one — the panel that used
+    // to print a 50% split for a null has to say so instead.
+    goldHourUtc: row.goldHourUtc,
+    bigRedBuybackBps: row.bigRedBuybackBps,
+    quoteAssetKey: row.quoteAssetKey,
 
     community: row.community
       ? {

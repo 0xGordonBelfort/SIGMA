@@ -120,11 +120,21 @@ check(
 // only the boolean expression, so deleting `return;` (error shown, launch
 // proceeds anyway) or deleting the `!` (valid splits refused, invalid ones sent)
 // both left the matched substring byte-identical and the check green.
+// The bounds are the product's 20–80 slider (spec §1.3 / D5), NAMED from
+// programs.ts so the form and the chain builder cannot drift apart. The names
+// are pinned here and their declarations right after, because a regex on the
+// names alone would stay green if someone redefined MIN as 0.
 check(
-  /if \(bigRedButton && !\(bigRedBuybackBps > 0 && bigRedBuybackBps <= 10_000\)\) \{\s*setError\([^)]*\);\s*return;\s*\}/.test(
+  /if \(bigRedButton && !\(bigRedBuybackBps >= BIG_RED_BUYBACK_BPS_MIN && bigRedBuybackBps <= BIG_RED_BUYBACK_BPS_MAX\)\) \{\s*setError\([^)]*\);\s*return;\s*\}/.test(
     form
   ),
   "an out-of-range split is REFUSED — negation, error and early return all present"
+);
+const programsTs = strip(read("src/lib/solana/programs.ts"));
+check(
+  /export const BIG_RED_BUYBACK_BPS_MIN = 2_000;/.test(programsTs) &&
+    /export const BIG_RED_BUYBACK_BPS_MAX = 8_000;/.test(programsTs),
+  "and the bounds the guard names are DECLARED as the 20–80 slider (2_000 / 8_000)"
 );
 
 console.log("\n── C2. The safety rails that were dropped once ──");
@@ -1056,9 +1066,12 @@ check(
   // With six routes and a floor of five, deleting one left the gate green — a
   // by-mint route could leave coverage without the gate noticing. Exact count,
   // so both losing and adding one is a decision someone has to make explicitly.
+  // Eight since the token-contracts pass (2026-10-03): /api/launchpad/[mint]/bigred
+  // (the Big Red chain read behind the dashboard panel) and
+  // /api/launchpad/[mint]/gold-hour (the Gold Save window) joined the six.
   check(
-    routes.length === 6,
-    `found ${routes.length} routes under a [mint] segment (expected exactly 6)`,
+    routes.length === 8,
+    `found ${routes.length} routes under a [mint] segment (expected exactly 8)`,
     routes.join(", ")
   );
   // ⚠️ THIS FILTER LOOKED FOR A STRING THAT IS IN NONE OF THESE FILES. Once the

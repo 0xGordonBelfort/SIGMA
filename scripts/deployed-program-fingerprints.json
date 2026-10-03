@@ -1,0 +1,34 @@
+{
+  "recordedAt": "2026-10-03T05:08:13.168Z",
+  "deployedCommit": "8d86e23b65d9ae2907c00286da8bf4612a827a20",
+  "programs": {
+    "sigma_launchpad": {
+      "so": {
+        "bytes": 1034016,
+        "sha256": "f35b32ddd0637d50ce5f5d4fc22b43534896842d810701ae6f1497c6dddeda7e"
+      },
+      "idl": {
+        "bytes": 163401,
+        "sha256": "00fdba76e2ce3ff9e04766607cba15436d7834cc24c53ed1985b93295f7402e2"
+      },
+      "baselineIdl": {
+        "bytes": 137553,
+        "sha256": "d6992e28cea99b01e4001958b2ec2a6c252dad665f7eb93d975540ee629acc9a"
+      }
+    },
+    "sigma_dex": {
+      "so": {
+        "bytes": 552392,
+        "sha256": "815f06125e50cce653e209de3b5bb33a655b84eb6ec7c0c6e75dbd2705dddeec"
+      },
+      "idl": {
+        "bytes": 58844,
+        "sha256": "696707cce926a733ae05822df64fcbe2d20596bb2e62f34ab824520b9d575f36"
+      },
+      "baselineIdl": {
+        "bytes": 58476,
+        "sha256": "82f3d1fe3570c145577c0a1f044dea8d2c12f6a98ef012c85d090234722b7ce9"
+      }
+    }
+  }
+}

@@ -1,0 +1,414 @@
+//! The arithmetic, pure so the host tests can pin it. `now` is an argument
+//! everywhere because the integration suite has no clock control: the hour
+//! window is proven here on the boundaries and the handlers only feed it.
+//!
+//! Every function the HOOK reaches is saturating, never erroring: `execute`
+//! must not refuse a transfer (spec §3), and an arithmetic edge that cannot
+//! be reached with a 1e15 supply and a 5e17-lamport SOL supply is still not
+//! a reason to brick someone's send. The handlers a wallet signs (`enroll`,
+//! `claim`, `sync`) use the same functions.
+
+use crate::constants::{ACC_PRECISION, MAX_HOUR_UTC, SECONDS_PER_DAY, SECONDS_PER_HOUR};
+use crate::state::{GoldConfig, HolderState};
+
+/// `[hour:00:00, hour+1:00:00)` UTC, by wall clock. `rem_euclid` keeps a
+/// pre-1970 clock (never on a validator, but the type allows it) in range.
+pub fn is_gold_hour(now: i64, hour_utc: u8) -> bool {
+    if hour_utc > MAX_HOUR_UTC {
+        return false;
+    }
+    let secs_today = now.rem_euclid(SECONDS_PER_DAY);
+    (secs_today / SECONDS_PER_HOUR) as u8 == hour_utc
+}
+
+/// The vault's spendable lamports: everything above the rent floor that
+/// keeps the dataless system PDA alive.
+pub fn available(vault_lamports: u64, rent_floor: u64) -> u64 {
+    vault_lamports.saturating_sub(rent_floor)
+}
+
+/// Fold `available − accounted` into the index. With nobody eligible the
+/// delta WAITS (stays unaccounted) for the first enrollee — never lost, never
+/// credited to no one. Returns what was folded.
+pub fn sync(c: &mut GoldConfig, available: u64) -> u64 {
+    let delta = available.saturating_sub(c.accounted);
+    if delta == 0 || c.eligible_supply == 0 {
+        return 0;
+    }
+    // delta ≤ u64::MAX, so delta × 2^64 < 2^128: the product cannot overflow.
+    let grow = (delta as u128) * ACC_PRECISION / (c.eligible_supply as u128);
+    c.acc_per_share = c.acc_per_share.saturating_add(grow);
+    c.accounted = c.accounted.saturating_add(delta);
+    c.total_reflected = c.total_reflected.saturating_add(delta);
+    delta
+}
+
+/// Fold `tracked × (acc − acc_paid)` into pending and stamp the index.
+///
+/// The product is bounded: a holder's `tracked_balance` is part of
+/// `eligible_supply` for every delta it accrues on (checkpoint runs before
+/// every balance change), so `tracked × Σ(delta_i × 2^64 / eligible_i)` ≤
+/// `Σ delta_i × 2^64` ≤ u64::MAX × 2^64 < 2^128. Saturating anyway — see
+/// the module header.
+pub fn checkpoint(c: &GoldConfig, h: &mut HolderState) {
+    let acc = c.acc_per_share;
+    if acc == h.acc_paid {
+        return;
+    }
+    if h.tracked_balance > 0 {
+        let earned = (h.tracked_balance as u128)
+            .saturating_mul(acc.saturating_sub(h.acc_paid))
+            / ACC_PRECISION;
+        h.pending = h.pending.saturating_add(u64::try_from(earned).unwrap_or(u64::MAX));
+    }
+    h.acc_paid = acc;
+}
+
+/// A hooked transfer of `amount` between two owners. Either side may be
+/// untracked (None). The source side releases only what it actually tracked:
+/// a wallet that enrolled with tokens in its ATA and later moves tokens out
+/// of a SECOND account it also owns is clamped, so `eligible_supply` stays
+/// exactly Σ tracked and never underflows.
+pub fn apply_transfer(
+    c: &mut GoldConfig,
+    src: Option<&mut HolderState>,
+    dst: Option<&mut HolderState>,
+    amount: u64,
+) {
+    if let Some(h) = src {
+        checkpoint(c, h);
+        let dec = amount.min(h.tracked_balance);
+        h.tracked_balance -= dec;
+        c.eligible_supply = c.eligible_supply.saturating_sub(dec);
+    }
+    if let Some(h) = dst {
+        checkpoint(c, h);
+        h.tracked_balance = h.tracked_balance.saturating_add(amount);
+        c.eligible_supply = c.eligible_supply.saturating_add(amount);
+    }
+}
+
+/// What a claim pays and how the books move: `pending` capped at what the
+/// vault can spare (the floors in `sync` guarantee Σ pending ≤ available, so
+/// the cap only ever binds on a vault someone drained by other means), and
+/// `accounted` falls with the vault so the next `sync` sees no phantom income.
+pub fn settle_claim(c: &mut GoldConfig, h: &mut HolderState, available: u64) -> u64 {
+    checkpoint(c, h);
+    let pay = h.pending.min(available);
+    h.pending -= pay;
+    c.accounted = c.accounted.saturating_sub(pay);
+    pay
+}
+
+/* ── Unit tests: the product's numbers, not the formulas re-evaluated ──────
+ *
+ * Expected figures are lamports and seconds the spec promises (a 1,000-
+ * lamport reflection over two equal holders is 500 each; 09:59:59 is in the
+ * 9 o'clock hour and 10:00:00 is not), never `delta * tracked / eligible`
+ * computed on both sides.
+ *
+ * THE ONE-LAMPORT FLOOR. `sync` floors the index and `checkpoint` floors the
+ * share, so a holder's figure can land ONE lamport under the exact fraction
+ * whenever 2^64 × delta is not a multiple of the eligible supply — the
+ * MasterChef shape every accumulator has. The dust never leaves the vault and
+ * never exceeds one lamport per holder per sync, which `within_dust` and the
+ * conservation test below pin: Σ pending ≤ delta always, ≥ delta − holders.
+ * The TS mirror (src/lib/gold/encode.ts claimableLamports) floors identically,
+ * so what the UI quotes is what `claim` pays, to the lamport.
+ */
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anchor_lang::prelude::Pubkey;
+
+    const H: i64 = 3_600;
+    /// 2023-11-14 22:13:20 UTC — a real-looking clock whose day starts at T0 - 80_000.
+    const T0: i64 = 1_700_000_000;
+    const DAY_START: i64 = T0 - (T0 % 86_400); // 00:00:00 UTC of that day
+
+    fn config() -> GoldConfig {
+        GoldConfig {
+            mint: Pubkey::new_unique(),
+            creator: Pubkey::new_unique(),
+            hour_utc: 9,
+            quote_mint: Pubkey::default(),
+            acc_per_share: 0,
+            eligible_supply: 0,
+            total_reflected: 0,
+            accounted: 0,
+            holders: 0,
+            bump: 255,
+            vault_bump: 254,
+        }
+    }
+
+    fn enroll(c: &mut GoldConfig, balance: u64) -> HolderState {
+        c.eligible_supply += balance;
+        c.holders += 1;
+        HolderState {
+            wallet: Pubkey::new_unique(),
+            tracked_balance: balance,
+            acc_paid: c.acc_per_share,
+            pending: 0,
+            bump: 255,
+        }
+    }
+
+    /// `got` is the exact product figure or one lamport of floor under it.
+    #[track_caller]
+    fn within_dust(got: u64, exact: u64, what: &str) {
+        assert!(
+            got == exact || got + 1 == exact,
+            "{what}: got {got}, want {exact} (or {exact} − 1 of floor dust)"
+        );
+    }
+
+    #[test]
+    fn hour_window_is_half_open_on_the_wall_clock() {
+        let nine = DAY_START + 9 * H;
+        assert!(is_gold_hour(nine, 9), "09:00:00 is in");
+        assert!(is_gold_hour(nine + 59 * 60 + 59, 9), "09:59:59 is in");
+        assert!(!is_gold_hour(nine + H, 9), "10:00:00 is out");
+        assert!(!is_gold_hour(nine - 1, 9), "08:59:59 is out");
+        assert!(is_gold_hour(nine + H, 10), "and in the next hour's window");
+    }
+
+    #[test]
+    fn hour_window_wraps_at_midnight() {
+        let eleven_pm = DAY_START + 23 * H;
+        assert!(is_gold_hour(eleven_pm, 23));
+        assert!(is_gold_hour(eleven_pm + H - 1, 23), "23:59:59 is in");
+        assert!(!is_gold_hour(eleven_pm + H, 23), "00:00:00 next day is out of 23");
+        assert!(is_gold_hour(eleven_pm + H, 0), "and in hour 0");
+        assert!(is_gold_hour(DAY_START, 0), "midnight exactly is hour 0");
+        assert!(!is_gold_hour(DAY_START - 1, 0), "one second before midnight is hour 23");
+        assert!(is_gold_hour(DAY_START - 1, 23));
+    }
+
+    #[test]
+    fn hour_window_tolerates_a_bad_hour_and_a_negative_clock() {
+        assert!(!is_gold_hour(T0, 24), "an out-of-range hour never fires");
+        assert!(!is_gold_hour(T0, 255));
+        // -1 is 23:59:59 on 1969-12-31 by rem_euclid, not a panic.
+        assert!(is_gold_hour(-1, 23));
+        assert!(is_gold_hour(i64::MIN, ((i64::MIN.rem_euclid(86_400)) / 3_600) as u8));
+    }
+
+    #[test]
+    fn available_is_above_the_rent_floor_only() {
+        assert_eq!(available(1_000_000, 890_880), 109_120);
+        assert_eq!(available(890_880, 890_880), 0);
+        assert_eq!(available(10, 890_880), 0, "below the floor is nothing, not negative");
+    }
+
+    #[test]
+    fn income_with_nobody_eligible_waits_for_the_first_enrollee() {
+        let mut c = config();
+        assert_eq!(sync(&mut c, 1_000), 0, "nothing folded");
+        assert_eq!(c.accounted, 0, "and nothing accounted: the lamports are still income");
+        assert_eq!(c.total_reflected, 0);
+        let mut a = enroll(&mut c, 1_000_000);
+        assert_eq!(sync(&mut c, 1_000), 1_000, "the waiting 1,000 reaches the first holder");
+        checkpoint(&c, &mut a);
+        within_dust(a.pending, 1_000, "the sole holder's share of 1,000");
+        assert_eq!(c.total_reflected, 1_000, "total_reflected counts the lamports folded, dust included");
+    }
+
+    #[test]
+    fn two_equal_holders_split_a_reflection_in_half_to_the_lamport() {
+        let mut c = config();
+        let mut a = enroll(&mut c, 1_000_000);
+        let mut b = enroll(&mut c, 1_000_000);
+        assert_eq!(sync(&mut c, 1_000), 1_000);
+        checkpoint(&c, &mut a);
+        checkpoint(&c, &mut b);
+        within_dust(a.pending, 500, "a's half of 1,000");
+        within_dust(b.pending, 500, "b's half of 1,000");
+        assert_eq!(a.pending, b.pending, "equal balances, equal shares");
+        // A second reflection of 999 on the same balances: 499 each.
+        assert_eq!(sync(&mut c, 1_999), 999);
+        checkpoint(&c, &mut a);
+        checkpoint(&c, &mut b);
+        within_dust(a.pending, 999, "a after both reflections");
+        within_dust(b.pending, 999, "b after both reflections");
+        assert!(a.pending + b.pending <= c.accounted, "Σ pending never exceeds the vault");
+    }
+
+    #[test]
+    fn a_power_of_two_supply_splits_exactly() {
+        // 2^64 × delta IS a multiple of a power-of-two eligible supply, so the
+        // floors are exact and the product figure is hit on the nose: the
+        // dust is a divisibility fact, not a leak.
+        let mut c = config();
+        let mut a = enroll(&mut c, 1 << 20);
+        let mut b = enroll(&mut c, 1 << 20);
+        assert_eq!(sync(&mut c, 1_000), 1_000);
+        checkpoint(&c, &mut a);
+        checkpoint(&c, &mut b);
+        assert_eq!(a.pending, 500);
+        assert_eq!(b.pending, 500);
+    }
+
+    #[test]
+    fn floor_dust_is_bounded_by_one_lamport_per_holder_and_never_leaves_the_vault() {
+        let mut c = config();
+        let mut hs: Vec<HolderState> = (1..=7u64).map(|i| enroll(&mut c, i * 333_333)).collect();
+        let mut folded = 0u64;
+        for delta in [1u64, 999, 1_000_000, 123_456_789] {
+            let target = c.accounted + delta;
+            folded += sync(&mut c, target);
+            for h in hs.iter_mut() {
+                checkpoint(&c, h);
+            }
+            let total: u64 = hs.iter().map(|h| h.pending).sum();
+            assert!(total <= folded, "Σ pending {total} > folded {folded}");
+            assert!(total + 4 * hs.len() as u64 >= folded, "dust {} exceeds one lamport per holder per sync", folded - total);
+        }
+    }
+
+    #[test]
+    fn a_late_enrollee_earns_only_what_lands_after_it() {
+        let mut c = config();
+        let mut a = enroll(&mut c, 3 << 20);
+        sync(&mut c, 3_000);
+        let mut b = enroll(&mut c, 1 << 20); // acc_paid = current index
+        sync(&mut c, 7_000); // +4,000 over 4 × 2^20 units
+        checkpoint(&c, &mut a);
+        checkpoint(&c, &mut b);
+        assert_eq!(a.pending, 3_000 + 3_000, "a: all of the first 3,000, three quarters of the next 4,000");
+        assert_eq!(b.pending, 1_000, "b: a quarter of the 4,000 that landed after it enrolled");
+    }
+
+    #[test]
+    fn a_transfer_between_enrolled_wallets_moves_tracked_balance_and_future_share() {
+        let mut c = config();
+        let mut a = enroll(&mut c, 1 << 20);
+        let mut b = enroll(&mut c, 1 << 20);
+        sync(&mut c, 1_000);
+        apply_transfer(&mut c, Some(&mut a), Some(&mut b), 1 << 19);
+        assert_eq!(a.tracked_balance, 1 << 19);
+        assert_eq!(b.tracked_balance, 3 << 19);
+        assert_eq!(c.eligible_supply, 2 << 20, "the transfer moves supply, it does not create or destroy it");
+        assert_eq!(a.pending, 500, "the first 1,000 was checkpointed at the OLD balances");
+        assert_eq!(b.pending, 500);
+        sync(&mut c, 2_000); // +1,000 at the new balances
+        checkpoint(&c, &mut a);
+        checkpoint(&c, &mut b);
+        assert_eq!(a.pending, 500 + 250);
+        assert_eq!(b.pending, 500 + 750);
+    }
+
+    #[test]
+    fn an_unenrolled_recipient_earns_nothing_and_the_sender_share_shrinks() {
+        let mut c = config();
+        let mut a = enroll(&mut c, 1 << 20);
+        let mut b = enroll(&mut c, 1 << 20);
+        apply_transfer(&mut c, Some(&mut a), None, 1 << 19);
+        assert_eq!(a.tracked_balance, 1 << 19);
+        assert_eq!(c.eligible_supply, 3 << 19, "the untracked recipient leaves the eligible supply");
+        sync(&mut c, 1_500);
+        checkpoint(&c, &mut a);
+        checkpoint(&c, &mut b);
+        assert_eq!(a.pending, 500, "a third of the supply, a third of the income");
+        assert_eq!(b.pending, 1_000, "b's share grew because a's shrank");
+    }
+
+    #[test]
+    fn an_unenrolled_sender_to_an_enrolled_recipient_grows_eligible_supply() {
+        let mut c = config();
+        let mut b = enroll(&mut c, 0);
+        apply_transfer(&mut c, None, Some(&mut b), 250_000);
+        assert_eq!(b.tracked_balance, 250_000);
+        assert_eq!(c.eligible_supply, 250_000);
+    }
+
+    #[test]
+    fn the_source_releases_only_what_it_tracked() {
+        // Enrolled with 100 in the ATA, moving 300 out of a second account it
+        // also owns: tracked clips to 0 and eligible drops by 100, not 300.
+        let mut c = config();
+        let mut a = enroll(&mut c, 100);
+        let mut b = enroll(&mut c, 900);
+        apply_transfer(&mut c, Some(&mut a), None, 300);
+        assert_eq!(a.tracked_balance, 0);
+        assert_eq!(c.eligible_supply, 900, "exactly b's balance remains");
+        let _ = &mut b;
+    }
+
+    #[test]
+    fn a_claim_pays_pending_and_the_books_fall_with_the_vault() {
+        let mut c = config();
+        let mut a = enroll(&mut c, 1 << 20);
+        let mut b = enroll(&mut c, 1 << 20);
+        sync(&mut c, 1_000);
+        let paid = settle_claim(&mut c, &mut a, 1_000);
+        assert_eq!(paid, 500);
+        assert_eq!(a.pending, 0);
+        assert_eq!(c.accounted, 500, "the vault is about to hold 500 and all of it is b's");
+        // The vault now holds 500; a re-sync sees no phantom income.
+        assert_eq!(sync(&mut c, 500), 0);
+        checkpoint(&c, &mut b);
+        assert_eq!(b.pending, 500, "b's half is intact");
+        assert_eq!(settle_claim(&mut c, &mut a, 500), 0, "nothing more for a");
+    }
+
+    #[test]
+    fn a_claim_is_capped_at_what_the_vault_can_spare() {
+        let mut c = config();
+        let mut a = enroll(&mut c, 1);
+        sync(&mut c, 1_000);
+        // A vault drained by other means: pay what is there, keep the rest pending.
+        assert_eq!(settle_claim(&mut c, &mut a, 400), 400);
+        assert_eq!(a.pending, 600);
+        assert_eq!(c.accounted, 600);
+    }
+
+    #[test]
+    fn checkpoint_on_the_real_supply_scale() {
+        // 1e15 base units (the whole launch supply) enrolled by one wallet:
+        // one lamport of income is pure floor dust (2^64 / 1e15 is not whole),
+        // 85 SOL of creator legs (~0.425 SOL) comes back within one lamport.
+        let mut c = config();
+        let mut a = enroll(&mut c, 1_000_000_000_000_000);
+        sync(&mut c, 1);
+        checkpoint(&c, &mut a);
+        within_dust(a.pending, 1, "one lamport over the whole supply");
+        sync(&mut c, 1 + 425_000_000);
+        checkpoint(&c, &mut a);
+        // Two syncs, so up to two lamports of floor dust: the first lamport
+        // was dust on its own, the 0.425 SOL comes back whole or one short.
+        assert!(
+            (425_000_000 - 1..=425_000_001).contains(&a.pending),
+            "0.425 SOL over the whole supply, within two syncs' dust: {}",
+            a.pending
+        );
+        assert!(a.pending <= c.accounted);
+    }
+
+    #[test]
+    fn checkpoint_without_balance_moves_the_index_only() {
+        let mut c = config();
+        let mut a = enroll(&mut c, 0);
+        let mut b = enroll(&mut c, 10);
+        sync(&mut c, 100);
+        checkpoint(&c, &mut a);
+        assert_eq!(a.pending, 0);
+        assert_eq!(a.acc_paid, c.acc_per_share, "stamped, so a later balance earns from here");
+        checkpoint(&c, &mut b);
+        within_dust(b.pending, 100, "the sole balance-holder's 100");
+    }
+
+    #[test]
+    fn saturation_never_panics_at_the_edges() {
+        let mut c = config();
+        c.acc_per_share = u128::MAX;
+        let mut a = enroll(&mut c, u64::MAX);
+        a.acc_paid = 0;
+        checkpoint(&c, &mut a);
+        assert_eq!(a.pending, u64::MAX, "saturated, not wrapped");
+        c.eligible_supply = 1;
+        c.accounted = 0;
+        sync(&mut c, u64::MAX);
+        assert_eq!(c.acc_per_share, u128::MAX);
+    }
+}

@@ -88,7 +88,8 @@ const CREATOR_LAUNCHES: {
     features: {
       degenMode: false,
       whitelist: false,
-      goldenHour: true,
+      goldenHour: false,
+      gold: true,
       cashback: false,
       tokenizedAgent: true,
       bigRed: true,
@@ -130,7 +131,8 @@ const CREATOR_LAUNCHES: {
     features: {
       degenMode: false,
       whitelist: false,
-      goldenHour: true,
+      goldenHour: false,
+      gold: true,
       cashback: true,
       tokenizedAgent: false,
       bigRed: false,
@@ -402,7 +404,8 @@ const LEGACY_SAMPLE: DashboardData = {
       features: {
         degenMode: false,
         whitelist: false,
-        goldenHour: true,
+        goldenHour: false,
+        gold: true,
         cashback: false,
         tokenizedAgent: true,
         bigRed: true,

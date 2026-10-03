@@ -83,14 +83,26 @@ export interface TerminalEntry {
    *  holding, or the sell). Drives the "Nh ago • Holding/Sold" timestamp. */
   devPositionAgoMin: number;
   /** Product features the launch opted into — drives the glowing icon
-   *  row. Derived deterministically for mock tokens; real fair launches
-   *  fold in their actual `tokenizedAgent` flag. */
+   *  row. REAL flags, read off the launch object (serializeForCard's
+   *  `features`, or a fixture that sets them explicitly) — NEVER hashed
+   *  from the mint. Surfaces hand this object to resolveTokenBadges
+   *  (src/lib/launchpad/badges.ts) rather than reading the booleans; the
+   *  default for an absent flag is false, which the resolver reads as the
+   *  plain Cashback destination (docs/TOKEN_CONTRACTS_SPEC.md §1.1, D1).
+   *  `gold` / `marketing` / `quoteAssetKey` are optional only so the live
+   *  board mapper (src/lib/terminal/source.ts) — which spreads the API's
+   *  five-key shape — keeps typechecking until the board route carries them. */
   features: {
     cashback: boolean;
     bigRed: boolean;
+    /** Legacy standalone Golden Hour card — the resolver reads it as Gold. */
     goldenHour: boolean;
     tokenizedAgent: boolean;
     pairUsdc: boolean;
+    gold?: boolean;
+    marketing?: boolean;
+    /** Registry key of the paired asset (quoteAssets.ts) — the STOCK chip. */
+    quoteAssetKey?: string | null;
   };
   /** Creator's X/Twitter URL when known (for the social dropdown). */
   twitterUrl?: string;
@@ -319,14 +331,52 @@ function buildEntry(
     // position ($120–$8.4K); the rest are 0 (no liquidity added yet).
     userLiquidityUsd:
       unit(mint, 331) > 0.65 ? range(mint, 332, 12, 840) * 10 : 0,
-    features: {
-      cashback: unit(mint, 211) > 0.5,
-      bigRed: unit(mint, 221) > 0.72,
-      goldenHour: unit(mint, 231) > 0.7,
-      tokenizedAgent: !!launch.tokenizedAgent || unit(mint, 241) > 0.78,
-      pairUsdc: unit(mint, 251) > 0.8,
-    },
+    // ⚠️ REAL FLAGS ONLY. These were five `unit(mint, …) > threshold` rolls —
+    // a token wore a Golden Hour clock or a Big Red target because its mint
+    // hashed above 0.7, and the SAME mint could roll differently from the
+    // flags the DB actually held, so the board, the cue card and the trading
+    // view disagreed about which contract a token launched on. The flags come
+    // off the launch object now (serializeForCard carries them; a fixture
+    // sets them explicitly) and default to FALSE — which the badge resolver
+    // reads as the plain Cashback destination, the truth for a row that
+    // never chose Gold or Big Red (spec §1.1).
+    features: featuresFromLaunch(launch),
     twitterUrl: launch.socials?.twitter,
+  };
+}
+
+/** The launch object as the serializer and the fixture tables shape it: the
+ *  base FakeSigmaLaunch plus the REAL contract flags LaunchCardData carries
+ *  (`features`, `quoteAssetKey`). Structural rather than importing
+ *  LaunchCardData so a fixture row with no flags still typechecks. */
+type LaunchWithFlags = FakeSigmaLaunch & {
+  features?: {
+    cashback?: boolean;
+    gold?: boolean;
+    bigRed?: boolean;
+    goldenHour?: boolean;
+    tokenizedAgent?: boolean;
+    marketing?: boolean;
+    pairUsdc?: boolean;
+  };
+  quoteAssetKey?: string | null;
+};
+
+/** Fold the launch's real flags into the entry's feature object. Every
+ *  absent flag is false; `tokenizedAgent` also honours the fixture-era
+ *  top-level field the base FakeSigmaLaunch type still carries. */
+export function featuresFromLaunch(launch: FakeSigmaLaunch): TerminalEntry["features"] {
+  const l = launch as LaunchWithFlags;
+  const f = l.features;
+  return {
+    cashback: Boolean(f?.cashback),
+    bigRed: Boolean(f?.bigRed),
+    goldenHour: Boolean(f?.goldenHour),
+    gold: Boolean(f?.gold),
+    marketing: Boolean(f?.marketing),
+    tokenizedAgent: Boolean(launch.tokenizedAgent) || Boolean(f?.tokenizedAgent),
+    pairUsdc: Boolean(f?.pairUsdc),
+    quoteAssetKey: l.quoteAssetKey ?? null,
   };
 }
 

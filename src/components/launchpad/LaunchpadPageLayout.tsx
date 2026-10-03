@@ -1003,20 +1003,21 @@ export function LaunchpadPageLayout({
     : qCards;
 
   // ── Creators filter bar (round 18) — the second centered nav under
-  // the carousel on the CREATORS tab only. Contract features derive
-  // deterministically per mint via the SAME terminalEntryFromLaunch
-  // hashing the board uses (bigRed / goldenHour / tokenizedAgent), so
-  // a token reads identically here and on the board. Watchlist reads
+  // the carousel on the CREATORS tab only. Contract features come from
+  // the SAME terminalEntryFromLaunch the board uses — REAL flags off the
+  // launch row, nothing hashed (bigRed / gold / goldenHour / tokenizedAgent),
+  // so a token reads identically here and on the board. Watchlist reads
   // the REAL useLocalFavorites store.
   const creatorFeatures = useMemo(() => {
     const m = new Map<
       string,
-      { bigRed: boolean; goldenHour: boolean; tokenizedAgent: boolean }
+      { bigRed: boolean; gold: boolean; goldenHour: boolean; tokenizedAgent: boolean }
     >();
     for (const l of liveFair) {
       const f = terminalEntryFromLaunch(l).features;
       m.set(l.mint, {
         bigRed: f.bigRed,
+        gold: Boolean(f.gold),
         goldenHour: f.goldenHour,
         tokenizedAgent: f.tokenizedAgent,
       });
@@ -1043,7 +1044,9 @@ export function LaunchpadPageLayout({
       case "bigred":
         return searchedQ.filter((l) => feat(l.mint)?.bigRed);
       case "golden":
-        return searchedQ.filter((l) => feat(l.mint)?.goldenHour);
+        // Gold absorbed the legacy Golden Hour card (spec §1.2): a new launch
+        // sets `gold`; a pre-pass row may carry only `goldenHour`. Both are Gold.
+        return searchedQ.filter((l) => feat(l.mint)?.gold || feat(l.mint)?.goldenHour);
       case "agent":
         return searchedQ.filter((l) => feat(l.mint)?.tokenizedAgent);
       case "live":

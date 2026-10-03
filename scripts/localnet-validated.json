@@ -1,13 +1,15 @@
 {
-  "validatedAt": "2026-09-29T22:24:34Z",
+  "validatedAt": "2026-10-02T23:09:30Z",
   "fullSuite": true,
   "firingSuites": true,
-  "passingSpecs": 81,
-  "pendingSpecs": 0,
+  "passingSpecs": 120,
+  "pendingSpecs": 6,
   "programs": {
     "sigma_launchpad": "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma",
     "sigma_dex": "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma",
     "bounty_escrow": "j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma",
-    "prediction_escrow": "j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma"
+    "prediction_escrow": "j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma",
+    "sigma_marketing": "Aj6URzsSQHM5HtYfQBSBphPHs1SD4UphTgJzKdFEa7mQ",
+    "sigma_paperhands": "NJYbRMyadkjMGdns2kpKqub7eUdkT3xw3Jc74uT7Fi2"
   }
 }

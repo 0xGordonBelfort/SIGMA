@@ -26,6 +26,11 @@
 //   • Ticker regex (^[A-Z0-9]{3,6}$) — same as the form.
 //   • Name length 2..32, tagline ≥4, description ≤400.
 //   • Optional URL validation for socials (must parse as URL).
+//   • ONE creator-fee destination (docs/TOKEN_CONTRACTS_SPEC.md §1, D1):
+//     at most one of cashback / gold / bigRedButton, none → cashback;
+//     gold needs goldHourUtc 0..23 and is refused beside a marketing
+//     allocation (D2a); bigRedBuybackBps 2000..8000 step 100;
+//     quoteAssetKey must be a Solana row of the quote-asset registry.
 //
 // We allow the same user to retry a failed launch with the same
 // mint by upserting on the mint — but only when the existing row
@@ -44,6 +49,26 @@ import {
   generateAgentDepositAddress,
 } from "@/lib/launchpad/agent";
 import type { TokenLaunchKind } from "@prisma/client";
+import { registerMarketingCampaign } from "@/lib/marketing/campaigns";
+import { MAX_ALLOCATION_BPS } from "@/lib/marketing/constants";
+import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
+
+// Big Red's buyback/liquidity split, PRODUCT bounds (docs/TOKEN_CONTRACTS_SPEC.md
+// §1.3, D5): a slider from 20/80 to 80/20 in whole-percent steps. The program
+// admits a wider range; this is the range the product offers, so a value
+// outside it is a hand-built client, not a creator's choice.
+const BIG_RED_BUYBACK_BPS_MIN = 2000;
+const BIG_RED_BUYBACK_BPS_MAX = 8000;
+const BIG_RED_BUYBACK_BPS_STEP = 100;
+function isValidBigRedBuybackBps(v: unknown): v is number {
+  return (
+    typeof v === "number" &&
+    Number.isInteger(v) &&
+    v >= BIG_RED_BUYBACK_BPS_MIN &&
+    v <= BIG_RED_BUYBACK_BPS_MAX &&
+    v % BIG_RED_BUYBACK_BPS_STEP === 0
+  );
+}
 
 const TICKER_REGEX = /^[A-Z0-9]{3,6}$/;
 const MINT_BASE58_REGEX = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -90,15 +115,41 @@ interface MetadataPostBody {
    *  gates a downstream mechanic we build separately; stored as-is so
    *  the choice is captured at creation. All default false. */
   tokenizedAgent?: boolean;
+  /** ── The creator-fee DESTINATION, one of three (spec §1, D1) ──
+   *  `cashback` (the plain default: creator fees route to the creator, no
+   *  on-chain mechanic), `gold` (reflections to holders + the daily hour),
+   *  `bigRedButton` (the fee-funded buyback). At most ONE may be true;
+   *  none true persists cashback. */
   cashback?: boolean;
+  gold?: boolean;
+  /** Gold's hour (UTC, 0–23) in which the creator leg is not charged.
+   *  Required when `gold` is on — it is a create_launch_gold argument, so a
+   *  client that knows to send `gold` knows the hour. Ignored otherwise. */
+  goldHourUtc?: number;
   pairUsdc?: boolean;
   bigRedButton?: boolean;
+  /** LEGACY. The standalone Golden Hour card merged into Gold; the column
+   *  is read-only now and this field is accepted for parse-compatibility
+   *  with an older bundle but NOT persisted — the old card implemented
+   *  nothing on chain, so dropping the flag changes nothing about the
+   *  launch. Gold is `gold` + `goldHourUtc`. */
   goldenHour?: boolean;
   /** Big Red trigger config — only meaningful when bigRedButton is on.
    *  mode defaults to MANUAL; targetMcapUsd is set only in TARGET_MCAP
    *  mode. */
   bigRedMode?: "TARGET_MCAP" | "MANUAL";
   bigRedTargetMcapUsd?: number;
+  /** Big Red's buyback/liquidity split in bps, 2000–8000 step 100 (the
+   *  20/80 → 80/20 slider, D5). Mirrors the `buyback_bps` the client sends
+   *  in configure_big_red; the chain's BigRedState is the authority for
+   *  display once that lands. Optional so a bundle that predates the slider
+   *  still records its launch (the column stays null, never 5000). */
+  bigRedBuybackBps?: number;
+  /** Registry key of the paired asset (src/lib/launchpad/quoteAssets.ts),
+   *  e.g. "solana:sol". Must name a Solana registry row. Absent = the row
+   *  records no pair (null) — never defaulted, so a legacy client's launch
+   *  does not get a pair it did not state. */
+  quoteAssetKey?: string;
   /** Whitelist-Only Bonding Curve (Presale/PUMP_MAX only). When on, only
    *  wallets linked to one of `whitelistHandles` may buy on the curve.
    *  `customGraduationAt` is an optional earlier-than-30-day graduation
@@ -118,6 +169,15 @@ interface MetadataPostBody {
    *  Preferred over `launchTimerHours` whenever present — see the mirror note
    *  at the derivation. */
   tradingStartsAt?: number;
+  /** Marketing allocation to REGISTER for this ticker, in bps of the curve
+   *  supply (0 or 100..2000). Registration only: a MarketingCampaign row is
+   *  written on first save so pre-launch X posts count. The tokens
+   *  themselves are minted into the campaign vault by the launchpad's
+   *  create_launch_marketing in the launch transaction (spec §1) — nothing
+   *  is carved out of the curve and the founder never funds anything; this
+   *  route only records the number so the poll can adopt the on-chain
+   *  Allocation when it appears. Absent/0 = none. */
+  marketingAllocationBps?: number;
   /** Tokenized Agent persona — only read when tokenizedAgent is true.
    *  Launch metadata is frozen once the row leaves PENDING, so this
    *  write is the persona's only chance to be captured. Each field is
@@ -367,6 +427,30 @@ export async function POST(req: Request) {
     }
   }
 
+  // ── Marketing allocation (registration only) ──
+  // Integer bps, 0 or within the program's 1–20% bounds. A partial percent
+  // is refused rather than rounded: the number registered here must equal
+  // the one create_launch_marketing mints on chain (the poll refuses to
+  // adopt an Allocation whose bps differs), and the slider only offers
+  // whole percents. `ticker` is already required above, so >0 always has one.
+  let marketingAllocationBps = 0;
+  if (body.marketingAllocationBps != null) {
+    const b = body.marketingAllocationBps;
+    if (
+      typeof b !== "number" ||
+      !Number.isInteger(b) ||
+      b < 0 ||
+      b > MAX_ALLOCATION_BPS ||
+      (b > 0 && b < 100)
+    ) {
+      issues.push(
+        `marketingAllocationBps must be 0 or an integer in 100..${MAX_ALLOCATION_BPS}`
+      );
+    } else {
+      marketingAllocationBps = b;
+    }
+  }
+
   // ── Tokenized Agent persona validation ──
   // Only when the agent is on (off → the fields are ignored entirely).
   // Bounds mirror the create form's own rules (name 2..48, personality
@@ -401,22 +485,105 @@ export async function POST(req: Request) {
     }
   }
 
-  // ⚠️ CASHBACK IS REFUSED HERE, WHERE THE ROW IS ACTUALLY WRITTEN.
-  // The refusal was a client-side check in LaunchCreateInline's handleSubmit
-  // and nowhere else, so "fail closed" was one call site of three: this route
-  // wrote `cashback: !!body.cashback` in BOTH the create and the PENDING-retry
-  // branch with no validation, and GET served it straight back. A direct POST
-  // — or any launch created before that client guard landed — persisted the
-  // flag and every trader on that coin was shown a rebate.
+  // ── The creator-fee destination: ONE of Cashback · Gold · Big Red (D1) ──
   //
-  // Nothing pays it. `git grep -i cashback -- programs/ contracts/` returns
-  // NOTHING on either chain: split_trade_fee pays the creator their full
-  // CREATOR_FEE_BPS on every trade, and no EVM contract has a cashback branch
-  // at all. An unhonoured promise about money is worse than a missing feature.
-  if (body.cashback) {
-    issues.push(
-      "cashback is not available: no launchpad program pays it on either chain"
+  // Cashback is ACCEPTED here now, and the reason is the reverse of the one
+  // that used to refuse it. This route refused `cashback: true` because no
+  // program paid a rebate and persisting the flag showed traders one. That
+  // reading is retired by docs/TOKEN_CONTRACTS_SPEC.md §1.1: Cashback is the
+  // PLAIN-TOKEN DEFAULT — creator fees route to the creator, only the 1.3%
+  // total applies, and it implements NOTHING on chain because it is the
+  // launchpad's and DEX's existing default path. `git grep -i cashback --
+  // programs/ contracts/` still returns nothing, and that is now the point
+  // rather than the problem. The flag records which destination the creator
+  // picked, so a surface can show the Cashback glyph honestly.
+  //
+  // What IS refused is more than one destination: the creator leg (0.5% on
+  // Solana) goes to exactly one place, and two true flags would have two
+  // surfaces each claiming the same money. A bare code rather than an
+  // `issues` entry, because it is a structural conflict a client should branch
+  // on, like MARKETING_SOLANA_ONLY on the EVM record route.
+  const goldOn = !!body.gold;
+  const bigRedOn = !!body.bigRedButton;
+  const destinations = [!!body.cashback, goldOn, bigRedOn].filter(Boolean).length;
+  if (destinations > 1) {
+    return NextResponse.json(
+      {
+        error: "MULTIPLE_DESTINATIONS",
+        message:
+          "Pick one destination for the creator fee: Cashback, Gold or Big Red. At most one of cashback, gold and bigRedButton may be true.",
+      },
+      { status: 400 }
     );
+  }
+  // None chosen → the plain default. Persisted as `true` rather than left
+  // false so a row written after this pass states its destination outright;
+  // only PRE-pass rows rely on the resolver's "all false → Cashback" reading.
+  const cashbackOn = destinations === 0 ? true : !!body.cashback;
+
+  // ── Gold ⟂ Marketing Allocation on Solana (D2a) ──
+  // One transfer hook per mint: Gold needs sigma-gold on the mint, Marketing
+  // needs sigma-paperhands, and the launchpad refuses a mint carrying the
+  // wrong one. So a body asking for both describes a launch that cannot exist
+  // on chain, and recording it would promise two mechanics the mint cannot
+  // carry. Refused BEFORE the hour/split checks: nothing else about the
+  // request is recordable as asked.
+  if (goldOn && marketingAllocationBps > 0) {
+    return NextResponse.json(
+      {
+        error: "GOLD_WITH_MARKETING",
+        message:
+          "Gold and Marketing Allocation are mutually exclusive on Solana (one transfer hook per mint). Pick one.",
+      },
+      { status: 400 }
+    );
+  }
+
+  // Gold's hour is a create_launch_gold ARGUMENT, so a Gold launch always has
+  // one and a body that says `gold` without it is malformed, not merely
+  // incomplete. Off → null, exactly like bigRedTargetMcapUsd outside its mode.
+  let goldHourUtc: number | null = null;
+  if (goldOn) {
+    const h = body.goldHourUtc;
+    if (typeof h !== "number" || !Number.isInteger(h) || h < 0 || h > 23) {
+      issues.push("goldHourUtc is required when gold is on and must be an integer hour 0..23 (UTC)");
+    } else {
+      goldHourUtc = h;
+    }
+  }
+
+  // Big Red's split: validated when Big Red is on AND the client sent one;
+  // absent stays null (a bundle that predates the slider), never a silent
+  // 5000. Off → null regardless of what was sent.
+  let bigRedBuybackBps: number | null = null;
+  if (bigRedOn && body.bigRedBuybackBps != null) {
+    if (!isValidBigRedBuybackBps(body.bigRedBuybackBps)) {
+      issues.push(
+        `bigRedBuybackBps must be an integer in ${BIG_RED_BUYBACK_BPS_MIN}..${BIG_RED_BUYBACK_BPS_MAX} in steps of ${BIG_RED_BUYBACK_BPS_STEP}`
+      );
+    } else {
+      bigRedBuybackBps = body.bigRedBuybackBps;
+    }
+  }
+
+  // The paired asset. Validated against the REGISTRY (quoteAssets.ts), the
+  // same table the picker's selectability derives from, so the key a row
+  // records is one the chain could have admitted. Chain-checked too: a
+  // Robinhood row on a Solana launch is a wrong record, not a wrong pair.
+  // NOT checked for enablement — this POST runs after the on-chain create, and
+  // refusing to record a market that already exists because the registry's
+  // interlock lags the program strands a launch that is live and paid for.
+  let quoteAssetKey: string | null = null;
+  if (body.quoteAssetKey != null) {
+    const k = body.quoteAssetKey;
+    const reg = typeof k === "string" ? quoteAssetByKey(k) : null;
+    if (!reg) {
+      issues.push(`quoteAssetKey "${String(k)}" is not a quote-asset registry key`);
+    } else if (reg.chain !== "solana") {
+      issues.push(`quoteAssetKey "${k}" is a ${reg.chain} asset and cannot pair a Solana launch`);
+    } else {
+      quoteAssetKey = reg.key;
+    }
   }
 
   if (issues.length > 0) {
@@ -446,6 +613,33 @@ export async function POST(req: Request) {
     const retrySig =
       typeof body.createTxSig === "string" && body.createTxSig.trim() ? body.createTxSig.trim() : null;
     if (existing.createdById === user.id && (!retrySig || existing.createTxHash === retrySig)) {
+      // The retry is ALSO the only second chance the campaign registration
+      // gets. The first save registers after its own INSERT; when that create
+      // failed on a transient DB error the allocation the launchpad already
+      // minted had no campaign row and no route could ever add one. So a
+      // creator re-sending a LIVE launch with an allocation re-attempts the
+      // registration here — idempotent (registerMarketingCampaign finds its
+      // own row by launchId), and reported under the same `marketing` key the
+      // first save uses. Omitted when no allocation was requested, so the
+      // legacy response shape is untouched.
+      if (marketingAllocationBps > 0) {
+        let marketing: { registered: boolean; reason?: string };
+        try {
+          const r = await registerMarketingCampaign({
+            launchId: existing.id,
+            ticker: existing.ticker,
+            chain: "solana",
+            mint: existing.mint,
+            allocationBps: marketingAllocationBps,
+            createdById: user.id,
+          });
+          marketing = r.registered ? { registered: true } : { registered: false, reason: r.reason };
+        } catch (e) {
+          console.error("[launchpad/metadata] marketing registration threw (retry):", e);
+          marketing = { registered: false, reason: "WRITE_FAILED" };
+        }
+        return NextResponse.json({ ok: true, launch: serializeLaunch(existing), alreadyRecorded: true, marketing });
+      }
       return NextResponse.json({ ok: true, launch: serializeLaunch(existing), alreadyRecorded: true });
     }
     return NextResponse.json(
@@ -479,10 +673,10 @@ export async function POST(req: Request) {
     ? new Date(Date.now() + degenWindowMs())
     : null;
 
-  // Big Red config — only meaningful when the toggle is on. Default
-  // mode MANUAL; a target market cap is kept only in TARGET_MCAP mode
-  // and only when it's a positive number. Off → null both fields.
-  const bigRedOn = !!body.bigRedButton;
+  // Big Red config — only meaningful when the toggle is on (`bigRedOn`, settled
+  // in the destination block above). Default mode MANUAL; a target market cap
+  // is kept only in TARGET_MCAP mode and only when it's a positive number.
+  // Off → null both fields.
   const bigRedMode = bigRedOn
     ? body.bigRedMode === "TARGET_MCAP"
       ? "TARGET_MCAP"
@@ -667,12 +861,19 @@ export async function POST(req: Request) {
           agentDepositAddress,
           ...agentPersona,
           ...seededBuyback,
-          cashback: !!body.cashback,
+          // The ONE destination (D1) — settled above; exactly one is true.
+          // `goldenHour` is deliberately NOT written: the column is legacy,
+          // read-only, and a stale bundle's flag is dropped (see the body
+          // type). Nothing on chain ever read it.
+          cashback: cashbackOn,
+          gold: goldOn,
+          goldHourUtc,
           pairUsdc: !!body.pairUsdc,
           bigRedButton: bigRedOn,
           bigRedMode,
           bigRedTargetMcapUsd,
-          goldenHour: !!body.goldenHour,
+          bigRedBuybackBps,
+          quoteAssetKey,
           whitelistBondingCurve: whitelistOn,
           customGraduationAt: whitelistOn ? customGraduationAt : null,
           launchOpensAt,
@@ -710,12 +911,19 @@ export async function POST(req: Request) {
           agentDepositAddress,
           ...agentPersona,
           ...seededBuyback,
-          cashback: !!body.cashback,
+          // The ONE destination (D1) — settled above; exactly one is true.
+          // `goldenHour` is deliberately NOT written: the column is legacy,
+          // read-only, and a stale bundle's flag is dropped (see the body
+          // type). Nothing on chain ever read it.
+          cashback: cashbackOn,
+          gold: goldOn,
+          goldHourUtc,
           pairUsdc: !!body.pairUsdc,
           bigRedButton: bigRedOn,
           bigRedMode,
           bigRedTargetMcapUsd,
-          goldenHour: !!body.goldenHour,
+          bigRedBuybackBps,
+          quoteAssetKey,
           whitelistBondingCurve: whitelistOn,
           customGraduationAt: whitelistOn ? customGraduationAt : null,
           // A PENDING retry is a full resave of creator settings — the
@@ -774,7 +982,40 @@ export async function POST(req: Request) {
       return launch;
     });
 
-    return NextResponse.json({ ok: true, launch: serializeLaunch(row) });
+    // ── Marketing campaign registration — AFTER the launch write, OUTSIDE it ──
+    // The launch row is the thing that must exist; a campaign that cannot be
+    // registered is a reason in the response, never a failed launch. Called on
+    // the INSERT path AND on a PENDING resave of the same launch: the function
+    // is idempotent per launchId, so a resave after a successful first
+    // registration answers `registered: true` rather than TICKER_TAKEN against
+    // ourselves, and a first save that lost its create to a transient DB error
+    // (WRITE_FAILED) is retried here instead of orphaning the allocation the
+    // launchpad already minted. (The old PENDING_RETRY short-circuit made that
+    // orphan permanent — no other route creates campaign rows.)
+    // registerMarketingCampaign never throws by contract; the try/catch is
+    // the second line of that promise.
+    let marketing: { registered: boolean; reason?: string } = {
+      registered: false,
+      reason: "NOT_REQUESTED",
+    };
+    if (marketingAllocationBps > 0) {
+      try {
+        const r = await registerMarketingCampaign({
+          launchId: row.id,
+          ticker: row.ticker,
+          chain: "solana",
+          mint: row.mint,
+          allocationBps: marketingAllocationBps,
+          createdById: user.id,
+        });
+        marketing = r.registered ? { registered: true } : { registered: false, reason: r.reason };
+      } catch (e) {
+        console.error("[launchpad/metadata] marketing registration threw:", e);
+        marketing = { registered: false, reason: "WRITE_FAILED" };
+      }
+    }
+
+    return NextResponse.json({ ok: true, launch: serializeLaunch(row), marketing });
   } catch (e) {
     console.error("[launchpad/metadata] write failed:", e);
     return NextResponse.json(
@@ -882,6 +1123,16 @@ function serializeLaunch(
     pairUsdc: row.pairUsdc,
     bigRedButton: row.bigRedButton,
     goldenHour: row.goldenHour,
+    // The token-side contract fields (spec §5). Public because every one is
+    // the token's identity or is readable on chain anyway: `gold` and the hour
+    // are what the Gold hook enforces for every trader, the split is
+    // BigRedState.buyback_bps, and the pair is the market's quote mint. The
+    // Big Red TARGET above stays withheld — a configured trigger is the
+    // creator's; the split is a rule every trade already sees.
+    gold: row.gold,
+    goldHourUtc: row.goldHourUtc,
+    bigRedBuybackBps: row.bigRedBuybackBps,
+    quoteAssetKey: row.quoteAssetKey,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     virtualSolLamports: row.virtualSolLamports.toString(),

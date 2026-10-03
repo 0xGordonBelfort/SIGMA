@@ -135,4 +135,24 @@ pub enum LaunchpadError {
     TradingNotOpen,
     #[msg("launch delay exceeds MAX_LAUNCH_DELAY_SECONDS (24 hours)")]
     DelayTooLong,
+    // ── Marketing allocation (docs/MARKETING_ALLOCATION_SPEC.md §2.3) — APPENDED ──
+    #[msg("marketing_bps must be 1..=2000: the slider is 0.01% to 20% of the curve supply")]
+    MarketingBpsOutOfRange,
+    #[msg("the marketing launch mint is not fresh: it needs supply 0, 6 decimals, mint authority = this market PDA and no freeze authority")]
+    MarketingMintNotFresh,
+    #[msg("the marketing launch mint must be Token-2022 carrying exactly one extension: the sigma-paperhands transfer hook with no authority")]
+    MarketingMintExtensions,
+    // ── Gold (docs/TOKEN_CONTRACTS_SPEC.md §3) — APPENDED ──
+    #[msg("hour_utc must be 0..=23")]
+    GoldHourOutOfRange,
+    #[msg("the Gold launch mint is not fresh: it needs supply 0, 6 decimals, mint authority = this market PDA and no freeze authority")]
+    GoldMintNotFresh,
+    #[msg("the Gold launch mint must be Token-2022 carrying exactly one extension: the sigma-gold transfer hook with no authority")]
+    GoldMintExtensions,
+    #[msg("this is a Gold market: the creator leg reflects to holders, so Big Red cannot be enabled on it")]
+    GoldMarket,
+    #[msg("this is a Gold market: pass its gold config and gold vault (the hook's accounts) with the trade")]
+    GoldAccountsMissing,
+    #[msg("a Gold market is SOL-denominated in this release: a non-SOL quote asset is not supported on it")]
+    GoldQuoteMarketUnsupported,
 }

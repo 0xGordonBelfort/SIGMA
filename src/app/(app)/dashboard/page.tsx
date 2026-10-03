@@ -62,6 +62,14 @@ function loadLaunches(userId: string) {
       bigRedButton: true,
       bigRedMode: true,
       bigRedTargetMcapUsd: true,
+      // Token-side contracts (docs/TOKEN_CONTRACTS_SPEC.md §5).
+      gold: true,
+      goldHourUtc: true,
+      bigRedBuybackBps: true,
+      quoteAssetKey: true,
+      // Its PRESENCE is the Marketing glyph; nothing on the row itself
+      // records an allocation.
+      marketingCampaign: { select: { id: true } },
     },
   });
 }
@@ -98,6 +106,8 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
     holderCount: row.holderCount,
     graduationPct,
     chain,
+    // RAW flags off the row; the chips call the badge resolver for the one
+    // contract glyph (bigRed, else gold || goldenHour, else Cashback).
     features: {
       degenMode: row.degenMode,
       whitelist: row.whitelistBondingCurve,
@@ -105,17 +115,25 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
       cashback: row.cashback,
       tokenizedAgent: row.tokenizedAgent,
       bigRed: row.bigRedButton,
+      gold: row.gold,
+      marketing: row.marketingCampaign != null,
     },
     bigRed: {
       enabled: row.bigRedButton,
-      // No off-chain split field exists yet (the on-chain buyback_bps has no
-      // mirror); default to an even split as captured intent.
-      buybackPct: 50,
+      // The split the creator RECORDED (TokenLaunch.bigRedBuybackBps, bps →
+      // percent). This was a hardcoded 50 — "default to an even split as
+      // captured intent" — which showed every creator a number nobody chose.
+      // null is "not recorded" (Big Red off, or a row from before the column)
+      // and the panel renders it as such; the chain's BigRedState.buyback_bps
+      // is the authority once configure_big_red has landed.
+      buybackPct: row.bigRedBuybackBps != null ? row.bigRedBuybackBps / 100 : null,
       mode: row.bigRedMode === "TARGET_MCAP" ? "TARGET_MCAP" : "MANUAL",
       targetMcapUsd: row.bigRedTargetMcapUsd != null ? Number(row.bigRedTargetMcapUsd) : null,
       // No real pot data source yet.
       potNative: 0,
     },
+    goldHourUtc: row.goldHourUtc,
+    quoteAssetKey: row.quoteAssetKey,
     // Live pool data (TVL / fee tier / LP) loads client-side via useSigmaDex; the
     // server shell leaves it null and the panel shows the pool view by phase.
     pool: null,

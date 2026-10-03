@@ -94,6 +94,14 @@ export function fakeLaunchToTv2Token(l: FakeSigmaLaunch): Tv2TokenData {
     presaleEndsAt: null,
     // Propagate the fixture's chain; chainless fixtures are Sigma → Solana.
     chain: l.chain ?? "solana",
+    // The fixture predates the token-contracts pass and records no destination,
+    // pair or split. All false / null is the honest reading ("never opted in"),
+    // which the badge resolver shows as Cashback, the plain default. Nothing is
+    // rolled off the mint — see the header note on invented readouts.
+    features: { cashback: false, gold: false, bigRed: false, goldenHour: false, tokenizedAgent: false, marketing: false },
+    quoteAssetKey: null,
+    bigRedBuybackBps: null,
+    goldHourUtc: null,
   };
 
   return {

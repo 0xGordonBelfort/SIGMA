@@ -27,3 +27,14 @@ anchor-lang = { version = "0.31.1", features = ["init-if-needed"] }
 anchor-spl = "0.31.1"
 # Cross-program CPI: graduation seeds the pool on the Sigma DEX.
 sigma-dex = { path = "../sigma-dex", features = ["cpi"] }
+# Marketing allocation: `create_launch_marketing` CPIs `init_allocation` (the
+# market PDA signs) and mints the bucket into the vault that CPI creates; the
+# paper-hands crate is here for its seeds and `Program<SigmaPaperhands>` type —
+# the launchpad never CPIs the hook directly.
+sigma-marketing = { path = "../sigma-marketing", features = ["cpi"] }
+sigma-paperhands = { path = "../sigma-paperhands", features = ["cpi"] }
+# Gold: `create_launch_gold` CPIs `initialize` (the market PDA signs), and the
+# creator-leg branches of buy/sell read `sigma_gold::math::is_gold_hour` and
+# deserialize its `GoldConfig` out of the remaining accounts — one source of
+# truth for the hour rule rather than a mirrored copy here.
+sigma-gold = { path = "../sigma-gold", features = ["cpi"] }

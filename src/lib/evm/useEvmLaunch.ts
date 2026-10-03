@@ -34,6 +34,14 @@ import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
  * leg. There is no separate "payout wallet" to manage, because
  * SigmaBondingCurve pins the creator to `msg.sender` at creation
  * (`m.creator = msg.sender`) and credits `claimable[m.creator]` on every trade.
+ *
+ * ── TWO ENTRY POINTS, ONE SEND PATH ──
+ * `createLaunch` (Cash back, or Big Red when buybackBps > 0) and
+ * `createGoldLaunch` (docs/TOKEN_CONTRACTS_SPEC.md §1.2 / §4) differ only in
+ * the calldata; the wallet pick, the sponsorship rule, the receipt wait and
+ * the MarketCreated decode are the same and live once in `sendCreate` — so a
+ * fix to one cannot miss the other, which is how E3's delaySeconds was missed
+ * here the first time.
  */
 
 const LAUNCHPAD_ABI = [
@@ -55,6 +63,24 @@ const LAUNCHPAD_ABI = [
       // TypeScript could not see it: viem types the call FROM this literal, so the
       // file was self-consistent and wrong. verify-curve-parity §7 now pins it.
       { name: "delaySeconds", type: "uint32" },
+    ],
+    outputs: [{ name: "token", type: "address" }],
+  },
+  {
+    // SigmaBondingCurve.createGoldLaunch(string,string,uint32,uint8) — the Gold
+    // destination's own entry point: the curve asks the gold factory for a
+    // SigmaGoldToken with the hour pinned and marks the market `isGold`, so
+    // the creator leg routes to the token's holders from the first trade.
+    // Same selector rule as above: this literal IS the signature, so it must
+    // match the Solidity parameter list exactly — a drift reverts with no data.
+    type: "function",
+    name: "createGoldLaunch",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "name_", type: "string" },
+      { name: "symbol_", type: "string" },
+      { name: "delaySeconds", type: "uint32" },
+      { name: "hourUtc", type: "uint8" },
     ],
     outputs: [{ name: "token", type: "address" }],
   },
@@ -102,23 +128,14 @@ export class EvmLaunchError extends Error {
 export function useEvmLaunch() {
   const { sendEvmEoaTransaction, linkedWallets } = usePrivySnapshot();
 
-  const createLaunch = useCallback(
-    async (
-      name: string,
-      symbol: string,
-      /** Big Red config. The curve DEPLOYS the vault in the same transaction
-       *  when buybackBps > 0 — there is no separate address to manage, which is
-       *  what made the feature unreachable when this took a pre-deployed one.
-       *  Both zero = no Big Red. */
-      bigRed: { buybackBps: number; autoTriggerMcapWei: bigint } = {
-        buybackBps: 0,
-        autoTriggerMcapWei: 0n,
-      },
-      /** On-chain launch delay in SECONDS, 0-86400. The contract stamps
-       *  `tradingStartsAt = block.timestamp + this` and refuses every swap before
-       *  it. 0 means open immediately, which is what every launch did before E3. */
-      delaySeconds: number = 0
-    ): Promise<EvmLaunchResult> => {
+  /**
+   * The shared send path: refuse while undeployed, pick the embedded wallet,
+   * send the calldata to the launchpad, wait for the receipt, read the token
+   * back out of MarketCreated. `delaySeconds` is only used to derive
+   * `tradingStartsAt` from the block the launch landed in.
+   */
+  const sendCreate = useCallback(
+    async (data: `0x${string}`, delaySeconds: number): Promise<EvmLaunchResult> => {
       const launchpad = launchpadAddress();
       if (!launchpad) {
         // Fail before signing, not after. A null address here means the
@@ -134,7 +151,7 @@ export function useEvmLaunch() {
       // `find` returns whichever wallet was connected last — and the app
       // invites the user to connect an external one from Settings → Wallet.
       // SigmaBondingCurve pins `m.creator = msg.sender` at createLaunch and
-      // never again, so the wrong pick sends the 0.60% creator fee stream to a
+      // never again, so the wrong pick sends the creator fee stream to a
       // MetaMask address for the life of the token, immutably.
       //
       // No fallback: refusing is correct. A launch signed from a wallet the
@@ -147,12 +164,6 @@ export function useEvmLaunch() {
           "No Sigma embedded EVM wallet is available. A connected external wallet cannot be used to launch — the creator fee address is set once, on chain, and cannot be changed."
         );
       }
-
-      const data = encodeFunctionData({
-        abi: LAUNCHPAD_ABI,
-        functionName: "createLaunch",
-        args: [name, symbol, bigRed.buybackBps, bigRed.autoTriggerMcapWei, delaySeconds],
-      });
 
       const txHash = await sendEvmEoaTransaction({
         evmChainId: EVM_LAUNCHPAD_CHAIN_ID,
@@ -223,5 +234,65 @@ export function useEvmLaunch() {
     [sendEvmEoaTransaction, linkedWallets]
   );
 
-  return { createLaunch };
+  const createLaunch = useCallback(
+    async (
+      name: string,
+      symbol: string,
+      /** Big Red config. The curve DEPLOYS the vault in the same transaction
+       *  when buybackBps > 0 — there is no separate address to manage, which is
+       *  what made the feature unreachable when this took a pre-deployed one.
+       *  Both zero = no Big Red. */
+      bigRed: { buybackBps: number; autoTriggerMcapWei: bigint } = {
+        buybackBps: 0,
+        autoTriggerMcapWei: 0n,
+      },
+      /** On-chain launch delay in SECONDS, 0-86400. The contract stamps
+       *  `tradingStartsAt = block.timestamp + this` and refuses every swap before
+       *  it. 0 means open immediately, which is what every launch did before E3. */
+      delaySeconds: number = 0
+    ): Promise<EvmLaunchResult> => {
+      const data = encodeFunctionData({
+        abi: LAUNCHPAD_ABI,
+        functionName: "createLaunch",
+        args: [name, symbol, bigRed.buybackBps, bigRed.autoTriggerMcapWei, delaySeconds],
+      });
+      return sendCreate(data, delaySeconds);
+    },
+    [sendCreate]
+  );
+
+  /**
+   * The Gold destination (spec §1.2): the creator leg reflects to the token's
+   * holders, and `hourUtc` (0–23) is the daily hour in which it is not charged
+   * at all. Refuses before signing while the launchpad is undeployed, exactly
+   * as `createLaunch` does; the curve itself reverts `BadHour` above 23 and
+   * `ZeroAddress` while its gold factory is unset — the client bounds the hour
+   * here so that revert is never reached with a creator's gas.
+   */
+  const createGoldLaunch = useCallback(
+    async (
+      name: string,
+      symbol: string,
+      /** On-chain launch delay in SECONDS, 0-86400 — same meaning as createLaunch. */
+      delaySeconds: number,
+      /** The fee-free hour, UTC 0–23. */
+      hourUtc: number
+    ): Promise<EvmLaunchResult> => {
+      if (!Number.isInteger(hourUtc) || hourUtc < 0 || hourUtc > 23) {
+        throw new EvmLaunchError(
+          "GOLD_HOUR_INVALID",
+          "Gold's fee-free hour must be a UTC hour from 0 to 23."
+        );
+      }
+      const data = encodeFunctionData({
+        abi: LAUNCHPAD_ABI,
+        functionName: "createGoldLaunch",
+        args: [name, symbol, delaySeconds, hourUtc],
+      });
+      return sendCreate(data, delaySeconds);
+    },
+    [sendCreate]
+  );
+
+  return { createLaunch, createGoldLaunch };
 }

@@ -174,6 +174,7 @@ import {
 } from "@/components/cuecards/CreatorTokenCueCard";
 import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
 import { launchToTokenCueVM } from "@/components/cuecards/adapters";
+import { badgeChainFrom, resolveTokenBadges } from "@/lib/launchpad/badges";
 import { CUE_GRID_3COL_CLASS } from "@/components/cuecards/PageChrome";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { useGridFlip } from "@/components/cuecards/useGridFlip";
@@ -207,8 +208,38 @@ type TimelineLaunch = FakeSigmaLaunch & {
     tokenizedAgent: boolean;
     cashback: boolean;
     pairUsdc: boolean;
+    gold?: boolean;
+    marketing?: boolean;
   };
+  quoteAssetKey?: string | null;
 };
+
+/** Fold a wire row's flags through resolveTokenBadges into the VM's feature
+ *  shape. The resolver is the only place the destination rule lives; this
+ *  just writes its answer back as booleans the cue card's glyph slot reads. */
+function normalizeFeatures(
+  row: TimelineLaunch,
+  base: TokenCueCardVM
+): NonNullable<TokenCueCardVM["features"]> {
+  const raw = row.features ?? base.features;
+  const badges = resolveTokenBadges({
+    ...raw,
+    quoteAssetKey: row.quoteAssetKey,
+    chain: badgeChainFrom(row.chain),
+  });
+  return {
+    cashback: badges.contract === "cashback",
+    gold: badges.contract === "gold",
+    bigRed: badges.contract === "bigRed",
+    // Folded into `gold` above — never re-emitted, so no reader downstream
+    // can prefer the retired flag.
+    goldenHour: false,
+    marketing: badges.marketing,
+    tokenizedAgent: badges.agent,
+    pairUsdc: Boolean(raw?.pairUsdc),
+    quoteAssetKey: row.quoteAssetKey ?? null,
+  };
+}
 
 /** Scoped chrome for THIS list only (no globals.css edit). The reduced-motion
  *  block is the no-animation guard every animated surface in this repo
@@ -433,7 +464,12 @@ export function CreatorTokenTimelineList({
             : base.creator,
           bondPct: bondReal ? Math.round(row.bondPct as number) : base.bondPct,
           bondIsReal: bondReal,
-          features: row.features ?? base.features,
+          // The route's REAL flags, NORMALISED through the one badge resolver
+          // (docs/TOKEN_CONTRACTS_SPEC.md §6.1) so this list cannot drift from
+          // the card: a legacy `goldenHour` row leaves here as `gold`, a row
+          // with nothing set as `cashback`, exactly what the card will draw.
+          features: normalizeFeatures(row, base),
+          chain: badgeChainFrom(row.chain),
         };
         return {
           vm,

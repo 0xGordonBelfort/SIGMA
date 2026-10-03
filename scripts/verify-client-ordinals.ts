@@ -90,7 +90,7 @@ type IdlTypeDef = {
 };
 type Idl = {
   address: string;
-  instructions: { name: string; accounts: IdlAccount[]; args?: IdlArg[] }[];
+  instructions: { name: string; discriminator?: number[]; accounts: IdlAccount[]; args?: IdlArg[] }[];
   types?: IdlTypeDef[];
 };
 
@@ -170,18 +170,69 @@ process.env.NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID = predIdl.address;
 process.env.NEXT_PUBLIC_BAGWORK_ESCROW_PROGRAM_ID = bountyIdl.address;
 process.env.NEXT_PUBLIC_DIAMONDS_SETTLEMENT_PROGRAM_ID = diamondsIdl.address;
 
+/* ── sigma-marketing (X engagement allocation) ────────────────────────────────
+ * The sixth program, and the one this gate DID NOT MEASURE when its client
+ * shipped: encode.ts's `sweep` carried 8 accounts against a 9-account
+ * instruction (the `founder` slot, spec §2.3.6), caught only by reading the
+ * IDL by hand. scripts/verify-marketing.ts checks byte lengths and now also
+ * the key lists, but it is not in verify:all; this one is.
+ *
+ * src/lib/marketing/pda.ts parses NEXT_PUBLIC_SIGMA_MARKETING_PROGRAM_ID at
+ * module load into a PublicKey.default sentinel, and every ix* builder calls
+ * requireConfigured() — so the env must be set BEFORE the require, exactly
+ * as the other five program ids above.
+ */
+const mktIdl = loadIdl("sigma_marketing.json");
+check(!!mktIdl, "target/idl/sigma_marketing.json is present");
+if (!mktIdl) {
+  console.log("\n  Cannot measure sigma-marketing without its IDL. HARD FAIL, not a skip.\n");
+  process.exit(1);
+}
+process.env.NEXT_PUBLIC_SIGMA_MARKETING_PROGRAM_ID = mktIdl.address;
+
+/* ── sigma-paperhands (the transfer hook, marketing allocation v2) ────────────
+ * The seventh program. The client never builds ITS instructions directly
+ * (Token-2022 invokes `execute`; the marketing program CPIs the rest), but its
+ * id is an ACCOUNT of every hooked marketing instruction and of the launchpad's
+ * create_launch_marketing, and the hook's validation-account PDA is derived
+ * under it. With the id at the sentinel those builders refuse to build, so it
+ * is pinned to the IDL's address like the others.
+ */
+const phIdl = loadIdl("sigma_paperhands.json");
+check(!!phIdl, "target/idl/sigma_paperhands.json is present");
+if (!phIdl) {
+  console.log("\n  Cannot measure the hooked builders without the paper-hands IDL. HARD FAIL, not a skip.\n");
+  process.exit(1);
+}
+process.env.NEXT_PUBLIC_SIGMA_PAPERHANDS_PROGRAM_ID = phIdl.address;
+
 /* eslint-disable @typescript-eslint/no-var-requires */
 const lp = require("../src/lib/solana/programs");
 const dex = require("../src/lib/solana/dexPrograms");
 const esc = require("../src/lib/escrow/programs");
 const bag = require("../src/lib/bagwork/escrow");
 const dia = require("../src/lib/diamonds/onchain/settlement");
+const mkt = require("../src/lib/marketing/onchain/encode");
 
-type Case = { ix: string; idl: Idl; build: () => TransactionInstruction; via: string };
+type Case = {
+  ix: string; idl: Idl; build: () => TransactionInstruction; via: string;
+  /** Accounts the builder appends AFTER the IDL's declared list, BY DESIGN —
+   *  `remaining_accounts` the program reads by key (configure_big_red's mint).
+   *  Section 2 then expects exactly `declared + remaining` keys and checks the
+   *  declared prefix's roles. Default 0: the diamonds/marketing hooked cases
+   *  measure the bare prefix by building with no proof instead, because their
+   *  tails are RPC-resolved and variable; a fixed tail is pinned here so the
+   *  gate cannot pass a builder that silently stopped sending it. */
+  remaining?: number;
+};
 
 const CASES: Case[] = [
   { ix: "create_launch", idl: lpIdl, via: "buildCreateLaunchInstruction",
     build: () => lp.buildCreateLaunchInstruction({ mint: MINT, creator: CREATOR, mode: 0, whitelistRoot: new Uint8Array(32), delaySeconds: 0 }) },
+  // The v2 sibling: 16 accounts (the mint is NOT a signer — the client creates
+  // it earlier in the same tx), 47 data bytes (create_launch's 45 + u16 bps).
+  { ix: "create_launch_marketing", idl: lpIdl, via: "buildCreateLaunchMarketingInstruction",
+    build: () => lp.buildCreateLaunchMarketingInstruction({ mint: MINT, creator: CREATOR, mode: 0, whitelistRoot: new Uint8Array(32), delaySeconds: 0, marketingBps: 2000 }) },
   { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (bigRedEnabled: false)",
     build: () => lp.buildBuyInstruction({ mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR, solIn: 1n, minTokensOut: 0n, proof: [] }) },
   { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (bigRedEnabled: true)",
@@ -193,6 +244,47 @@ const CASES: Case[] = [
   { ix: "claim_presale", idl: lpIdl, via: "buildClaimPresaleInstruction",
     build: () => lp.buildClaimPresaleInstruction({ mint: MINT, user: USER, userToken: TOKEN }) },
 ];
+
+/* ── Big Red (spec §6.4) — the four creator/keeper instructions ──────────────
+ * The first app surface to SEND these: the dashboard's Fire / Top up / Reclaim
+ * and the AUTO keeper. configure_big_red is 5 named accounts and 19 data bytes
+ * (bool + u16 + u64) — plus the MINT as one trailing remaining account when
+ * `enabled`, which is how the program sees a Gold mint to refuse (D1,
+ * `refuse_gold_mint_if_passed`); the disable wire stays at the bare five, so
+ * both get a case. top_up / execute / reclaim each carry Phase I quote
+ * slots as Anchor Optionals, so BOTH branches get a case — None on a SOL
+ * market, the real leg on a quote market — and 2d below asserts the CONTENT
+ * of those slots the way 2b does for the DEX, because the count alone passed
+ * for three reviews while the DEX client could not trade a quote pool.
+ *
+ * ⚠️ execute_big_red's bare build is NOT sendable on a hooked mint: the hook's
+ * accounts for BOTH the pool's and the vault's rows travel as REMAINING
+ * accounts appended at send time (appendBigRedFireHookAccounts, an RPC read).
+ * The IDL lists the 29 named accounts, so the bare builder is what to measure
+ * — the same shape as the marketing claim/sweep/tax cases.
+ */
+const BR_TOKEN_PROGRAM = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+const BR_QUOTE = { quoteMint: K(30), quoteTokenProgram: K(31) };
+CASES.push(
+  { ix: "configure_big_red", idl: lpIdl, via: "buildConfigureBigRedInstruction (enabled: true, + mint as remaining)", remaining: 1,
+    build: () => lp.buildConfigureBigRedInstruction({ mint: MINT, creator: CREATOR, enabled: true, buybackBps: 5000, targetSol: 0n }) },
+  { ix: "configure_big_red", idl: lpIdl, via: "buildConfigureBigRedInstruction (enabled: false)",
+    build: () => lp.buildConfigureBigRedInstruction({ mint: MINT, creator: CREATOR, enabled: false, buybackBps: 0, targetSol: 0n }) },
+  { ix: "top_up_big_red", idl: lpIdl, via: "buildTopUpBigRedInstruction (SOL market)",
+    build: () => lp.buildTopUpBigRedInstruction({ mint: MINT, payer: USER, amount: 1n }) },
+  { ix: "top_up_big_red", idl: lpIdl, via: "buildTopUpBigRedInstruction (QUOTE market)",
+    build: () => lp.buildTopUpBigRedInstruction({ mint: MINT, payer: USER, amount: 1n, quote: BR_QUOTE }) },
+  { ix: "execute_big_red", idl: lpIdl, via: "buildExecuteBigRedInstruction (SOL market)",
+    build: () => lp.buildExecuteBigRedInstruction({ mint: MINT, creator: CREATOR, cranker: USER, dexTreasury: TREASURY, tokenProgram: BR_TOKEN_PROGRAM }) },
+  { ix: "execute_big_red", idl: lpIdl, via: "buildExecuteBigRedInstruction (QUOTE market)",
+    build: () => lp.buildExecuteBigRedInstruction({ mint: MINT, creator: CREATOR, cranker: USER, dexTreasury: TREASURY, tokenProgram: BR_TOKEN_PROGRAM, quote: BR_QUOTE }) },
+  { ix: "reclaim_big_red", idl: lpIdl, via: "buildReclaimBigRedInstruction (no residue)",
+    build: () => lp.buildReclaimBigRedInstruction({ mint: MINT, creator: CREATOR, tokenProgram: BR_TOKEN_PROGRAM }) },
+  { ix: "reclaim_big_red", idl: lpIdl, via: "buildReclaimBigRedInstruction (token + LP residue)",
+    build: () => lp.buildReclaimBigRedInstruction({ mint: MINT, creator: CREATOR, tokenProgram: BR_TOKEN_PROGRAM, residue: { tokens: true, lp: true } }) },
+  { ix: "reclaim_big_red", idl: lpIdl, via: "buildReclaimBigRedInstruction (QUOTE market)",
+    build: () => lp.buildReclaimBigRedInstruction({ mint: MINT, creator: CREATOR, tokenProgram: BR_TOKEN_PROGRAM, quote: BR_QUOTE }) },
+);
 
 for (const name of ["buildSwapInstruction", "buildAddLiquidityInstruction", "buildRemoveLiquidityInstruction"]) {
   if (typeof dex[name] !== "function") continue;
@@ -287,6 +379,33 @@ const MORE: Case[] = [
       cnft: { treeConfig: P2, merkleTree: P3, coreCollection: P1, proof: [] },
       transferArgs: { root: H32, dataHash: H32, creatorHash: H32, assetDataHash: H32,
         flags: 0, nonce: 0n, index: 0 } }) },
+
+  // ── sigma-marketing (X engagement allocation) ──
+  { ix: "initialize_config", idl: mktIdl, via: "ixInitializeConfig",
+    build: () => mkt.ixInitializeConfig({ payer: USER, authority: USER }) },
+  { ix: "set_authority", idl: mktIdl, via: "ixSetAuthority",
+    build: () => mkt.ixSetAuthority({ authority: USER, newAuthority: P1 }) },
+  { ix: "set_paused", idl: mktIdl, via: "ixSetPaused",
+    build: () => mkt.ixSetPaused({ authority: USER, paused: true }) },
+  // v2: no create_allocation — the launchpad CPIs init_allocation, which no
+  // client ever builds, so it has no case (and section 3 would flag a builder
+  // for it as uncovered if one appeared).
+  { ix: "publish_snapshot", idl: mktIdl, via: "ixPublishSnapshot",
+    build: () => mkt.ixPublishSnapshot({ authority: USER, mint: MINT,
+      root: new Uint8Array(32).fill(1), totalPoints: 1n, participantCount: 1 }) },
+  // ⚠️ NAMED ACCOUNTS ONLY for the three hooked instructions. claim, sweep and
+  // pay_paper_hands_tax end in a Token-2022 transfer that invokes the
+  // paper-hands hook, and the hook's accounts travel as REMAINING accounts the
+  // client appends at send time (addExtraAccountMetasForExecute, an RPC read).
+  // The IDL lists the named accounts only, so the bare builder is exactly what
+  // to measure here — the same shape as diamonds' proof-less cases above.
+  // Empty proof: `proof` is a Vec, so the arg check is a lower bound (2c).
+  { ix: "claim", idl: mktIdl, via: "ixClaim",
+    build: () => mkt.ixClaim({ mint: MINT, claimant: USER, points: 1n, proof: [] }) },
+  { ix: "sweep", idl: mktIdl, via: "ixSweep",
+    build: () => mkt.ixSweep({ mint: MINT, founder: CREATOR, caller: USER }) },
+  { ix: "pay_paper_hands_tax", idl: mktIdl, via: "ixPayPaperHandsTax",
+    build: () => mkt.ixPayPaperHandsTax({ mint: MINT, payer: USER, founder: CREATOR, excess: 1n }) },
 ];
 CASES.push(...MORE);
 
@@ -311,11 +430,13 @@ for (const c of CASES) {
   }
   compared += 1;
 
-  const got = built.keys.length, want = spec.accounts.length;
+  const trailing = c.remaining ?? 0;
+  const got = built.keys.length, want = spec.accounts.length + trailing;
   const ok = got === want;
   check(ok, `${c.ix.padEnd(14)} ${String(got).padStart(2)} accounts from ${c.via}`,
     ok ? undefined :
-    `PROGRAM WANTS ${want}, CLIENT SENDS ${got}. Anchor matches POSITIONALLY, so every slot from the\n` +
+    `PROGRAM WANTS ${want}${trailing ? ` (${spec.accounts.length} declared + ${trailing} remaining by design)` : ""}, CLIENT SENDS ${got}. ` +
+    `Anchor matches POSITIONALLY, so every slot from the\n` +
     `        first difference onward is wrong and the failure surfaces as a seed/constraint error naming\n` +
     `        an account that is not the problem.\n` +
     `        program: ${spec.accounts.map((a, i) => `${i}:${a.name}${a.optional ? "?" : ""}`).join(" ")}`);
@@ -331,7 +452,7 @@ for (const c of CASES) {
       if (!isNone && !!a.writable !== k.isWritable) bad.push(`${i}:${a.name} writable idl=${!!a.writable} client=${k.isWritable}`);
     });
     check(bad.length === 0, `  └ and every slot's signer/writable role matches`, bad.join("\n        "));
-    rows.push(`  ${built.keys.length === spec.accounts.length && bad.length === 0 ? "✓" : "✗"} ${c.ix.padEnd(14)} ${String(got).padStart(2)}/${String(want).padEnd(2)}  ${c.via}`);
+    rows.push(`  ${bad.length === 0 ? "✓" : "✗"} ${c.ix.padEnd(14)} ${String(got).padStart(2)}/${String(want).padEnd(2)}  ${c.via}`);
   } else {
     rows.push(`  ✗ ${c.ix.padEnd(14)} ${String(got).padStart(2)}/${String(want).padEnd(2)}  ${c.via}`);
   }
@@ -440,6 +561,92 @@ console.log("\n── 2b. The quote slots carry the RIGHT ACCOUNTS, not just the
       `  └ ${ixName.padEnd(14)} and the vault + trader slots are writable`,
       notWritable.join(", "));
   }
+}
+
+console.log("\n── 2d. Big Red's optional slots carry the RIGHT ACCOUNTS, both branches ──");
+{
+  // The 2b lesson, applied to the launchpad's Big Red instructions: every quote
+  // slot is an Anchor Optional, so a builder that sent None unconditionally
+  // (or a real account unconditionally) passes section 2 and fails on chain —
+  // QuoteVaultMismatch on a quote market, or a revert on every SOL market.
+  // Assert CONTENT in both directions, plus the residue slots on reclaim,
+  // whose "pass only when the ATA exists" rule is the AccountNotInitialized
+  // trap the builder's docblock describes.
+  const LPID = new PublicKey(lpIdl.address);
+  const idx = (ix: string, n: string) => {
+    const spec = lpIdl.instructions.find((i) => i.name === ix)!;
+    return spec.accounts.findIndex((a) => a.name === n);
+  };
+  const assertNone = (ix: string, built: TransactionInstruction, names: string[], label: string) => {
+    const bad = names.filter((n) => idx(ix, n) < 0 || !built.keys[idx(ix, n)].pubkey.equals(LPID)).map((n) => `${idx(ix, n)}:${n}`);
+    check(bad.length === 0, `${ix.padEnd(16)} ${label} — ${names.length} optional slot(s) are Anchor None`, bad.join(", "));
+  };
+  const assertReal = (ix: string, built: TransactionInstruction, names: string[], label: string) => {
+    const bad = names
+      .filter((n) => idx(ix, n) < 0 || built.keys[idx(ix, n)].pubkey.equals(LPID))
+      .map((n) => `${idx(ix, n)}:${n}`);
+    check(bad.length === 0, `  └ ${ix.padEnd(14)} ${label} — every slot carries a real account`, bad.join(", "));
+  };
+  const BR_QUOTE_SLOTS = {
+    top_up_big_red: ["big_red_quote_vault", "payer_quote", "quote_mint", "quote_token_program"],
+    execute_big_red: ["big_red_quote_vault", "pool_quote_vault", "quote_mint", "dex_treasury_quote", "creator_quote", "quote_token_program"],
+    reclaim_big_red: ["big_red_quote_vault", "creator_quote", "quote_mint", "quote_token_program"],
+  } as const;
+
+  // configure_big_red: the mint rides as ONE trailing remaining account when
+  // enabling and not otherwise. The program finds it BY KEY and refuses a
+  // sigma-gold-hooked mint (GoldMarket, D1); a build that dropped it would
+  // still land on chain and enable an inert Big Red on a Gold market — the
+  // defect the count check in section 2 cannot see on its own, since the
+  // declared prefix would be intact. Read-only and unsigned: the program only
+  // decodes its TransferHook extension.
+  {
+    const cfgOn: TransactionInstruction = lp.buildConfigureBigRedInstruction({ mint: MINT, creator: CREATOR, enabled: true, buybackBps: 5000, targetSol: 0n });
+    const cfgOff: TransactionInstruction = lp.buildConfigureBigRedInstruction({ mint: MINT, creator: CREATOR, enabled: false, buybackBps: 0, targetSol: 0n });
+    const declared = lpIdl.instructions.find((i) => i.name === "configure_big_red")!.accounts.length;
+    const tail = cfgOn.keys[cfgOn.keys.length - 1];
+    check(cfgOn.keys.length === declared + 1 && tail.pubkey.equals(MINT) && !tail.isSigner && !tail.isWritable,
+      `configure_big_red enabled=true  — the MINT is the one trailing remaining account, read-only, unsigned`,
+      `keys=${cfgOn.keys.length} (declared ${declared}); tail=${tail.pubkey.toBase58().slice(0, 8)}… signer=${tail.isSigner} writable=${tail.isWritable}`);
+    check(cfgOff.keys.length === declared && !cfgOff.keys.some((k) => k.pubkey.equals(MINT)),
+      `  └ configure_big_red enabled=false — exactly the ${declared} declared accounts, no mint (nothing to refuse on the way off)`,
+      `keys=${cfgOff.keys.length}`);
+  }
+
+  const topSol = lp.buildTopUpBigRedInstruction({ mint: MINT, payer: USER, amount: 1n });
+  const topQ = lp.buildTopUpBigRedInstruction({ mint: MINT, payer: USER, amount: 1n, quote: BR_QUOTE });
+  assertNone("top_up_big_red", topSol, [...BR_QUOTE_SLOTS.top_up_big_red], "SOL market");
+  assertReal("top_up_big_red", topQ, [...BR_QUOTE_SLOTS.top_up_big_red], "QUOTE market");
+  check(topQ.keys[idx("top_up_big_red", "quote_mint")].pubkey.equals(BR_QUOTE.quoteMint), "  └ top_up_big_red  quote_mint is the supplied mint");
+
+  const exSol = lp.buildExecuteBigRedInstruction({ mint: MINT, creator: CREATOR, cranker: USER, dexTreasury: TREASURY, tokenProgram: BR_TOKEN_PROGRAM });
+  const exQ = lp.buildExecuteBigRedInstruction({ mint: MINT, creator: CREATOR, cranker: USER, dexTreasury: TREASURY, tokenProgram: BR_TOKEN_PROGRAM, quote: BR_QUOTE });
+  assertNone("execute_big_red", exSol, [...BR_QUOTE_SLOTS.execute_big_red, "referrer_quote"], "SOL market");
+  assertReal("execute_big_red", exQ, [...BR_QUOTE_SLOTS.execute_big_red], "QUOTE market");
+  // The fire never names a referrer (the program passes `referrer: None`), so
+  // referrer_quote stays None on a quote market too — a real account there
+  // would be paired with no referrer and wasted.
+  check(exQ.keys[idx("execute_big_red", "referrer_quote")].pubkey.equals(LPID), "  └ execute_big_red referrer_quote stays None on a QUOTE market (the fire names no referrer)");
+  // The two REQUIRED probes are real addresses on BOTH markets.
+  check(!exSol.keys[idx("execute_big_red", "pool_quote")].pubkey.equals(LPID) && !exSol.keys[idx("execute_big_red", "quote_config")].pubkey.equals(LPID),
+    "  └ execute_big_red pool_quote + quote_config probes are always real addresses");
+  // dex_program is pinned by address on chain; the client must send the DEX id,
+  // not the launchpad's. The gate pins both envs to the IDLs, so compare.
+  check(exSol.keys[idx("execute_big_red", "dex_program")].pubkey.equals(new PublicKey(dexIdl.address)),
+    "  └ execute_big_red dex_program is the DEX program id (not the launchpad's)");
+
+  const recNone = lp.buildReclaimBigRedInstruction({ mint: MINT, creator: CREATOR, tokenProgram: BR_TOKEN_PROGRAM });
+  const recRes = lp.buildReclaimBigRedInstruction({ mint: MINT, creator: CREATOR, tokenProgram: BR_TOKEN_PROGRAM, residue: { tokens: true, lp: true } });
+  const recQ = lp.buildReclaimBigRedInstruction({ mint: MINT, creator: CREATOR, tokenProgram: BR_TOKEN_PROGRAM, quote: BR_QUOTE });
+  assertNone("reclaim_big_red", recNone, [...BR_QUOTE_SLOTS.reclaim_big_red, "vault_token", "creator_token", "vault_lp", "creator_lp", "lp_mint"], "no residue, SOL");
+  assertReal("reclaim_big_red", recRes, ["vault_token", "creator_token", "vault_lp", "creator_lp", "lp_mint"], "token + LP residue");
+  assertReal("reclaim_big_red", recQ, [...BR_QUOTE_SLOTS.reclaim_big_red], "QUOTE market");
+  // lp_mint rides with the LP slots and ONLY with them (LpMintRequired is the
+  // program's error when it is missing; AccountNotInitialized when it is sent
+  // for a market whose DEX pool was never created).
+  const recTokOnly = lp.buildReclaimBigRedInstruction({ mint: MINT, creator: CREATOR, tokenProgram: BR_TOKEN_PROGRAM, residue: { tokens: true, lp: false } });
+  check(recTokOnly.keys[idx("reclaim_big_red", "lp_mint")].pubkey.equals(LPID) && !recTokOnly.keys[idx("reclaim_big_red", "vault_token")].pubkey.equals(LPID),
+    "  └ reclaim_big_red token-only residue passes the token slots and leaves lp_mint None");
 }
 
 /* ── 2c. ARGUMENT BYTES ────────────────────────────────────────────────────────
@@ -565,6 +772,16 @@ console.log("\n── 2c. Every builder emits the ARG BYTES its instruction decl
       continue;
     }
     argCases += 1;
+    // The eight bytes in FRONT of the args. Several launchpad builders carry
+    // their discriminator as a pasted constant (create_launch_marketing joined
+    // them in v2), and a pasted constant can be pasted wrong; the length check
+    // below cannot see that, the program can only say "InstructionFallbackNotFound".
+    if (spec.discriminator) {
+      const gotDisc = Array.from(built.data.subarray(0, 8));
+      const discOk = gotDisc.length === 8 && gotDisc.every((b, i) => b === spec.discriminator![i]);
+      check(discOk, `${c.ix.padEnd(14)} discriminator matches the IDL (${c.via})`,
+        discOk ? undefined : `client [${gotDisc.join(", ")}] vs IDL [${spec.discriminator.join(", ")}]`);
+    }
     const want = 8 + min; // 8-byte Anchor discriminator
     const got = built.data.length;
     const ok = exact ? got === want : got >= want;
@@ -610,6 +827,7 @@ check(compared > 0, `${compared} builder(s) were actually built and compared`);
     { label: "prediction-escrow", mod: esc, re: /^ix[A-Z]/ },
     { label: "bounty-escrow", mod: bag, re: /^ix[A-Z]/ },
     { label: "diamonds", mod: dia, re: /^build.*Ix$/ },
+    { label: "sigma-marketing", mod: mkt, re: /^ix[A-Z]/ },
   ];
   const covered = new Set(CASES.map((c) => c.via.split(" ")[0]));
   let totalExported = 0;

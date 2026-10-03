@@ -1441,12 +1441,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "sigma-gold"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+ "spl-tlv-account-resolution",
+ "spl-transfer-hook-interface",
+]
+
+[[package]]
 name = "sigma-launchpad"
 version = "0.1.0"
 dependencies = [
  "anchor-lang",
  "anchor-spl",
  "sigma-dex",
+ "sigma-gold",
+ "sigma-marketing",
+ "sigma-paperhands",
+]
+
+[[package]]
+name = "sigma-marketing"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+ "sigma-paperhands",
+]
+
+[[package]]
+name = "sigma-paperhands"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+ "spl-tlv-account-resolution",
+ "spl-transfer-hook-interface",
 ]
 
 [[package]]

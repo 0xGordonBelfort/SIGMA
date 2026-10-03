@@ -50,4 +50,9 @@ pub enum DexError {
     QuoteVaultMissing,
     #[msg("referrer quote account is not owned by the referrer")]
     BadReferrerAccount,
+    // ── Gold (docs/TOKEN_CONTRACTS_SPEC.md §3) — APPENDED ──
+    #[msg("this pool's mint is Gold: pass its gold config and gold vault (the hook's accounts) with the swap")]
+    GoldAccountsMissing,
+    #[msg("a Gold pool is SOL-denominated in this release: a quote-denominated Gold pool is not supported")]
+    GoldQuotePoolUnsupported,
 }

@@ -4,7 +4,7 @@
 // route) both depend on.
 //
 // We deliberately do NOT pull in `@coral-xyz/anchor` here. The
-// surface is small enough (4 instructions on `sigma`, 5 on
+// surface is small enough (5 instructions on `sigma`, 5 on
 // `sigma-predictions`) that hand-rolled borsh encoding + `@solana/
 // web3.js` `TransactionInstruction` construction is cleaner than
 // adding ~3MB of Anchor runtime to the client bundle. When that
@@ -17,13 +17,38 @@
 // discriminators ("account:<AccountName>").
 
 import {
+  type AccountMeta,
+  type Connection,
   PublicKey,
   SystemProgram,
   SYSVAR_RENT_PUBKEY,
   TransactionInstruction,
 } from "@solana/web3.js";
-import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+  getAssociatedTokenAddressSync,
+} from "@solana/spl-token";
 import { pickProgramId } from "@/lib/solana/programIds";
+import { appendHookAccounts } from "@/lib/marketing/client/hookAccounts";
+import { decodeMarketAccount, type SigmaMarketSnapshot } from "./marketDecode";
+// Type-only: erased at compile time, so this is NOT the load-order cycle the
+// Big Red reader's docblock describes (dexPoolDecode imports this module).
+import type { DexConfigSnapshot, DexPoolSnapshot } from "./dexPoolDecode";
+import { MAX_ALLOCATION_BPS } from "@/lib/marketing/constants";
+import {
+  MarketingProgramNotConfiguredError,
+  PaperhandsProgramNotConfiguredError,
+  allocationPda as marketingAllocationPda,
+  configPda as marketingConfigPda,
+  extraAccountMetasPda as paperhandsExtraAccountMetasPda,
+  isMarketingProgramConfigured,
+  isPaperhandsProgramConfigured,
+  marketingProgramId,
+  paperhandsProgramId,
+  vaultPda as marketingVaultPda,
+} from "@/lib/marketing/pda";
 
 /* ── Program IDs ─────────────────────────────────────────────── */
 //
@@ -407,6 +432,19 @@ export function encodeU8(value: number): Uint8Array {
   return Uint8Array.of(value & 0xff);
 }
 
+/** Encode a `u16` as 2 little-endian bytes (`marketing_bps` on
+ *  create_launch_marketing). Refuses anything outside 0..65535 rather than
+ *  truncating: a silently wrapped bps would pass the client's range check
+ *  and reach the program as a different number. */
+export function encodeU16(value: number): Uint8Array {
+  if (!Number.isInteger(value) || value < 0 || value > 0xffff) {
+    throw new Error(`u16 out of range: ${value}`);
+  }
+  const buf = new Uint8Array(2);
+  new DataView(buf.buffer).setUint16(0, value, true);
+  return buf;
+}
+
 /** Encode a `u32` as 4 little-endian bytes (borsh Vec length prefix). */
 export function encodeU32(value: number): Uint8Array {
   const buf = new Uint8Array(4);
@@ -463,6 +501,11 @@ const IX_SELL_DISCRIMINATOR = Uint8Array.from([
 ]);
 const IX_CLAIM_PRESALE_DISCRIMINATOR = Uint8Array.from([
   82, 240, 122, 5, 109, 66, 86, 190,
+]);
+// create_launch_marketing — target/idl/sigma_launchpad.json after the v2
+// build. verify-client-ordinals compares these eight bytes against the IDL.
+const IX_CREATE_LAUNCH_MARKETING_DISCRIMINATOR = Uint8Array.from([
+  131, 87, 18, 75, 222, 53, 47, 255,
 ]);
 
 /** LaunchMode enum bytes (state.rs / IDL types.LaunchMode). */
@@ -566,6 +609,121 @@ export function buildCreateLaunchInstruction(args: {
         args.whitelistRoot,
         // u32 LE, matching `delay_seconds: u32` in create_launch's signature.
         encodeU32(args.delaySeconds)
+      )
+    ),
+  });
+}
+
+/** The mint the client creates for a marketing launch must carry exactly
+ *  this, or the program refuses it as MarketingMintNotFresh. The trailing
+ *  marker is what verify:token-decimals classifies on — a docblock alone
+ *  leaves the const unclassified and the gate red. */
+export const LAUNCH_TOKEN_DECIMALS = 6; // mirrors sigma-launchpad::TOKEN_DECIMALS
+
+/** sigma_launchpad::create_launch_marketing(mode: LaunchMode,
+ *  whitelist_root: [u8;32], delay_seconds: u32, marketing_bps: u16) —
+ *  spec §2.3.3. 8 + 1 + 32 + 4 + 2 = 47 data bytes.
+ *
+ *  ⚠️ THE MINT IS NOT A SIGNER HERE, UNLIKE create_launch. The program does
+ *  not `init` the mint: it must already exist as a Token-2022 mint carrying
+ *  exactly the paper-hands TransferHook extension, with `market` as its mint
+ *  authority. The client creates it in the SAME transaction, three
+ *  instructions earlier (SystemProgram.createAccount, which is where the
+ *  mint keypair signs · initializeTransferHook · initializeMint2) — see
+ *  useSigma.createMarketingLaunch. The program then checks the mint is fresh
+ *  (supply 0, 6 decimals, authority = market, no freeze authority) and hooked
+ *  by the paper-hands program with a burned authority, mints the curve's full
+ *  supply into `vault_token` and `marketing_bps` of it again into the
+ *  marketing vault, and revokes the mint authority.
+ *
+ *  `token_program` is pinned to Token-2022: only a Token-2022 mint can carry
+ *  the hook, and the program refuses any other program id, so there is no
+ *  argument for it here. */
+export function buildCreateLaunchMarketingInstruction(args: {
+  mint: PublicKey;
+  creator: PublicKey;
+  /** LAUNCH_MODE_* byte. */
+  mode: number;
+  /** 32 raw bytes; ZERO_WHITELIST_ROOT for non-whitelist launches. */
+  whitelistRoot: Uint8Array;
+  /** Launch timer in seconds, 0..MAX_LAUNCH_DELAY_SECONDS — required for the
+   *  same reason as on buildCreateLaunchInstruction. */
+  delaySeconds: number;
+  /** The founder's slider: 1..MAX_ALLOCATION_BPS. The vault receives
+   *  TOTAL_SUPPLY × bps / 10_000 on top of the curve's full supply. */
+  marketingBps: number;
+}): TransactionInstruction {
+  if (args.whitelistRoot.length !== 32) {
+    throw new Error(
+      `whitelist_root must be 32 bytes, got ${args.whitelistRoot.length}`
+    );
+  }
+  if (
+    !Number.isInteger(args.delaySeconds) ||
+    args.delaySeconds < 0 ||
+    args.delaySeconds > MAX_LAUNCH_DELAY_SECONDS
+  ) {
+    throw new Error(
+      `delaySeconds must be an integer in 0..${MAX_LAUNCH_DELAY_SECONDS}, got ${args.delaySeconds}`
+    );
+  }
+  // The program's MarketingBpsOutOfRange, refused before a signature. Zero is
+  // refused too: a launch with no allocation is plain create_launch, and
+  // sending it here would still create an Allocation and a hooked mint.
+  if (
+    !Number.isInteger(args.marketingBps) ||
+    args.marketingBps < 1 ||
+    args.marketingBps > MAX_ALLOCATION_BPS
+  ) {
+    throw new Error(
+      `marketingBps must be an integer in 1..${MAX_ALLOCATION_BPS}, got ${args.marketingBps}`
+    );
+  }
+  // Both new program ids are named as accounts. A sentinel in either slot
+  // would hand Anchor the System Program as `Program<SigmaMarketing>` and
+  // fail after the wallet prompt; the marketing PDAs below would also be
+  // derived under the wrong program.
+  if (!isMarketingProgramConfigured()) throw new MarketingProgramNotConfiguredError();
+  if (!isPaperhandsProgramConfigured()) throw new PaperhandsProgramNotConfiguredError();
+  const [config] = deriveSigmaConfig();
+  const [market] = deriveSigmaMarket(args.mint);
+  const [vaultToken] = deriveSigmaVault(args.mint);
+  const [vault] = deriveSigmaVaultAuthority(args.mint);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      // 0-6: the create_launch prefix, one difference — the mint does not sign.
+      { pubkey: config, isSigner: false, isWritable: true },
+      { pubkey: market, isSigner: false, isWritable: true },
+      { pubkey: args.mint, isSigner: false, isWritable: true },
+      { pubkey: vaultToken, isSigner: false, isWritable: true },
+      { pubkey: vault, isSigner: false, isWritable: false },
+      { pubkey: args.creator, isSigner: true, isWritable: true },
+      { pubkey: deriveBigRedState(args.mint)[0], isSigner: false, isWritable: true },
+      // 7-10: the marketing program's accounts, derived under ITS id (and the
+      // hook's validation account under the paper-hands id). init_allocation
+      // creates the allocation and the vault (rent from `creator`) and CPIs
+      // the hook to create the validation account, so all but the config are
+      // writable.
+      { pubkey: marketingConfigPda(), isSigner: false, isWritable: false },
+      { pubkey: marketingAllocationPda(args.mint), isSigner: false, isWritable: true },
+      { pubkey: marketingVaultPda(args.mint), isSigner: false, isWritable: true },
+      { pubkey: paperhandsExtraAccountMetasPda(args.mint), isSigner: false, isWritable: true },
+      // 11-12: the two programs the handler CPIs, pinned by address on chain.
+      { pubkey: marketingProgramId(), isSigner: false, isWritable: false },
+      { pubkey: paperhandsProgramId(), isSigner: false, isWritable: false },
+      // 13-15
+      { pubkey: TOKEN_2022_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: SYSVAR_RENT_PUBKEY, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from(
+      concatBytes(
+        IX_CREATE_LAUNCH_MARKETING_DISCRIMINATOR,
+        encodeU8(args.mode),
+        args.whitelistRoot,
+        encodeU32(args.delaySeconds),
+        encodeU16(args.marketingBps)
       )
     ),
   });
@@ -780,6 +938,760 @@ export function buildClaimPresaleInstruction(args: {
     ],
     data: Buffer.from(IX_CLAIM_PRESALE_DISCRIMINATOR),
   });
+}
+
+/* ── Big Red — the creator's buyback, wired to the chain ───────────────────
+ *
+ * Four instructions on the deployed launchpad, hand-rolled like everything
+ * above so the client bundle stays Anchor-free. Account orders are copied
+ * from target/idl/sigma_launchpad.json and pinned by verify-client-ordinals
+ * (length, roles, discriminator, arg bytes). The runtime proof for the hooked
+ * fire is tests/marketing-allocation.test.ts (the graduation describe): a
+ * paper-hands launch graduates and `execute_big_red` fires MANUALLY twice,
+ * which is where the two-row rule below was learned the expensive way.
+ *
+ * ⚠️ THE DEX PDAs ARE DERIVED HERE, NOT IMPORTED FROM ./dexPrograms.
+ * dexPrograms.ts imports this module (discriminators, encoders, the launchpad
+ * id), so importing it back would make a cycle whose module-level consts hit
+ * the TDZ depending on which file a bundle evaluates first. The DEX id is
+ * resolved from the same env var dexPrograms reads, through the same
+ * pickProgramId rule, and the seeds are the DEX's own constants — the gate
+ * pins both modules' program ids to the IDLs' addresses before measuring.
+ */
+
+/** The DEX program id, as src/lib/solana/dexPrograms.ts resolves it. Sentinel
+ *  when unset; isBigRedConfigured() says whether a fire can be built. */
+const PARSED_DEX_FOR_BIGRED = (() => {
+  const raw = pickProgramId(
+    "NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID",
+    process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID,
+    process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID_MAINNET
+  );
+  if (!raw) return null; // dexPrograms.ts already warns once for this key
+  try {
+    const pk = new PublicKey(raw);
+    return pk.toBytes().length === 32 ? pk : null;
+  } catch {
+    return null;
+  }
+})();
+export const BIG_RED_DEX_PROGRAM_ID = PARSED_DEX_FOR_BIGRED ?? SENTINEL_PUBKEY;
+
+/** True when both ids a Big Red fire names as accounts are configured. The
+ *  configure / top-up / reclaim builders need only the launchpad. */
+export function isBigRedConfigured(): boolean {
+  return isSigmaConfigured() && PARSED_DEX_FOR_BIGRED !== null;
+}
+
+// Discriminators, VERBATIM from target/idl/sigma_launchpad.json. Pasted rather
+// than hashed so a renamed instruction fails the gate's byte comparison here
+// instead of InstructionFallbackNotFound on chain.
+const IX_CONFIGURE_BIG_RED_DISCRIMINATOR = Uint8Array.from([
+  138, 227, 245, 59, 47, 203, 155, 178,
+]);
+const IX_TOP_UP_BIG_RED_DISCRIMINATOR = Uint8Array.from([
+  207, 91, 32, 115, 46, 72, 44, 17,
+]);
+const IX_EXECUTE_BIG_RED_DISCRIMINATOR = Uint8Array.from([
+  187, 61, 253, 151, 221, 4, 47, 247,
+]);
+const IX_RECLAIM_BIG_RED_DISCRIMINATOR = Uint8Array.from([
+  239, 10, 73, 232, 102, 214, 106, 186,
+]);
+
+/** The product's split slider, spec §1.3 / D5: 20/80 to 80/20 in steps of
+ *  100 bps, default 50/50. The PROGRAM accepts 0..=10_000 (its tests fire at
+ *  both ends), so the builder enforces the chain's rule and the hook enforces
+ *  this one before the wallet prompt — a creator cannot configure a split the
+ *  create form would not have offered. */
+export const BIG_RED_BUYBACK_BPS_MIN = 2_000;
+export const BIG_RED_BUYBACK_BPS_MAX = 8_000;
+export const BIG_RED_BUYBACK_BPS_DEFAULT = 5_000;
+export const BIG_RED_BUYBACK_BPS_STEP = 100;
+
+/** Mirrors of programs/sigma-launchpad/src/constants.rs — the fire gates the
+ *  panel and the keeper decide on BEFORE sending, so a disabled button names
+ *  the real reason instead of the program's error after a signature. Move
+ *  them with the program, in the same commit. */
+/** MAX_BIGRED_POOL_FRACTION_BPS — one fire deploys at most this fraction of the
+ *  pool's SOL reserves; the rest carries forward. The MEV bound. */
+export const MAX_BIGRED_POOL_FRACTION_BPS = 50;
+/** MIN_BIGRED_POT_LAMPORTS — the floor for ANY fire (0.01 SOL). AUTO fails
+ *  closed below it so the one-shot latch is never burned on dust. */
+export const MIN_BIGRED_POT_LAMPORTS = 10_000_000n;
+/** MIN_BIGRED_MANUAL_REFIRE_LAMPORTS — the MANUAL anti-spam floor (0.1 SOL),
+ *  capped by the depth clamp on chain so the two are jointly satisfiable. */
+export const MIN_BIGRED_MANUAL_REFIRE_LAMPORTS = 100_000_000n;
+
+/** ["bigred_vault", mint] — Big Red's QUOTE token vault on a pair-asset
+ *  market (BIG_RED_VAULT_SEED). The lamport vault is ["bigred", mint]. */
+export function deriveBigRedQuoteVault(mint: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("bigred_vault"), mint.toBuffer()],
+    SIGMA_PROGRAM_ID
+  );
+}
+
+/** DEX PDAs the fire names — seeds mirror programs/sigma-dex/src/constants.rs
+ *  (the same derivations dexPrograms.ts exports; see the header for why they
+ *  are repeated rather than imported). */
+function bigRedDexConfig(): PublicKey {
+  return PublicKey.findProgramAddressSync([Buffer.from("config")], BIG_RED_DEX_PROGRAM_ID)[0];
+}
+function bigRedDexPool(mint: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("pool"), mint.toBuffer()],
+    BIG_RED_DEX_PROGRAM_ID
+  )[0];
+}
+function bigRedDexLpMint(mint: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("lp_mint"), mint.toBuffer()],
+    BIG_RED_DEX_PROGRAM_ID
+  )[0];
+}
+function bigRedDexPoolQuote(mint: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("pool_quote"), mint.toBuffer()],
+    BIG_RED_DEX_PROGRAM_ID
+  )[0];
+}
+/** ["pool_quote_vault", mint] on the DEX — where a quote pool holds its pair
+ *  asset. Required in the fire's quote leg; derived so a caller cannot hand the
+ *  program a vault belonging to another pool. */
+export function deriveBigRedDexPoolQuoteVault(mint: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("pool_quote_vault"), mint.toBuffer()],
+    BIG_RED_DEX_PROGRAM_ID
+  )[0];
+}
+
+/** Anchor's "None" for an optional account: the program id, never writable. */
+const BIG_RED_NONE = (): AccountMeta => ({
+  pubkey: SIGMA_PROGRAM_ID,
+  isSigner: false,
+  isWritable: false,
+});
+const META = (pubkey: PublicKey, isWritable: boolean): AccountMeta => ({
+  pubkey,
+  isSigner: false,
+  isWritable,
+});
+
+/**
+ * The quote leg of a Big Red instruction on a PAIR-ASSET market (Phase I).
+ *
+ * ONE OBJECT, NOT SEVERAL OPTIONAL ARGUMENTS, for the reason dexPrograms'
+ * DexQuoteLeg gives: a caller cannot supply half a leg. Omit it on a SOL market
+ * and every optional quote slot is Anchor None. `quoteMint` and
+ * `quoteTokenProgram` come from the market's QuoteConfig (readQuoteConfig
+ * below) — read, never assumed. The wallet-side token accounts are the ATAs of
+ * the wallets in the matching slots.
+ */
+export interface BigRedQuoteLeg {
+  quoteMint: PublicKey;
+  quoteTokenProgram: PublicKey;
+}
+
+/** sigma_launchpad::configure_big_red(enabled: bool, buyback_bps: u16,
+ *  target_sol: u64) — creator-signed. 8 + 1 + 2 + 8 = 19 data bytes.
+ *
+ *  `targetSol` is the AUTO trigger in LAMPORTS of pool reserves (0 = MANUAL
+ *  only). The product's TARGET_MCAP is a USD figure; the launch pipeline
+ *  converts it at the launch-time SOL rate it already holds (spec §1.3).
+ *  The AUTO latch is terminal: once fired, the program refuses a non-zero
+ *  target here (BigRedAutoAlreadyFired) — MANUAL stays available.
+ *
+ *  ⚠️ `enabled=true` APPENDS THE MINT AS A REMAINING ACCOUNT. Gold and Big Red
+ *  are exclusive (spec D1), but ConfigureBigRed cannot name the mint without
+ *  moving a deployed program's wire, so lib.rs `refuse_gold_mint_if_passed`
+ *  reads it off `remaining_accounts` and refuses a sigma-gold-hooked mint
+ *  with `GoldMarket`. A client that omits it is NOT refused — the program
+ *  stores an inert `enabled=true` on a Gold market, the creator funds the
+ *  vault's rent, and every buy still routes the leg to Gold first (pinned in
+ *  tests/gold.ts "configure_big_red WITHOUT the mint"). So the honest wire is
+ *  six keys when enabling; the IDL's five named slots are unchanged and the
+ *  disable wire stays exactly five (nothing to refuse on the way off). */
+export function buildConfigureBigRedInstruction(args: {
+  mint: PublicKey;
+  creator: PublicKey;
+  enabled: boolean;
+  /** 0..=10_000 on chain; the product slider is BIG_RED_BUYBACK_BPS_MIN..MAX. */
+  buybackBps: number;
+  targetSol: bigint;
+}): TransactionInstruction {
+  // The program's BigRedBadConfig, refused before a signature.
+  if (!Number.isInteger(args.buybackBps) || args.buybackBps < 0 || args.buybackBps > 10_000) {
+    throw new Error(`buybackBps must be an integer in 0..10000, got ${args.buybackBps}`);
+  }
+  if (args.targetSol < 0n) throw new Error("targetSol cannot be negative");
+  const [market] = deriveSigmaMarket(args.mint);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      { pubkey: market, isSigner: false, isWritable: true },
+      { pubkey: deriveBigRedVault(args.mint)[0], isSigner: false, isWritable: true },
+      { pubkey: deriveBigRedState(args.mint)[0], isSigner: false, isWritable: true },
+      { pubkey: args.creator, isSigner: true, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      // Remaining account, read-only: the program's only sight of the mint
+      // (docblock above). Enabling only — the disable path has no Gold rule.
+      ...(args.enabled ? [{ pubkey: args.mint, isSigner: false, isWritable: false }] : []),
+    ],
+    data: Buffer.from(
+      concatBytes(
+        IX_CONFIGURE_BIG_RED_DISCRIMINATOR,
+        encodeU8(args.enabled ? 1 : 0),
+        encodeU16(args.buybackBps),
+        encodeU64(args.targetSol)
+      )
+    ),
+  });
+}
+
+/** sigma_launchpad::top_up_big_red(amount: u64) — permissionless refuel of
+ *  the pot. 8 + 8 = 16 data bytes.
+ *
+ *  `amount` is lamports on a SOL market and the pair asset's base units on a
+ *  quote market — where it lands in ["bigred_vault", mint] as tokens, which is
+ *  the account the fire actually spends from (the program gates the branch on
+ *  the REQUIRED quote_config, so the branch cannot be skipped by omission). */
+export function buildTopUpBigRedInstruction(args: {
+  mint: PublicKey;
+  payer: PublicKey;
+  amount: bigint;
+  /** Present on a quote market; the payer's token account of the quote mint
+   *  is derived as their ATA. */
+  quote?: BigRedQuoteLeg | null;
+}): TransactionInstruction {
+  if (args.amount <= 0n) throw new Error("amount must be greater than zero");
+  const [market] = deriveSigmaMarket(args.mint);
+  const q = args.quote ?? null;
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      META(market, false),
+      META(deriveBigRedVault(args.mint)[0], true),
+      { pubkey: args.payer, isSigner: true, isWritable: true },
+      META(SystemProgram.programId, false),
+      // ── Phase I, appended after every pre-existing slot ──
+      META(deriveSigmaQuoteConfig(args.mint)[0], false),
+      q ? META(deriveBigRedQuoteVault(args.mint)[0], true) : BIG_RED_NONE(),
+      q
+        ? META(getAssociatedTokenAddressSync(q.quoteMint, args.payer, false, q.quoteTokenProgram), true)
+        : BIG_RED_NONE(),
+      q ? META(q.quoteMint, false) : BIG_RED_NONE(),
+      q ? META(q.quoteTokenProgram, false) : BIG_RED_NONE(),
+    ],
+    data: Buffer.from(concatBytes(IX_TOP_UP_BIG_RED_DISCRIMINATOR, encodeU64(args.amount))),
+  });
+}
+
+/**
+ * sigma_launchpad::execute_big_red() — the fire. No args; 29 accounts.
+ *
+ * `cranker` signs and pays the output ATAs' rent. AUTO is permissionless
+ * (anyone may crank once the pool's reserves meet `target_sol`, once per
+ * token, STANDARD-tier pools only); MANUAL requires the creator or the config
+ * authority — the program decides which path from state, not from the caller.
+ *
+ * `tokenProgram` is the LAUNCH MINT's owner and governs every ATA here,
+ * INCLUDING the LP ones: init_pool creates the LP mint under the same program
+ * as the pool token, so a Token-2022 launch has a Token-2022 LP mint. Read it
+ * off the mint account (readMintTransferInfo); never guess.
+ *
+ * `dexTreasury` is the DEX Config's `treasury` field (the swap pins it by
+ * address) — decodeDexConfigAccount in ./dexPoolDecode, with the owner check.
+ *
+ * ⚠️ HOOKED MINTS: the bare instruction is NOT sendable. Call
+ * appendBigRedFireHookAccounts after building — it forwards BOTH the pool's
+ * row (LEG A's swap and LEG B's buy are sourced from pool_token) AND the Big
+ * Red vault's row (LEG B's add_liquidity deposit is sourced from vault_token).
+ * Forwarding only the pool's row passes both swaps and fails the deposit with
+ * AccountResolutionError::IncorrectAccount (0xa261c2c0) — measured in
+ * tests/marketing-allocation.test.ts.
+ */
+export function buildExecuteBigRedInstruction(args: {
+  mint: PublicKey;
+  /** Market.creator — pinned on chain with has_one. Read it off the market. */
+  creator: PublicKey;
+  cranker: PublicKey;
+  dexTreasury: PublicKey;
+  tokenProgram: PublicKey;
+  /** Present on a quote market. The DEX treasury's and the creator's quote
+   *  accounts are their ATAs; the referrer slot stays None (the fire names no
+   *  referrer, exactly as the program passes `referrer: None`). */
+  quote?: BigRedQuoteLeg | null;
+}): TransactionInstruction {
+  const [config] = deriveSigmaConfig();
+  const [market] = deriveSigmaMarket(args.mint);
+  const [vault] = deriveBigRedVault(args.mint);
+  const pool = bigRedDexPool(args.mint);
+  const lpMint = bigRedDexLpMint(args.mint);
+  const tp = args.tokenProgram;
+  const q = args.quote ?? null;
+  const ata = (m: PublicKey, owner: PublicKey, program: PublicKey) =>
+    getAssociatedTokenAddressSync(m, owner, true, program);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      // 0-6: launchpad side
+      META(config, false),
+      META(market, true),
+      META(args.mint, false),
+      META(args.creator, true),
+      META(vault, true),
+      META(deriveBigRedState(args.mint)[0], true),
+      { pubkey: args.cranker, isSigner: true, isWritable: true },
+      // 7-12: the DEX, every account bound to market.mint by seeds on chain
+      META(BIG_RED_DEX_PROGRAM_ID, false),
+      META(bigRedDexConfig(), false),
+      META(pool, true),
+      META(ata(args.mint, pool, tp), true),
+      META(lpMint, true),
+      META(args.dexTreasury, true),
+      // 13-16: output ATAs, init_if_needed by the cranker
+      META(ata(args.mint, args.creator, tp), true),
+      META(ata(args.mint, vault, tp), true),
+      META(ata(lpMint, vault, tp), true),
+      META(ata(lpMint, args.creator, tp), true),
+      // 17-19
+      META(tp, false),
+      META(ASSOCIATED_TOKEN_PROGRAM_ID, false),
+      META(SystemProgram.programId, false),
+      // 20-21: the two REQUIRED existence probes (quote-ness of the pool and
+      // the market); valid addresses whether or not an account lives there.
+      META(bigRedDexPoolQuote(args.mint), false),
+      META(deriveSigmaQuoteConfig(args.mint)[0], false),
+      // 22-28: the quote leg, None on a SOL market
+      q ? META(deriveBigRedQuoteVault(args.mint)[0], true) : BIG_RED_NONE(),
+      q ? META(deriveBigRedDexPoolQuoteVault(args.mint), true) : BIG_RED_NONE(),
+      q ? META(q.quoteMint, false) : BIG_RED_NONE(),
+      q ? META(ata(q.quoteMint, args.dexTreasury, q.quoteTokenProgram), true) : BIG_RED_NONE(),
+      q ? META(ata(q.quoteMint, args.creator, q.quoteTokenProgram), true) : BIG_RED_NONE(),
+      BIG_RED_NONE(), // referrer_quote — the fire never names a referrer
+      q ? META(q.quoteTokenProgram, false) : BIG_RED_NONE(),
+    ],
+    data: Buffer.from(IX_EXECUTE_BIG_RED_DISCRIMINATOR),
+  });
+}
+
+/**
+ * sigma_launchpad::reclaim_big_red() — the creator's escape hatch. No args.
+ *
+ * Returns the vault's spendable lamports (and, when asked, SPL/LP residue)
+ * while Big Red is disabled OR the market has no live pool (not graduated, or
+ * graduated but not yet migrated); the program refuses otherwise with
+ * BigRedNotReclaimable.
+ *
+ * `residue` decides the optional sweep slots, and it has to be read from the
+ * chain by the caller: the token slots are `associated_token::` accounts that
+ * must EXIST to deserialize, so passing them for a vault whose ATA was never
+ * created fails with AccountNotInitialized on an otherwise legitimate reclaim.
+ * Pass `tokens` when the vault's token ATA exists, `lp` when its LP ATA
+ * exists — `lp` also supplies lp_mint, which the program requires in exactly
+ * that case (LpMintRequired).
+ *
+ * The token sweep is a transfer of the launch mint (vault_token →
+ * creator_token, authority the vault), so on a hooked mint call
+ * appendBigRedReclaimHookAccounts after building when `residue.tokens` is set.
+ */
+export function buildReclaimBigRedInstruction(args: {
+  mint: PublicKey;
+  creator: PublicKey;
+  tokenProgram: PublicKey;
+  residue?: { tokens: boolean; lp: boolean } | null;
+  quote?: BigRedQuoteLeg | null;
+}): TransactionInstruction {
+  const [market] = deriveSigmaMarket(args.mint);
+  const [vault] = deriveBigRedVault(args.mint);
+  const tp = args.tokenProgram;
+  const lpMint = bigRedDexLpMint(args.mint);
+  const r = args.residue ?? { tokens: false, lp: false };
+  const q = args.quote ?? null;
+  const ata = (m: PublicKey, owner: PublicKey, program: PublicKey) =>
+    getAssociatedTokenAddressSync(m, owner, true, program);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      META(market, false),
+      META(args.mint, false),
+      META(vault, true),
+      META(deriveBigRedState(args.mint)[0], true),
+      { pubkey: args.creator, isSigner: true, isWritable: true },
+      // 5-8: optional residue sweep
+      r.tokens ? META(ata(args.mint, vault, tp), true) : BIG_RED_NONE(),
+      r.tokens ? META(ata(args.mint, args.creator, tp), true) : BIG_RED_NONE(),
+      r.lp ? META(ata(lpMint, vault, tp), true) : BIG_RED_NONE(),
+      r.lp ? META(ata(lpMint, args.creator, tp), true) : BIG_RED_NONE(),
+      // 9-11
+      META(tp, false),
+      META(ASSOCIATED_TOKEN_PROGRAM_ID, false),
+      META(SystemProgram.programId, false),
+      // 12: lp_mint, required by the program exactly when the LP leg runs
+      r.lp ? META(lpMint, false) : BIG_RED_NONE(),
+      // 13-17: Phase I — the quote pot
+      META(deriveSigmaQuoteConfig(args.mint)[0], false),
+      q ? META(deriveBigRedQuoteVault(args.mint)[0], true) : BIG_RED_NONE(),
+      q ? META(ata(q.quoteMint, args.creator, q.quoteTokenProgram), true) : BIG_RED_NONE(),
+      q ? META(q.quoteMint, false) : BIG_RED_NONE(),
+      q ? META(q.quoteTokenProgram, false) : BIG_RED_NONE(),
+    ],
+    data: Buffer.from(IX_RECLAIM_BIG_RED_DISCRIMINATOR),
+  });
+}
+
+/* ── Hook accounts on a Big Red transfer of a hooked mint ─────────────── */
+
+/** Collapse the metas each resolver call appended after the named list into
+ *  one occurrence per key, merging writability. spl-token appends the hook
+ *  program and the validation account on every call, and the on-chain
+ *  resolver looks accounts up by key, so a duplicate is only wasted bytes —
+ *  but a transaction has a size limit and a fire is already 29 accounts. */
+function dedupeAppendedKeys(ix: TransactionInstruction, named: number): void {
+  const seen = new Map<string, AccountMeta>();
+  const extras: AccountMeta[] = [];
+  for (const k of ix.keys.slice(named)) {
+    const prev = seen.get(k.pubkey.toBase58());
+    if (prev) {
+      prev.isWritable = prev.isWritable || k.isWritable;
+      continue;
+    }
+    seen.set(k.pubkey.toBase58(), k);
+    extras.push(k);
+  }
+  ix.keys = [...ix.keys.slice(0, named), ...extras];
+}
+
+/**
+ * Append the paper-hands hook's accounts for every hooked transfer a fire
+ * makes, in place — BOTH rows:
+ *   • "swaps":   pool_token → creator_token, source owner the POOL (LEG A's
+ *                buyback; LEG B's buy into vault_token shares this row).
+ *   • "deposit": vault_token → pool_token, source owner the BIG RED VAULT
+ *                (LEG B's add_liquidity).
+ * Each leg goes through the same resolver every other hooked transfer uses,
+ * so the row addresses are read off the real source accounts. Call only for a
+ * mint readMintTransferInfo reports as hooked; a legacy fire appends nothing.
+ */
+export async function appendBigRedFireHookAccounts(
+  connection: Connection,
+  ix: TransactionInstruction,
+  args: { mint: PublicKey; creator: PublicKey; tokenProgram: PublicKey }
+): Promise<TransactionInstruction> {
+  const pool = bigRedDexPool(args.mint);
+  const [vault] = deriveBigRedVault(args.mint);
+  const tp = args.tokenProgram;
+  const poolToken = getAssociatedTokenAddressSync(args.mint, pool, true, tp);
+  const creatorToken = getAssociatedTokenAddressSync(args.mint, args.creator, true, tp);
+  const vaultToken = getAssociatedTokenAddressSync(args.mint, vault, true, tp);
+  const named = ix.keys.length;
+  await appendHookAccounts(connection, ix, args.mint, poolToken, creatorToken, pool);
+  await appendHookAccounts(connection, ix, args.mint, vaultToken, poolToken, vault);
+  dedupeAppendedKeys(ix, named);
+  return ix;
+}
+
+/** The reclaim's one hooked transfer: vault_token → creator_token, authorised
+ *  by the vault. Only when the instruction carries the token residue slots. */
+export async function appendBigRedReclaimHookAccounts(
+  connection: Connection,
+  ix: TransactionInstruction,
+  args: { mint: PublicKey; creator: PublicKey; tokenProgram: PublicKey }
+): Promise<TransactionInstruction> {
+  const [vault] = deriveBigRedVault(args.mint);
+  const tp = args.tokenProgram;
+  const vaultToken = getAssociatedTokenAddressSync(args.mint, vault, true, tp);
+  const creatorToken = getAssociatedTokenAddressSync(args.mint, args.creator, true, tp);
+  const named = ix.keys.length;
+  await appendHookAccounts(connection, ix, args.mint, vaultToken, creatorToken, vault);
+  dedupeAppendedKeys(ix, named);
+  return ix;
+}
+
+/* ── Big Red reads: BigRedState, QuoteConfig, and the fire plan ────────── */
+
+/** Decode of the `BigRedState` sibling PDA (8 + 45 bytes — state.rs field
+ *  order: mint, enabled, buyback_bps, target_sol, auto_fired, bump). */
+export interface BigRedStateSnapshot {
+  mint: string;
+  enabled: boolean;
+  /** The chain's split: share of each fire spent on the pure buyback, bps. */
+  buybackBps: number;
+  /** AUTO trigger in lamports of pool reserves; 0 = MANUAL only. */
+  targetSol: bigint;
+  /** The terminal one-shot latch. */
+  autoFired: boolean;
+  bump: number;
+}
+
+const BIG_RED_STATE_ACCOUNT_LEN = 8 + 32 + 1 + 2 + 8 + 1 + 1;
+
+export function decodeBigRedStateAccount(data: Buffer | Uint8Array): BigRedStateSnapshot | null {
+  const bytes = data instanceof Buffer ? data : Buffer.from(data);
+  // Exact length: Anchor allocates exactly 8 + INIT_SPACE, so a layout drift
+  // fails loudly rather than reading stale trailing bytes as a latch.
+  if (bytes.length !== BIG_RED_STATE_ACCOUNT_LEN) return null;
+  const disc = accountDiscriminator("BigRedState");
+  for (let i = 0; i < 8; i++) if (bytes[i] !== disc[i]) return null;
+  return {
+    mint: new PublicKey(bytes.subarray(8, 40)).toBase58(),
+    enabled: bytes[40] === 1,
+    buybackBps: bytes.readUInt16LE(41),
+    targetSol: bytes.readBigUInt64LE(43),
+    autoFired: bytes[51] === 1,
+    bump: bytes[52]!,
+  };
+}
+
+/** Decode of the `QuoteConfig` sibling PDA (8 + 100 bytes): mint, quote_mint,
+ *  quote_decimals, quote_token_program, vault_bump, big_red_vault_bump, bump.
+ *  Its ABSENCE means a SOL market; a decode failure on a present account is a
+ *  real problem the caller must not read as "SOL". */
+export interface QuoteConfigSnapshot {
+  mint: string;
+  quoteMint: string;
+  quoteDecimals: number;
+  quoteTokenProgram: string;
+}
+
+const QUOTE_CONFIG_ACCOUNT_LEN = 8 + 32 + 32 + 1 + 32 + 1 + 1 + 1;
+
+export function decodeQuoteConfigAccount(data: Buffer | Uint8Array): QuoteConfigSnapshot | null {
+  const bytes = data instanceof Buffer ? data : Buffer.from(data);
+  if (bytes.length !== QUOTE_CONFIG_ACCOUNT_LEN) return null;
+  const disc = accountDiscriminator("QuoteConfig");
+  for (let i = 0; i < 8; i++) if (bytes[i] !== disc[i]) return null;
+  return {
+    mint: new PublicKey(bytes.subarray(8, 40)).toBase58(),
+    quoteMint: new PublicKey(bytes.subarray(40, 72)).toBase58(),
+    quoteDecimals: bytes[72]!,
+    quoteTokenProgram: new PublicKey(bytes.subarray(73, 105)).toBase58(),
+  };
+}
+
+/** Why a fire is not possible right now — the program's gate, named before
+ *  a signature. The panel renders these as button titles; the keeper logs them. */
+export type BigRedBlocker =
+  | "DISABLED"
+  | "POOL_NOT_READY"
+  | "NO_TARGET"
+  | "THRESHOLD_NOT_MET"
+  | "AUTO_ALREADY_FIRED"
+  | "LARGE_CAP"
+  | "POT_BELOW_FLOOR";
+
+/** The sentence for a blocker — shared by the hook's refusals, the panel's
+ *  disabled-button titles and the keeper's log so all three say the same thing.
+ *  Lives beside the plan (not in a UI module) because the keeper is Node. */
+export function describeBigRedBlocker(b: BigRedBlocker): string {
+  switch (b) {
+    case "DISABLED":
+      return "Big Red is not enabled on this launch.";
+    case "POOL_NOT_READY":
+      return "The token has not graduated to a DEX pool yet — Big Red fires against the pool.";
+    case "NO_TARGET":
+      return "No automatic trigger is set (manual only).";
+    case "THRESHOLD_NOT_MET":
+      return "The pool's reserves have not reached the automatic trigger.";
+    case "AUTO_ALREADY_FIRED":
+      return "The automatic trigger already fired — it is one-shot.";
+    case "LARGE_CAP":
+      return "This pool is on the LARGE fee tier, so only the creator may fire it (the size cap cannot protect a thin-fee pool from a permissionless crank).";
+    case "POT_BELOW_FLOOR":
+      return "The pot is below the minimum for a fire; top it up or wait for fees to accrue.";
+  }
+}
+
+export interface BigRedFirePlan {
+  /** The vault's balance above its rent floor (lamports), or the quote vault's
+   *  token amount on a quote market — before the depth clamp. */
+  rawPot: bigint;
+  /** MAX_BIGRED_POOL_FRACTION_BPS of the pool's SOL reserves. */
+  depthCap: bigint;
+  /** What one fire would deploy: min(rawPot, depthCap). */
+  pot: bigint;
+  thresholdMet: boolean;
+  /** AUTO — permissionless, one-shot, STANDARD-tier only. */
+  canAutoFire: boolean;
+  autoBlockers: BigRedBlocker[];
+  /** MANUAL — creator or config authority; the floor yields to the clamp. */
+  manualFloor: bigint;
+  canManualFire: boolean;
+  manualBlockers: BigRedBlocker[];
+  /** reclaim_big_red's gate: disabled, or no live (migrated) pool. */
+  reclaimable: boolean;
+}
+
+/**
+ * The exact gate sequence of `execute_big_red` (lib.rs) and the gate of
+ * `reclaim_big_red`, as a pure function over decoded chain state — shared by
+ * the /api/launchpad/[mint]/bigred route, the dashboard panel and the keeper
+ * so all three agree about why a fire can or cannot happen. Authorization is
+ * NOT decided here: MANUAL additionally needs the cranker to be the creator or
+ * the config authority, which is the caller's wallet to know.
+ */
+export function planBigRedFire(input: {
+  state: BigRedStateSnapshot | null;
+  market: { status: "active" | "graduated"; migrated: boolean } | null;
+  pool: { graduated: boolean; largeCap: boolean; solReserves: bigint } | null;
+  rawPot: bigint;
+}): BigRedFirePlan {
+  const { state, market, pool, rawPot } = input;
+  const poolReady = !!pool && pool.graduated;
+  const depthCap = pool
+    ? (pool.solReserves * BigInt(MAX_BIGRED_POOL_FRACTION_BPS)) / 10_000n
+    : 0n;
+  const pot = rawPot < depthCap ? rawPot : depthCap;
+  const targetSol = state?.targetSol ?? 0n;
+  const thresholdMet = !!pool && targetSol > 0n && pool.solReserves >= targetSol;
+
+  const autoBlockers: BigRedBlocker[] = [];
+  if (!state?.enabled) autoBlockers.push("DISABLED");
+  if (!poolReady) autoBlockers.push("POOL_NOT_READY");
+  if (targetSol === 0n) autoBlockers.push("NO_TARGET");
+  else if (!thresholdMet) autoBlockers.push("THRESHOLD_NOT_MET");
+  if (state?.autoFired) autoBlockers.push("AUTO_ALREADY_FIRED");
+  if (pool?.largeCap) autoBlockers.push("LARGE_CAP");
+  if (pot < MIN_BIGRED_POT_LAMPORTS) autoBlockers.push("POT_BELOW_FLOOR");
+
+  // MANUAL: the clamp wins and the floor yields to it (lib.rs), so a pool that
+  // traded down past 20 SOL can still be fired by its creator.
+  const manualFloor =
+    MIN_BIGRED_MANUAL_REFIRE_LAMPORTS < depthCap ? MIN_BIGRED_MANUAL_REFIRE_LAMPORTS : depthCap;
+  const manualBlockers: BigRedBlocker[] = [];
+  if (!state?.enabled) manualBlockers.push("DISABLED");
+  if (!poolReady) manualBlockers.push("POOL_NOT_READY");
+  if (pot < manualFloor || pot === 0n) manualBlockers.push("POT_BELOW_FLOOR");
+
+  // reclaim_big_red: `!enabled || status != Graduated || !migrated`. No market
+  // (or no state) is not reclaimable — there is nothing on chain to sign for.
+  const reclaimable =
+    !!state &&
+    !!market &&
+    (!state.enabled || market.status !== "graduated" || !market.migrated);
+
+  return {
+    rawPot,
+    depthCap,
+    pot,
+    thresholdMet,
+    canAutoFire: autoBlockers.length === 0,
+    autoBlockers,
+    manualFloor,
+    canManualFire: manualBlockers.length === 0,
+    manualBlockers,
+    reclaimable,
+  };
+}
+
+/** What every Big Red surface reads before it acts or renders — one batched
+ *  RPC round trip, decoded, with the fire plan attached. */
+export interface BigRedChainView {
+  market: SigmaMarketSnapshot;
+  state: BigRedStateSnapshot;
+  /** null on a SOL market. */
+  quote: BigRedQuoteLeg | null;
+  /** The quote asset's decimals, for display; null on a SOL market. */
+  quoteDecimals: number | null;
+  pool: DexPoolSnapshot | null;
+  dexConfig: DexConfigSnapshot | null;
+  plan: BigRedFirePlan;
+  /** Lamports the dataless vault must keep (rent); the pot is what sits above. */
+  rentFloor: bigint;
+  vaultLamports: bigint;
+}
+
+export type BigRedChainRead =
+  | { ok: true; view: BigRedChainView }
+  | { ok: false; reason: "MARKET_NOT_FOUND" | "BIG_RED_STATE_MISSING" | "QUOTE_CONFIG_UNREADABLE" };
+
+/**
+ * The chain's view of a launch's Big Red — the dashboard route, the hook, the
+ * keeper and the cron all read through this one function so they cannot
+ * disagree about the pot or about why a fire is blocked. RPC failures THROW
+ * (the callers decide whether that is a 503 or a TxError); a missing market
+ * or state is a RESULT, not an exception, because "this launch has no Big
+ * Red" is an answer the panel renders.
+ *
+ * The DEX decoders are imported lazily: dexPoolDecode.ts imports this module
+ * for its discriminators, so a static import back would be a load-order cycle
+ * whose module-level consts hit the TDZ. The dynamic import resolves after
+ * both modules have evaluated, which is the only time this is called anyway.
+ */
+export async function readBigRedChainView(
+  connection: Connection,
+  mint: PublicKey
+): Promise<BigRedChainRead> {
+  const { decodePoolAccount, decodeDexConfigAccount } = await import("./dexPoolDecode");
+  const [marketPda] = deriveSigmaMarket(mint);
+  const [statePda] = deriveBigRedState(mint);
+  const [vaultPda] = deriveBigRedVault(mint);
+  const [quoteConfigPda] = deriveSigmaQuoteConfig(mint);
+  const poolPda = bigRedDexPool(mint);
+  const dexConfigPda = bigRedDexConfig();
+  const [infos, rentFloor] = await Promise.all([
+    connection.getMultipleAccountsInfo(
+      [marketPda, statePda, vaultPda, quoteConfigPda, poolPda, dexConfigPda],
+      "confirmed"
+    ),
+    connection.getMinimumBalanceForRentExemption(0, "confirmed").then(BigInt),
+  ]);
+  const [marketAcc, stateAcc, vaultAcc, quoteAcc, poolAcc, dexCfgAcc] = infos;
+  const market = marketAcc ? decodeMarketAccount(marketAcc.data) : null;
+  if (!market) return { ok: false, reason: "MARKET_NOT_FOUND" };
+  // create_launch initialises the sibling for every launch, Big Red on or off,
+  // so a market with none predates the merged program.
+  const state = stateAcc ? decodeBigRedStateAccount(stateAcc.data) : null;
+  if (!state) return { ok: false, reason: "BIG_RED_STATE_MISSING" };
+  // Denomination: ABSENCE of the QuoteConfig is SOL. A present account that
+  // does not decode is a real problem, not SOL — guessing would send a SOL
+  // top-up at a market whose fire spends tokens.
+  let quote: BigRedQuoteLeg | null = null;
+  let quoteDecimals: number | null = null;
+  if (quoteAcc) {
+    const qc = decodeQuoteConfigAccount(quoteAcc.data);
+    if (!qc) return { ok: false, reason: "QUOTE_CONFIG_UNREADABLE" };
+    quote = {
+      quoteMint: new PublicKey(qc.quoteMint),
+      quoteTokenProgram: new PublicKey(qc.quoteTokenProgram),
+    };
+    quoteDecimals = qc.quoteDecimals;
+  }
+  // Owner checks: the DEX Config shares its discriminator with the launchpad's,
+  // and a Pool-sized stranger would decode just as happily.
+  const pool =
+    poolAcc && poolAcc.owner.equals(BIG_RED_DEX_PROGRAM_ID) ? decodePoolAccount(poolAcc.data) : null;
+  const dexConfig =
+    dexCfgAcc && dexCfgAcc.owner.equals(BIG_RED_DEX_PROGRAM_ID)
+      ? decodeDexConfigAccount(dexCfgAcc.data)
+      : null;
+  // The pot lives where the fee leg accrued: lamports above rent on the
+  // SystemAccount vault, or the quote token vault's balance.
+  const vaultLamports = vaultAcc ? BigInt(vaultAcc.lamports) : 0n;
+  let rawPot = 0n;
+  if (quote) {
+    const [qv] = deriveBigRedQuoteVault(mint);
+    const qvAcc = await connection.getAccountInfo(qv, "confirmed");
+    // SPL token account layout: mint[32] owner[32] amount[8] — shared by legacy
+    // and Token-2022 (extensions follow the base 165 bytes).
+    rawPot = qvAcc && qvAcc.data.length >= 72 ? qvAcc.data.readBigUInt64LE(64) : 0n;
+  } else {
+    const above = vaultLamports - rentFloor;
+    rawPot = above > 0n ? above : 0n;
+  }
+  const plan = planBigRedFire({
+    state,
+    market: { status: market.status, migrated: market.migrated },
+    pool: pool
+      ? { graduated: pool.graduated, largeCap: pool.largeCap, solReserves: pool.solReserves }
+      : null,
+    rawPot,
+  });
+  return {
+    ok: true,
+    view: { market, state, quote, quoteDecimals, pool, dexConfig, plan, rentFloor, vaultLamports },
+  };
 }
 
 /** sigma_predictions::create_market — no args. The market_id is

@@ -586,13 +586,24 @@ function main() {
     `platformFeeLabelFor: solana ${platformFeeLabelFor("solana")} / robinhood ${platformFeeLabelFor("robinhood")}`
   );
 
-  // ── 4c. CASHBACK IS NOT PAID, SO IT IS NOT PROMISED ──
+  // ── 4c. CASHBACK IMPLEMENTS NOTHING ON CHAIN, SO NOTHING IS PROMISED FOR IT ──
   // The fee breakdown used to zero the creator leg and re-label it "Cashback"
   // whenever a coin's toggle was on. No program pays one — so the trader was
   // told 0.50% came back to them, the Creator row was dropped from the popover
   // entirely (rows filter on `bps > 0`), and on chain their 0.50% went to the
   // creator exactly as before. Both halves of that breakdown were false, and
   // the only guard was a check in the browser.
+  //
+  // ⚠️ UPDATED DELIBERATELY (docs/TOKEN_CONTRACTS_SPEC.md §6.2, 2026-10-03).
+  // The PREMISE stays — no program or contract implements cashback, and the
+  // fee breakdown never moves the creator leg — because Cashback is now the
+  // plain-token DEFAULT destination: the creator leg routes to the creator,
+  // which is what the launchpad and DEX already do when nothing redirects it.
+  // What CHANGED is everything that pinned the old "not available" product
+  // state: the metadata route no longer refuses the flag, the create card is
+  // selectable and the radio's default, and the copy says where the creator
+  // leg goes rather than that nothing pays it. Those checks are inverted
+  // below, not deleted, so the new truths are pinned as firmly as the old.
   console.log("");
   {
     // The fact the whole fix rests on. If a program ever DOES implement
@@ -670,98 +681,120 @@ function main() {
       withToggle.recipients.cashback === 0,
       `and no cashback leg is shown (${withToggle.recipients.cashback} bps)`
     );
-    // And the write path refuses it, so no NEW row can carry the flag.
+    // ── The write path ACCEPTS the flag now (spec §1.1) ──
+    // This used to pin a refusal: `if (body.cashback) { issues.push(…) }` in
+    // the metadata route, found by brace balance. The refusal is retired by
+    // docs/TOKEN_CONTRACTS_SPEC.md §1.1 — Cashback is the plain-token
+    // DEFAULT, the creator leg routing to the creator, implementing nothing on
+    // chain — so the route records the flag like any other destination and
+    // refuses only a body that names MORE than one (the creator leg goes to
+    // exactly one place, D1). Both halves are pinned: the old refusal is gone,
+    // the one-of rule is present.
     const metaRoute = stripComments(
       readFileSync(join(ROOT, "src/app/api/launchpad/metadata/route.ts"), "utf8")
     );
-    // ⚠️ INSIDE THE BLOCK, NOT WITHIN 200 CHARACTERS OF IT. The span crossed the
-    // if-block's closing brace, so an emptied `if (body.cashback) { }` sitting
-    // near any other `issues.push(` passed while the route went back to
-    // persisting the flag. The branch is found by brace balance; the push must
-    // be in it. (That the collector refuses is verify-robinhood-nft's pin.)
-    const cashbackAt = metaRoute.indexOf("if (body.cashback) {");
-    let cashbackBlock = "";
-    if (cashbackAt >= 0) {
-      for (let i = metaRoute.indexOf("{", cashbackAt), depth = 0; i < metaRoute.length; i++) {
-        if (metaRoute[i] === "{") depth++;
-        else if (metaRoute[i] === "}" && --depth === 0) {
-          cashbackBlock = metaRoute.slice(cashbackAt, i + 1);
-          break;
-        }
-      }
-    }
     check(
-      /issues\.push\(/.test(cashbackBlock),
-      "the metadata route REFUSES the flag — issues.push inside the cashback branch itself, not just the browser form",
-      cashbackBlock.replace(/\s+/g, " ").slice(0, 120)
+      !/if \(body\.cashback\) \{/.test(metaRoute),
+      "the metadata route no longer carries a `cashback` refusal branch"
+    );
+    check(
+      /MULTIPLE_DESTINATIONS/.test(metaRoute) &&
+        /\[!!body\.cashback, goldOn, bigRedOn\]\.filter\(Boolean\)\.length/.test(metaRoute),
+      "and refuses MORE than one destination — Cashback, Gold and Big Red are one-of"
     );
     // The popover copy is where a trader reads what a trade costs them.
-    const rowSrc = stripComments(
-      readFileSync(join(ROOT, "src/components/launchpad/TerminalTokenRow.tsx"), "utf8")
+    // ⚠️ POSITIVE PINS, AS BEFORE — a blocklist of phrases loses to the next
+    // phrasing. The copy must say where the creator leg GOES (to the creator)
+    // and name the total it comes out of (1.3%); it must not say the feature
+    // is inactive (it is the default), must not say anything is streamed to
+    // holders (that is Gold), and must never say "on top" (spec §0.1).
+    // The sentence lives ONCE, in the badge module (src/lib/launchpad/badges.ts
+    // BADGE_INFO), and TerminalTokenRow's FEATURE_INFO maps to it — so the pin
+    // reads the template where it is written and checks the row points at it.
+    // The percentage must be the fees.ts LABEL, not a typed figure
+    // (verify-usd-surfaces §8a).
+    const badgesSrc = stripComments(
+      readFileSync(join(ROOT, "src/lib/launchpad/badges.ts"), "utf8")
     );
-    const info = /Cashback:\s*"([^"]*)"/.exec(rowSrc)?.[1] ?? "";
-    check(info.length > 0, "the Cashback popover copy was found");
-    // ⚠️ POSITIVE, BECAUSE A BLOCKLIST OF THREE PHRASES LOSES TO A FOURTH.
-    // "Not active yet — a share of every trade's fees is streamed to holders"
-    // contains none of "streamed back", "on-chain cashback" or "paid to
-    // holders", and satisfied the positive `Not active` beside it. The copy
-    // must state both negations: that no program pays it, and that nothing is
-    // streamed. STATED LIMIT: copy that says both AND then contradicts itself
-    // would still pass; what is pinned is that the denial is present.
+    const info = /cashback:\s*`([^`]*)`/.exec(badgesSrc)?.[1] ?? "";
+    check(info.length > 0, "the Cashback popover copy was found (BADGE_INFO.cashback)");
     check(
-      /No launchpad program pays cashback/.test(info) && /nothing is streamed/.test(info),
-      "and it states that no program pays it and nothing is streamed",
+      /route to the creator/i.test(info) && /\$\{TRADE_FEE_LABEL\}/.test(info),
+      "and it says creator fees route to the creator, out of the (fees.ts-labelled) total",
       info.slice(0, 120)
     );
     check(
-      /Not active|not available/i.test(info),
-      "and says plainly that it is not active"
+      !/Not active|not available|streamed/i.test(info),
+      "and no longer calls the default destination inactive or a stream to holders",
+      info.slice(0, 120)
     );
-    // The create form must fail closed at the CONTROL, not only at submit. A
-    // creator who can switch it on has been told the feature exists; the
-    // refusal then lands after they have filled the form in.
+    check(!/on top/i.test(info), "and never says \"on top\" about the creator's cut");
+    const rowSrc = stripComments(
+      readFileSync(join(ROOT, "src/components/launchpad/TerminalTokenRow.tsx"), "utf8")
+    );
+    check(
+      /Cashback:\s*BADGE_INFO\.cashback/.test(rowSrc),
+      "and TerminalTokenRow's FEATURE_INFO.Cashback is that sentence, not a private copy"
+    );
+    // The create form: the card is SELECTABLE and the DEFAULT. This used to pin
+    // `disabled` + `on={false}` on the card (the feature was refused at the
+    // control, not only at submit). Inverted deliberately: the card is the
+    // destination radio's default option, so it must be live and must be the
+    // state the radio starts in.
     const form = stripComments(
       readFileSync(join(ROOT, "src/components/launchpad/LaunchCreateInline.tsx"), "utf8")
     );
-    // ⚠️ BOUNDED TO THE CARD, NOT 600 CHARACTERS FORWARD. My first version was
-    // `/title="Cash back"[\s\S]{0,600}?disabled/`, and that window ran past the
-    // element's own closing tag into the Big Red card beside it — which has a
-    // `disabled` of its own — so removing the attribute left the check green.
-    // My second used `[^>]*`, which stops at the `>` inside
-    // `icon={<HandCoins size={18} />}` and matched nothing at all. Slice from
-    // this card's title to where the NEXT card begins: that span is exactly one
-    // element and cannot borrow an attribute from its neighbour.
+    // ⚠️ BOUNDED TO THE CARD, NOT 600 CHARACTERS FORWARD (the lesson stands):
+    // slice from this card's title to where the NEXT card begins, so the span
+    // is exactly one element and cannot borrow an attribute from a neighbour.
     const cashStart = form.indexOf('title="Cash back"');
     const nextCard = form.indexOf("<FeatureToggleCard", cashStart);
     const cashCard =
-      cashStart < 0 ? "" : form.slice(cashStart, nextCard > cashStart ? nextCard : cashStart + 900);
-    check(cashCard.length > 0, "the Cash back toggle card was found");
-    // ⚠️ THE ATTRIBUTE, NOT THE WORD. `/\bdisabled\b/` over this span was
-    // satisfied by my OWN info string — "The toggle stays here, disabled, so
-    // the intent is not lost" — so deleting the actual attribute left the check
-    // green. A regex a comment can answer, written into a gate whose whole
-    // subject is regexes a comment can answer. The attribute sits alone on its
-    // line; the prose never does.
+      cashStart < 0 ? "" : form.slice(cashStart, nextCard > cashStart ? nextCard : cashStart + 1200);
+    check(cashCard.length > 0, "the Cash back destination card was found");
+    // ⚠️ THE ATTRIBUTE, NOT THE WORD (the lesson stands): the attribute sits
+    // alone on its line; prose never does.
     check(
-      /^\s*disabled\s*$/m.test(cashCard),
-      "the create form's Cash back toggle is DISABLED, not merely refused at submit"
+      !/^\s*disabled\s*$/m.test(cashCard),
+      "the Cash back card is SELECTABLE — no `disabled` attribute"
     );
     check(
-      /on=\{false\}/.test(cashCard),
-      "and is pinned off, so no stale state can re-arm it"
+      !/on=\{false\}/.test(cashCard) && /on=\{cashback\}/.test(cashCard),
+      "and its state is the live destination (`on={cashback}`), not pinned off"
     );
-    // ⚠️ WHAT THE CARD MUST SAY, READ FROM THE CARD. This banned one byte-exact
-    // historical template and tested it against the WHOLE FILE, so
-    // `subtitle="Your creator fee goes to traders."` — the same promise,
-    // rephrased — passed. A ban on payout verbs cannot replace it either: the
-    // correct copy itself says the fee is "paid to you". So the pin is
-    // positive, and scoped to this card.
+    check(
+      /onToggle=\{\(\) => setDestination\("cashback"\)\}/.test(cashCard),
+      "and picking it sets the ONE destination (D1 radio), not a standalone boolean"
+    );
+    // The card's subtitle, read from the card (positive, scoped — as before).
     const subtitle = /subtitle="([^"]*)"/.exec(cashCard)?.[1] ?? "";
     check(subtitle.length > 0, "the Cash back card's subtitle was found");
     check(
-      /not available/i.test(subtitle) && /no program pays/i.test(subtitle),
-      "and it says the feature is not available because no program pays it",
+      /route to (you|the creator)/i.test(subtitle),
+      "and it says creator fees route to the creator",
       subtitle
+    );
+    check(
+      !/not available|no program pays|disabled/i.test(cashCard),
+      "and the card no longer calls the feature unavailable"
+    );
+    check(!/on top/i.test(cashCard), "and the card never says \"on top\"");
+    // DEFAULT ON: the destination radio starts at Cashback.
+    check(
+      /useState<FeeDestination>\(\s*"cashback"\s*\)/.test(form),
+      "and the destination radio's initial state is \"cashback\" — default on"
+    );
+    // The form still owns a Marketing card; "minted on top of the curve supply"
+    // is about SUPPLY and is allowed (spec §6.2). Fee lines are not: any "on
+    // top" on a line that also talks about a fee or a percentage is a claim
+    // about the creator's cut, and that claim is false.
+    const feeOnTop = form
+      .split("\n")
+      .filter((ln) => /on top/i.test(ln) && /fee|%|creator/i.test(ln) && !/supply/i.test(ln));
+    check(
+      feeOnTop.length === 0,
+      "and no fee line in the create form says \"on top\"",
+      feeOnTop.map((l) => l.trim().slice(0, 100)).join(" | ")
     );
     // The master vocabulary block is the one most likely to be copied from.
     // ⚠️ RAW, NOT STRIPPED. The vocabulary block IS a comment, so checking it

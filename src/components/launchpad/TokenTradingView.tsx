@@ -43,11 +43,9 @@ import {
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import {
-  AlarmClock,
   ArrowLeft,
   BadgeCheck,
   Bell,
-  Bot,
   Camera,
   CircleDollarSign,
   Copy,
@@ -56,7 +54,6 @@ import {
   ExternalLink,
   Flame,
   Globe,
-  HandCoins,
   Heart,
   Maximize2,
   Megaphone,
@@ -67,7 +64,6 @@ import {
   Send,
   Settings2,
   Star,
-  Target,
   Users,
   Wallet,
   X,
@@ -75,6 +71,16 @@ import {
 } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
+import {
+  AGENT_GLYPH,
+  CONTRACT_GLYPHS,
+  MARKETING_GLYPH,
+  badgeChainFrom,
+  resolveTokenBadges,
+  type BadgeGlyph,
+} from "@/lib/launchpad/badges";
+import { ChainPill } from "./ChainPill";
+import { StockPairChip } from "./StockPairChip";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
@@ -137,6 +143,7 @@ import {
   feeLabel,
 } from "@/lib/launchpad/fees";
 import type { TerminalEntry } from "./terminalData";
+import { GoldRewardsBlock } from "@/components/gold/GoldRewardsBlock";
 
 
 /* ── number formatting ───────────────────────────────────────────── */
@@ -425,6 +432,10 @@ export function TokenTradingView({
             </div>
           </div>
 
+          {/* Rewards to holders — renders only for a Gold market (the chain
+              says so), with real Enroll / Claim; one import, one block. */}
+          <GoldRewardsBlock mint={launch.mint} ticker={launch.ticker} chain={launch.chain} />
+
           <BottomPanel
             entry={entry}
             activeTab={bottomTab}
@@ -643,37 +654,56 @@ function TopBar({
   // Feature glyphs — mirror the Quick-Buy Q-cards (same single-teardrop
   // liquidity glyph + the shared FEATURE_INFO descriptions on hover).
   //
-  // Cashback / Big Red / Golden Hour are mutually exclusive promos, so only
-  // the ONE that's active shows (priority: Creator Rewards → Big Red → Golden
-  // Hour). Liquidity is always shown; USDC pair + Tokenized Agent are token
-  // properties shown whenever the token has them.
-  const boost = entry.features.cashback
-    ? { tone: "green" as const, label: "Creator Rewards", desc: FEATURE_INFO["Cashback"], icon: <HandCoins size={16} /> }
-    : entry.features.bigRed
-    ? { tone: "rose" as const, label: "Big Red Button", desc: FEATURE_INFO["Big Red"], icon: <Target size={16} /> }
-    : entry.features.goldenHour
-    ? { tone: "yellow" as const, label: "Golden Hour", desc: FEATURE_INFO["Golden Hour"], icon: <AlarmClock size={16} /> }
-    : null;
-  const featureGlyphs = [
-    entry.features.pairUsdc && {
-      tone: "blue" as const,
-      label: "USDC pair",
-      desc: FEATURE_INFO["USDC pair"],
-      icon: <CircleDollarSign size={16} />,
-    },
-    entry.features.tokenizedAgent && {
-      tone: "green" as const,
-      label: "Tokenized Agent",
-      desc: FEATURE_INFO["Tokenized Agent"],
-      icon: <Bot size={16} />,
-    },
-    boost,
-  ].filter(Boolean) as {
-    tone: "green" | "rose" | "yellow" | "blue";
+  // The contract glyph is the badge resolver's ONE destination (Cashback ·
+  // Gold · Big Red — docs/TOKEN_CONTRACTS_SPEC.md §6.1), the same call every
+  // card surface makes, so this header can never show a different contract
+  // than the row that opened it. Marketing and the Tokenized Agent are
+  // orthogonal to the destination and show whenever the token has them; the
+  // pair marker is STOCK for an equity quote, USDC for a stable pair.
+  const badges = resolveTokenBadges({
+    ...entry.features,
+    chain: badgeChainFrom(launch.chain),
+  });
+  const glyphTile = (g: BadgeGlyph, desc: string) => ({
+    tone: g.tone,
+    label: g.label,
+    desc,
+    icon: <g.icon size={16} />,
+  });
+  const featureGlyphs: {
+    tone: "green" | "rose" | "yellow" | "gold" | "blue" | "neutral";
     label: string;
     desc: string;
     icon: React.ReactNode;
-  }[];
+  }[] = [
+    ...(badges.stockPair
+      ? [
+          {
+            tone: "neutral" as const,
+            label: "Stock pair",
+            desc: FEATURE_INFO["Stock pair"],
+            icon: <StockPairChip variant="glyph" size={16} />,
+          },
+        ]
+      : entry.features.pairUsdc
+        ? [
+            {
+              tone: "blue" as const,
+              label: "USDC pair",
+              desc: FEATURE_INFO["USDC pair"],
+              icon: <CircleDollarSign size={16} />,
+            },
+          ]
+        : []),
+    ...(badges.agent ? [glyphTile(AGENT_GLYPH, FEATURE_INFO["Tokenized Agent"])] : []),
+    ...(badges.marketing
+      ? [glyphTile(MARKETING_GLYPH, FEATURE_INFO["Marketing Allocation"])]
+      : []),
+    glyphTile(
+      CONTRACT_GLYPHS[badges.contract],
+      FEATURE_INFO[CONTRACT_GLYPHS[badges.contract].label]
+    ),
+  ];
 
   // Social links — hover shows the actual URL. Fall back to a handle-derived
   // URL when a channel isn't set so the hover still reads as a real link.
@@ -768,8 +798,11 @@ function TopBar({
       </button>
 
       {/* Token graphic — large, on the left, with the Q-card hover full-art
-          expansion (group/img → Popover). */}
+          expansion (group/img → Popover). The chain pill sits in its
+          bottom-right corner, on the un-clipped wrapper, as on every other
+          token graphic (spec §6.1). */}
       <div className="group/img relative h-[92px] w-[92px] shrink-0 @[1480px]:h-[116px] @[1480px]:w-[116px]">
+        <ChainPill chain={badgeChainFrom(launch.chain)} />
         <div className="relative h-full w-full overflow-hidden rounded-2xl bg-ink-800 ring-1 ring-inset ring-white/10">
           {launch.imageUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
@@ -1316,7 +1349,7 @@ function HeaderGridIcon({
   label: string;
   /** Descriptive hover line (what the icon does / its URL), Q-card style. */
   desc?: string;
-  tone?: "green" | "rose" | "yellow" | "blue" | "neutral";
+  tone?: "green" | "rose" | "yellow" | "gold" | "blue" | "neutral";
   href?: string;
   onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
   /** Twice-as-wide tile that shows a count next to the glyph. */
@@ -1327,6 +1360,8 @@ function HeaderGridIcon({
     green: "bg-green-500/15 ring-green-400/40 text-green-300",
     rose: "bg-rose-500/15 ring-rose-400/40 text-rose-300",
     yellow: "bg-amber-500/15 ring-amber-400/40 text-amber-300",
+    // The badge system's Gold — amber, the same tile the legacy yellow drew.
+    gold: "bg-amber-500/15 ring-amber-400/40 text-amber-300",
     blue: "bg-sky-500/15 ring-sky-400/40 text-sky-300",
     neutral:
       "bg-ink-800 ring-ink-700 text-ink-300 hover:text-white hover:ring-white/30",
@@ -1352,6 +1387,7 @@ function HeaderGridIcon({
     green: { fg: "text-green-300", glow: "rgba(74,222,128,0.55)" },
     rose: { fg: "text-rose-300", glow: "rgba(248,113,113,0.55)" },
     yellow: { fg: "text-yellow-300", glow: "rgba(250,204,21,0.55)" },
+    gold: { fg: "text-amber-300", glow: "rgba(251,191,36,0.55)" },
     blue: { fg: "text-sky-300", glow: "rgba(56,189,248,0.55)" },
     neutral: { fg: "text-ink-200", glow: "rgba(255,255,255,0.22)" },
   }[tone];

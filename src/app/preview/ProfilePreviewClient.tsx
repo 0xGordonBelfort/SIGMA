@@ -80,6 +80,10 @@ const STUB_USER = {
   notifyOn: "POSTS" as const,
   mutualFollowers: PREVIEW_MUTUALS.mutualFollowers,
   mutualCount: PREVIEW_MUTUALS.mutualCount,
+  // No X link for the preview persona — the X tile shows its "connect"
+  // state in owner mode and nothing in visitor mode, same as a real user
+  // who has never linked.
+  xHandle: null,
 };
 
 export function ProfilePreviewClient() {

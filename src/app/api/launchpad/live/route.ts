@@ -59,6 +59,13 @@ export async function GET(req: Request) {
         { createdAt: "desc" },
       ],
       take: 100,
+      // Its PRESENCE is `features.marketing` — nothing on TokenLaunch itself
+      // records an allocation, so without this include serializeForCard can
+      // only say false. useDexRows joins the DEX screener's rows to THIS
+      // payload by mint, so a real Marketing Allocation launch read as "no
+      // allocation" there while the Terminal board (which includes it) showed
+      // the Megaphone for the same mint. Spec §6.1: one data path, one answer.
+      include: { marketingCampaign: { select: { id: true } } },
     });
     return NextResponse.json({
       launches: rows.map(serializeForCard),

@@ -50,8 +50,12 @@ const CANDIDATES = [
 
 /** The marker that decides it. `execute_big_red` is the firing instruction —
  *  it is the feature itself, not a constant that could be copied ahead of the
- *  code or left behind after it. */
-const MARKER = /pub fn execute_big_red\(/;
+ *  code or left behind after it.
+ *  The optional `<…>` admits a lifetime list: the fire grew
+ *  `<'info>(ctx: Context<'_, '_, '_, 'info, …>)` when it started reading
+ *  remaining_accounts, and a marker pinned to the bare `(` declared the
+ *  feature gone while the crate still carried — and had deployed — it. */
+const MARKER = /pub fn execute_big_red(<[^>]*>)?\(/;
 
 let cached = null;
 
@@ -69,7 +73,7 @@ export function bigRedSrcDir() {
   }
   if (found.length === 0) {
     throw new Error(
-      "bigred-source: no crate carries `pub fn execute_big_red(`. Looked in:\n" +
+      "bigred-source: no crate carries `pub fn execute_big_red[<…>](`. Looked in:\n" +
         CANDIDATES.map((c) => `  ${c}/lib.rs`).join("\n") +
         "\nIf Phase C moved Big Red somewhere else, add it to CANDIDATES in " +
         "scripts/lib/bigred-source.mjs. If Big Red was removed, these gates " +

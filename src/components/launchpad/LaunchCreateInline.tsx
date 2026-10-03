@@ -31,24 +31,48 @@
 //   PUMP_MAX    → blue accent, "3 SOL fee · 1000 SOL graduation",
 //                 plus a required non-refundable ack near submit.
 //
-// Feature toggles (right-rail cue cards):
+// Contracts (the cue cards — docs/TOKEN_CONTRACTS_SPEC.md §6.3):
 //   • Tokenized Agent  — Automated buybacks and burns (expands into
 //                        the agent config: name / personality /
 //                        skills + .md upload / revenue share %)
-//   • Cashback         — Creator rewards go to traders
+//   • Destination (D1, ONE of three) — where the creator leg of the 1.3%
+//                        total goes. The 1.3% never changes; only its
+//                        creator leg is routed:
+//       Cash back      — to the creator (the plain default; nothing on
+//                        chain beyond the launchpad's existing path)
+//       Gold           — reflected to enrolled holders, with one UTC
+//                        hour a day in which the leg isn't charged
+//                        (GoldHourPicker; was the separate Golden Hour
+//                        card, now merged here)
+//       Big Red        — into a buyback vault with a 20–80 buyback /
+//                        liquidity split, configured on chain right
+//                        after launch (configure_big_red / the curve)
 //   • Pairing          — 155 chain-verified quote assets (PairPicker). Was a
 //                        "Pair with USDC" toggle that reached no instruction.
-//   • Big Red Button   — Massive buyback at a target market cap, paid
-//                        from creator rewards
-//   • Golden Hour      — One hour per day where creator rewards are 0
+//                        The selected key is persisted so the stock badge
+//                        has data.
+//   • Marketing Allocation — An extra 1–20% of the curve supply minted
+//                        into a campaign vault for X engagement rewards
+//                        (Solana only; docs/MARKETING_ALLOCATION_SPEC.md).
+//                        One transfer hook per mint, so it is exclusive
+//                        with Gold on Solana (D2a) — each disables the other.
 //   • Degen Mode       — "Coming soon": card rendered disabled; the
 //                        backend webhook scaffold waits for our agent
 //
-// The on-chain submit path is unchanged: same runFairLaunchPipeline
-// call. All six feature booleans ride along in the onSubmit callback
-// payload so the page can build per-feature logic next.
+// The cards are ONE element tree (`contractsTree`) mounted twice: in the
+// xl+ right rail under the preview, and inside the form as "Step 4 ·
+// Contracts" below xl — `hidden xl:block` / `block xl:hidden`, never both
+// visible, state shared because it lives up here. The rail is desktop-only;
+// a decision the creator has to make may not be.
+//
+// The on-chain submit path is the same runFairLaunchPipeline call; with
+// Marketing Allocation on it builds create_launch_marketing instead of
+// create_launch, with Gold it builds create_launch_gold, and with Big Red it
+// follows the launch with a second configure_big_red transaction. Every
+// feature boolean rides along in the onSubmit callback payload so the page
+// can build per-feature logic next.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -56,6 +80,7 @@ import {
   ChevronDown,
   CircleDollarSign,
   Coins,
+  Crown,
   Dices,
   FileText,
   Flame,
@@ -64,7 +89,7 @@ import {
   Image as ImageIcon,
   Info,
   Loader2,
-  AlarmClock,
+  Megaphone,
   Send,
   ShieldCheck,
   Sparkles,
@@ -80,17 +105,26 @@ import { PairPicker } from "@/components/launchpad/PairPicker";
 import { PUMP_PAIRS } from "@/lib/launchpad/pumpPairs";
 import { availabilityForPair } from "@/lib/launchpad/pairAvailability";
 import {
+  BIG_RED_BUYBACK_BPS_MAX,
+  BIG_RED_BUYBACK_BPS_MIN,
   describeStep,
   PipelineError,
   runFairLaunchPipeline,
   type LaunchPipelineStep,
 } from "@/lib/solana/launchPipeline";
+import { bigRedTargetDepthUsd } from "@/lib/launchpad/bigRed";
 import {
   creatorFeeLabelFor,
   platformFeeLabelFor,
   tradeFeeLabelFor,
 } from "@/lib/launchpad/fees";
+import { goldHourFeeLabelFor } from "@/lib/launchpad/badges";
 import { useEvmLaunch } from "@/lib/evm/useEvmLaunch";
+import {
+  GoldHourPicker,
+  defaultGoldHourUtc,
+  isGoldHourUtc,
+} from "./GoldHourPicker";
 import {
   DEFAULT_BONDING_MAX_DAYS,
   isValidHandle,
@@ -98,6 +132,8 @@ import {
 } from "@/lib/launchpad/whitelist";
 import { LaunchPreview } from "./LaunchPreview";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { MarketingAllocationConfig } from "@/components/marketing/MarketingAllocationConfig";
+import { MAX_ALLOCATION_BPS } from "@/lib/marketing/constants";
 
 export interface LaunchCreateSubmitPayload {
   mint: string;
@@ -112,25 +148,32 @@ export interface LaunchCreateSubmitPayload {
     telegram?: string;
     website?: string;
   };
-  /** Product toggles captured from the right-rail cue cards. UI-first
-   *  for now — the page receives them so per-feature logic can be
-   *  built next. `degen` is "Coming soon" (disabled in the UI) so it
-   *  is always false here until we re-enable it. */
+  /** Product toggles captured from the contracts cue cards. The page
+   *  receives them so per-feature logic can be built next. `degen` is
+   *  "Coming soon" (disabled in the UI) so it is always false here until we
+   *  re-enable it. `cashback` / `gold` / `bigRedButton` are the D1
+   *  destination radio — exactly one is true. */
   features: {
     degen: boolean;
     tokenizedAgent: boolean;
     cashback: boolean;
+    gold: boolean;
     pairUsdc: boolean;
     bigRedButton: boolean;
-    goldenHour: boolean;
     whitelistBondingCurve: boolean;
   };
+  /** Gold's fee-free hour (UTC, 0–23) — present only when features.gold. */
+  goldHourUtc?: number;
   /** Big Red trigger config — present only when bigRedButton is on.
-   *  `targetMcapUsd` is set only in TARGET_MCAP mode (null in MANUAL). */
+   *  `targetMcapUsd` is set only in TARGET_MCAP mode (null in MANUAL);
+   *  `buybackBps` is the buyback / liquidity split, 2000–8000. */
   bigRed?: {
     mode: "TARGET_MCAP" | "MANUAL";
     targetMcapUsd: number | null;
+    buybackBps: number;
   };
+  /** The Pairing step's selection — a `quoteAssets.ts` registry key. */
+  quoteAssetKey: string;
   /** Whitelist-Only Bonding Curve config — present only when
    *  whitelistBondingCurve is on (Presale only). `handles` are the
    *  allowed @handles (no leading @); `customGraduationAt` is an
@@ -188,6 +231,20 @@ const TOKEN_RAW_PER_WHOLE = 1_000_000n;
 
 // Launch-timer choices, in hours (0 = none; 24 = hard cap).
 const LAUNCH_TIMER_CHOICES = [0, 1, 3, 6, 12, 24] as const;
+
+/** Where the creator leg of the 1.3% total goes — D1, one of three. */
+type FeeDestination = "cashback" | "gold" | "bigRed";
+
+// Big Red's buyback / liquidity split bounds (spec §1.3, D5): 20/80 to 80/20,
+// in bps, whole-percent steps — BIG_RED_BUYBACK_BPS_MIN/MAX, imported from the
+// pipeline so the slider renders the same bounds configure_big_red is checked
+// against. Both legs are real work — the buyback leg buys on the chart, the
+// liquidity leg thickens the pool right after — so neither may be starved to
+// nothing, which is why the range is not 0–100. The chain is configured with
+// exactly this number (configure_big_red / the curve's bigRedBuybackBps), and
+// on Robinhood it is immutable once set.
+/** The slider opens on an even split, in PERCENT (the control's unit). */
+const BIG_RED_BUYBACK_DEFAULT_PCT = "50";
 
 export function LaunchCreateInline({
   kind,
@@ -255,6 +312,16 @@ export function LaunchCreateInline({
   const creatorFeeLabel = creatorFeeLabelFor(launchChain);
   const platformFeeLabel = platformFeeLabelFor(launchChain);
   const tradeFeeLabel = tradeFeeLabelFor(launchChain);
+  // What a trader pays inside Gold's fee-free hour: the total minus the
+  // creator leg (docs/TOKEN_CONTRACTS_SPEC.md §1.2 — 0.80% Solana, 0.60%
+  // Robinhood; on Robinhood the leg is the creator's 60 AND the 10 bps
+  // referral carved from it, and the hour drops both — §1.6). ONE WRITER:
+  // badges.ts goldHourFeeLabelFor is the figure the badge popover and the
+  // dashboard print, derived from the tier table and pinned by
+  // scripts/verify-badges.ts. This form used to re-derive it privately;
+  // two derivations of one money claim can only drift apart, one pinned
+  // writer cannot — and a trading surface's percentage is a money claim.
+  const goldHourTraderFeeLabel = goldHourFeeLabelFor(launchChain);
 
   // Robinhood runs a different program. These options exist only in the Solana
   // launchpad, and the EVM path does not carry them — so they are DISABLED
@@ -265,11 +332,12 @@ export function LaunchCreateInline({
   const inputFocus = `focus:ring-2 ${A.ring} ${A.border}`;
 
   // A "curve token" has a live bonding curve generating trading fees, so
-  // the fee-based features (Cashback / Big Red / Golden Hour) make sense.
-  // True for any Fair Launch (open curve) and for a Presale only once the
-  // creator turns on Whitelist — which converts the fixed presale into a
-  // gated bonding-curve token. A plain fixed presale has no curve fees, so
-  // those features stay hidden there.
+  // the fee destination (Cash back / Gold / Big Red) makes sense. True for
+  // any Fair Launch (open curve) and for a Presale only once the creator
+  // turns on Whitelist — which converts the fixed presale into a gated
+  // bonding-curve token. A plain fixed presale has no curve fees, so the
+  // destination radio stays hidden there (and configure_big_red refuses a
+  // PresaleFixed market on chain for the same reason).
 
   // ── Core identity ─────────────────────────────────────────────
   const [name, setName] = useState("");
@@ -295,7 +363,24 @@ export function LaunchCreateInline({
   // us to connect our own agent before we re-enable it.
   const DEGEN_COMING_SOON = true;
   const degen = false;
-  const [cashback, setCashback] = useState(false);
+  // ── THE DESTINATION RADIO (D1) ────────────────────────────────────────────
+  // The creator leg has exactly ONE destination per launch, chosen here:
+  // Cash back (the plain default — fees route to the creator, nothing extra
+  // on chain), Gold (reflected to holders, one fee-free hour a day) or Big
+  // Red (a buyback vault). These used to be three independent booleans, two
+  // of which ("cashback", "goldenHour") reached no instruction and one of
+  // which was refused at submit; a radio makes the exclusivity structural
+  // rather than something a submit handler has to police. The three flags the
+  // payload carries are DERIVED from it, so they cannot disagree.
+  const [destination, setDestination] = useState<FeeDestination>("cashback");
+  const cashback = destination === "cashback";
+  const gold = destination === "gold";
+  const bigRedButton = destination === "bigRed";
+  /** Gold's fee-free hour, UTC 0–23. Defaults to the next whole UTC hour so a
+   *  creator who never opens the picker gets a window that starts within the
+   *  hour. Sent on chain in create_launch_gold / createGoldLaunch and
+   *  persisted as `goldHourUtc`; changeable later from the dashboard. */
+  const [goldHourUtc, setGoldHourUtc] = useState<number>(() => defaultGoldHourUtc());
   // ── THE QUOTE ASSET, AS A KEY RATHER THAN A BOOLEAN ──────────────────────
   // This was `useState(false)` behind a toggle captioned "Launches your coin
   // paired against USDC instead of SOL, so its price is quoted in dollars". It
@@ -311,8 +396,7 @@ export function LaunchCreateInline({
   // DERIVED from the real selection rather than being a creator-toggled claim:
   // false because USDC is not selectable, not because a switch was left alone.
   const pairUsdc = quoteAssetKey === "solana:usdc";
-  const [bigRedButton, setBigRedButton] = useState(false);
-  // Big Red sub-config (only used when bigRedButton is on).
+  // Big Red sub-config (only used when the destination is Big Red).
   const [bigRedMode, setBigRedMode] = useState<"TARGET_MCAP" | "MANUAL">(
     "MANUAL"
   );
@@ -327,10 +411,26 @@ export function LaunchCreateInline({
    * control they never saw, and a stale 0 there produced a market with no vault
    * at all while the toggle read on.
    *
-   * 100 = spend every firing on an outright buyback, which is what "buyback
-   * vault" means; the remainder seeds liquidity. */
-  const [bigRedBuybackPct, setBigRedBuybackPct] = useState("100");
-  const [goldenHour, setGoldenHour] = useState(false);
+   * 20–80 (spec §1.3): the share of each firing spent buying the coin back on
+   * the chart; the rest thickens the pool right after. Opens on 50. */
+  const [bigRedBuybackPct, setBigRedBuybackPct] = useState(BIG_RED_BUYBACK_DEFAULT_PCT);
+  /** Marketing allocation — the launchpad mints an EXTRA `marketingBps` of
+   *  the curve supply into the campaign vault at creation (spec §1); the
+   *  founder never funds anything. 500 = the 5% the slider opens on. Sent as
+   *  0 when the toggle is off, and ALWAYS 0 on Robinhood: the EVM twin is
+   *  deferred and the record route refuses a positive value there. */
+  const [marketingAllocation, setMarketingAllocation] = useState(false);
+  const [marketingBps, setMarketingBps] = useState(500);
+  /** Marketing Allocation as it will actually be SENT. Off on Robinhood (no
+   *  EVM twin) and off while Gold is the destination: a Gold mint carries the
+   *  sigma-gold transfer hook and a marketing mint the paper-hands one, and a
+   *  Token-2022 mint has exactly one (D2a). The card and the Gold card each
+   *  disable the other, so the only way both read on is a toggle left on from
+   *  a Solana draft, a switch to Robinhood (where Gold is not blocked), Gold
+   *  picked there, and a switch back — in which case Gold wins, the card shows
+   *  "Not with Gold", and 0 bps goes over the wire. Every reader below uses
+   *  THIS, never the raw toggle. */
+  const marketingOn = marketingAllocation && !isRobinhood && !gold;
 
   // ── Whitelist-Only Bonding Curve (Presale only) ──────────────
   const [whitelistCurve, setWhitelistCurve] = useState(false);
@@ -381,6 +481,23 @@ export function LaunchCreateInline({
     mint: string;
     signature: string;
     metadataFailed?: string | null;
+    /** The record route's verdict on the marketing campaign (spec §8.7/8.8).
+     *  null/undefined = unknown (no 200 body was read); the pane then says
+     *  nothing rather than guess either way. */
+    marketing?: { registered: boolean; reason?: string } | null;
+    /** Did the form SEND marketingAllocationBps > 0? The pane's "not
+     *  registered" warning is gated on this, not on the toggle state: a
+     *  toggle left on from a Solana draft survives a switch to Robinhood,
+     *  where the card renders off and submitRobinhood sends 0 — the route's
+     *  SOLANA_ONLY answer there is not a verdict on anything asked for. */
+    marketingRequested: boolean;
+    /** Solana Big Red: the configure_big_red SECOND transaction's outcome.
+     *  The launch above it landed either way; a failure here means the vault
+     *  is not yet armed and the dashboard's Configure is the fix — the pane
+     *  must say that rather than report a failed launch. Absent when Big Red
+     *  was not the destination or the launch was on Robinhood (where the
+     *  curve configures it inside the create). */
+    bigRed?: { signature: string } | { error: string; code: string } | null;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -414,15 +531,11 @@ export function LaunchCreateInline({
     []
   );
 
-  // Fee-based features only apply to a curve token. When a presale isn't
-  // (yet) a curve — i.e. Whitelist is off — force those toggles off so a
-  // hidden card can't smuggle its flag into the submit payload.
+  // The fee destination only applies to a curve token. When a presale isn't
+  // (yet) a curve — i.e. Whitelist is off — fall back to the plain default
+  // so a hidden card can't smuggle Gold or Big Red into the submit payload.
   useEffect(() => {
-    if (!isCurveToken) {
-      setCashback(false);
-      setBigRedButton(false);
-      setGoldenHour(false);
-    }
+    if (!isCurveToken) setDestination("cashback");
   }, [isCurveToken]);
 
   // ── File handlers ────────────────────────────────────────────
@@ -605,26 +718,42 @@ export function LaunchCreateInline({
       const uploadedImageUrl = await uploadOne(mediaFile, "main graphic");
       const uploadedBannerUrl = await uploadOne(bannerFile, "banner");
 
-      setEvmStep("Deploying your market on Robinhood…");
-      // Big Red rides along in the SAME transaction: the curve deploys the
-      // vault and pins Market.bigRed, so the creator's 0.70% leg is redirected
-      // from the first trade and keeps flowing after graduation (migrate hands
-      // the recipient to the pool). One wallet, one transaction.
-      const res = await evmLaunch.createLaunch(
-        name.trim(),
-        ticker.toUpperCase(),
-        {
-          buybackBps: bigRedButton ? bigRedBuybackBps : 0,
-          // Manual only on this chain — see the refusal above.
-          autoTriggerMcapWei: 0n,
-        },
-        // The timer, to the CONTRACT. It was previously sent only to the record
-        // route, which stamped a launchOpensAt the chain knew nothing about — the
-        // program was the authority on paper and the database was the authority in
-        // fact. The contract now stamps tradingStartsAt and refuses every swap
-        // before it; this is the value it stamps from.
-        launchTimerHours * 3600
+      setEvmStep(
+        gold
+          ? "Deploying your Gold market on Robinhood…"
+          : "Deploying your market on Robinhood…"
       );
+      // The timer, to the CONTRACT. It was previously sent only to the record
+      // route, which stamped a launchOpensAt the chain knew nothing about — the
+      // program was the authority on paper and the database was the authority in
+      // fact. The contract now stamps tradingStartsAt and refuses every swap
+      // before it; this is the value it stamps from.
+      const delaySeconds = launchTimerHours * 3600;
+      // The destination picks the CREATE. Gold is its own entry point
+      // (createGoldLaunch deploys a SigmaGoldToken through the gold factory
+      // and pins the hour); Cash back and Big Red share createLaunch, where
+      // Big Red rides along in the SAME transaction: the curve deploys the
+      // vault and pins Market.bigRed, so the creator's leg is redirected from
+      // the first trade and keeps flowing after graduation (migrate hands the
+      // recipient to the pool). One wallet, one transaction either way. Both
+      // refuse before signing while NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM is unset.
+      const res = gold
+        ? await evmLaunch.createGoldLaunch(
+            name.trim(),
+            ticker.toUpperCase(),
+            delaySeconds,
+            goldHourUtc
+          )
+        : await evmLaunch.createLaunch(
+            name.trim(),
+            ticker.toUpperCase(),
+            {
+              buybackBps: bigRedButton ? bigRedBuybackBps : 0,
+              // Manual only on this chain — see the refusal above.
+              autoTriggerMcapWei: 0n,
+            },
+            delaySeconds
+          );
       setEvmStep("Recording your launch…");
       const saved = await fetch("/api/launchpad/evm/record", {
         method: "POST",
@@ -649,6 +778,34 @@ export function LaunchCreateInline({
           imageUrl: uploadedImageUrl,
           bannerUrl: uploadedBannerUrl,
           launchTimerHours,
+          // Always 0 here: Marketing Allocation is Solana only (the card is
+          // disabled on Robinhood, spec §7.4) and the record route answers
+          // 400 MARKETING_SOLANA_ONLY to anything else. A toggle left on from
+          // a Solana draft must not turn a successful Robinhood launch into a
+          // failed record.
+          marketingAllocationBps: 0,
+          // ── THE FEATURE SET (docs/TOKEN_CONTRACTS_SPEC.md §5) ──
+          // This route used to persist NO flags at all, so a Robinhood token
+          // launched with Big Red rendered as a plain token on every surface.
+          // Same names and shapes as the Solana metadata route, derived from
+          // the destination radio so exactly one of the three is true.
+          cashback,
+          gold,
+          goldHourUtc: gold ? goldHourUtc : undefined,
+          bigRedButton,
+          // Manual only on this chain (refused above), so there is never a
+          // USD target to record here.
+          bigRedMode: bigRedButton ? bigRedMode : undefined,
+          bigRedTargetMcapUsd: undefined,
+          bigRedBuybackBps: bigRedButton ? bigRedBuybackBps : undefined,
+          // Refused above, so always false — sent so the body shape is the
+          // same one the route reads for every chain.
+          tokenizedAgent: agentEnabled,
+          // The EVM curve takes no quote parameter: every Robinhood market is
+          // priced in the chain's native coin by construction (its reserves
+          // are msg.value), so the registry key is the native one. The
+          // Pairing step's Solana selection does not apply to this chain.
+          quoteAssetKey: "robinhood:native",
         }),
       });
       if (!saved.ok) {
@@ -661,10 +818,22 @@ export function LaunchCreateInline({
             `${body?.error ? ` (${body.error})` : ""}. Save that address.`
         );
       }
+      // The 200 body carries the campaign verdict (§8.8). A missing key — the
+      // idempotent `alreadyRecorded` answer — or an unparseable body stays
+      // null = unknown; the pane must not read either as "registered".
+      const recorded = (await saved.json().catch(() => null)) as {
+        marketing?: { registered: boolean; reason?: string } | null;
+      } | null;
       // `mint` carries the market's identity on whichever chain it lives on:
       // a base58 mint on Solana, the ERC-20 address on Robinhood. Same field,
       // same meaning — the success pane needs no chain branch.
-      setSuccess({ mint: res.token, signature: res.txHash });
+      setSuccess({
+        mint: res.token,
+        signature: res.txHash,
+        marketing: recorded?.marketing ?? null,
+        // Mirrors the hardcoded `marketingAllocationBps: 0` above.
+        marketingRequested: false,
+      });
       setEvmStep(null);
       } catch (err) {
       setError(err instanceof Error ? err.message : "Robinhood launch failed.");
@@ -706,48 +875,67 @@ export function LaunchCreateInline({
     // meant a deployment without the Solana env — or a user with only an EVM
     // wallet — could never create a Robinhood token, and the error message
     // named Solana env vars that had nothing to do with what they picked.
-    // ⚠️ CASHBACK IS REFUSED ON BOTH CHAINS, BECAUSE NO PROGRAM IMPLEMENTS IT.
-    // The refusal used to sit inside the Robinhood branch below, so a SOLANA
-    // launch with cashback on went through — and computeTradeFeesForTier then
-    // zeroes the creator leg and renders that share as "cashback to traders"
-    // (computeTradeFeesForTier, which no longer does — see the CASHBACK IS NOT
-    // PAID note there; the old comment cited fees.ts:633-636, which is the
-    // REFERRAL fold, not this) while `split_trade_fee` pays market.creator their full
-    // 0.50% on every trade. A repo-wide grep of programs/ for "cashback"
-    // returns nothing: no Solana program has ever paid one.
     //
-    // So the screen promised traders a rebate nobody sends, and told the
-    // creator they had given up a fee they were still being paid. Fail closed
-    // until a program implements it — an unhonoured promise about money is
-    // worse than a missing feature.
-    if (cashback) {
-      setError(
-        "Cashback isn't available yet — no launchpad program pays it on either chain. " +
-          "Turn it off to continue."
-      );
+    // Cash back is NOT refused here any more. It is the plain default (D1,
+    // docs/TOKEN_CONTRACTS_SPEC.md §1.1): the creator leg routes to the
+    // creator exactly as the launchpad's existing path pays it, nothing extra
+    // on chain, so there is no promise in it that a program has to honour.
+    // The old refusal guarded copy that promised traders a rebate; that copy
+    // is gone with it.
+
+    // Marketing allocation bounds — the same 1–20% create_launch_marketing
+    // enforces on chain, checked here so a bad value is refused where the
+    // founder can still change it. `marketingOn` already folds in "Solana
+    // only" and "not with Gold" (D2a), so neither chain nor destination can
+    // smuggle a stale toggle past this.
+    if (marketingOn && !(marketingBps >= 100 && marketingBps <= MAX_ALLOCATION_BPS)) {
+      setError("Marketing allocation must be between 1% and 20% of the curve supply.");
+      return;
+    }
+
+    // ── BIG RED'S CONFIG, BEFORE EITHER CHAIN ──
+    // The split is written on chain on BOTH chains now: Robinhood's curve
+    // takes it as the `immutable buybackBps` inside createLaunch, and Solana
+    // sends it in configure_big_red right after the launch (spec §1.3). A bad
+    // value is not a validation nit — on Robinhood it is permanent — so refuse
+    // rather than round it into something the creator did not choose. The
+    // range control cannot produce an out-of-range value; this guards the
+    // state, not the control (a `disabled` or `min`/`max` attribute is a DOM
+    // affordance, not a gate).
+    if (bigRedButton && !(bigRedBuybackBps >= BIG_RED_BUYBACK_BPS_MIN && bigRedBuybackBps <= BIG_RED_BUYBACK_BPS_MAX)) {
+      setError("Big Red's buyback share must be between 20% and 80%.");
+      return;
+    }
+    // A target mode with no target would reach the chain as target 0 — which
+    // the program reads as MANUAL — while the row said TARGET_MCAP. Ask
+    // instead of silently downgrading the mode.
+    const bigRedTargetNum = parseInt(bigRedTargetMcap, 10);
+    const bigRedTargetValid = Number.isFinite(bigRedTargetNum) && bigRedTargetNum > 0;
+    if (bigRedButton && bigRedMode === "TARGET_MCAP" && !bigRedTargetValid) {
+      setError("Enter a target market cap for Big Red, or switch it to Manual trigger.");
+      return;
+    }
+    // The program's own bound (hour_utc <= 23, else BadHour), checked where
+    // the creator can still fix it.
+    if (gold && !isGoldHourUtc(goldHourUtc)) {
+      setError("Pick the hour of the day when Gold charges no creator fee.");
       return;
     }
 
     if (isRobinhood) {
       // Refuse rather than drop. submitRobinhood() carries only the fields the
-      // EVM contract has; a presale, Big Red, Cashback or a Tokenized Agent
-      // picked here would vanish at submit and the creator would never be told.
+      // EVM contract has; a presale or a Tokenized Agent picked here would
+      // vanish at submit and the creator would never be told. Gold, Big Red
+      // and Cash back are all supported — each has an EVM contract.
       const unsupported: string[] = [];
       if (isPresale) unsupported.push("presale mode");
-      // Big Red IS supported on Robinhood now — the curve deploys the vault in
-      // the same transaction. Only the auto-trigger is not: its threshold is a
+      // Big Red IS supported on Robinhood — the curve deploys the vault in the
+      // same transaction. Only the auto-trigger is not: its threshold is a
       // market cap in ETH wei, and converting a USD target needs an ETH/USD
       // rate this screen does not have. Refusing beats inventing a conversion,
       // which is the fail-closed rule applied to a config value.
       if (bigRedButton && bigRedMode === "TARGET_MCAP") {
         unsupported.push("Big Red auto-trigger (use Manual on Robinhood)");
-      }
-      // buybackBps is IMMUTABLE on chain. A bad value here is not a validation
-      // nit — it is permanent, so refuse rather than round it into something
-      // the creator did not choose.
-      if (bigRedButton && !(bigRedBuybackBps > 0 && bigRedBuybackBps <= 10_000)) {
-        setError("Big Red buyback split must be between 1% and 100%.");
-        return;
       }
       if (agentEnabled) unsupported.push("Tokenized Agent");
       if (degen) unsupported.push("Degen Mode");
@@ -788,19 +976,17 @@ export function LaunchCreateInline({
     setCurrentStep(null);
 
 
-    // Normalize Big Red config once — present only when the toggle is
-    // on; targetMcapUsd is set only in TARGET_MCAP mode with a positive
-    // value, else null (MANUAL never carries a target).
-    const bigRedTargetNum = parseInt(bigRedTargetMcap, 10);
+    // Normalize Big Red config once — present only when Big Red is the
+    // destination; targetMcapUsd is set only in TARGET_MCAP mode (validated
+    // positive above), else null (MANUAL never carries a target). The split
+    // rides with it: the pipeline sends all three to configure_big_red and
+    // the metadata route persists `bigRedBuybackBps`.
     const bigRedConfig = bigRedButton
       ? {
           mode: bigRedMode,
           targetMcapUsd:
-            bigRedMode === "TARGET_MCAP" &&
-            Number.isFinite(bigRedTargetNum) &&
-            bigRedTargetNum > 0
-              ? bigRedTargetNum
-              : null,
+            bigRedMode === "TARGET_MCAP" && bigRedTargetValid ? bigRedTargetNum : null,
+          buybackBps: bigRedBuybackBps,
         }
       : undefined;
 
@@ -863,16 +1049,28 @@ export function LaunchCreateInline({
           features: {
             tokenizedAgent: agentEnabled,
             cashback,
+            gold,
             pairUsdc,
             bigRedButton,
-            goldenHour,
             whitelistBondingCurve: !!whitelistConfig,
           },
+          // Gold's hour rides only with Gold; the pipeline sends it in
+          // create_launch_gold and the metadata route persists it.
+          goldHourUtc: gold ? goldHourUtc : undefined,
           bigRed: bigRedConfig,
           whitelist: whitelistConfig,
           agent: agentConfig,
           communityMinHoldRaw,
           launchTimerHours: launchTimerHours > 0 ? launchTimerHours : undefined,
+          // >0 switches the pipeline onto create_launch_marketing (a hooked
+          // Token-2022 mint, the vault minted in the same tx) and is also
+          // forwarded to the metadata route to register the campaign. 0 is
+          // the plain create_launch path, byte-for-byte as before. `marketingOn`
+          // is already 0 under Gold (D2a) and on Robinhood.
+          marketingAllocationBps: marketingOn ? marketingBps : 0,
+          // The Pairing step's selection, persisted so the stock badge has
+          // data (spec §5, D6). Validated against the registry above.
+          quoteAssetKey,
         },
         sigma,
         setCurrentStep
@@ -885,6 +1083,14 @@ export function LaunchCreateInline({
         // failed. Say so, rather than reporting a failed launch that
         // succeeded — the indexer fills the row in from MarketCreated.
         metadataFailed: result.metadataFailed ?? null,
+        // The metadata route's campaign verdict; null when the POST never
+        // returned a 200 body (then metadataFailed carries the story).
+        marketing: result.marketing ?? null,
+        // The same expression the pipeline call above sent, read once here
+        // so the pane judges what went over the wire, not live form state.
+        marketingRequested: marketingOn && marketingBps > 0,
+        // configure_big_red's own outcome, when Big Red was the destination.
+        bigRed: result.bigRed ?? null,
       });
 
       if (onSubmit) {
@@ -906,12 +1112,14 @@ export function LaunchCreateInline({
               degen,
               tokenizedAgent: agentEnabled,
               cashback,
+              gold,
               pairUsdc,
               bigRedButton,
-              goldenHour,
               whitelistBondingCurve: !!whitelistConfig,
             },
+            goldHourUtc: gold ? goldHourUtc : undefined,
             bigRed: bigRedConfig,
+            quoteAssetKey,
             whitelist: whitelistConfig,
             // Degen is "Coming soon" (disabled), so there's no window yet.
             degenUntil: null,
@@ -940,7 +1148,378 @@ export function LaunchCreateInline({
     }
   }
 
+  // ── The contracts cue cards — ONE element tree, mounted twice ───────────
+  // Rendered under the preview in the xl+ right rail AND inside the form as
+  // "Step 4 · Contracts" below xl (`hidden xl:block` / `block xl:hidden`), so
+  // the decisions here exist on a laptop — the rail is `hidden xl:block`, and
+  // for a long time anything in it simply did not exist below 1280px. The
+  // tree is built once so the two mounts cannot drift: every value is state
+  // that lives up here, every control calls the same setter. Per-mount ids
+  // (the sliders, the hour select) come from useId inside the leaf components,
+  // never from a literal, so the duplicate mount never duplicates an id.
+  //
+  // Memoised with every value it renders as a dep (same discipline the
+  // preview memo below is gated on): the rail effect re-runs whenever this
+  // changes, and a missing dep here freezes a readout in the rail while the
+  // thumb moves — the exact defect bigRedBuybackPct once had.
+  const contractsTree = useMemo(
+    () => (
+      <div className="flex flex-col gap-2.5">
+        {/* Whitelist — Presale only. It's the gating decision that
+            turns a fixed presale into a bonding-curve token, so it
+            leads the list. */}
+        {isPresale && (
+          <FeatureToggleCard
+            icon={<ShieldCheck size={18} />}
+            tone="blue"
+            title="Whitelist Only Bonding Curve"
+            subtitle="Only your listed @handles can buy on the curve."
+            info={
+              <div className="space-y-1.5">
+                <p>
+                  Restricts buying on the bonding curve to wallets
+                  linked to the @handles you list — same curve
+                  mechanics and graduation target as a normal launch,
+                  just a gated buyer set.
+                </p>
+                <p>
+                  Turning this on makes your presale a bonding-curve
+                  token, which unlocks the creator-fee destination below.
+                </p>
+                <p>
+                  It auto-graduates after a maximum of{" "}
+                  <span className="font-bold text-ink-200">
+                    {DEFAULT_BONDING_MAX_DAYS} days
+                  </span>{" "}
+                  even if it hasn&apos;t hit the target — or earlier if
+                  you set a custom graduation date.
+                </p>
+              </div>
+            }
+            on={whitelistCurve}
+            onToggle={() => setWhitelistCurve((v) => !v)}
+            accent={A}
+          >
+            <WhitelistCurveConfig
+              handles={whitelistHandles}
+              input={whitelistInput}
+              setInput={setWhitelistInput}
+              commitInput={commitWhitelistInput}
+              removeHandle={removeWhitelistHandle}
+              customGradDate={customGradDate}
+              setCustomGradDate={setCustomGradDate}
+              accent={A}
+            />
+          </FeatureToggleCard>
+        )}
+
+        {/* Tokenized agent — both flows. */}
+        <FeatureToggleCard
+          icon={<Bot size={18} />}
+          tone="green"
+          title="Tokenized agent"
+          subtitle="Automated buybacks and burns."
+          info="Turns your coin into an AI agent that uses accumulated creator rewards to automatically buy back and burn supply over time."
+          on={agentEnabled}
+          onToggle={() => setAgentEnabled((v) => !v)}
+          accent={A}
+        />
+
+        {/* ── THE DESTINATION RADIO (D1) — only for a curve token (any Fair
+            Launch, or a Presale once Whitelist is on). A fixed presale has no
+            curve fees, so there is nothing to route there. Exactly one of the
+            three is selected; the Switch is replaced by a radio mark so the
+            cards read as a choice, not three independent toggles. */}
+        {isCurveToken && (
+          <div
+            className="space-y-2"
+            role="radiogroup"
+            aria-label="Where your creator fees go"
+          >
+            <div className="flex items-center gap-2 px-0.5 pt-1">
+              <span className="text-[11px] uppercase font-extrabold tracking-wider text-ink-400">
+                Creator fee destination
+              </span>
+              <span className="flex-1 h-px bg-ink-800" />
+              <span className="text-[10.5px] font-semibold text-ink-500">pick one</span>
+            </div>
+            {/* The total is the total. Every option below only decides where
+                the creator leg of it goes; the liquidity and Sigma legs are
+                never touched by any of them. Stated once, up front, so no
+                card has to repeat the arithmetic — and none can misstate it. */}
+            <p className="px-0.5 text-[11px] leading-snug text-ink-500">
+              The {tradeFeeLabel} total trading fee never changes. This decides where its{" "}
+              {creatorFeeLabel} creator leg goes.
+            </p>
+
+            <FeatureToggleCard
+              variant="radio"
+              icon={<HandCoins size={18} />}
+              tone="green"
+              title="Cash back"
+              subtitle="Creator fees route to you."
+              info={
+                <div className="space-y-1.5">
+                  <p>
+                    Creator fees route to you. Only the {tradeFeeLabel} total fee applies;
+                    no tax on buys or sells beyond it.
+                  </p>
+                  <p>
+                    Your {creatorFeeLabel} creator leg of every trade is paid to your
+                    wallet, on the curve and after graduation. Nothing extra runs on
+                    chain — this is the plain token.
+                  </p>
+                </div>
+              }
+              on={cashback}
+              onToggle={() => setDestination("cashback")}
+              accent={A}
+            />
+
+            {/* Gold — the merged Holders + Golden Hour contract (spec §1.2).
+                Solana: a Token-2022 mint with the sigma-gold transfer hook,
+                which is why it is exclusive with Marketing Allocation there
+                (one hook per mint, D2a): while Marketing is on, this card is
+                disabled and says so; while Gold is picked, Marketing's is. */}
+            <FeatureToggleCard
+              variant="radio"
+              icon={<Crown size={18} />}
+              tone="gold"
+              title="Gold"
+              subtitle="Creator fees reflect to holders, with one fee-free hour a day."
+              disabled={marketingOn}
+              badge={marketingOn ? "Not with Marketing" : undefined}
+              info={
+                marketingOn ? (
+                  <p>
+                    One transfer hook per mint: Gold tracks holder balances with its own
+                    hook and Marketing Allocation enforces its paper-hands rule with
+                    another, and a Solana mint carries exactly one. Turn Marketing
+                    Allocation off to pick Gold.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    <p>
+                      All of your {creatorFeeLabel} creator leg is reflected to enrolled
+                      holders, pro-rata by balance, constantly — paid in the market&apos;s
+                      fee currency, never in your token. Holders earn from the moment
+                      they enroll on the token page; the {tradeFeeLabel} total is
+                      unchanged.
+                    </p>
+                    <p>
+                      You also pick one hour a day in which the creator leg isn&apos;t
+                      charged at all: traders pay {goldHourTraderFeeLabel} in that hour
+                      and nobody receives the leg. Sigma&apos;s and the liquidity legs
+                      never change. The hour can be moved later from your dashboard.
+                    </p>
+                  </div>
+                )
+              }
+              on={gold}
+              onToggle={() => setDestination("gold")}
+              accent={A}
+            >
+              <GoldHourPicker
+                value={goldHourUtc}
+                onChange={setGoldHourUtc}
+                traderFeeInHourLabel={goldHourTraderFeeLabel}
+                totalFeeLabel={tradeFeeLabel}
+              />
+            </FeatureToggleCard>
+
+            <FeatureToggleCard
+              variant="radio"
+              icon={<Target size={18} />}
+              tone="rose"
+              title="Big Red"
+              subtitle="Creator fees fund a buyback and deeper liquidity."
+              info={
+                <div className="space-y-1.5">
+                  <p>
+                    Your {creatorFeeLabel} creator leg accrues in a vault instead of
+                    your wallet. Each firing has two legs, in order: the buyback leg
+                    buys your coin on the chart against the pool, then the liquidity
+                    leg thickens the pool right after through Sigma&apos;s DEX, so
+                    sellers face a deeper book. You control the bought tokens; the LP
+                    position is yours and shows in your dashboard.
+                  </p>
+                  <p>
+                    <span className="font-bold text-ink-200">Target market cap</span>{" "}
+                    — set a market cap; at launch it is stored as the pool depth
+                    that cap means at graduation-depth liquidity, and the first
+                    time the pool reaches it the vault fires once. Liquidity added
+                    later deepens the pool, so the fire lands at about your cap.
+                  </p>
+                  <p>
+                    <span className="font-bold text-ink-200">Manual trigger</span> —
+                    press Big Red whenever you want, with whatever has accrued.
+                  </p>
+                </div>
+              }
+              on={bigRedButton}
+              onToggle={() => setDestination("bigRed")}
+              accent={A}
+            >
+              <BigRedConfig
+                mode={bigRedMode}
+                setMode={setBigRedMode}
+                targetMcap={bigRedTargetMcap}
+                setTargetMcap={setBigRedTargetMcap}
+                accent={A}
+                isRobinhood={isRobinhood}
+                solUsd={createSolUsd}
+                marketingBps={marketingOn ? marketingBps : 0}
+              />
+              <BigRedSplitControl
+                bigRedBuybackPct={bigRedBuybackPct}
+                setBigRedBuybackPct={setBigRedBuybackPct}
+                accent={A}
+                isRobinhood={isRobinhood}
+              />
+            </FeatureToggleCard>
+          </div>
+        )}
+
+        {/* Marketing Allocation — the launchpad's create_launch_marketing
+            mints the curve's full supply exactly as create_launch does,
+            then mints an EXTRA slice into the campaign vault and revokes
+            the mint authority (spec §1). Nothing is carved out of the
+            curve and the founder never funds anything.
+
+            NOT fee-gated, so it sits outside the isCurveToken fragment:
+            the extra mint needs only a fresh Token-2022 mint, which every
+            Solana launch kind has.
+
+            Solana only. The hook that enforces the paper-hands rule is a
+            Token-2022 transfer hook; the EVM twin is deferred, so on
+            Robinhood the card is the house "not yet" shape — disabled,
+            badged, saying why — and submitRobinhood sends 0. The same
+            hook is why it is exclusive with Gold (D2a): a mint carries one
+            hook, and Gold needs its own. */}
+        <FeatureToggleCard
+          icon={<Megaphone size={18} />}
+          tone="blue"
+          title="Marketing Allocation"
+          subtitle="Mint up to 20% extra into a vault for X engagement rewards."
+          disabled={isRobinhood || gold}
+          badge={isRobinhood ? "Solana only" : gold ? "Not with Gold" : undefined}
+          info={
+            isRobinhood ? (
+              <p>The EVM twin is deferred.</p>
+            ) : gold ? (
+              <p>
+                One transfer hook per mint: Marketing Allocation enforces its paper-hands
+                rule with a hook of its own, and Gold already uses the mint&apos;s one
+                hook to track holders. Pick Cash back or Big Red as the destination to
+                add a Marketing Allocation.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                <p>
+                  An extra share of the curve supply is minted into a campaign
+                  vault at launch; the curve still receives its full supply.
+                  People who post about your ticker on X share the vault, scored
+                  daily at 7 PM Eastern (quotes, replies, reposts and likes,
+                  weighted in that order), capped at 5% per wallet.
+                </p>
+                <p>
+                  Claims open once 100 wallets are on the board within 7 days
+                  of launch. If they never are, or tokens go unclaimed, you can
+                  return the vault to your wallet from the campaign&apos;s
+                  leaderboard after the window closes — nothing is burned.
+                </p>
+                <p>
+                  For 7 days after launch, a claimant who sells more than 20%
+                  of their claim in a day pays a 33% tax on the excess, in your
+                  token, straight to your wallet.
+                </p>
+              </div>
+            )
+          }
+          on={marketingOn}
+          onToggle={() => setMarketingAllocation((v) => !v)}
+          accent={A}
+        >
+          <MarketingAllocationConfig
+            bps={marketingBps}
+            setBps={setMarketingBps}
+            accent={A}
+            ticker={ticker}
+          />
+        </FeatureToggleCard>
+
+        {/* Pairing is NOT here. It is Step 3 in the main column: a DECISION
+            the creator has to make belongs in the form, and this tree is the
+            contracts that ride along with it. */}
+
+        {/* Degen Mode — Fair Launch only, and "Coming soon". */}
+        {!isPresale && (
+          <FeatureToggleCard
+            icon={<Dices size={18} />}
+            tone="green"
+            title="Degen Mode"
+            subtitle="Boosts visibility for the first 24 hours."
+            info="Boosts your coin's visibility during its first 24 hours live. Coming soon — we'll switch it on once our agent is connected."
+            on={degen}
+            onToggle={() => {}}
+            accent={A}
+            disabled={DEGEN_COMING_SOON}
+            badge="Coming soon"
+          />
+        )}
+
+        {/* Hint shown on a fixed presale (Whitelist off) so the creator
+            understands why the fee destination isn't here yet. */}
+        {isPresale && !whitelistCurve && (
+          <div className="flex items-start gap-2.5 rounded-2xl border border-blue-400/25 bg-blue-500/[0.06] px-4 py-3">
+            <Info size={14} className="mt-0.5 shrink-0 text-blue-300" />
+            <p className="text-[11.5px] leading-relaxed text-blue-100/90">
+              Turn on{" "}
+              <span className="font-bold text-white">
+                Whitelist Only Bonding Curve
+              </span>{" "}
+              to make this a bonding-curve token and choose where its creator
+              fees go — Cash back, Gold or Big Red.
+            </p>
+          </div>
+        )}
+      </div>
+    ),
+    [
+      A,
+      DEGEN_COMING_SOON,
+      degen,
+      isPresale,
+      isCurveToken,
+      isRobinhood,
+      whitelistCurve,
+      whitelistHandles,
+      whitelistInput,
+      customGradDate,
+      agentEnabled,
+      destination,
+      cashback,
+      gold,
+      bigRedButton,
+      bigRedMode,
+      bigRedTargetMcap,
+      bigRedBuybackPct,
+      goldHourUtc,
+      marketingAllocation,
+      marketingOn,
+      marketingBps,
+      ticker,
+      creatorFeeLabel,
+      tradeFeeLabel,
+      goldHourTraderFeeLabel,
+      createSolUsd,
+    ]
+  );
+
   // ── Live preview pushed into the xl+ right rail ──────────────
+  // The rail at xl and up: the preview, then the contracts tree. The same
+  // tree is mounted again as Step 4 below xl (see the form), which is why
+  // it is memoised separately above and simply referenced here.
   const { setRightRail, setWideMode } = useRightRailOverride();
   const previewNode = useMemo(
     () => (
@@ -953,224 +1532,15 @@ export function LaunchCreateInline({
             mediaIsVideo={mediaIsVideo}
             kind={kind}
           />
-
-          {/* Feature cue cards — five active product toggles plus the
-              disabled "Coming soon" Degen card, stacked under the
-              preview as large sleek cards. They wire straight back to
-              the form state (setters are stable; the boolean values
-              are memo deps) so they drive the same submit payload. */}
           <div>
             <div className="flex items-center gap-2 px-0.5 mb-3">
               <Sparkles size={13} className="text-ink-400" />
               <span className="text-[12px] uppercase font-extrabold tracking-wider text-ink-300">
-                Features
+                Contracts
               </span>
               <span className="flex-1 h-px bg-ink-800" />
             </div>
-            {/* Single column — each card gets the full rail width so the
-                titles, copy and config panels read cleanly. Order groups
-                the fee-based features together; per-flow gating below keeps
-                each modal showing only what's relevant. */}
-            <div className="flex flex-col gap-2.5">
-            {/* Whitelist — Presale only. It's the gating decision that
-                turns a fixed presale into a bonding-curve token, so it
-                leads the list. */}
-            {isPresale && (
-              <FeatureToggleCard
-                icon={<ShieldCheck size={18} />}
-                tone="blue"
-                title="Whitelist Only Bonding Curve"
-                subtitle="Only your listed @handles can buy on the curve."
-                info={
-                  <div className="space-y-1.5">
-                    <p>
-                      Restricts buying on the bonding curve to wallets
-                      linked to the @handles you list — same curve
-                      mechanics and graduation target as a normal launch,
-                      just a gated buyer set.
-                    </p>
-                    <p>
-                      Turning this on makes your presale a bonding-curve
-                      token, which unlocks the fee-based features below.
-                    </p>
-                    <p>
-                      It auto-graduates after a maximum of{" "}
-                      <span className="font-bold text-ink-200">
-                        {DEFAULT_BONDING_MAX_DAYS} days
-                      </span>{" "}
-                      even if it hasn&apos;t hit the target — or earlier if
-                      you set a custom graduation date.
-                    </p>
-                  </div>
-                }
-                on={whitelistCurve}
-                onToggle={() => setWhitelistCurve((v) => !v)}
-                accent={A}
-              >
-                <WhitelistCurveConfig
-                  handles={whitelistHandles}
-                  input={whitelistInput}
-                  setInput={setWhitelistInput}
-                  commitInput={commitWhitelistInput}
-                  removeHandle={removeWhitelistHandle}
-                  customGradDate={customGradDate}
-                  setCustomGradDate={setCustomGradDate}
-                  accent={A}
-                />
-              </FeatureToggleCard>
-            )}
-
-            {/* Tokenized agent — both flows. */}
-            <FeatureToggleCard
-              icon={<Bot size={18} />}
-              tone="green"
-              title="Tokenized agent"
-              subtitle="Automated buybacks and burns."
-              info="Turns your coin into an AI agent that uses accumulated creator rewards to automatically buy back and burn supply over time."
-              on={agentEnabled}
-              onToggle={() => setAgentEnabled((v) => !v)}
-              accent={A}
-            />
-
-            {/* Fee-based features — only for a curve token (any Fair
-                Launch, or a Presale once Whitelist is on). A fixed presale
-                has no curve fees, so these stay hidden there. */}
-            {isCurveToken && (
-              <>
-                {/* ⚠️ THE SUBTITLE AND INFO PROMISED THE REDIRECT AS A LIVE
-                    BEHAVIOUR, 320 lines after handleSubmit in this same file
-                    started refusing the feature for the reason that it does not
-                    exist. A creator read "Your 0.50% creator fee goes to
-                    traders", switched it on, and met the refusal only at
-                    submit. Disabled at the control instead: failing closed at
-                    the point of choice beats failing closed at the end of a
-                    form the user has already filled in. */}
-                <FeatureToggleCard
-                  icon={<HandCoins size={18} />}
-                  tone="green"
-                  title="Cash back"
-                  subtitle="Not available yet — no program pays it."
-                  info={`No launchpad program on either chain pays cashback, so your ${creatorFeeLabel} creator fee is paid to you on every trade exactly as it is with this off. The toggle stays here, disabled, so the intent is not lost — it will do something when a program implements it.`}
-                  on={false}
-                  onToggle={() => {}}
-                  disabled
-                  accent={A}
-                />
-                <FeatureToggleCard
-                  icon={<Target size={18} />}
-                  tone="rose"
-                  title="Big Red"
-                  subtitle="Fee-funded buyback, on your terms."
-                  info={
-                    <div className="space-y-1.5">
-                      <p>
-                        Spends your accumulated creator fees on a buyback of
-                        your own coin. Pick how it fires:
-                      </p>
-                      <p>
-                        <span className="font-bold text-ink-200">
-                          Target market cap
-                        </span>{" "}
-                        — set a market cap; the first time the coin hits it,
-                        all accumulated fees fire one big buyback.
-                      </p>
-                      <p>
-                        <span className="font-bold text-ink-200">
-                          Manual trigger
-                        </span>{" "}
-                        — press Big Red whenever you want to buy back with
-                        whatever fees have accrued so far.
-                      </p>
-                    </div>
-                  }
-                  on={bigRedButton}
-                  onToggle={() => setBigRedButton((v) => !v)}
-                  accent={A}
-                >
-                  <BigRedConfig
-                    mode={bigRedMode}
-                    setMode={setBigRedMode}
-                    targetMcap={bigRedTargetMcap}
-                    setTargetMcap={setBigRedTargetMcap}
-                    accent={A}
-                  />
-                  {/* The split is IMMUTABLE once the market exists, so it is
-                      asked for here rather than inferred from another card's
-                      field. */}
-                  <div className="mt-3">
-                    <label className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-ink-400">
-                      Buyback share
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="range"
-                        min={1}
-                        max={100}
-                        step={1}
-                        value={bigRedBuybackPct}
-                        onChange={(e) => setBigRedBuybackPct(e.target.value)}
-                        className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-ink-700 accent-red-400"
-                      />
-                      <span className="w-12 text-right text-[12px] font-bold tabular-nums text-ink-200">
-                        {bigRedBuybackPct}%
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[11px] leading-snug text-ink-500">
-                      Share of each firing spent buying your token back; the rest adds
-                      liquidity. Fixed permanently when the market is created.
-                    </p>
-                  </div>
-                </FeatureToggleCard>
-                <FeatureToggleCard
-                  icon={<AlarmClock size={18} />}
-                  tone="yellow"
-                  title="Golden Hour"
-                  subtitle="Choose 1 hour per day where creator rewards are set to zero."
-                  info="Pick one hour each day when your creator rewards drop to zero — a daily window where 100% of fees flow to the market instead of you."
-                  on={goldenHour}
-                  onToggle={() => setGoldenHour((v) => !v)}
-                  accent={A}
-                />
-              </>
-            )}
-
-            {/* Pairing is NOT here. It moved to the main form column as
-                Step 3 — this rail is `hidden xl:block`, so anything in it
-                simply does not exist below 1280px. A preview may be
-                desktop-only; a DECISION the creator has to make may not. */}
-
-            {/* Degen Mode — Fair Launch only, and "Coming soon". */}
-            {!isPresale && (
-              <FeatureToggleCard
-                icon={<Dices size={18} />}
-                tone="green"
-                title="Degen Mode"
-                subtitle="Boosts visibility for the first 24 hours."
-                info="Boosts your coin's visibility during its first 24 hours live. Coming soon — we'll switch it on once our agent is connected."
-                on={degen}
-                onToggle={() => {}}
-                accent={A}
-                disabled={DEGEN_COMING_SOON}
-                badge="Coming soon"
-              />
-            )}
-
-            {/* Hint shown on a fixed presale (Whitelist off) so the creator
-                understands why the fee features aren't here yet. */}
-            {isPresale && !whitelistCurve && (
-              <div className="flex items-start gap-2.5 rounded-2xl border border-blue-400/25 bg-blue-500/[0.06] px-4 py-3">
-                <Info size={14} className="mt-0.5 shrink-0 text-blue-300" />
-                <p className="text-[11.5px] leading-relaxed text-blue-100/90">
-                  Turn on{" "}
-                  <span className="font-bold text-white">
-                    Whitelist Only Bonding Curve
-                  </span>{" "}
-                  to make this a bonding-curve token and unlock fee-based
-                  features — Cash back, Big Red and Golden Hour.
-                </p>
-              </div>
-            )}
-            </div>
+            {contractsTree}
           </div>
         </div>
       </div>
@@ -1181,35 +1551,10 @@ export function LaunchCreateInline({
       mediaUrl,
       mediaIsVideo,
       kind,
-      A,
-      DEGEN_COMING_SOON,
-      agentEnabled,
-      cashback,
-      pairUsdc,
-      bigRedButton,
-      bigRedMode,
-      // ⚠️ THIS WAS MISSING, AND IT SETS AN IMMUTABLE ON-CHAIN VALUE.
-      // The Buyback share slider and its `{bigRedBuybackPct}%` readout are both
-      // inside this memo. Without the dep the memo returned the SAME element
-      // object when the split changed, the effect below (deps
-      // [setRightRail, previewNode]) did not re-run, and the rail kept the
-      // stale node — so the label froze at whatever the value was the last time
-      // some OTHER dep changed. The native range thumb still moved, so the
-      // creator saw the thumb at 40 and the label at 100%, state was "40", and
-      // bigRedBuybackBps = 4000 went to createLaunch and became SigmaBigRed's
-      // `immutable buybackBps`. No setter, no migration. Touching any other
-      // listed dep healed the label, which made it intermittent.
-      bigRedBuybackPct,
-      bigRedTargetMcap,
-      goldenHour,
-      isPresale,
-      isCurveToken,
-      whitelistCurve,
-      whitelistHandles,
-      whitelistInput,
-      customGradDate,
+      contractsTree,
     ]
   );
+
   useEffect(() => {
     setRightRail(previewNode);
     return () => setRightRail(null);
@@ -1882,6 +2227,26 @@ export function LaunchCreateInline({
           />
         </FormSection>
 
+        {/* ── Step 4 · Contracts — BELOW xl ONLY ─────────────────────────
+            The same `contractsTree` the right rail mounts at xl and up. The
+            rail is `hidden xl:block`, so on a laptop or a phone every card in
+            it — the fee destination, Gold's hour, Big Red's split, Marketing
+            Allocation — simply did not exist; the creator launched with the
+            defaults and was never shown them. One element tree, two mounts,
+            never both visible: `block xl:hidden` here mirrors the rail's
+            `hidden xl:block`. State lives above both, so they cannot fork.
+            Nothing else in the form moves. */}
+        <div className="block xl:hidden">
+          <FormSection
+            step={4}
+            title="Contracts"
+            subtitle="Where your creator fees go, and what rides along with your coin."
+            accent={A}
+          >
+            {contractsTree}
+          </FormSection>
+        </div>
+
         {isPresale && (
           <div className="flex items-start gap-3 px-4 py-3 rounded-2xl bg-ink-800 border border-ink-700">
             <Info size={14} className="mt-0.5 shrink-0 text-ink-400" />
@@ -1957,6 +2322,35 @@ export function LaunchCreateInline({
                 name, art and links didn&apos;t save. Don&apos;t re-create it;
                 the coin exists. Send this mint to support to have the details
                 attached.
+              </div>
+            )}
+            {/* The card the founder just toggled says "Registered now"; when
+                the route said otherwise, the pane must too. Rendered only on
+                an explicit `registered: false` — unknown (no 200 body read)
+                and true both say nothing. Gated on what the form SENT
+                (`marketingRequested`), not on the toggle: on Robinhood the
+                card shows off and 0 bps goes over the wire, so the route's
+                SOLANA_ONLY there is no verdict on a request. */}
+            {/* Big Red's configure_big_red is a SECOND transaction after the
+                launch (spec §1.3). The coin exists either way; a failure here
+                means the vault is not yet armed, which the dashboard's
+                Configure can fix — never reported as a failed launch. */}
+            {success.bigRed && "error" in success.bigRed && (
+              <div className="text-[11px] leading-relaxed text-amber-200">
+                Your coin is live, but Big Red wasn&apos;t configured on chain
+                {success.bigRed.code ? ` (${success.bigRed.code})` : ""}: {success.bigRed.error}{" "}
+                You can arm it from your dashboard — nothing accrues to the vault until then.
+              </div>
+            )}
+            {success.marketingRequested && success.marketing && success.marketing.registered === false && (
+              <div className="text-[11px] leading-relaxed text-amber-200">
+                {success.marketing.reason === "TICKER_TAKEN"
+                  ? "Marketing allocation was not registered: another coin already runs a campaign for this ticker. Posts about it credit that campaign."
+                  : success.marketing.reason === "PENDING_RETRY"
+                    ? "Couldn't confirm the marketing allocation registered; check the Engagement leaderboard's campaign list."
+                    : `Marketing allocation was not registered${
+                        success.marketing.reason ? ` (${success.marketing.reason})` : ""
+                      }.`}
               </div>
             )}
             <div className="text-[10.5px] font-mono text-white/80 break-all">
@@ -2395,10 +2789,11 @@ function FeatureToggleCard({
   accent,
   disabled = false,
   badge,
+  variant = "toggle",
   children,
 }: {
   icon: React.ReactNode;
-  tone: "green" | "blue" | "yellow" | "rose";
+  tone: "green" | "blue" | "yellow" | "rose" | "gold";
   title: string;
   subtitle: string;
   disclaimer?: string;
@@ -2414,11 +2809,18 @@ function FeatureToggleCard({
   /** Small pill shown where the switch normally sits — used with
    *  `disabled` to label a not-yet-live feature. */
   badge?: string;
+  /** "toggle" (default) is an independent on/off switch. "radio" is one
+   *  option of a one-of group (the fee destination, D1): the switch becomes
+   *  a radio mark, `on` means selected, and the card reports itself to
+   *  assistive tech as a radio inside the parent's radiogroup. Clicking a
+   *  selected radio keeps it selected — the setter is idempotent. */
+  variant?: "toggle" | "radio";
   /** Config panel rendered below the toggle row when the feature is
    *  on (e.g. Big Red's mode selector). */
   children?: React.ReactNode;
 }) {
   const [infoOpen, setInfoOpen] = useState(false);
+  const isRadio = variant === "radio";
   const iconDisc = disabled
     ? "bg-ink-800 border-ink-700 text-ink-500"
     : tone === "green"
@@ -2427,6 +2829,8 @@ function FeatureToggleCard({
       ? "bg-blue-500/15 border-blue-400/45 text-blue-300"
       : tone === "rose"
       ? "bg-rose-500/15 border-rose-400/45 text-rose-300"
+      : tone === "gold"
+      ? "bg-amber-500/15 border-amber-400/50 text-amber-300"
       : "bg-yellow-500/15 border-yellow-400/50 text-yellow-300";
   const showConfig = !disabled && on && !!children;
   return (
@@ -2452,7 +2856,9 @@ function FeatureToggleCard({
         type="button"
         onClick={disabled ? undefined : onToggle}
         disabled={disabled}
-        aria-pressed={disabled ? undefined : on}
+        role={isRadio ? "radio" : undefined}
+        aria-checked={isRadio && !disabled ? on : undefined}
+        aria-pressed={!isRadio && !disabled ? on : undefined}
         className={cn(
           "group/feat w-full flex items-center gap-3.5 rounded-2xl px-4 py-3.5 text-left",
           "transition-colors duration-200",
@@ -2529,6 +2935,8 @@ function FeatureToggleCard({
               {badge}
             </span>
           ) : null
+        ) : isRadio ? (
+          <RadioMark on={on} accent={accent} />
         ) : (
           <Switch on={on} accent={accent} />
         )}
@@ -2551,6 +2959,79 @@ function FeatureToggleCard({
   );
 }
 
+/** Big Red's buyback / liquidity split — the 20–80 slider (spec §1.3, D5).
+ *
+ *  Its own component for ONE reason: `useId`. The contracts tree is mounted
+ *  twice (rail at xl, Step 4 below), and a literal id on this input would be
+ *  duplicated in the DOM — the label would point at whichever input the
+ *  browser found first, which is the hidden one half the time. An id minted
+ *  per mount cannot collide.
+ *
+ *  The props keep the names of the state they bind (`bigRedBuybackPct` /
+ *  `setBigRedBuybackPct`) so the control and its readout read as the state
+ *  they are, and so scripts/verify-bigred.mjs C1 — which pins that the creator
+ *  has a real control bound to this field and a readout of it — keeps binding
+ *  the thing it names. */
+function BigRedSplitControl({
+  bigRedBuybackPct,
+  setBigRedBuybackPct,
+  accent,
+  isRobinhood,
+}: {
+  bigRedBuybackPct: string;
+  setBigRedBuybackPct: (v: string) => void;
+  accent: Accent;
+  isRobinhood: boolean;
+}) {
+  const id = useId();
+  const minPct = BIG_RED_BUYBACK_BPS_MIN / 100;
+  const maxPct = BIG_RED_BUYBACK_BPS_MAX / 100;
+  const pctNum = Number(bigRedBuybackPct);
+  const liquidityPct = Number.isFinite(pctNum) ? 100 - pctNum : null;
+  return (
+    <div className="mt-3">
+      <label
+        htmlFor={id}
+        className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-ink-400"
+      >
+        Buyback / liquidity split
+      </label>
+      <div className="flex items-center gap-2">
+        <input
+          id={id}
+          type="range"
+          value={bigRedBuybackPct}
+          onChange={(e) => setBigRedBuybackPct(e.target.value)}
+          min={minPct}
+          max={maxPct}
+          step={1}
+          aria-valuemin={minPct}
+          aria-valuemax={maxPct}
+          aria-valuenow={Number.isFinite(pctNum) ? pctNum : undefined}
+          aria-valuetext={
+            liquidityPct != null
+              ? `${bigRedBuybackPct}% buyback, ${liquidityPct}% liquidity`
+              : undefined
+          }
+          className="h-1.5 flex-1 cursor-pointer appearance-none rounded-md bg-ink-700"
+          style={{ accentColor: `rgb(${accent.rgb})` }}
+        />
+        <span className="w-12 text-right text-[12px] font-bold tabular-nums text-ink-200">
+          {bigRedBuybackPct}%
+        </span>
+      </div>
+      <p className="mt-1 text-[11px] leading-snug text-ink-500">
+        {bigRedBuybackPct}% of each firing buys your coin back on the chart
+        {liquidityPct != null ? `; the other ${liquidityPct}%` : "; the rest"} is added to the
+        pool right after, so sellers face a deeper book.{" "}
+        {isRobinhood
+          ? "Fixed permanently when the market is created."
+          : "Set on chain right after your launch, in a second transaction you sign."}
+      </p>
+    </div>
+  );
+}
+
 /** Big Red trigger config — shown below the Big Red card when on.
  *  Two modes: a target market cap (auto-fire once) or a manual press. */
 function BigRedConfig({
@@ -2559,13 +3040,39 @@ function BigRedConfig({
   targetMcap,
   setTargetMcap,
   accent,
+  isRobinhood,
+  solUsd,
+  marketingBps,
 }: {
   mode: "TARGET_MCAP" | "MANUAL";
   setMode: (m: "TARGET_MCAP" | "MANUAL") => void;
   targetMcap: string;
   setTargetMcap: (v: string) => void;
   accent: Accent;
+  /** Robinhood: Manual only — the auto-trigger needs a USD→wei conversion
+   *  this screen refuses to invent (see handleSubmit). */
+  isRobinhood: boolean;
+  /** Solana: the target is a USD market cap, converted when the launch is
+   *  signed to the program's `target_sol` — pool RESERVES, through the
+   *  graduation geometry (bigRedTargetLamportsForMcap). The live rate is the
+   *  first step of that; with the oracle down there is no honest conversion,
+   *  so the option says so instead of letting the submit fail later. */
+  solUsd: number | null;
+  /** The marketing allocation the form will send (0 when off) — the minted
+   *  supply is the cap's denominator, so the preview must use the same one
+   *  the pipeline will. */
+  marketingBps: number;
 }) {
+  const solUsdAvailable = solUsd != null;
+  // The same conversion the pipeline signs with, on the same inputs, so the
+  // figure the creator reads here IS the one configure_big_red will carry —
+  // priced in USD at today's rate, as every amount on this form is (the
+  // display convention verify-usd-surfaces holds the create form to).
+  const targetNum = parseInt(targetMcap, 10);
+  const previewDepthUsd =
+    solUsd != null && Number.isFinite(targetNum) && targetNum > 0
+      ? bigRedTargetDepthUsd({ mcapUsd: targetNum, solUsd, marketingAllocationBps: marketingBps })
+      : null;
   const options: {
     value: "TARGET_MCAP" | "MANUAL";
     label: string;
@@ -2574,7 +3081,11 @@ function BigRedConfig({
     {
       value: "TARGET_MCAP",
       label: "Target market cap",
-      desc: "Auto-fires once when the coin first hits your cap.",
+      desc: isRobinhood
+        ? "Not on Robinhood yet — the USD target can't be converted here. Use Manual."
+        : solUsdAvailable
+          ? "Auto-fires once when the pool first reaches the depth your cap means at graduation-depth liquidity — about your cap, not to the dollar."
+          : "Live SOL/USD rate unavailable right now — the target can't be converted until it returns.",
     },
     {
       value: "MANUAL",
@@ -2654,6 +3165,16 @@ function BigRedConfig({
               className="flex-1 min-w-0 bg-transparent py-2 pr-3 text-[13px] text-white placeholder:text-ink-600 outline-none"
             />
           </div>
+          {/* The chain fires on pool RESERVES, so the creator sees the
+              reserves their cap works out to — the exact figure that will be
+              signed — rather than a restated cap. */}
+          <p className="mt-1.5 text-[11px] leading-snug text-ink-400">
+            {previewDepthUsd !== null
+              ? `Stored on chain as the pool depth a $${targetNum.toLocaleString()} cap (fully diluted) means at graduation-depth liquidity — about $${Math.round(previewDepthUsd).toLocaleString()} on the pool's paired side at today's rate.`
+              : solUsdAvailable
+                ? "Type a cap to see the pool depth it is stored as."
+                : "Needs the live SOL/USD rate to work out the pool depth."}
+          </p>
         </label>
       )}
     </div>
@@ -2769,6 +3290,30 @@ function WhitelistCurveConfig({
         </span>
       </label>
     </div>
+  );
+}
+
+/** The radio variant's mark: a square frame with a filled inner square when
+ *  selected. Square on purpose (house branding — see
+ *  scripts/verify-square-branding.ts): a circle here would be the one round
+ *  control in a column of square cards. Decorative; the button carries
+ *  role="radio" / aria-checked. */
+function RadioMark({ on, accent }: { on: boolean; accent: Accent }) {
+  return (
+    <span
+      className={cn(
+        "shrink-0 h-[20px] w-[20px] rounded-md border inline-flex items-center justify-center transition-colors duration-200",
+        on ? "border-white/60 bg-ink-900" : "border-ink-600 bg-ink-900/60"
+      )}
+      aria-hidden
+    >
+      {on && (
+        <span
+          className="h-[10px] w-[10px] rounded-sm"
+          style={{ background: `rgb(${accent.rgb})` }}
+        />
+      )}
+    </span>
   );
 }
 

@@ -248,3 +248,38 @@ pub const QUOTE_VAULT_SEED: &[u8] = b"quote_vault";
 /// the round trip is not repeated.
 pub const BIG_RED_VAULT_SEED: &[u8] = b"bigred_vault";
 
+// ──────────────────────────────────────────────────────────────────────────
+// Gold — docs/TOKEN_CONTRACTS_SPEC.md §3. APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// The Sigma Gold program — the ONE transfer hook a Gold launch mint carries,
+/// and the owner of the ["gold", mint] config and ["gold_vault", mint] vault
+/// the creator leg is routed into. Pinned as a constant beside the crate
+/// dependency so scripts/verify-launchpad-id-parity.ts can read it as TEXT,
+/// without a build, the way it reads the DEX's and marketing's pins; the
+/// compile-time assert below keeps the pin equal to the crate's declare_id so
+/// the two can never disagree.
+/// ⚠️ MUST match programs/sigma-gold's `declare_id!` for the target cluster.
+pub const GOLD_PROGRAM_ID: anchor_lang::prelude::Pubkey =
+    anchor_lang::pubkey!("9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz");
+/// Mirrors of sigma-gold's seeds — read by the DEX too, so spelled where the
+/// id-parity gate can see them.
+pub const GOLD_CONFIG_SEED: &[u8] = b"gold";
+pub const GOLD_VAULT_SEED: &[u8] = b"gold_vault";
+
+const fn same_key(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut i = 0;
+    while i < 32 {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+/// The pin IS the crate's id — a stale pin fails `cargo check`, not a trade.
+const _: () = assert!(
+    same_key(&GOLD_PROGRAM_ID.to_bytes(), &sigma_gold::ID.to_bytes()),
+    "GOLD_PROGRAM_ID must equal sigma_gold::ID"
+);
+

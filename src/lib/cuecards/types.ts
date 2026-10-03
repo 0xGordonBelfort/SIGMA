@@ -47,16 +47,28 @@ export interface TokenCueCardVM {
   motif: string;
   hue: number;
   /** Round 22 (optional): launch-contract + pair flags for the creator
-   *  card's handle-row icons (r16 board convention). The client Terminal
-   *  adapter derives them via terminalEntryFromLaunch; server-built VMs
-   *  (token-pages preview) omit them → no icons there. */
+   *  card's handle-row icons. REAL flags off the launch row (docs/
+   *  TOKEN_CONTRACTS_SPEC.md §6.1) — the card hands them to
+   *  resolveTokenBadges (src/lib/launchpad/badges.ts) and renders what it
+   *  says, never its own precedence ladder. Server-built VMs (token-pages
+   *  preview) omit them → no icons there. `gold`/`marketing`/`quoteAssetKey`
+   *  are optional so fixture builders that predate them stay valid; absent
+   *  reads as false / native pair. */
   features?: {
     goldenHour: boolean;
     bigRed: boolean;
     tokenizedAgent: boolean;
     cashback: boolean;
     pairUsdc: boolean;
+    gold?: boolean;
+    marketing?: boolean;
+    /** Registry key of the paired asset — the stock chip keys off it. */
+    quoteAssetKey?: string | null;
   };
+  /** The chain the token lives on — drives the bottom-right chain pill on
+   *  the art (§6.1). Optional for the same fixture-builder reason; absent
+   *  renders no pill rather than guessing Solana. */
+  chain?: "solana" | "robinhood";
 }
 
 /** Pre-sale grid card (PUMP_MAX launches still raising). Blue accents. */

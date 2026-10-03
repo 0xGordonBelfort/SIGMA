@@ -25,16 +25,13 @@ import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import { createPortal } from "react-dom";
 import {
   Activity,
-  AlarmClock,
   BadgeCheck,
-  Bot,
   Check,
   ChevronDown,
   CircleDollarSign,
   Droplet,
   Globe,
   GraduationCap,
-  HandCoins,
   Heart,
   List,
   Lock,
@@ -78,6 +75,15 @@ import {
   FeeHoverPopover,
 } from "./TerminalTokenRow";
 import { getTokenTradeFees, toFeeChain } from "@/lib/launchpad/fees";
+import {
+  AGENT_GLYPH,
+  BADGE_INFO,
+  CONTRACT_GLYPHS,
+  MARKETING_GLYPH,
+  type TokenContractBadge,
+} from "@/lib/launchpad/badges";
+import { ChainPill } from "./ChainPill";
+import { StockPairChip } from "./StockPairChip";
 import { useShareDM, type ShareDMPayload } from "./useShareDM";
 import { useTokenQuote } from "./useTokenQuote";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
@@ -725,29 +731,37 @@ function SigmaProfileCard({
 /* ── 3×2 icon grid (reuses the Create Token modal icon vocabulary) ──
    top: graduation status · contract perk · pair type
    bottom: X · Telegram · Website — each with a rich hover preview         */
+/** The contract square's tile per destination — the badge system's glyph
+ *  (src/lib/launchpad/badges.ts) in the grid's ring-tile treatment, and the
+ *  badge system's copy. ⚠️ This table used to say Cash back "routes the
+ *  creator fee back to traders" (no program ever did) and that a Tokenized
+ *  agent means "automated buybacks and burns" (that is Big Red's job). Copy
+ *  on a trading row is a money claim; it is now the ONE sentence per badge
+ *  the resolver module owns. */
 const CONTRACT_META: Record<
-  NonNullable<DexRow["features"]["contract"]>,
+  TokenContractBadge,
   { icon: LucideIcon; title: string; desc: string; cls: string }
 > = {
-  goldenHour: {
-    icon: AlarmClock,
-    title: "Golden Hour",
-    desc: "One hour each day with creator rewards set to zero.",
-    cls: "bg-yellow-400/15 text-yellow-300 ring-yellow-400/40",
-  },
   cashback: {
-    icon: HandCoins,
-    title: "Cash back",
-    desc: "The creator fee is routed back to traders.",
+    icon: CONTRACT_GLYPHS.cashback.icon,
+    title: CONTRACT_GLYPHS.cashback.label,
+    desc: BADGE_INFO.cashback,
     cls: "bg-green-500/15 text-green-300 ring-green-400/40",
   },
-  agent: {
-    icon: Bot,
-    title: "Tokenized agent",
-    desc: "Automated on-chain buybacks and burns.",
-    cls: "bg-green-500/15 text-green-300 ring-green-400/40",
+  gold: {
+    icon: CONTRACT_GLYPHS.gold.icon,
+    title: CONTRACT_GLYPHS.gold.label,
+    desc: BADGE_INFO.gold,
+    cls: "bg-amber-400/15 text-amber-300 ring-amber-400/40",
+  },
+  bigRed: {
+    icon: CONTRACT_GLYPHS.bigRed.icon,
+    title: CONTRACT_GLYPHS.bigRed.label,
+    desc: BADGE_INFO.bigRed,
+    cls: "bg-rose-500/15 text-rose-300 ring-rose-400/40",
   },
 };
+
 
 const GRID_BADGE =
   "inline-flex h-[18px] w-[18px] items-center justify-center rounded-[5px] ring-1 ring-inset";
@@ -765,9 +779,16 @@ function RowIconGrid({
 }) {
   const { launch } = row;
   const graduated = row.bucket === "graduated";
-  const { contract, pairUsdc } = row.features;
+  const { contract, pairUsdc, marketing, agent, stockPair } = row.features;
   const c = contract ? CONTRACT_META[contract] : null;
   const ContractIcon = c?.icon;
+  // The orthogonal badges ride the contract tile's popover — the grid has
+  // one contract square by design (clean fixed shape), and these are not a
+  // second destination, they are facts ABOUT the launch beside it.
+  const extras = [
+    ...(marketing ? [MARKETING_GLYPH.label] : []),
+    ...(agent ? [AGENT_GLYPH.label] : []),
+  ];
   // Chart reflects the selected time range — distinct seed + change per window.
   const winChange = changeForWindow(row, volWindow);
   // The sparkline needs a slope. With no reading for this window, draw the
@@ -861,14 +882,19 @@ function RowIconGrid({
           aria-hidden
         />
       )}
-      {/* smart-contract perk (light-gray placeholder square when none) */}
+      {/* smart-contract destination — every Sigma row has one (D1);
+          light-gray placeholder square on an external pair */}
       {c && ContractIcon ? (
         <span className="group/contract relative inline-flex">
           <span className={cn(GRID_BADGE, c.cls)}>
             <ContractIcon size={11} />
           </span>
           <DexPopover className="left-0 top-[calc(100%+6px)]">
-            <TipText title={c.title} sub={c.desc} width="w-52" />
+            <TipText
+              title={extras.length ? `${c.title} · ${extras.join(" · ")}` : c.title}
+              sub={c.desc}
+              width="w-64"
+            />
           </DexPopover>
         </span>
       ) : (
@@ -877,17 +903,22 @@ function RowIconGrid({
           aria-hidden
         />
       )}
-      {/* pair type — USDC ($) or SOL (◎) */}
+      {/* pair type — STOCK (candlestick) for an equity quote, USDC ($) for
+          a stable, SOL (◎) otherwise */}
       <span className="group/pair relative inline-flex">
         <span
           className={cn(
             GRID_BADGE,
-            pairUsdc
-              ? "bg-blue-500/15 text-blue-300 ring-blue-400/40"
-              : "bg-violet-500/15 text-violet-200 ring-violet-400/30"
+            stockPair
+              ? "bg-white/[0.08] text-ink-100 ring-white/25"
+              : pairUsdc
+                ? "bg-blue-500/15 text-blue-300 ring-blue-400/40"
+                : "bg-violet-500/15 text-violet-200 ring-violet-400/30"
           )}
         >
-          {pairUsdc ? (
+          {stockPair ? (
+            <StockPairChip variant="glyph" size={11} />
+          ) : pairUsdc ? (
             <CircleDollarSign size={11} />
           ) : (
             <span className="text-[10px] font-extrabold leading-none">◎</span>
@@ -895,11 +926,13 @@ function RowIconGrid({
         </span>
         <DexPopover className="right-0 top-[calc(100%+6px)]">
           <TipText
-            title={pairUsdc ? "Pairs with USDC" : "Pairs with SOL"}
+            title={stockPair ? "Pairs with a stock" : pairUsdc ? "Pairs with USDC" : "Pairs with SOL"}
             sub={
-              pairUsdc
-                ? "Paired with USDC — figures shown in USD."
-                : "Paired with SOL — figures shown in USD."
+              stockPair
+                ? BADGE_INFO.stockPair
+                : pairUsdc
+                  ? "Paired with USDC — figures shown in USD."
+                  : "Paired with SOL — figures shown in USD."
             }
           />
         </DexPopover>
@@ -1223,6 +1256,12 @@ function DexAvatar({
         compact ? "h-[32px] w-[32px]" : "h-[46px] w-[46px]"
       )}
     >
+      {/* Chain pill — bottom-right of the token graphic on every surface
+          (spec §6.1); the far-left square is the chain PLATE, this is the
+          pill the cue cards and the board wear. Mounted on the un-clipped
+          wrapper so it overlaps the corner. Renders nothing for chains the
+          pill has no mark for (Base/BNB/…) — the plate carries those. */}
+      <ChainPill chain={row.chain} />
       {/* Row avatar — lifts subtly on hover. */}
       <span
         className={cn(
@@ -1646,8 +1685,9 @@ function DexRowItem({
 
   // Lifecycle-aware trading fee — identical model to the Quick-Trade row so the
   // shared fee popover (FeeHoverPopover) shows the exact same breakdown. Keys
-  // off the row's own bucket + market cap; the "cashback" contract perk
-  // redirects the creator slice to traders on the bonding curve.
+  // off the row's own bucket + market cap. (`cashbackEnabled` is still passed
+  // for the feature list; it moves no money — Cashback is the plain default
+  // where the creator leg routes to the creator, see fees.ts.)
   // ⚠️ isPlatformLaunch IS THE WHOLE POINT ON THIS SCREEN.
   // Every row from /api/market-tokens is an EXTERNAL pair (isSigma:false), and
   // without this flag they all resolved to Sigma's PLATFORM bonding tier: the

@@ -6,6 +6,16 @@ import { requireUser } from "@/lib/auth";
 import { CHAINS } from "@/lib/wallets/chains";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
+import { MAX_ALLOCATION_BPS } from "@/lib/marketing/constants";
+import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
+
+// Big Red's buyback/liquidity split, PRODUCT bounds (docs/TOKEN_CONTRACTS_SPEC.md
+// §1.3, D5): the 20/80 → 80/20 slider in whole-percent steps. Same three
+// numbers the Solana metadata route enforces; the EVM vault takes the bps as a
+// constructor argument, so what is recorded here must be what was deployed.
+const BIG_RED_BUYBACK_BPS_MIN = 2000;
+const BIG_RED_BUYBACK_BPS_MAX = 8000;
+const BIG_RED_BUYBACK_BPS_STEP = 100;
 
 /**
  * POST /api/launchpad/evm/record — record a Robinhood launch that is ALREADY
@@ -111,6 +121,57 @@ const Body = z.object({
    *  landed in (SigmaBondingCurve stamps tradingStartsAt = block.timestamp +
    *  delaySeconds). Optional so an older client still records a launch. */
   tradingStartsAt: z.number().int().positive().optional(),
+  /** Marketing allocation, in bps (0, or 100..2000). Accepted in the body so
+   *  an older client's request still PARSES — and then REFUSED below when it
+   *  is non-zero: the allocation is Solana-only (docs/MARKETING_ALLOCATION_SPEC.md
+   *  §3, the EVM twin is deferred), and a Robinhood market that is already on
+   *  chain has no vault the tokens could have been minted into. Recording the
+   *  launch with the campaign silently dropped would tell the founder they
+   *  bought a feature they did not get. */
+  marketingAllocationBps: z
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_ALLOCATION_BPS)
+    .optional()
+    .default(0),
+
+  // ── The creator-fee feature set (docs/TOKEN_CONTRACTS_SPEC.md §5) ──
+  // This route recorded NO feature flags before this pass: a Robinhood Gold
+  // or Big Red launch was indexed as a plain token and its badges, dashboard
+  // panel and fee copy all read false. Same shapes as the Solana metadata
+  // route; the semantic rules (one destination, gold needs its hour) run
+  // after parse below, where they can answer with the same codes.
+  /** The creator-fee DESTINATION, one of three (D1). At most one true;
+   *  none → cashback (the plain default: creator fees route to the creator). */
+  cashback: z.boolean().optional().default(false),
+  gold: z.boolean().optional().default(false),
+  /** Gold's hour (UTC, 0–23) in which the creator leg is not charged. */
+  goldHourUtc: z.number().int().min(0).max(23).optional(),
+  bigRedButton: z.boolean().optional().default(false),
+  bigRedMode: z.enum(["TARGET_MCAP", "MANUAL"]).optional(),
+  bigRedTargetMcapUsd: z.number().finite().positive().optional(),
+  /** Big Red's buyback/liquidity split in bps — the slider's 2000..8000 in
+   *  steps of 100 (D5). Optional so a bundle that predates the slider still
+   *  records its launch; the column then stays null, never 5000. */
+  bigRedBuybackBps: z
+    .number()
+    .int()
+    .min(BIG_RED_BUYBACK_BPS_MIN)
+    .max(BIG_RED_BUYBACK_BPS_MAX)
+    .multipleOf(BIG_RED_BUYBACK_BPS_STEP)
+    .optional(),
+  tokenizedAgent: z.boolean().optional().default(false),
+  /** Registry key of the paired asset (src/lib/launchpad/quoteAssets.ts),
+   *  e.g. "robinhood:native". Must name a ROBINHOOD registry row — a Solana
+   *  key on an EVM launch is a wrong record, not a wrong pair. Enablement is
+   *  deliberately not checked: the market is already on chain. */
+  quoteAssetKey: z
+    .string()
+    .refine((k) => quoteAssetByKey(k)?.chain === "robinhood", {
+      message: "quoteAssetKey must be a robinhood quote-asset registry key",
+    })
+    .optional(),
 });
 
 export async function POST(req: Request) {
@@ -122,6 +183,61 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
+
+  // ── Marketing allocation is Solana-only ──
+  // Refused BEFORE any chain read or write: nothing about this request is
+  // recordable as asked, and the client's own create form does not offer the
+  // card on Robinhood (it renders disabled, "Solana only"), so a non-zero
+  // value here is a stale or hand-built client. The market itself is already
+  // on chain and stays tradeable; only the LISTING is withheld until the
+  // client re-posts without the allocation.
+  if (body.marketingAllocationBps > 0) {
+    return NextResponse.json({ error: "MARKETING_SOLANA_ONLY" }, { status: 400 });
+  }
+
+  // ── ONE creator-fee destination (D1): Cashback · Gold · Big Red ──
+  // Same rule and same codes as the Solana metadata route, so a shared client
+  // branches on one contract. The creator leg (0.7% here) goes to exactly one
+  // place; two true flags would have two surfaces each claiming the same money.
+  // D2a (Gold ⟂ Marketing) needs no check on this route: a non-zero allocation
+  // was already refused above, so Gold can never meet one here.
+  const goldOn = body.gold;
+  const bigRedOn = body.bigRedButton;
+  const destinations = [body.cashback, goldOn, bigRedOn].filter(Boolean).length;
+  if (destinations > 1) {
+    return NextResponse.json(
+      {
+        error: "MULTIPLE_DESTINATIONS",
+        message:
+          "Pick one destination for the creator fee: Cashback, Gold or Big Red. At most one of cashback, gold and bigRedButton may be true.",
+      },
+      { status: 400 }
+    );
+  }
+  // None chosen → the plain default, stated outright on the row.
+  const cashbackOn = destinations === 0 ? true : body.cashback;
+  // Gold's hour is a createGoldLaunch ARGUMENT, so a Gold launch always has one
+  // and `gold` without it is malformed. Off → null, like the Big Red target
+  // outside its mode.
+  if (goldOn && body.goldHourUtc == null) {
+    return NextResponse.json(
+      {
+        error: "VALIDATION_FAILED",
+        issues: ["goldHourUtc is required when gold is on and must be an integer hour 0..23 (UTC)"],
+      },
+      { status: 400 }
+    );
+  }
+  const goldHourUtc = goldOn ? (body.goldHourUtc as number) : null;
+  // Big Red config, kept only while the toggle is on. Mode defaults to MANUAL;
+  // the target is kept only in TARGET_MCAP mode; the split stays null when the
+  // client sent none (a bundle that predates the slider) — never 5000.
+  const bigRedMode = bigRedOn ? (body.bigRedMode === "TARGET_MCAP" ? "TARGET_MCAP" : "MANUAL") : null;
+  const bigRedTargetMcapUsd =
+    bigRedOn && bigRedMode === "TARGET_MCAP" && body.bigRedTargetMcapUsd != null
+      ? body.bigRedTargetMcapUsd
+      : null;
+  const bigRedBuybackBps = bigRedOn && body.bigRedBuybackBps != null ? body.bigRedBuybackBps : null;
 
   // Addresses are stored LOWERCASE, matching canonicalAddress() in the wallet
   // registry. Postgres unique indexes are case-sensitive, so a checksummed
@@ -212,6 +328,18 @@ export async function POST(req: Request) {
           : null,
       status: "LIVE",
       kind: "FAIR_LAUNCH",
+      // The creator-fee feature set, settled above. `goldenHour` is NOT
+      // written — legacy, read-only (the Solana route says the same). The
+      // pair key is the registry's own spelling, not the client's.
+      cashback: cashbackOn,
+      gold: goldOn,
+      goldHourUtc,
+      bigRedButton: bigRedOn,
+      bigRedMode,
+      bigRedTargetMcapUsd,
+      bigRedBuybackBps,
+      tokenizedAgent: body.tokenizedAgent,
+      quoteAssetKey: body.quoteAssetKey ? (quoteAssetByKey(body.quoteAssetKey)?.key ?? null) : null,
       // Every launch gets its community/chat room at creation, exactly as the
       // Solana path does via its own nested create. Doing it here rather than
       // in a follow-up write means there is no window in which a launch exists
@@ -232,5 +360,8 @@ export async function POST(req: Request) {
     ok: true,
     id: created.id,
     explorer: `${CHAINS.robinhood.explorerTxUrl}${body.txHash}`,
+    // Same key the Solana route answers with, so a shared client reads one
+    // shape. Never `registered: true` here: there is no Robinhood campaign.
+    marketing: { registered: false, reason: "SOLANA_ONLY" },
   });
 }

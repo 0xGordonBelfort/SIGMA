@@ -18,7 +18,7 @@ use anchor_spl::token_interface::{
     TransferChecked,
 };
 use anchor_spl::token_interface::spl_token_2022::extension::{
-    BaseStateWithExtensions, ExtensionType, StateWithExtensions,
+    transfer_hook::TransferHook, BaseStateWithExtensions, ExtensionType, StateWithExtensions,
 };
 
 /// ── WHICH TOKEN-2022 MINTS MAY BACK A POOL ──────────────────────────────────
@@ -47,6 +47,28 @@ use anchor_spl::token_interface::spl_token_2022::extension::{
 /// accepts both programs, so that sentence stopped being true the moment the types
 /// changed. None of TransferFee, TransferHook, PermanentDelegate or Pausable is an
 /// "authority", so all four sail past both existing checks.
+///
+/// ── SIGMA'S OWN HOOK IS ADMITTED (2026-09-30, MARKETING_ALLOCATION_SPEC.md §2.4) ──
+/// The founder's Bagwork decision applies here word for word: "The
+/// reject_hazardous_mint_extensions guard exists to keep unknown extensions out
+/// of the pool — Sigma's own hook is a known, audited extension, not a hazard."
+/// A marketing-allocation launch mint carries exactly one extension: a transfer
+/// hook whose program is sigma-paperhands with its authority BURNED, so it
+/// cannot be repointed after the pool is live — which was the hazard the
+/// docblock names. The accounting hazard is met on the DEX side: every transfer
+/// of the pool's token passes the hook's accounts (`transfer_pool_token`), and
+/// the hook only ever refuses, never skims, so the vault receives exactly what
+/// the reserve is credited. A transfer fee stays refused (this mint never
+/// carries one); any other hook, or a mutable hook authority, is refused
+/// exactly as before.
+///
+/// ── AND SIGMA GOLD (2026-10-03, TOKEN_CONTRACTS_SPEC.md §3) ──
+/// The same decision, the same shape: a Gold launch mint carries exactly one
+/// extension, the sigma-gold hook with its authority burned. That hook
+/// refuses nothing and skims nothing — it checkpoints holder rows so the
+/// creator leg can reflect pro-rata — so the pool's accounting is as exact as
+/// on a paper-hands mint. Two hooks are admitted now; everything else is
+/// refused exactly as before.
 fn reject_hazardous_mint_extensions(mint: &AccountInfo) -> Result<()> {
     // A legacy SPL mint has no extension data by construction — nothing to read.
     if *mint.owner == anchor_spl::token::ID {
@@ -57,11 +79,157 @@ fn reject_hazardous_mint_extensions(mint: &AccountInfo) -> Result<()> {
     for ext in state.get_extension_types()? {
         match ext {
             ExtensionType::TransferFeeConfig => return Err(DexError::MintHasTransferFee.into()),
-            ExtensionType::TransferHook => return Err(DexError::MintHasTransferHook.into()),
+            ExtensionType::TransferHook => {
+                let h = state.get_extension::<TransferHook>()?;
+                let program = Option::<Pubkey>::from(h.program_id);
+                let sigmas_own = (program == Some(PAPERHANDS_PROGRAM_ID) || program == Some(GOLD_PROGRAM_ID))
+                    && Option::<Pubkey>::from(h.authority).is_none();
+                if !sigmas_own {
+                    return Err(DexError::MintHasTransferHook.into());
+                }
+            }
             _ => {}
         }
     }
     Ok(())
+}
+
+/* ── Gold (docs/TOKEN_CONTRACTS_SPEC.md §3) — APPENDED ────────────────────── */
+
+/// `[hour:00:00, hour+1:00:00)` UTC by wall clock — the DEX's copy of
+/// sigma-gold's `math::is_gold_hour` (no crate dependency, see constants.rs),
+/// pinned equal on the same vectors by the unit tests below and by
+/// scripts/verify-gold.ts.
+fn is_gold_hour(now: i64, hour_utc: u8) -> bool {
+    if hour_utc > 23 {
+        return false;
+    }
+    (now.rem_euclid(SECONDS_PER_DAY) / SECONDS_PER_HOUR) as u8 == hour_utc
+}
+
+/// Whether `mint` is hooked by the Gold program with its authority burned.
+/// An IMMUTABLE fact of the mint, so unlike an account the caller passes it
+/// cannot be omitted — which is what makes "is this pool Gold" a question the
+/// trader cannot answer for us.
+fn mint_hooked_by_gold(mint: &AccountInfo) -> Result<bool> {
+    if *mint.owner != anchor_spl::token_2022::ID {
+        return Ok(false);
+    }
+    let data = mint.try_borrow_data()?;
+    let state = StateWithExtensions::<anchor_spl::token_interface::spl_token_2022::state::Mint>::unpack(&data)?;
+    Ok(match state.get_extension::<TransferHook>() {
+        Ok(h) => {
+            Option::<Pubkey>::from(h.program_id) == Some(GOLD_PROGRAM_ID)
+                && Option::<Pubkey>::from(h.authority).is_none()
+        }
+        Err(_) => false,
+    })
+}
+
+/// `(hour_utc, bump, vault_bump)` out of a sigma-gold `GoldConfig` for `mint`,
+/// read by offset (constants.rs), or None when `ai` is not that account.
+fn read_gold_config(ai: &AccountInfo, mint: &Pubkey) -> Result<Option<(u8, u8, u8)>> {
+    if ai.owner != &GOLD_PROGRAM_ID || ai.data_is_empty() {
+        return Ok(None);
+    }
+    let data = ai.try_borrow_data()?;
+    if data.len() < GOLD_CONFIG_LEN
+        || data[..8] != GOLD_CONFIG_DISCRIMINATOR
+        || data[GOLD_CONFIG_MINT_OFFSET..GOLD_CONFIG_MINT_OFFSET + 32] != mint.to_bytes()
+    {
+        return Ok(None);
+    }
+    Ok(Some((
+        data[GOLD_CONFIG_HOUR_OFFSET],
+        data[GOLD_CONFIG_BUMP_OFFSET],
+        data[GOLD_CONFIG_VAULT_BUMP_OFFSET],
+    )))
+}
+
+/// Where a Gold pool's creator leg goes, and the hour it is waived in.
+struct GoldRoute<'a, 'info> {
+    vault: &'a AccountInfo<'info>,
+    hour_utc: u8,
+}
+
+/// Find the Gold config and vault for `mint` in the swap's REMAINING accounts
+/// — the same list the hook's accounts ride in, where the gold hook's
+/// validation list puts them first — or None for a pool that is not Gold.
+/// Mirrors the launchpad's `find_gold_route`, including why: no named slot is
+/// appended to `Swap` (every deployed swap caller keeps working), a Gold mint
+/// whose accounts are absent is refused `GoldAccountsMissing` rather than
+/// paid to the creator, and a forged config fails owner, discriminator, mint
+/// and the seeds re-derived from its own stored bump.
+fn find_gold_route<'a, 'info>(
+    mint: &AccountInfo<'info>,
+    remaining: &'a [AccountInfo<'info>],
+) -> Result<Option<GoldRoute<'a, 'info>>> {
+    if !mint_hooked_by_gold(mint)? {
+        return Ok(None);
+    }
+    let mut found: Option<(u8, u8)> = None;
+    for ai in remaining {
+        if let Some((hour_utc, bump, vault_bump)) = read_gold_config(ai, mint.key)? {
+            let expected = Pubkey::create_program_address(
+                &[GOLD_CONFIG_SEED, mint.key.as_ref(), &[bump]],
+                &GOLD_PROGRAM_ID,
+            )
+            .map_err(|_| DexError::GoldAccountsMissing)?;
+            require_keys_eq!(*ai.key, expected, DexError::GoldAccountsMissing);
+            found = Some((hour_utc, vault_bump));
+            break;
+        }
+    }
+    let (hour_utc, vault_bump) = found.ok_or(DexError::GoldAccountsMissing)?;
+    let vault_key = Pubkey::create_program_address(
+        &[GOLD_VAULT_SEED, mint.key.as_ref(), &[vault_bump]],
+        &GOLD_PROGRAM_ID,
+    )
+    .map_err(|_| DexError::GoldAccountsMissing)?;
+    let vault = remaining
+        .iter()
+        .find(|ai| *ai.key == vault_key)
+        .ok_or(DexError::GoldAccountsMissing)?;
+    require!(
+        vault.owner == &system_program::ID && vault.data_is_empty(),
+        DexError::GoldAccountsMissing
+    );
+    Ok(Some(GoldRoute { vault, hour_utc }))
+}
+
+/// Move the pool's token. A marketing-allocation mint carries Sigma's
+/// paper-hands transfer hook, and Token-2022 needs the hook's accounts appended
+/// to the transfer: they are resolved from `extra` — the instruction's REMAINING
+/// accounts, which a hooked-mint caller passes (the client resolves them off the
+/// mint's validation account) and every other caller leaves empty. A legacy or
+/// hook-less mint ignores `extra` entirely, so no existing caller and no
+/// existing pool changes. Named accounts stay where they are: nothing is
+/// inserted, nothing is appended, no ordinal moves. The name is the Bagwork
+/// branch's, so the eventual merge is one helper, not two.
+#[allow(clippy::too_many_arguments)]
+fn transfer_pool_token<'info>(
+    token_program: &AccountInfo<'info>,
+    from: AccountInfo<'info>,
+    mint: AccountInfo<'info>,
+    to: AccountInfo<'info>,
+    authority: AccountInfo<'info>,
+    extra: &[AccountInfo<'info>],
+    amount: u64,
+    decimals: u8,
+    signer_seeds: &[&[&[u8]]],
+) -> Result<()> {
+    anchor_spl::token_interface::spl_token_2022::onchain::invoke_transfer_checked(
+        token_program.key,
+        from,
+        mint,
+        to,
+        authority,
+        extra,
+        amount,
+        decimals,
+        signer_seeds,
+    )
+    .map_err(Into::into)
 }
 
 pub mod constants;
@@ -153,8 +321,8 @@ pub mod sigma_dex {
 
     /// Add liquidity. First deposit sets the price (sol_in : token_in). Later
     /// deposits must match the pool ratio (token_in derived from sol_in).
-    pub fn add_liquidity(
-        ctx: Context<ModifyLiquidity>,
+    pub fn add_liquidity<'info>(
+        ctx: Context<'_, '_, '_, 'info, ModifyLiquidity<'info>>,
         sol_in: u64,
         max_token_in: u64,
         min_lp_out: u64,
@@ -219,18 +387,16 @@ pub mod sigma_dex {
             )?;
         }
         // Token in: provider → pool token vault.
-        token_interface::transfer_checked(
-            CpiContext::new(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.user_token.to_account_info(),
-                    mint: ctx.accounts.token_mint.to_account_info(),
-                    to: ctx.accounts.pool_token.to_account_info(),
-                    authority: ctx.accounts.user.to_account_info(),
-                },
-            ),
+        transfer_pool_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.user_token.to_account_info(),
+            ctx.accounts.token_mint.to_account_info(),
+            ctx.accounts.pool_token.to_account_info(),
+            ctx.accounts.user.to_account_info(),
+            ctx.remaining_accounts,
             token_in,
             ctx.accounts.token_mint.decimals,
+            &[],
         )?;
         // LP out: mint to provider (signed by pool).
         let mint_key = ctx.accounts.token_mint.key();
@@ -274,8 +440,8 @@ pub mod sigma_dex {
     }
 
     /// Remove liquidity — burn LP, withdraw pro-rata SOL + token.
-    pub fn remove_liquidity(
-        ctx: Context<ModifyLiquidity>,
+    pub fn remove_liquidity<'info>(
+        ctx: Context<'_, '_, '_, 'info, ModifyLiquidity<'info>>,
         lp_in: u64,
         min_sol_out: u64,
         min_token_out: u64,
@@ -305,19 +471,16 @@ pub mod sigma_dex {
         // Token out: pool vault → provider (signed by pool).
         let mint_key = ctx.accounts.token_mint.key();
         let pool_seeds: &[&[u8]] = &[POOL_SEED, mint_key.as_ref(), &[ctx.accounts.pool.bump]];
-        token_interface::transfer_checked(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.pool_token.to_account_info(),
-                    mint: ctx.accounts.token_mint.to_account_info(),
-                    to: ctx.accounts.user_token.to_account_info(),
-                    authority: ctx.accounts.pool.to_account_info(),
-                },
-                &[pool_seeds],
-            ),
+        transfer_pool_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.pool_token.to_account_info(),
+            ctx.accounts.token_mint.to_account_info(),
+            ctx.accounts.user_token.to_account_info(),
+            ctx.accounts.pool.to_account_info(),
+            ctx.remaining_accounts,
             token_out,
             ctx.accounts.token_mint.decimals,
+            &[pool_seeds],
         )?;
         // ── QUOTE / SOL OUT: the mirror of add_liquidity's deposit branch ──
         // ⚠️ WITHOUT THIS BRANCH A QUOTE POOL IS A ONE-WAY DOOR.
@@ -388,8 +551,8 @@ pub mod sigma_dex {
     /// (`creator == default`) routes the creator share to the House; an absent
     /// or self-referral routes the referral share to the House. `lp` absorbs the
     /// rounding remainder so reserve deltas exactly equal the lamports moved.
-    pub fn swap(
-        ctx: Context<Swap>,
+    pub fn swap<'info>(
+        ctx: Context<'_, '_, '_, 'info, Swap<'info>>,
         amount_in: u64,
         min_out: u64,
         sol_to_token: bool,
@@ -447,6 +610,9 @@ pub mod sigma_dex {
         //   • honest (own address)   — folds to the creator, so the trader
         //     gains nothing at all. There is no longer any reason to pass your
         //     own address, which is precisely why it is safe to route it there.
+        //     That holds on a Gold pool inside the creator's hour too: the
+        //     hour waives the creator's OWN leg only (gold_hour_waiver), so
+        //     the folded 10 bps still reaches the holders' vault.
         // LARGE-tier referral is 0 bps, so neither case applies above $15M.
         // Making the forged case non-forgeable would require a server-signed
         // attestation; deferred as a product decision.
@@ -488,14 +654,23 @@ pub mod sigma_dex {
         // `if let Some(bal)` — which is the honest encoding of "this question
         // does not apply to this asset", rather than a second branch that would
         // have to be kept in step.
+        // ── Is this a Gold pool? (spec §3) ───────────────────────────────
+        // Decided by the MINT's hook, found in the remaining accounts, read
+        // before any leg moves. A Gold pool's creator leg goes to the Gold
+        // vault (rent-exempt by construction, so the rent fold below does not
+        // apply to it) or, inside the creator's hour, stays with the trader.
+        // Gold is SOL-only in this release.
+        let gold = find_gold_route(&ctx.accounts.token_mint.to_account_info(), ctx.remaining_accounts)?;
+        require!(!(gold.is_some() && is_quote), DexError::GoldQuotePoolUnsupported);
         let (creator_lamports, referrer_lamports) = if is_quote {
             (None, None)
         } else {
             (
-                ctx.accounts.creator.as_ref().map(|c| c.lamports()),
+                if gold.is_some() { None } else { ctx.accounts.creator.as_ref().map(|c| c.lamports()) },
                 ctx.accounts.referrer.as_ref().map(|r| r.lamports()),
             )
         };
+        let now = Clock::get()?.unix_timestamp;
         let pool_bump = ctx.accounts.pool.bump;
         let tmint_key = ctx.accounts.token_mint.key();
         let pool_seeds: &[&[u8]] = &[POOL_SEED, tmint_key.as_ref(), &[pool_bump]];
@@ -527,7 +702,7 @@ pub mod sigma_dex {
         };
         let q = qleg.as_ref();
 
-        let (amount_out, fees) = if sol_to_token {
+        let (amount_out, fees, amount_in_charged) = if sol_to_token {
             // ── BUY: fee skimmed from the input SOL ──
             let mut fees = compute_fees(amount_in, &split, has_creator, referrer_kind)?;
             fold_sub_rent_fees(&mut fees, creator_lamports, referrer_lamports, rent_min)?;
@@ -547,6 +722,19 @@ pub mod sigma_dex {
                 .checked_sub(fees.referral).ok_or(DexError::MathOverflow)?
                 .checked_sub(fees.house).ok_or(DexError::MathOverflow)?;
 
+            // Gold, in the hour: the creator's OWN leg never leaves the buyer.
+            // Whatever `fees.creator` holds beyond that is a self-referral's
+            // folded 10 bps, which is the REFERRAL leg and goes where it goes
+            // outside the hour: the vault (gold_hour_waiver). Decided here,
+            // before any lamport moves, as the sell branch does — the
+            // SwapEvent below reports what the buyer was CHARGED and needs it.
+            let gold_waived = match gold.as_ref() {
+                Some(g) if fees.creator > 0 && is_gold_hour(now, g.hour_utc) => {
+                    gold_hour_waiver(&fees, amount_in, &split)?
+                }
+                _ => 0,
+            };
+
             let sys = ctx.accounts.system_program.to_account_info();
             let user_ai = ctx.accounts.user.to_account_info();
             // user → pool (principal + lp_fee), and user → each SOL fee recipient.
@@ -556,9 +744,18 @@ pub mod sigma_dex {
             pay_from_user(q, &sys, &user_ai, &ctx.accounts.treasury.to_account_info(),
                 ctx.accounts.treasury_quote.as_deref(), fees.house)?;
             if fees.creator > 0 {
-                let c = ctx.accounts.creator.as_ref().unwrap().to_account_info();
-                pay_from_user(q, &sys, &user_ai, &c,
-                    ctx.accounts.creator_quote.as_deref(), fees.creator)?;
+                if let Some(g) = gold.as_ref() {
+                    // Gold: to the holders' vault, less what the hour waived.
+                    // `to_pool` already excludes the whole leg either way, so
+                    // the reserves see the same lamports.
+                    let to_vault = fees.creator.checked_sub(gold_waived).ok_or(DexError::MathOverflow)?;
+                    pay_from_user(q, &sys, &user_ai, g.vault, None, to_vault)?;
+                    fees.creator = to_vault;
+                } else {
+                    let c = ctx.accounts.creator.as_ref().unwrap().to_account_info();
+                    pay_from_user(q, &sys, &user_ai, &c,
+                        ctx.accounts.creator_quote.as_deref(), fees.creator)?;
+                }
             }
             if fees.referral > 0 {
                 let r = ctx.accounts.referrer.as_ref().unwrap().to_account_info();
@@ -566,25 +763,23 @@ pub mod sigma_dex {
                     ctx.accounts.referrer_quote.as_deref(), fees.referral)?;
             }
             // pool → user (tokens), signed by the pool PDA.
-            token_interface::transfer_checked(
-                CpiContext::new_with_signer(
-                    ctx.accounts.token_program.to_account_info(),
-                    TransferChecked {
-                        from: ctx.accounts.pool_token.to_account_info(),
-                        mint: ctx.accounts.token_mint.to_account_info(),
-                        to: ctx.accounts.user_token.to_account_info(),
-                        authority: ctx.accounts.pool.to_account_info(),
-                    },
-                    &[pool_seeds],
-                ),
+            transfer_pool_token(
+                &ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.pool_token.to_account_info(),
+                ctx.accounts.token_mint.to_account_info(),
+                ctx.accounts.user_token.to_account_info(),
+                ctx.accounts.pool.to_account_info(),
+                ctx.remaining_accounts,
                 out,
                 ctx.accounts.token_mint.decimals,
+                &[pool_seeds],
             )?;
 
             let p = &mut ctx.accounts.pool;
             p.sol_reserves = p.sol_reserves.checked_add(to_pool).ok_or(DexError::MathOverflow)?;
             p.token_reserves = p.token_reserves.checked_sub(out).ok_or(DexError::MathOverflow)?;
-            (out, fees)
+            // The buyer moved amount_in less the waived leg — nothing else.
+            (out, fees, amount_in.checked_sub(gold_waived).ok_or(DexError::MathOverflow)?)
         } else {
             // ── SELL: fee skimmed from the output SOL ──
             let out_gross = math::swap_out(token_res, sol_res, amount_in, 0)?;
@@ -595,29 +790,49 @@ pub mod sigma_dex {
             let trader_net = out_gross.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
             require!(trader_net >= min_out, DexError::SlippageExceeded);
 
-            // token in: user → pool vault.
-            token_interface::transfer_checked(
-                CpiContext::new(
-                    ctx.accounts.token_program.to_account_info(),
-                    TransferChecked {
-                        from: ctx.accounts.user_token.to_account_info(),
-                        mint: ctx.accounts.token_mint.to_account_info(),
-                        to: ctx.accounts.pool_token.to_account_info(),
-                        authority: ctx.accounts.user.to_account_info(),
-                    },
-                ),
+            // token in: user → pool vault. On a hooked mint the paper-hands
+            // check runs inside this transfer, before any lamport leaves the pool.
+            transfer_pool_token(
+                &ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.user_token.to_account_info(),
+                ctx.accounts.token_mint.to_account_info(),
+                ctx.accounts.pool_token.to_account_info(),
+                ctx.accounts.user.to_account_info(),
+                ctx.remaining_accounts,
                 amount_in,
                 ctx.accounts.token_mint.decimals,
+                &[],
             )?;
+            // Gold, in the hour: the creator's OWN leg is paid OUT with the
+            // proceeds — the seller receives trader_net + that leg, and nobody
+            // else receives it. Decided before the trader's payout so it is one
+            // debit, not two. A self-referral's folded 10 bps is NOT part of
+            // it (gold_hour_waiver) and reaches the vault below.
+            let gold_waived = match gold.as_ref() {
+                Some(g) if fees.creator > 0 && is_gold_hour(now, g.hour_utc) => {
+                    gold_hour_waiver(&fees, out_gross, &split)?
+                }
+                _ => 0,
+            };
             // SOL out from the pool PDA (each debit checks rent-exemption).
             pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &ctx.accounts.user.to_account_info(),
-                ctx.accounts.user_quote.as_deref(), trader_net)?;
+                ctx.accounts.user_quote.as_deref(),
+                trader_net.checked_add(gold_waived).ok_or(DexError::MathOverflow)?)?;
             pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &ctx.accounts.treasury.to_account_info(),
                 ctx.accounts.treasury_quote.as_deref(), fees.house)?;
             if fees.creator > 0 {
-                let c = ctx.accounts.creator.as_ref().unwrap().to_account_info();
-                pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &c,
-                    ctx.accounts.creator_quote.as_deref(), fees.creator)?;
+                if let Some(g) = gold.as_ref() {
+                    // Outside the hour the whole leg; inside it, only what the
+                    // hour did not waive — a self-referral's folded referral
+                    // leg, to the holders exactly as it would be outside.
+                    let to_vault = fees.creator.checked_sub(gold_waived).ok_or(DexError::MathOverflow)?;
+                    pay_from_pool(q, &ctx.accounts.pool, pool_seeds, g.vault, None, to_vault)?;
+                    fees.creator = to_vault;
+                } else {
+                    let c = ctx.accounts.creator.as_ref().unwrap().to_account_info();
+                    pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &c,
+                        ctx.accounts.creator_quote.as_deref(), fees.creator)?;
+                }
             }
             if fees.referral > 0 {
                 let r = ctx.accounts.referrer.as_ref().unwrap().to_account_info();
@@ -626,11 +841,14 @@ pub mod sigma_dex {
             }
 
             // SOL leaving the pool = trader_net + creator + ref + house = out_gross - lp.
+            // A waived Gold leg went to the trader instead of the creator, so
+            // the total leaving the pool is unchanged.
             let sol_out = out_gross.checked_sub(fees.lp).ok_or(DexError::MathOverflow)?;
             let p = &mut ctx.accounts.pool;
             p.token_reserves = p.token_reserves.checked_add(amount_in).ok_or(DexError::MathOverflow)?;
             p.sol_reserves = p.sol_reserves.checked_sub(sol_out).ok_or(DexError::MathOverflow)?;
-            (trader_net, fees)
+            // Tokens in are exactly what the seller moved; nothing to net.
+            (trader_net.checked_add(gold_waived).ok_or(DexError::MathOverflow)?, fees, amount_in)
         };
 
         let p = &ctx.accounts.pool;
@@ -638,7 +856,16 @@ pub mod sigma_dex {
             pool: p.key(),
             trader: ctx.accounts.user.key(),
             sol_to_token,
-            amount_in,
+            // What the trader actually MOVED, not what was offered. Inside a
+            // Gold pool's hour the creator leg never left the buyer, and the
+            // indexer reads this field straight into volume and realized
+            // price — the launchpad's TradeEvent and both EVM venues net the
+            // same leg out, and this used to be the one venue that did not.
+            // It also keeps the event's own books straight on that path:
+            // `amount_in − (creator + referral + house + lp)` is again the
+            // principal that priced the fill. A value change only; the layout
+            // is untouched (verify-deployed-idl-parity).
+            amount_in: amount_in_charged,
             amount_out,
             sol_reserves: p.sol_reserves,
             token_reserves: p.token_reserves,
@@ -1099,6 +1326,24 @@ fn compute_fees(
         house,
         lp,
     })
+}
+
+/// What Gold's hour waives out of `fees.creator`: the creator's OWN leg —
+/// `split.creator` of the SOL leg — and nothing else (spec §3: "the creator
+/// leg is Tier-1's `STD_CREATOR_FEE_BPS`; referral unchanged").
+///
+/// ⚠️ `fees.creator` CAN BE MORE THAN THAT, AND THE HOUR USED TO WAIVE ALL OF
+/// IT. `compute_fees` folds a self-referral's 10 bps into `creator` before the
+/// hour rule ever runs, so waiving `fees.creator` whole handed a self-referring
+/// trader 50 bps back where every other referrer state got 40 — passing your
+/// own address became the cheapest state by exactly the 10 bps the `Referrer`
+/// docs promise it never buys, and those 10 bps came out of the holders' vault,
+/// where the same trade sends them outside the hour. The fold is the REFERRAL
+/// leg; the hour leaves that leg's routing alone, so the caller pays
+/// `fees.creator − waived` to the vault. Capped at `fees.creator` so the hour
+/// can never waive more than is being charged (no creator → nothing to waive).
+fn gold_hour_waiver(fees: &FeeAmounts, sol_leg: u64, split: &FeeSplit) -> Result<u64> {
+    Ok(bps_of(sol_leg, split.creator)?.min(fees.creator))
 }
 
 /// Fold the creator/referrer share into House when crediting that recipient would
@@ -1640,6 +1885,44 @@ mod tests {
         check_invariants(&f);
     }
 
+    #[test]
+    fn gold_hour_waives_the_creators_own_leg_only() {
+        // The hour rule COMPOSED with the referrer folds. Each was pinned on
+        // its own and the two were never put together, which is how a
+        // self-referral came to be waived 50 bps inside the hour where every
+        // other referrer state was waived 40: compute_fees folds the 10 bps
+        // into `creator` first, and the hour used to waive the whole of
+        // `creator`. Spec §3 pins the DEX's waived leg to STD_CREATOR_FEE_BPS
+        // with the referral unchanged, so the trader's cost inside the hour
+        // must be the same in all three states — self-referral buys nothing.
+        let s = fee_split(false, true);
+        let leg = 1_000_000u64;
+        for rk in [Referrer::Payable, Referrer::None, Referrer::SelfReferral] {
+            let f = compute_fees(leg, &s, true, rk).unwrap();
+            let waived = gold_hour_waiver(&f, leg, &s).unwrap();
+            assert_eq!(waived, 4_000, "{rk:?}: the hour waives STD_CREATOR_FEE_BPS, whoever the referrer is");
+            let to_vault = f.creator - waived;
+            match rk {
+                // 4_000 + 1_000 folded; the 1_000 is the referral leg and
+                // still reaches the holders, as it does outside the hour.
+                Referrer::SelfReferral => assert_eq!(to_vault, 1_000, "the folded referral leg still reaches the vault"),
+                _ => assert_eq!(to_vault, 0),
+            }
+            assert_eq!(f.total - waived, 9_000, "{rk:?}: 130 − 40 bps, the same in every referrer state");
+            check_invariants(&f);
+        }
+        // No creator: the leg was swept to House, so there is nothing to
+        // waive — the cap at `fees.creator` is what keeps this at 0.
+        let f = compute_fees(leg, &s, false, Referrer::SelfReferral).unwrap();
+        assert_eq!(gold_hour_waiver(&f, leg, &s).unwrap(), 0, "capped at fees.creator");
+        // LARGE tier: the referral is 0 bps, so `creator` IS the own leg and
+        // the waiver equals it exactly (5 bps of the leg).
+        let l = fee_split(true, true);
+        let f = compute_fees(leg, &l, true, Referrer::SelfReferral).unwrap();
+        assert_eq!(f.creator, 500);
+        assert_eq!(gold_hour_waiver(&f, leg, &l).unwrap(), f.creator);
+    }
+
     // Rent-min for a 0-data System account is ~890_880 lamports; use a round
     // value above the test fees (1_000 referral / 4_000 creator) as the threshold.
     const TEST_RENT_MIN: u64 = 890_880;
@@ -1789,5 +2072,230 @@ mod tests {
                 sol_res, tok_res, amount, large, buy_out, sell_net
             );
         }
+    }
+
+    /* ── reject_hazardous_mint_extensions: the perimeter in bytes ───────────
+     *
+     * Synthetic Token-2022 mint buffers, no validator. The one mutation that
+     * matters: drop the `authority.is_none()` clause from the guard and
+     * `guard_refuses_paperhands_with_live_authority` goes red — a hook that
+     * can be repointed after the pool is live is the hazard the docblock
+     * names, whoever its program is today.
+     */
+    use anchor_lang::solana_program::{program_option::COption, program_pack::Pack};
+    use anchor_spl::token_interface::spl_token_2022::{
+        self,
+        extension::{transfer_fee::TransferFeeConfig, BaseStateWithExtensionsMut, StateWithExtensionsMut},
+        state::Mint as Mint2022,
+    };
+
+    fn bare_mint() -> Mint2022 {
+        Mint2022 {
+            mint_authority: COption::None,
+            supply: 0,
+            decimals: 6,
+            is_initialized: true,
+            freeze_authority: COption::None,
+        }
+    }
+
+    /// A Token-2022 mint with exactly `exts`; `hook` fills the TransferHook
+    /// as (program, authority).
+    fn mint_buf(exts: &[ExtensionType], hook: Option<(Pubkey, Option<Pubkey>)>) -> Vec<u8> {
+        let len = ExtensionType::try_calculate_account_len::<Mint2022>(exts).unwrap();
+        let mut buf = vec![0u8; len];
+        {
+            let mut st = StateWithExtensionsMut::<Mint2022>::unpack_uninitialized(&mut buf).unwrap();
+            for e in exts {
+                match e {
+                    ExtensionType::TransferHook => {
+                        let (pid, auth) = hook.expect("a hook extension needs its fields");
+                        let h = st.init_extension::<TransferHook>(true).unwrap();
+                        h.program_id = Some(pid).try_into().unwrap();
+                        h.authority = auth.try_into().unwrap();
+                    }
+                    ExtensionType::TransferFeeConfig => {
+                        st.init_extension::<TransferFeeConfig>(true).unwrap();
+                    }
+                    other => unreachable!("not built here: {other:?}"),
+                }
+            }
+            st.base = bare_mint();
+            st.pack_base();
+            st.init_account_type().unwrap();
+        }
+        buf
+    }
+
+    fn guard(owner: &Pubkey, buf: &mut [u8]) -> Result<()> {
+        let key = Pubkey::new_unique();
+        let mut lamports = 1u64;
+        let ai = AccountInfo::new(&key, false, false, &mut lamports, buf, owner, false, 0);
+        reject_hazardous_mint_extensions(&ai)
+    }
+
+    fn code(r: Result<()>) -> Option<u32> {
+        match r {
+            Ok(()) => None,
+            Err(Error::AnchorError(e)) => Some(e.error_code_number),
+            Err(e) => panic!("not an Anchor error: {e:?}"),
+        }
+    }
+
+    const HOOK: u32 = 6000 + DexError::MintHasTransferHook as u32;
+    const FEE: u32 = 6000 + DexError::MintHasTransferFee as u32;
+
+    #[test]
+    fn guard_legacy_mint_passes() {
+        let mut b = vec![0u8; Mint2022::LEN];
+        Mint2022::pack(bare_mint(), &mut b).unwrap();
+        assert!(guard(&anchor_spl::token::ID, &mut b).is_ok());
+    }
+
+    #[test]
+    fn guard_bare_token2022_passes() {
+        let mut b = mint_buf(&[], None);
+        assert!(guard(&spl_token_2022::ID, &mut b).is_ok());
+    }
+
+    #[test]
+    fn guard_admits_paperhands_with_burned_authority() {
+        let mut b = mint_buf(&[ExtensionType::TransferHook], Some((PAPERHANDS_PROGRAM_ID, None)));
+        assert!(guard(&spl_token_2022::ID, &mut b).is_ok(), "Sigma's own hook, unrepointable");
+    }
+
+    #[test]
+    fn guard_refuses_paperhands_with_live_authority() {
+        let mut b = mint_buf(
+            &[ExtensionType::TransferHook],
+            Some((PAPERHANDS_PROGRAM_ID, Some(Pubkey::new_unique()))),
+        );
+        assert_eq!(code(guard(&spl_token_2022::ID, &mut b)), Some(HOOK), "right program, but it could be repointed");
+    }
+
+    #[test]
+    fn guard_refuses_foreign_hook() {
+        let mut b = mint_buf(&[ExtensionType::TransferHook], Some((Pubkey::new_unique(), None)));
+        assert_eq!(code(guard(&spl_token_2022::ID, &mut b)), Some(HOOK));
+    }
+
+    #[test]
+    fn guard_refuses_transfer_fee() {
+        let mut b = mint_buf(&[ExtensionType::TransferFeeConfig], None);
+        assert_eq!(code(guard(&spl_token_2022::ID, &mut b)), Some(FEE));
+    }
+
+    /* ── Gold (spec §3): the second admitted hook, and the pieces the DEX
+     *    reads without a crate dependency ────────────────────────────────── */
+
+    #[test]
+    fn guard_admits_gold_with_burned_authority() {
+        let mut b = mint_buf(&[ExtensionType::TransferHook], Some((GOLD_PROGRAM_ID, None)));
+        assert!(guard(&spl_token_2022::ID, &mut b).is_ok(), "Sigma's gold hook, unrepointable");
+    }
+
+    #[test]
+    fn guard_refuses_gold_with_live_authority() {
+        let mut b = mint_buf(
+            &[ExtensionType::TransferHook],
+            Some((GOLD_PROGRAM_ID, Some(Pubkey::new_unique()))),
+        );
+        assert_eq!(code(guard(&spl_token_2022::ID, &mut b)), Some(HOOK), "right program, but it could be repointed");
+    }
+
+    #[test]
+    fn guard_still_refuses_a_gold_mint_that_also_carries_a_transfer_fee() {
+        let mut b = mint_buf(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((GOLD_PROGRAM_ID, None)),
+        );
+        assert_eq!(code(guard(&spl_token_2022::ID, &mut b)), Some(FEE), "the fee arm is checked whatever the hook is");
+    }
+
+    #[test]
+    fn mint_hooked_by_gold_reads_the_hook_and_nothing_else() {
+        let key = Pubkey::new_unique();
+        let mut lamports = 1u64;
+        let mut hooked = |buf: &mut [u8], owner: &Pubkey| -> bool {
+            let ai = AccountInfo::new(&key, false, false, &mut lamports, buf, owner, false, 0);
+            mint_hooked_by_gold(&ai).unwrap()
+        };
+        let mut gold = mint_buf(&[ExtensionType::TransferHook], Some((GOLD_PROGRAM_ID, None)));
+        assert!(hooked(&mut gold, &spl_token_2022::ID));
+        let mut live = mint_buf(&[ExtensionType::TransferHook], Some((GOLD_PROGRAM_ID, Some(Pubkey::new_unique()))));
+        assert!(!hooked(&mut live, &spl_token_2022::ID), "a live authority is not Gold");
+        let mut ph = mint_buf(&[ExtensionType::TransferHook], Some((PAPERHANDS_PROGRAM_ID, None)));
+        assert!(!hooked(&mut ph, &spl_token_2022::ID), "paper-hands is not Gold");
+        let mut bare = mint_buf(&[], None);
+        assert!(!hooked(&mut bare, &spl_token_2022::ID));
+        let mut legacy = vec![0u8; Mint2022::LEN];
+        Mint2022::pack(bare_mint(), &mut legacy).unwrap();
+        assert!(!hooked(&mut legacy, &anchor_spl::token::ID), "a legacy mint has no extensions");
+    }
+
+    /// The same vectors sigma-gold's math.rs pins; scripts/verify-gold.ts
+    /// asserts the two functions agree on them as text, this asserts the
+    /// DEX's copy behaves.
+    #[test]
+    fn gold_hour_window_is_half_open_and_wraps() {
+        let t0: i64 = 1_700_000_000;
+        let day_start = t0 - (t0 % 86_400);
+        let nine = day_start + 9 * 3_600;
+        assert!(is_gold_hour(nine, 9));
+        assert!(is_gold_hour(nine + 3_599, 9));
+        assert!(!is_gold_hour(nine + 3_600, 9));
+        assert!(!is_gold_hour(nine - 1, 9));
+        assert!(is_gold_hour(day_start + 23 * 3_600 + 3_599, 23));
+        assert!(!is_gold_hour(day_start + 24 * 3_600, 23));
+        assert!(is_gold_hour(day_start + 24 * 3_600, 0));
+        assert!(is_gold_hour(day_start - 1, 23));
+        assert!(!is_gold_hour(t0, 24), "an out-of-range hour never fires");
+        assert!(is_gold_hour(-1, 23), "rem_euclid, not a panic, on a pre-epoch clock");
+    }
+
+    #[test]
+    fn gold_config_discriminator_is_anchors() {
+        let h = anchor_lang::solana_program::hash::hash(b"account:GoldConfig");
+        assert_eq!(&h.to_bytes()[..8], &GOLD_CONFIG_DISCRIMINATOR);
+    }
+
+    /// A GoldConfig buffer laid out by hand in spec §3's field order; the
+    /// offsets the DEX reads must land on the right bytes. (The IDL-level
+    /// pin of the same offsets is scripts/verify-gold.ts.)
+    fn gold_config_buf(mint: &Pubkey, hour: u8, bump: u8, vault_bump: u8) -> Vec<u8> {
+        let mut b = Vec::with_capacity(GOLD_CONFIG_LEN);
+        b.extend_from_slice(&GOLD_CONFIG_DISCRIMINATOR); // 0..8
+        b.extend_from_slice(&mint.to_bytes()); // 8..40 mint
+        b.extend_from_slice(&Pubkey::new_unique().to_bytes()); // 40..72 creator
+        b.push(hour); // 72 hour_utc
+        b.extend_from_slice(&[0u8; 32]); // 73..105 quote_mint (zero key = lamports)
+        b.extend_from_slice(&[0u8; 16]); // 105..121 acc_per_share
+        b.extend_from_slice(&[0u8; 8]); // 121..129 eligible_supply
+        b.extend_from_slice(&[0u8; 8]); // 129..137 total_reflected
+        b.extend_from_slice(&[0u8; 8]); // 137..145 accounted
+        b.extend_from_slice(&[0u8; 4]); // 145..149 holders
+        b.push(bump); // 149
+        b.push(vault_bump); // 150
+        assert_eq!(b.len(), GOLD_CONFIG_LEN);
+        b
+    }
+
+    #[test]
+    fn read_gold_config_by_offset() {
+        let mint = Pubkey::new_unique();
+        let key = Pubkey::new_unique();
+        let mut lamports = 1u64;
+        let mut buf = gold_config_buf(&mint, 17, 254, 253);
+        let ai = AccountInfo::new(&key, false, false, &mut lamports, &mut buf, &GOLD_PROGRAM_ID, false, 0);
+        assert_eq!(read_gold_config(&ai, &mint).unwrap(), Some((17, 254, 253)));
+        assert_eq!(read_gold_config(&ai, &Pubkey::new_unique()).unwrap(), None, "another mint's config is not ours");
+        let mut foreign = gold_config_buf(&mint, 17, 254, 253);
+        let other_owner = Pubkey::new_unique();
+        let ai2 = AccountInfo::new(&key, false, false, &mut lamports, &mut foreign, &other_owner, false, 0);
+        assert_eq!(read_gold_config(&ai2, &mint).unwrap(), None, "not owned by the Gold program");
+        let mut wrong_disc = gold_config_buf(&mint, 17, 254, 253);
+        wrong_disc[0] ^= 1;
+        let ai3 = AccountInfo::new(&key, false, false, &mut lamports, &mut wrong_disc, &GOLD_PROGRAM_ID, false, 0);
+        assert_eq!(read_gold_config(&ai3, &mint).unwrap(), None, "a holder row or the validation account is not a config");
     }
 }

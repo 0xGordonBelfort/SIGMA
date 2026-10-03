@@ -98,7 +98,12 @@ export async function GET(req: Request) {
       },
       orderBy: [{ createdAt: "desc" }],
       take: limit,
-      include: { createdBy: { select: { username: true, avatarUrl: true } } },
+      include: {
+        createdBy: { select: { username: true, avatarUrl: true } },
+        // Its PRESENCE is `features.marketing` (serializeForCard reads the
+        // relation; without the include the flag can only be false).
+        marketingCampaign: { select: { id: true } },
+      },
     });
   } catch (e) {
     // Drifted/absent table, dead pool, bad column — degrade, don't 500.
@@ -131,21 +136,23 @@ export async function GET(req: Request) {
   }
 
   return NextResponse.json({
-    launches: rows.map((row) => ({
-      ...serializeForCard(row),
-      creatorUsername: row.createdBy?.username ?? null,
-      creatorAvatarUrl: row.createdBy?.avatarUrl ?? null,
-      creatorLive: row.createdById
-        ? liveCreatorIds.has(row.createdById)
-        : false,
-      bondPct: realBondPct(row),
-      features: {
-        cashback: row.cashback,
-        bigRed: row.bigRedButton,
-        goldenHour: row.goldenHour,
-        tokenizedAgent: row.tokenizedAgent,
-        pairUsdc: row.pairUsdc,
-      },
-    })),
+    launches: rows.map((row) => {
+      const card = serializeForCard(row);
+      return {
+        ...card,
+        creatorUsername: row.createdBy?.username ?? null,
+        creatorAvatarUrl: row.createdBy?.avatarUrl ?? null,
+        creatorLive: row.createdById
+          ? liveCreatorIds.has(row.createdById)
+          : false,
+        bondPct: realBondPct(row),
+        // serializeForCard now carries the REAL contract flags itself
+        // (cashback / gold / bigRed / goldenHour / tokenizedAgent / marketing),
+        // so this route no longer re-reads them. `pairUsdc` rides along as a
+        // SUPERSET for the timeline adapter that still renders the USDC chip
+        // off it; the pair's truth is `quoteAssetKey` on the card.
+        features: { ...card.features, pairUsdc: row.pairUsdc },
+      };
+    }),
   });
 }

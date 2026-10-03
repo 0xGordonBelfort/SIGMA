@@ -127,6 +127,9 @@ export function DemoPersonaProfile({
             mutualCount,
             points: stats.points,
             communities: identity.communities,
+            // Personas have no X account on file; null keeps the X tile
+            // hidden rather than inventing a handle.
+            xHandle: null,
           }}
           isOwner={false}
         />

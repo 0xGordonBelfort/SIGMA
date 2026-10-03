@@ -100,3 +100,24 @@ pub struct QuoteConfigInitialised {
     pub quote_decimals: u8,
     pub quote_token_program: Pubkey,
 }
+
+/// Emitted once per marketing-allocation launch, alongside the unchanged
+/// `MarketCreated`. `reserved` is the bucket minted into the marketing vault:
+/// TOTAL_SUPPLY × marketing_bps / 10_000, on top of the curve's supply.
+#[event]
+pub struct MarketingLaunched {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+    pub marketing_bps: u16,
+    pub reserved: u64,
+}
+
+/// Emitted once per Gold launch, alongside the unchanged `MarketCreated`.
+/// `hour_utc` is the creator's chosen hour at creation; `set_gold_hour` on
+/// the Gold program emits its own event when it moves.
+#[event]
+pub struct GoldLaunched {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+    pub hour_utc: u8,
+}

@@ -9,6 +9,11 @@
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { canonicalMarketForTicker } from "@/lib/launchpad/demoLaunches";
+import {
+  badgeChainFrom,
+  resolveTokenBadges,
+  type TokenContractBadge,
+} from "@/lib/launchpad/badges";
 
 export type DexSubTab =
   | "watchlist"
@@ -132,6 +137,50 @@ function launchChainFor(
 }
 
 /**
+ * What the screener knows about a token Sigma LAUNCHED — the TokenLaunch
+ * row's contract flags, joined to the market row by mint (spec §6.1). The
+ * market-tokens route is "NEVER TokenLaunch", so these come from a second,
+ * cheap lookup (useDexRows reads /api/launchpad/live) and are joined client
+ * side. Flags are optional: a payload that predates a flag reads it as false,
+ * which the resolver turns into the plain Cashback destination.
+ */
+export type SigmaLaunchFacts = {
+  mint: string;
+  chain?: string | null;
+  quoteAssetKey?: string | null;
+  features?: {
+    cashback?: boolean;
+    gold?: boolean;
+    bigRed?: boolean;
+    goldenHour?: boolean;
+    tokenizedAgent?: boolean;
+    marketing?: boolean;
+    pairUsdc?: boolean;
+  };
+};
+
+/** The row's badge set from its launch facts. External pairs (no facts)
+ *  carry no Sigma perks — `contract: null`, every flag false — because an
+ *  external pair has no creator leg for a destination to route. */
+function featuresFor(facts: SigmaLaunchFacts | null, chain: string): DexRow["features"] {
+  if (!facts) {
+    return { contract: null, marketing: false, agent: false, stockPair: false, pairUsdc: false };
+  }
+  const b = resolveTokenBadges({
+    ...facts.features,
+    quoteAssetKey: facts.quoteAssetKey,
+    chain: badgeChainFrom(facts.chain ?? chain),
+  });
+  return {
+    contract: b.contract,
+    marketing: b.marketing,
+    agent: b.agent,
+    stockPair: b.stockPair,
+    pairUsdc: Boolean(facts.features?.pairUsdc),
+  };
+}
+
+/**
  * Map one real market token onto the screener's row shape.
  *
  * ⚠️ `launch` is a COMPATIBILITY SHIM, not a claim. DexRow was built around
@@ -141,15 +190,35 @@ function launchChainFor(
  * creator and no bonding curve, so the shim carries the REAL figures where
  * they exist and inert values where they do not — `raisedSol: null`,
  * `chartSeries: []`, `phase: "live"` — rather than seeded fiction.
+ *
+ * `sigma` is the TokenLaunch row for this mint when Sigma launched it (joined
+ * by useDexRows). With it the row is `isSigma: true` and carries the REAL
+ * contract flags — on `features` AND on the shim, so a consumer that rebuilds
+ * badges from `launch` cannot disagree with the row; without it the row is an
+ * external pair with none.
  */
-export function marketTokenToDexRow(t: MarketTokenApiRow): DexRow {
+export function marketTokenToDexRow(
+  t: MarketTokenApiRow,
+  sigma: SigmaLaunchFacts | null = null
+): DexRow {
   const chain = DS_TO_DEX_CHAIN[t.chain] ?? "solana";
   const ageHours =
     t.pairCreatedAt !== null
       ? Math.max(0, (Date.now() - new Date(t.pairCreatedAt).getTime()) / 3_600_000)
       : null;
 
-  const launch: FakeSigmaLaunch = {
+  // The shim is typed with the SAME two flag fields the serializer stamps on
+  // LaunchCardData (`features`, `quoteAssetKey`) — the structural shape
+  // terminalData's featuresFromLaunch reads — because two consumers rebuild
+  // a launch's badges from `row.launch` rather than from `row.features`:
+  // the row click (terminalEntryFromLaunch → the Terminal entryCache) and
+  // the ⋮ Quote post (launchToTokenCueVM → the composer preview). Built
+  // without them, a Gold, STRCX-paired Sigma row previewed as plain
+  // Cashback with no STOCK chip while the row beside it showed Gold + STOCK.
+  const launch: FakeSigmaLaunch & {
+    features?: SigmaLaunchFacts["features"];
+    quoteAssetKey?: string | null;
+  } = {
     // Not a Sigma mint — a chain-scoped identity, unique per row.
     mint: `${t.chain}:${t.tokenAddress}`,
     chain: launchChainFor(chain),
@@ -172,11 +241,20 @@ export function marketTokenToDexRow(t: MarketTokenApiRow): DexRow {
     chartSeries: [],
     launchedAt:
       t.pairCreatedAt ?? new Date(Date.now() - 86_400_000).toISOString(),
+    // The REAL contract flags and pair key off the joined TokenLaunch row,
+    // so every badge rebuilt from this shim resolves the SAME set as
+    // `features` below. An external pair has no facts: no flags, a null
+    // pair key — the resolver's honest default, never a seeded perk.
+    features: sigma?.features,
+    quoteAssetKey: sigma?.quoteAssetKey ?? null,
   };
 
   return {
     launch,
-    isSigma: false,
+    // A TokenLaunch row for this mint means Sigma launched it — its quick
+    // buy routes through Sigma's program and its fee popover prices the
+    // platform tier (isPlatformLaunch reads this). No row → external pair.
+    isSigma: sigma != null,
     chain,
     // "graduated" is a SIGMA lifecycle state and cannot describe an
     // external pair. Age is the only honest split available — and an
@@ -200,8 +278,9 @@ export function marketTokenToDexRow(t: MarketTokenApiRow): DexRow {
     // on Sigma, not a placeholder for a missing number.
     diamonds: 0,
     hearts: 0,
-    // Sigma launch perks. An external pair has none.
-    features: { contract: null, pairUsdc: false },
+    // Sigma launch perks — REAL flags from the joined TokenLaunch row, or
+    // none for an external pair.
+    features: featuresFor(sigma, chain),
     dexUrl: t.dexUrl,
   };
 }
@@ -244,11 +323,19 @@ export interface DexRow {
   ageHours: number | null;
   diamonds: number;
   hearts: number;
-  /** Reuses the Create Token vocabulary: one headline smart-contract perk
-   *  (mutually exclusive, so the row's icon grid keeps a clean fixed shape)
-   *  plus the pairing currency. */
+  /** The badge resolver's answer for this row (docs/TOKEN_CONTRACTS_SPEC.md
+   *  §6.1). `contract` is the ONE creator-leg destination — Cashback · Gold ·
+   *  Big Red — so the icon grid's contract square keeps its clean fixed
+   *  shape; null ONLY for an external pair, which has no creator leg. The
+   *  retired "goldenHour" member reads as `gold` through the resolver, and
+   *  "agent" left the union because an agent is not where fees go — it is
+   *  the `agent` flag beside `marketing` and the STOCK `stockPair`, all
+   *  orthogonal to the destination. */
   features: {
-    contract: "goldenHour" | "cashback" | "agent" | null;
+    contract: TokenContractBadge | null;
+    marketing: boolean;
+    agent: boolean;
+    stockPair: boolean;
     pairUsdc: boolean;
   };
   /** The pair's page on the source aggregator. Present on real rows, null
@@ -436,22 +523,16 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
   const chain: DexChain =
     canon?.chain ??
     (isSigma ? "solana" : DEX_CHAINS[hash(t + ":chain") % DEX_CHAINS.length]);
-  // One headline contract perk per token (~50% of Sigma pools carry one);
-  // pairing currency is independent (~25% pair with USDC).
-  const cRoll = hash(t + ":contract") % 6;
-  const contract: DexRow["features"]["contract"] = !isSigma
-    ? null
-    : cRoll === 0
-      ? "goldenHour"
-      : cRoll === 1
-        ? "cashback"
-        : cRoll === 2
-          ? "agent"
-          : null;
-  const features: DexRow["features"] = {
-    contract,
-    pairUsdc: hash(t + ":usdc") % 4 === 0,
-  };
+  // ⚠️ NO HASHED FEATURES. This rolled a contract perk off `hash(ticker)`
+  // and a USDC pair off another, so a fixture token wore a Golden Hour clock
+  // because its ticker hashed to 0 mod 6. Real flags only (spec §0.5): a
+  // fixture Sigma row carries NO flags, which the resolver reads as the plain
+  // Cashback destination — the truth for a launch that chose nothing — and
+  // pairs with the native coin. An external fixture pair has no perks at all.
+  const features: DexRow["features"] = featuresFor(
+    isSigma ? { mint: canon?.mint ?? `${t.toLowerCase()}sigmadex`, chain } : null,
+    chain
+  );
 
   // Banner media for the profile-hover card (image · gif · mp4), seeded so the
   // hover demonstrates all three kinds; ~1 in 4 rows draws no banner and falls

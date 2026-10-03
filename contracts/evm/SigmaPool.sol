@@ -94,6 +94,10 @@ contract SigmaPool {
     error Reentrancy();
     error NothingToClaim();
     error FeeSplitMismatch();
+    /// @notice A one-shot configuration was written a second time.
+    error AlreadySet();
+    /// @notice setGoldToken was handed an address that is not this pool's token.
+    error WrongToken();
 
     uint16 public constant BPS_DENOMINATOR = 10_000;
     uint16 public constant SWAP_FEE_BPS = 130; // 1.30% total
@@ -130,6 +134,27 @@ contract SigmaPool {
     /// immutable, seed() is one-shot and migrate() is one-shot, so a wrong
     /// value could never be corrected.
     address public creatorLegRecipient;
+
+    /// @notice Set when this pool's token is a SigmaGoldToken: the creator leg
+    ///         reflects to holders and is WAIVED inside the creator's hour.
+    ///         address(0) for every other market.
+    ///
+    /// ⚠️ TOLD BY THE LAUNCHPAD BEFORE seed(), AND READ BY seed(). For a Gold
+    /// market the creator leg's recipient IS the token — that is where the
+    /// holders' reflections are pulled from. The launchpad's seed call still
+    /// names the market's creator (its recipient expression is pinned by
+    /// scripts/verify-bigred.mjs §C4 and cannot grow a third arm), so seed()
+    /// reads THIS field and overrides the argument. One write to
+    /// creatorLegRecipient, as that gate also requires; the Gold case changes
+    /// what is written, not where.
+    ///
+    /// The hour rule runs AFTER `_routeFee`, never inside it: that splitter is
+    /// pinned line by line by scripts/evm/harness-fee-split.mjs so no second
+    /// rate can hide in it. So the splitter credits the full leg to the token
+    /// as on every other swap — and the referral slice carved from it to
+    /// whoever the splitter paid — and `_takeBackGoldLeg` then reverses
+    /// exactly those two cuts and hands them to the trader in the same call.
+    address public goldToken;
 
     bool public seeded;
     /// @notice Real reserves. Tracked rather than read from balanceOf so a
@@ -275,6 +300,7 @@ contract SigmaPool {
     event TokensClaimed(address indexed who, uint256 amount);
     event Skimmed(uint256 surplusQuote, uint256 surplusToken);
     event TreasuryUpdated(address treasury);
+    event GoldTokenSet(address token);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentrancy();
@@ -340,6 +366,12 @@ contract SigmaPool {
         if (msg.sender != launchpad) revert NotLaunchpad();
         if (seeded) revert AlreadySeeded();
         if (creatorLegRecipient_ == address(0)) revert ZeroAmount();
+        // GOLD: the leg goes to the token, which reflects it to holders. The
+        // launchpad told us so before this call (setGoldToken) and its seed
+        // argument still names the creator — see the field for why the
+        // override lives here. The parameter is rewritten so the ONE write
+        // below stays the one write.
+        if (goldToken != address(0)) creatorLegRecipient_ = goldToken;
         creatorLegRecipient = creatorLegRecipient_;
         if (expectedQuote == 0 || expectedTokens == 0) revert ZeroAmount();
         uint256 quoteBal = address(this).balance;
@@ -431,11 +463,19 @@ contract SigmaPool {
         if (out < minTokensOut) revert SlippageExceeded();
 
         uint256 lpCut = _routeFee(fee, referrer);
+        // Gold, inside the hour: the creator leg the splitter just credited
+        // comes back to the buyer. The fill above was priced on the FULL fee,
+        // so `out` is what any other buyer gets; only what this one keeps
+        // changes. Zero on every other pool.
+        uint256 waived = _takeBackGoldLeg(fee, referrer);
         reserveQuote += inAfterFee + lpCut;
         reserveToken -= out;
 
         if (!IERC20(token).transfer(msg.sender, out)) revert TransferFailed();
-        emit Swap(msg.sender, true, msg.value, out, fee);
+        if (waived > 0) _send(msg.sender, waived);
+        // amountIn and fee are what the buyer was CHARGED, net of a waived
+        // leg, so amountIn − fee is still exactly what reached the reserve.
+        emit Swap(msg.sender, true, msg.value - waived, out, fee - waived);
     }
 
     /// @notice Sell tokens for ETH.
@@ -480,13 +520,19 @@ contract SigmaPool {
         if (out < minQuoteOut) revert SlippageExceeded();
 
         uint256 lpCut = _routeFee(fee, referrer);
+        // Gold, inside the hour: the seller is paid the creator leg together
+        // with the net quote — it was cut from THEIR gross and nobody keeps
+        // it. The floor above was checked on the net figure, so this only
+        // ever pays more than was promised.
+        uint256 waived = _takeBackGoldLeg(fee, referrer);
         reserveToken += tokensIn;
         // The pool gives up `gross` and keeps the LP leg, exactly mirroring the
         // buy side.
         reserveQuote = reserveQuote - gross + lpCut;
 
+        out += waived;
         _send(msg.sender, out);
-        emit Swap(msg.sender, false, tokensIn, out, fee);
+        emit Swap(msg.sender, false, tokensIn, out, fee - waived);
     }
 
     /* ── Liquidity ─────────────────────────────────────────────────────── */
@@ -634,6 +680,24 @@ contract SigmaPool {
         emit TreasuryUpdated(treasury_);
     }
 
+    /// @notice Told once, by the launchpad, BEFORE seed(): this pool's token is
+    ///         a SigmaGoldToken. See `goldToken` for what that changes.
+    /// @dev    Takes the address rather than a bare flag so a trace says which
+    ///         token the pool was told about — and refuses any address but its
+    ///         own token, since there is exactly one it could be. Pre-seed only:
+    ///         seed() fixes the creator-leg recipient from this, and a Gold flag
+    ///         arriving after the recipient was fixed would describe a pool
+    ///         that routes somewhere else.
+    function setGoldToken(address token_) external {
+        if (msg.sender != launchpad) revert NotLaunchpad();
+        if (seeded) revert AlreadySeeded();
+        if (goldToken != address(0)) revert AlreadySet();
+        if (token_ == address(0)) revert ZeroAmount();
+        if (token_ != token) revert WrongToken();
+        goldToken = token_;
+        emit GoldTokenSet(token_);
+    }
+
     function claim() external nonReentrant {
         uint256 amount = claimable[msg.sender];
         if (amount == 0) revert NothingToClaim();
@@ -738,16 +802,24 @@ contract SigmaPool {
 
     /* ── Views ─────────────────────────────────────────────────────────── */
 
+    /// @dev On a Gold pool inside the hour `fee` is what the buyer actually
+    ///      keeps paying; the waived leg comes back to them and is not part of
+    ///      the fill, so `out` is unchanged. Zero adjustment everywhere else.
     function quoteSwapQuoteForToken(uint256 quoteIn) external view returns (uint256 out, uint256 fee) {
         fee = (quoteIn * SWAP_FEE_BPS) / BPS_DENOMINATOR;
         uint256 inAfterFee = quoteIn - fee;
         out = (reserveToken * inAfterFee) / (reserveQuote + inAfterFee);
+        fee -= _goldWaived(fee);
     }
 
+    /// @dev Mirror of swapTokenForQuote: the waived leg is paid out with the net.
     function quoteSwapTokenForQuote(uint256 tokensIn) external view returns (uint256 out, uint256 fee) {
         uint256 gross = (reserveQuote * tokensIn) / (reserveToken + tokensIn);
         fee = (gross * SWAP_FEE_BPS) / BPS_DENOMINATOR;
         out = gross - fee;
+        uint256 waived = _goldWaived(fee);
+        fee -= waived;
+        out += waived;
     }
 
     /* ── Internals ─────────────────────────────────────────────────────── */
@@ -801,6 +873,67 @@ contract SigmaPool {
         // inside the branch above would be a fourth credit site, and the
         // solvency invariant is easier to hold to when there is only one.
         totalClaimable += creatorCut + houseCut + referralCut;
+    }
+
+    /// @dev The creator leg a Gold pool's hour waives on a fee of `fee`, or
+    ///      zero: not a Gold pool, or outside the hour. ONE definition with
+    ///      THREE readers — the swaps (through _takeBackGoldLeg) and both
+    ///      quote views — so the figure the UI shows and the figure the swap
+    ///      returns cannot drift.
+    ///
+    ///      ⚠️ THE WHOLE 70, NOT THE CREATOR'S 60. This waived CREATOR_FEE_BPS
+    ///      alone and kept charging the 10 bps referral slice, so a Robinhood
+    ///      trader paid 0.70% in the hour while every fee surface promised
+    ///      0.60%. The creator leg here is 0.7 with the referral carved OUT OF
+    ///      IT (the constants above; spec §0.1); the hour drops "the whole
+    ///      creator leg including the referral slice — nobody is paid"
+    ///      (§1.6), so the trader pays 1.3% − 0.7% = 0.6% (§1.2, D3) — on the
+    ///      pool exactly as on the curve (§4: "the same hour rule"). Two
+    ///      floors rather than one 70/130, so the figure equals to the wei the
+    ///      creatorCut and referralCut _routeFee just cut, and house keeps
+    ///      exactly its own 40. Self-referral still buys nothing: in the hour
+    ///      every trader gets the same 70 back whoever `referrer` is.
+    ///
+    ///      ⚠️ A STATICCALL, NOT AN INTERFACE, AND THIS FILE DECLARES EXACTLY
+    ///      ONE CONTRACT ON PURPOSE. scripts/evm/verify-attestation.mjs §5
+    ///      plants a shadow copy of THIS source under contracts/evm/mocks and
+    ///      requires compile.mjs to refuse on the name "SigmaPool". A second
+    ///      top-level declaration here — an `interface ISigmaGoldHour` was the
+    ///      first draft — is copied into the shadow too and collides FIRST,
+    ///      so the refusal names the interface and the gate goes red for a
+    ///      reason that has nothing to do with the attestation. The rule is
+    ///      still written once, in SigmaGoldToken.isGoldHourAt; only the
+    ///      binding is untyped. Fails CLOSED: a token that does not answer
+    ///      waives nothing, so a swap can never revert on this read.
+    function _goldWaived(uint256 fee) private view returns (uint256) {
+        address gold = goldToken;
+        if (gold == address(0) || fee == 0) return 0;
+        (bool ok, bytes memory ret) = gold.staticcall(abi.encodeWithSignature("isGoldHour()"));
+        if (!ok || ret.length < 32 || !abi.decode(ret, (bool))) return 0;
+        return (fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS + (fee * REFERRAL_FEE_BPS) / SWAP_FEE_BPS;
+    }
+
+    /// @dev Reverse the creator leg `_routeFee` just credited — the creator's
+    ///      60 to the Gold token, and the 10 bps referral slice to whoever the
+    ///      splitter paid it to — so the caller can hand the whole leg to the
+    ///      trader. Runs AFTER the splitter and never inside it — see
+    ///      `goldToken` for why: the splitter's body is pinned line by line,
+    ///      so the hour cannot be a branch in it. The slice is debited from
+    ///      the SAME party the pinned fold credited, mirroring its three
+    ///      arms: a named referrer; msg.sender, whose self-referral folded it
+    ///      into the creator cut (the token, which seed() made the
+    ///      recipient); address(0), whose slice landed in house via the
+    ///      remainder. Each debit reverses a credit made a moment ago in this
+    ///      call on the same fee, so none can underflow.
+    function _takeBackGoldLeg(uint256 fee, address referrer) private returns (uint256 waived) {
+        waived = _goldWaived(fee);
+        if (waived == 0) return 0;
+        uint256 referralCut = (fee * REFERRAL_FEE_BPS) / SWAP_FEE_BPS;
+        address paidTheSlice =
+            referrer == address(0) ? treasury : (referrer == msg.sender ? goldToken : referrer);
+        claimable[paidTheSlice] -= referralCut;
+        claimable[goldToken] -= waived - referralCut;
+        totalClaimable -= waived;
     }
 
     /// @dev Record the pre-block reserve on the FIRST mutating call of a block.

@@ -19,15 +19,29 @@
 // 5m/1h/6h/24h change, 24h transaction count, pair age, chain, logo.
 // NOT real, and deliberately not invented:
 //   holders  — DexScreener does not report it. NULL, renders an em dash.
-//   features — goldenHour / cashback / agent are SIGMA launch perks. An
-//              external pair has none, so the flags are false rather than
-//              seeded, and `contract` is null.
+//   features — Cashback / Gold / Big Red / Marketing / Agent are SIGMA launch
+//              contracts. They are REAL only for a token Sigma launched, so
+//              the rows are JOINED to TokenLaunch by mint (below); an external
+//              pair has none — flags false, `contract` null — never seeded.
 //   diamonds/hearts — Sigma engagement counters. Zero is the TRUTH for a
 //              token nobody has hearted on Sigma; it is not a stand-in.
+//
+// ── THE SIGMA JOIN ──
+// /api/market-tokens is "NEVER TokenLaunch" by design, so a Sigma launch that
+// trades on an aggregator-indexed pool arrives here as an anonymous external
+// pair. The contract badges have to come from the launch row, so this store
+// makes ONE more cheap read — /api/launchpad/live, the same serializeForCard
+// payload the Terminal already fetches, up to 100 rows — and joins by mint.
+// A failed join read is not a failed board: the market rows still render,
+// with every Sigma perk absent rather than guessed, and the next poll retries.
 
 import { useEffect, useState } from "react";
 import type { DexRow, DexChain } from "./dexScreenerData";
-import { marketTokenToDexRow, type MarketTokenApiRow } from "./dexScreenerData";
+import {
+  marketTokenToDexRow,
+  type MarketTokenApiRow,
+  type SigmaLaunchFacts,
+} from "./dexScreenerData";
 
 export type DexRowsSnapshot = {
   rows: DexRow[];
@@ -59,6 +73,31 @@ function emit(next: Partial<DexRowsSnapshot>) {
   subscribers.forEach((fn) => fn(snapshot));
 }
 
+/** The Sigma launches keyed for the join. Solana mints are case-sensitive
+ *  base58; EVM addresses are not, and the aggregator may checksum them, so
+ *  the EVM side is keyed lowercase and looked up the same way. */
+function keyFor(chain: string, address: string): string {
+  return chain === "solana" ? address : address.toLowerCase();
+}
+
+async function loadSigmaFacts(): Promise<Map<string, SigmaLaunchFacts>> {
+  const map = new Map<string, SigmaLaunchFacts>();
+  try {
+    const res = await fetch("/api/launchpad/live", { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = (await res.json()) as { launches?: SigmaLaunchFacts[] };
+    for (const l of data.launches ?? []) {
+      if (!l?.mint) continue;
+      map.set(keyFor(l.chain ?? "solana", l.mint), l);
+    }
+  } catch (err) {
+    // Honest degradation: the board renders, the Sigma perks do not. Logged
+    // so a dead launch feed is visible in the console, not silent.
+    console.error("[dex screener] launch join read failed:", err);
+  }
+  return map;
+}
+
 async function load() {
   if (inFlight) return;
   inFlight = true;
@@ -67,7 +106,10 @@ async function load() {
     // No `limit` — the screener shows the whole board. Passing one here
     // would reintroduce the cap the API just stopped imposing, and the
     // truncation would be invisible: the table would simply end.
-    const res = await fetch("/api/market-tokens", { cache: "no-store" });
+    const [res, sigma] = await Promise.all([
+      fetch("/api/market-tokens", { cache: "no-store" }),
+      loadSigmaFacts(),
+    ]);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as {
       tokens?: MarketTokenApiRow[];
@@ -75,7 +117,9 @@ async function load() {
       error?: string;
     };
     if (data.error) throw new Error(data.error);
-    const rows = (data.tokens ?? []).map(marketTokenToDexRow);
+    const rows = (data.tokens ?? []).map((t) =>
+      marketTokenToDexRow(t, sigma.get(keyFor(t.chain, t.tokenAddress)) ?? null)
+    );
     emit({
       rows,
       loading: false,

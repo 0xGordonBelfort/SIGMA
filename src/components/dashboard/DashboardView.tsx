@@ -31,7 +31,7 @@ import {
   MembershipPanel,
   EarningsPanel,
   EngagementPanel,
-  GoldenHourPanel,
+  GoldPanel,
   ToolsPanel,
   PerTokenPanel,
   BigRedPanel,
@@ -137,12 +137,12 @@ export function DashboardView({
       )}
       {tab === "tokens" && <TokensPanel data={data} onManage={onManage} />}
       {tab === "membership" && <MembershipPanel membershipDemo={membershipDemo} />}
-      {tab === "goldenhour" && (
+      {tab === "gold" && (
         <PerTokenPanel
           data={data}
           selected={selected}
           onSelect={setSelected}
-          render={(l) => <GoldenHourPanel launch={l} preview={data.demo} />}
+          render={(l) => <GoldPanel launch={l} preview={data.demo} />}
         />
       )}
       {tab === "engagement" && <EngagementPanel data={data} />}

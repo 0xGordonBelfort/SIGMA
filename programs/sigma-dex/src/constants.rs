@@ -29,6 +29,22 @@ pub const LAUNCHPAD_PROGRAM_ID: Pubkey =
 /// sigma-launchpad/src/constants.rs (`MARKET_SEED = b"market"`).
 pub const LAUNCHPAD_MARKET_SEED: &[u8] = b"market";
 
+/// The Sigma paper-hands program — the ONE transfer hook a pool's mint may
+/// carry (docs/MARKETING_ALLOCATION_SPEC.md §2.4). `reject_hazardous_mint_extensions`
+/// admits a `TransferHook` extension only when its program is exactly this id
+/// and its authority is None; any other hook is the arbitrary-code hazard the
+/// guard exists for. Pinned as a constant rather than a crate dependency for
+/// the same reason the launchpad id is: the DEX must not depend on the crate
+/// it guards, and a compromised Config.authority must not be able to repoint it.
+/// MUST match programs/sigma-paperhands's `declare_id!` for the target cluster.
+/// ⚠️ THE LAUNCHPAD PIN ABOVE DRIFTED ONCE, SILENTLY. A stale id here compiles
+/// fine and then refuses every marketing coin's graduation with
+/// MintHasTransferHook — on `seed_pool`, a one-shot path, with the market
+/// already finalized. scripts/verify-marketing.ts's id-parity section asserts
+/// this constant equals the hook's `declare_id!`.
+pub const PAPERHANDS_PROGRAM_ID: Pubkey =
+    pubkey!("NJYbRMyadkjMGdns2kpKqub7eUdkT3xw3Jc74uT7Fi2");
+
 pub const BPS_DENOMINATOR: u64 = 10_000;
 
 /// DEX (post-graduation) fees. MIRRORS the master revenue model in
@@ -198,3 +214,42 @@ pub const POOL_QUOTE_SEED: &[u8] = b"pool_quote";
 /// This is what `sol_reserves` cannot be: that field mirrors LAMPORTS on the
 /// Pool PDA and cannot hold an SPL token.
 pub const POOL_QUOTE_VAULT_SEED: &[u8] = b"pool_quote_vault";
+
+// ──────────────────────────────────────────────────────────────────────────
+// Gold — docs/TOKEN_CONTRACTS_SPEC.md §3. APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// The Sigma Gold program — the SECOND transfer hook a pool's mint may carry
+/// (after paper-hands). `reject_hazardous_mint_extensions` admits a
+/// `TransferHook` whose program is exactly this id with its authority None;
+/// `swap` routes a Gold pool's creator leg into the program's vault, or waives
+/// it inside the creator's hour. Pinned as a constant for the same reason the
+/// paper-hands and launchpad ids are: the DEX must not depend on the crate it
+/// guards. MUST match programs/sigma-gold's `declare_id!` for the target
+/// cluster; scripts/verify-launchpad-id-parity.ts asserts it.
+pub const GOLD_PROGRAM_ID: Pubkey = pubkey!("9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz");
+/// Mirrors of sigma-gold's seeds (programs/sigma-gold/src/constants.rs).
+pub const GOLD_CONFIG_SEED: &[u8] = b"gold";
+pub const GOLD_VAULT_SEED: &[u8] = b"gold_vault";
+
+// ── sigma-gold's `GoldConfig`, read by offset ──────────────────────────────
+// No crate dependency, deliberately (see above); the layout is spec §3's field
+// order with every field FIXED-WIDTH (quote_mint is a Pubkey with the zero key
+// for "lamports", not an Option — borsh's Option is variable-length and would
+// move every later field), and scripts/verify-gold.ts pins every offset
+// against the IDL the struct builds to. `mint` at 8, `creator` at 40,
+// `hour_utc` at 72, `quote_mint` at 73, `acc_per_share: u128` at 105,
+// `eligible_supply` 121, `total_reflected` 129, `accounted` 137, `holders:
+// u32` 145, `bump` 149, `vault_bump` 150 → 151 bytes with the discriminator.
+/// sha256("account:GoldConfig")[..8] — Anchor's discriminator for that struct.
+pub const GOLD_CONFIG_DISCRIMINATOR: [u8; 8] = [133, 168, 47, 77, 130, 154, 152, 41];
+pub const GOLD_CONFIG_LEN: usize = 151;
+pub const GOLD_CONFIG_MINT_OFFSET: usize = 8;
+pub const GOLD_CONFIG_HOUR_OFFSET: usize = 8 + 32 + 32;
+pub const GOLD_CONFIG_BUMP_OFFSET: usize = 149;
+pub const GOLD_CONFIG_VAULT_BUMP_OFFSET: usize = 150;
+
+/// The hour window is wall-clock UTC — the same two numbers as
+/// sigma-gold/src/constants.rs, pinned equal by scripts/verify-gold.ts.
+pub const SECONDS_PER_HOUR: i64 = 3_600;
+pub const SECONDS_PER_DAY: i64 = 86_400;

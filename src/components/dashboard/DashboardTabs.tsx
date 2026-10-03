@@ -1,12 +1,14 @@
 "use client";
 
 // DashboardTabs — the Overview | Tokens | Membership | Liquidity | Big Red |
-// Golden Hour | Earnings | Engagement | Tools segmented control for the Creator
+// Gold | Earnings | Engagement | Tools segmented control for the Creator
 // Dashboard. Same grammar as PortfolioTabs / DiamondMarketTabs so the hubs feel
 // like one system. The Big Red tab carries a small red dot to flag the headline
 // control. Scrolls horizontally on narrow. Round 31 added Membership (the wallet
 // panel's PanelMembershipTab now lives here), Golden Hour (per-token timing
-// controls) and Engagement (cross-token metrics rollup).
+// controls) and Engagement (cross-token metrics rollup). The Golden Hour tab
+// became Gold when the standalone card merged into the Gold contract
+// (docs/TOKEN_CONTRACTS_SPEC.md §1.2): holder reflections plus the hour.
 import { cn } from "@/lib/utils";
 
 export type DashboardTab =
@@ -15,7 +17,7 @@ export type DashboardTab =
   | "membership"
   | "liquidity"
   | "bigred"
-  | "goldenhour"
+  | "gold"
   | "earnings"
   | "engagement"
   | "tools";
@@ -26,7 +28,7 @@ const TABS: { key: DashboardTab; label: string; dot?: boolean }[] = [
   { key: "membership", label: "Membership" },
   { key: "liquidity", label: "Liquidity" },
   { key: "bigred", label: "Big Red", dot: true },
-  { key: "goldenhour", label: "Golden Hour" },
+  { key: "gold", label: "Gold" },
   { key: "earnings", label: "Earnings" },
   { key: "engagement", label: "Engagement" },
   { key: "tools", label: "Tools" },

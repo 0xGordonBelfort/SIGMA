@@ -75,16 +75,20 @@
 // ║  "attribution is a future task" is true of SOLANA only, which still    ║
 // ║  holds its 0.10% leg in treasury until that ships.                     ║
 // ║                                                                          ║
-// ║  Cashback: NOT IMPLEMENTED, AND NOT SHOWN AS A SPLIT.                   ║
+// ║  Cashback: NOT IMPLEMENTED ON CHAIN, AND NOT SHOWN AS A SPLIT.         ║
 // ║  This block used to say the toggle redirects "the creator's 0.45%" to  ║
 // ║  traders. Two things wrong with one sentence: the creator leg is 0.50% ║
 // ║  (CREATOR_FEE_BPS = 50), and nothing redirects anything — a repo-wide  ║
 // ║  grep of programs/ and contracts/ for "cashback" returns NOTHING on    ║
 // ║  either chain. split_trade_fee pays the creator their full leg on      ║
-// ║  every trade. computeTradeFeesForTier no longer moves the leg, the     ║
-// ║  metadata route refuses the flag, and the create form's toggle is      ║
-// ║  disabled. This is the block that declares itself the source of truth, ║
-// ║  so a stale number here is the one most likely to be copied.           ║
+// ║  every trade, and computeTradeFeesForTier no longer moves the leg.     ║
+// ║  Cashback is the SELECTABLE DEFAULT destination (D1): the create card  ║
+// ║  is on by default and /api/launchpad/metadata accepts the flag. It     ║
+// ║  implements nothing on chain — creator fees route to the creator. This ║
+// ║  block used to say the route refused the flag and the toggle was       ║
+// ║  disabled; verify:fees now asserts the inverse. This is the block that ║
+// ║  declares itself the source of truth, so a stale claim here is the one ║
+// ║  most likely to be copied.                                             ║
 // ║                                                                          ║
 // ║  ⚠️ ON-CHAIN ENFORCEMENT: the deployed Anchor programs charge/split the ║
 // ║  fee using their own Rust constants. The Rust constants in              ║
@@ -245,12 +249,25 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
   // chains that pay differently, so the tier is the fix and the chain-aware
   // helpers below are how surfaces reach it.
   //
-  // A REAL REFERRAL LEG, CARVED OUT OF TREASURY. This block used to say the EVM
-  // split had no such carve-out and that `referral: 0` was "a real zero, not an
-  // unfilled placeholder". That is no longer true: SigmaBondingCurve declares
-  // REFERRAL_FEE_BPS = 10 and credits claimable[referrer] on every trade. The
-  // 10 bps came OUT of treasury (40 -> 30), so the trader's total never moved;
-  // with no referrer, or a self-referral, it folds straight back to treasury.
+  // A REAL REFERRAL LEG, CARVED OUT OF THE CREATOR'S LEG. This block used to say
+  // the EVM split had no such carve-out and that `referral: 0` was "a real zero,
+  // not an unfilled placeholder". That is no longer true: SigmaBondingCurve
+  // declares REFERRAL_FEE_BPS = 10 and credits claimable[referrer] on every
+  // trade. The 10 bps came OUT of the creator's leg (70 -> 60); treasury is
+  // whole at 40 and the trader's total never moved.
+  //
+  // ⚠️ THIS BLOCK SAID THE OPPOSITE — "carved out of treasury (40 -> 30)" —
+  // three lines above a row whose house is 40. That was the model the contract
+  // replaced, and its own header carries the same repudiation. Sigma's portion
+  // is never touched by the referral on any contract (spec §0.1); a 30 written
+  // here would have been copied into the next fee surface as Sigma's number.
+  //
+  // Where the slice lands when it cannot be paid is the contract's call
+  // (_routeFee), and the two cases differ: a SELF-referral returns it to the
+  // creator it was carved from, so the trader gains nothing; NO referrer folds
+  // it to treasury via the remainder. §1.6 moves that second case to the
+  // creator with the launch referral (unset → the creator keeps the whole
+  // cut); this row follows the contract as written until that lands.
   //
   // Enforced on chain by contracts/evm/SigmaBondingCurve.sol, whose constructor
   // asserts the same four numbers sum to 130. This table mirrors that contract;
@@ -271,8 +288,13 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
   // because there is no referral programme on EVM to pay it to", and that
   // leaving a leg nothing pays would be a fiction. Both claims have inverted:
   // SigmaPool pays the referrer on chain, and the fiction would now be the
-  // claim that it does not. The leg is carved OUT of house, and folds back into
-  // house only when a trade names no referrer or the trader refers themselves.
+  // claim that it does not. The leg is carved OUT of the CREATOR's leg (70 ->
+  // 60); house is whole at 40 — SigmaPool's HOUSE_FEE_BPS, "Sigma's leg, whole".
+  //
+  // ⚠️ THIS SAID "carved OUT of house", AND THAT A SELF-REFERRAL FOLDS TO HOUSE.
+  // Both wrong, per SigmaPool._routeFee: a trader naming themselves returns the
+  // slice to the creator it was carved from (so there is nothing to gain), and
+  // only address(0) — no referrer at all — lands in house via the remainder.
   //
   // Enforced by contracts/evm/SigmaPool.sol, whose constructor asserts the same
   // four numbers sum to 130. This table mirrors the contract, not vice versa.
@@ -711,10 +733,12 @@ export function computeTradeFeesForTier(
   // (rows are filtered by `bps > 0`), while the trader's 0.50% went to the
   // creator exactly as before. Both halves of that breakdown were false.
   //
-  // The flag is refused at creation now (client AND
-  // /api/launchpad/metadata), but rows written before that guard still carry
-  // it, so this must be correct for existing data and not only for new
-  // launches. The breakdown shows what the chain does.
+  // The flag is ACCEPTED at creation — Cashback is the selectable default
+  // destination (D1; client AND /api/launchpad/metadata) and implements
+  // nothing on chain. This used to say the flag was refused; those refusals
+  // were removed deliberately and verify:fees asserts the inverse. New rows
+  // carry the flag as a matter of course, so this must be correct for every
+  // launch, not only for legacy data. The breakdown shows what the chain does.
   //
   // `cashbackEnabled` is still accepted and still surfaces on the FEATURE list;
   // what it no longer does is move money on a screen where none moves on chain.

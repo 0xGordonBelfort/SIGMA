@@ -1,0 +1,28 @@
+[package]
+name = "sigma-gold"
+version = "0.1.0"
+description = "Sigma Gold — the Token-2022 transfer hook on a Gold launch mint: the creator's fee leg reflects to enrolled holders pro-rata by tracked balance, and for one UTC hour a day the creator leg is not charged at all (docs/TOKEN_CONTRACTS_SPEC.md §3)"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "sigma_gold"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+# `interface-instructions` is what lets `#[interface(spl_transfer_hook_interface::execute)]`
+# give the hook handler the SPL discriminator Token-2022 invokes it with —
+# the paper-hands crate's dependency block, copied (spec §3).
+anchor-lang = { version = "0.31.1", features = ["init-if-needed", "interface-instructions"] }
+anchor-spl = "0.31.1"
+# Pinned to the versions already in Cargo.lock through anchor-spl's own
+# spl-token-2022 6.0.0, so there is exactly one solana-program in the tree.
+spl-transfer-hook-interface = "0.9.0"
+spl-tlv-account-resolution = "0.9.0"

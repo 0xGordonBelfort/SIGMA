@@ -188,7 +188,7 @@ fi
 # build just wrote. Deriving them first would read a stale IDL and load the
 # binaries at last build's addresses — a silent version skew rather than an
 # error.
-PROGRAM_NAMES=(sigma_launchpad sigma_dex bounty_escrow prediction_escrow)
+PROGRAM_NAMES=(sigma_launchpad sigma_dex bounty_escrow prediction_escrow sigma_marketing sigma_paperhands sigma_gold)
 PROGRAMS=()
 for NAME in "${PROGRAM_NAMES[@]}"; do
   IDL="target/idl/${NAME}.json"

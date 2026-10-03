@@ -82,14 +82,74 @@ export interface LaunchCardData {
    *  fact — when Base/BNB/Robinhood listings become real rows, this is
    *  the ONE field they stamp and every surface follows. */
   chain: LaunchChain;
+  /** The launch's token-side contract flags, READ FROM THE ROW — never
+   *  hashed from the mint (docs/TOKEN_CONTRACTS_SPEC.md §6.1). RAW flags:
+   *  `cashback`/`gold`/`bigRed` are the three D1 destinations as stored,
+   *  `goldenHour` is the legacy standalone card (the resolver reads it as
+   *  Gold), `marketing` is the MarketingCampaign relation's presence. The
+   *  "none of the three → Cashback" default is DERIVED by the one pure
+   *  resolver in src/lib/launchpad/badges.ts, not here and not in the DB, so
+   *  surfaces call the resolver rather than reading these booleans. */
+  features: LaunchCardFeatures;
+  /** Registry key of the paired asset (src/lib/launchpad/quoteAssets.ts),
+   *  e.g. "solana:sol" / "solana:strcx". null on rows that predate the
+   *  column — readers show the chain's native coin and never backfill. The
+   *  stock chip keys off isEquityQuote(quoteAssetKey) (quoteClass.ts). */
+  quoteAssetKey: string | null;
+  /** Big Red's buyback/liquidity split in bps (2000–8000) as the creator
+   *  picked it. null = Big Red off, or a row written before the split was
+   *  recorded. NOT a default of 5000 — the chain's BigRedState.buyback_bps
+   *  is the authority once configure_big_red lands. */
+  bigRedBuybackBps: number | null;
+  /** Gold's one UTC hour (0–23) in which the creator leg is not charged.
+   *  null whenever the launch is not Gold. */
+  goldHourUtc: number | null;
+}
+
+/** The raw contract flags a card carries. Shape shared with the badge
+ *  resolver's input (TokenBadgeInput) so a surface can spread it straight in. */
+export interface LaunchCardFeatures {
+  cashback: boolean;
+  gold: boolean;
+  bigRed: boolean;
+  /** Legacy standalone Golden Hour card — read-only, folded into Gold by the
+   *  resolver. */
+  goldenHour: boolean;
+  tokenizedAgent: boolean;
+  /** A MarketingCampaign row is attached to this launch. ⚠️ Only REAL when
+   *  the caller's Prisma read included the relation — see CardLaunchRow. */
+  marketing: boolean;
 }
 
 /** The rails a listed token can live on. */
 export type LaunchChain = "solana" | "base" | "bnb" | "robinhood";
 
+/**
+ * The row shape serializeForCard reads.
+ *
+ * `marketingCampaign` is OPTIONAL so every existing caller — most of them
+ * fetch bare TokenLaunch rows — keeps typechecking. But the flag it feeds can
+ * only be TRUE when the relation was loaded: a caller that wants
+ * `features.marketing` to mean something adds
+ *
+ *     include: { marketingCampaign: { select: { id: true } } }
+ *
+ * to its findMany/findUnique. Without it the field is `false`, which is
+ * "not loaded", not "no campaign" — the honest alternative (a tri-state) was
+ * rejected because every badge input is a boolean. Every route behind a §6.1
+ * surface includes it — /api/launchpad/newest, /api/terminal/board,
+ * /api/launchpad/live (the DEX screener's join) and /api/launchpad/[mint]
+ * (the cold ?token= deep link) — and verify-badges §3 pins those four. The
+ * server pages (/dex, /launchpad, trade-view-v2), posts.ts and feed scoring
+ * still read bare rows, so the flag they serialize is false until they add it.
+ */
+export type CardLaunchRow = TokenLaunch & {
+  marketingCampaign?: { id: string } | null;
+};
+
 /** Map a Prisma TokenLaunch row into the same shape FakeSigmaLaunch
  *  uses, so the UI components don't need a separate adapter. */
-export function serializeForCard(row: TokenLaunch): LaunchCardData {
+export function serializeForCard(row: CardLaunchRow): LaunchCardData {
   const phase: "presale" | "live" | "graduated" =
     row.status === "GRADUATED"
       ? "graduated"
@@ -157,6 +217,26 @@ export function serializeForCard(row: TokenLaunch): LaunchCardData {
     // rail. The column defaults to "solana", so every pre-existing row
     // serializes exactly as before.
     chain: (row.chain === "robinhood" ? "robinhood" : "solana") as LaunchChain,
+    // Raw flags off the row. The three destinations are stored as three
+    // booleans and this is deliberately NOT where the "none → Cashback"
+    // default lives (spec §1.1: one pure resolver, never a DB rewrite), so a
+    // legacy row serializes exactly what it holds and the resolver decides.
+    features: {
+      cashback: row.cashback,
+      gold: row.gold,
+      bigRed: row.bigRedButton,
+      goldenHour: row.goldenHour,
+      tokenizedAgent: row.tokenizedAgent,
+      // `!= null` and not `!!`: undefined (relation not loaded) and null (no
+      // campaign) both read false here — see CardLaunchRow for why that is a
+      // documented limitation rather than a claim.
+      marketing: row.marketingCampaign != null,
+    },
+    quoteAssetKey: row.quoteAssetKey,
+    // Pass-through, nullable. A null split is "not recorded", and the panel
+    // that used to print 50 for it now has to say so.
+    bigRedBuybackBps: row.bigRedBuybackBps,
+    goldHourUtc: row.goldHourUtc,
   };
 }
 

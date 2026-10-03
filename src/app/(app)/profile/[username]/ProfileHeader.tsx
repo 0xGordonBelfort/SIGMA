@@ -37,6 +37,7 @@ import {
   EditProfileModal,
   type EditableProfile,
 } from "@/components/profile/EditProfileModal";
+import { XConnectButton } from "@/components/marketing/XConnectButton";
 
 /** The PERSISTED enum — mirrors `FollowNotify` in prisma/schema.prisma
  *  exactly. Anything the bell writes has to be one of these. */
@@ -113,6 +114,9 @@ interface UserSummary {
    *  style, shown under the bio). Empty until the communities workstream
    *  wires the real source; demo-seeded for design review. */
   communities: ProfileCommunity[];
+  /** Linked X handle (no `@`), null when none or revoked. Drives the X tile
+   *  in the action row; visitors only see it when a handle exists. */
+  xHandle: string | null;
 }
 
 /** Why a follow / bell write was refused, in the user's terms. Mirrors the
@@ -529,6 +533,15 @@ export function ProfileHeader({
                 )}
               </button>
             )}
+
+            {/* X — link / show the X account. The component carries the
+                tile classes and decides its own four states (owner vs
+                visitor × linked vs not), so this row only mounts it. */}
+            <XConnectButton
+              isOwner={isOwner}
+              username={user.username}
+              xHandle={user.xHandle}
+            />
 
             {/* CHAT — moved up from the meta row. Engaged = a conversation
                 is being opened (held green from click until the route

@@ -32,6 +32,31 @@ interface ISigmaPool {
     function setTreasury(address treasury) external;
     /// Read back to PROVE the seed took. See the note in migrate().
     function seeded() external view returns (bool);
+    /// Gold only: tells the pool its creator leg reflects to holders and is
+    /// waived inside the hour. Launchpad-only, pre-seed, one-shot.
+    function setGoldToken(address token) external;
+}
+
+/// Deploys Gold tokens — the ERC-20 that reflects the creator leg to its own
+/// holders. Behind an interface for the same reason the Big Red factory is:
+/// an OpenZeppelin ERC-20 plus an accumulator is creation bytecode that must
+/// not ride inside the contract every trade touches.
+interface ISigmaGoldFactory {
+    function create(
+        string calldata name_,
+        string calldata symbol_,
+        uint256 totalSupply_,
+        address creator,
+        uint8 hourUtc
+    ) external returns (address);
+}
+
+/// What the curve needs from a Gold token it created: the hour rule on every
+/// trade, and the pool introduction at graduation. Nothing else — the token's
+/// accumulator is its own business.
+interface ISigmaGoldLaunch {
+    function isGoldHour() external view returns (bool);
+    function setPool(address pool_) external;
 }
 
 /// @title SigmaBondingCurve
@@ -113,12 +138,26 @@ interface ISigmaPool {
 /// this in the present tense would go looking for a live bug that is not there.
 ///
 /// ⚠️ THE TWO CHAINS SPLIT DIFFERENTLY, ON PURPOSE (founder 2026-09-06).
-/// Solana is 50 creator / 10 referral / 20 lp / 50 treasury; this contract is
-/// 70 creator / 20 lp / 10 referral / 30 treasury. Both total 130 bps and both
-/// carry the same 10 bps referral leg — it is the creator/treasury division
-/// that differs. src/lib/launchpad/fees.ts models the SOLANA side only, so no
-/// Robinhood fee disclosure may be read from CREATOR_FEE_LABEL — it would
-/// understate the creator's share by 20 bps.
+/// Solana is 50 creator / 20 lp / 60 Sigma (programs/sigma-launchpad
+/// constants.rs — booked today as TREASURY 50 plus a 10 referral leg held in
+/// treasury; spec §1.6 folds that 10 into TREASURY_FEE_BPS = 60 and carves the
+/// referral from the creator's 50 instead). This contract is 60 creator / 20 lp
+/// / 10 referral / 40 treasury — the creator's 70 less the 10 it funds, the
+/// constants below. Both total 130 bps and both carve the referral from the
+/// creator; it is the creator/Sigma division that differs: 0.5/0.6 there,
+/// 0.7/0.4 here.
+///
+/// ⚠️ THIS BLOCK USED TO SAY "70 creator / 20 lp / 10 referral / 30 treasury".
+/// That also sums to 130, which is exactly why the constructor's sum guard
+/// could not catch it — and it is the retired treasury-pays model the FEE MODEL
+/// block above repudiates. A 30 here would read as Sigma's portion having been
+/// touched, which no contract does (spec §0.1).
+///
+/// src/lib/launchpad/fees.ts carries BOTH schedules: FEE_TIERS.bonding (Solana)
+/// and FEE_TIERS.bonding_evm (this contract's four numbers), reached through
+/// bondingTierFor(chain) / creatorFeeLabelFor(chain). The bare CREATOR_FEE_LABEL
+/// is still the SOLANA constant, so no Robinhood fee disclosure may read it —
+/// it would understate the creator's share by 10 bps (0.50% against 0.60%).
 ///
 /// FLAT FOREVER, NO CLIFF — during bonding AND after it. This sentence used to
 /// read "the $15M tier applies only after graduation, on the AMM", which is the
@@ -163,6 +202,10 @@ contract SigmaBondingCurve {
     error Reentrancy();
     error MathError();
     error NotStalled();
+    /// @notice A one-shot configuration was written a second time.
+    error AlreadySet();
+    /// @notice A Gold hour outside 0–23 was requested.
+    error BadHour();
 
     // ── Fee constants (bps). These are READ by the fee math below. ──────────
     uint16 public constant BPS_DENOMINATOR = 10_000;
@@ -260,6 +303,36 @@ contract SigmaBondingCurve {
     ///         See SigmaPoolFactory for why the fallback deploys rather than
     ///         accepts an address.
     address public immutable poolFactory;
+
+    /// @notice Deploys Gold tokens on request. address(0) means Gold is
+    ///         unavailable in this deployment, and asking for it reverts rather
+    ///         than silently creating a plain market — exactly bigRedFactory's
+    ///         rule.
+    ///
+    /// ⚠️ SET ONCE BY THE AUTHORITY, NOT IN THE CONSTRUCTOR. The constructor's
+    /// eight arguments are encoded POSITIONALLY by every Foundry suite under
+    /// test/evm, by both ethereumjs-VM harnesses (scripts/evm/harness-*.mjs)
+    /// and by scripts/evm/deploy-launchpad.ts; a ninth would re-index all of them
+    /// for a feature none of them exercise. `setGoldFactory` refuses a second
+    /// write, so this carries the same cannot-be-re-pointed property the
+    /// `immutable` keyword gives bigRedFactory — a factory that could be
+    /// swapped is a factory whose future tokens' code is chosen after the
+    /// venue was priced on the old one.
+    address public goldFactory;
+
+    /// @notice Markets whose token is a SigmaGoldToken: the creator leg is
+    ///         credited to the TOKEN (which reflects it to holders) and is
+    ///         waived inside the creator's hour. Read by _routeFee on every
+    ///         trade and by _migrateInto once.
+    ///
+    /// A mapping rather than a Market field, deliberately. `markets(address)`
+    /// returns the struct as a tuple that test/evm/FeeSplit.t.sol destructures
+    /// at EXACT arity and that the harnesses read positionally — an appended
+    /// bool would still compile the harnesses and fail the suite. The pool
+    /// address and the open time went INTO the struct because readers needed
+    /// them off chain; nothing off chain needs this bit from the tuple, since
+    /// `isGold(token)` is its own getter.
+    mapping(address => bool) public isGold;
 
     // ── Market (mirrors the Solana Market account, state.rs:44-77) ──────────
     struct Market {
@@ -394,6 +467,11 @@ contract SigmaBondingCurve {
     event Claimed(address indexed who, uint256 amount);
     event StalledReserveSwept(address indexed token, uint256 amount);
     event ConfigUpdated(address treasury, uint16 graduationFeeBps, bool paused);
+    /// @notice Emitted ALONGSIDE MarketCreated for a Gold launch — the plain
+    ///         event still fires so every existing indexer sees the market;
+    ///         this one carries what is Gold-specific.
+    event GoldLaunched(address indexed token, address indexed creator, uint8 hourUtc);
+    event GoldFactorySet(address goldFactory);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentrancy();
@@ -577,23 +655,7 @@ contract SigmaBondingCurve {
 
         SigmaLaunchToken t = new SigmaLaunchToken(name_, symbol_, TOTAL_SUPPLY, msg.sender);
         token = address(t);
-        if (markets[token].token != address(0)) revert AlreadyExists();
-
-        Market storage m = markets[token];
-        m.token = token;
-        m.creator = msg.sender;
-        m.virtualQuote = initVirtualQuote;
-        m.virtualToken = INIT_VIRTUAL_TOKEN;
-        m.realQuoteReserves = 0;
-        m.realTokenReserves = CURVE_TOKENS;
-        m.lpReservedTokens = LP_RESERVED_TOKENS;
-        m.createdAt = uint64(block.timestamp);
-        // The open, and the snipe-tax epoch with it. Equal to createdAt when the
-        // creator asks for no delay, so a zero-delay launch behaves exactly as it
-        // did before this field existed.
-        m.tradingStartsAt = uint64(block.timestamp) + delaySeconds;
-        // The stall clock starts here and is reset by every trade below.
-        m.lastActivityAt = uint64(block.timestamp);
+        Market storage m = _openMarket(token, delaySeconds);
         // A vault is attached only when the creator actually asked for one.
         // `bigRedBuybackBps > 0` is the request; a bare trigger with a zero
         // split would deploy a vault that can only ever add liquidity, which is
@@ -613,6 +675,104 @@ contract SigmaBondingCurve {
             launchCount += 1;
         }
         emit MarketCreated(token, msg.sender, m.virtualQuote, m.virtualToken, m.bigRed);
+    }
+
+    /// @dev The Market record every launch gets, whichever token stands behind
+    ///      it. ONE writer for the struct, two callers (plain and Gold), so the
+    ///      curve shape, the open time and the stall clock cannot drift between
+    ///      the two kinds of launch — the same reason `_buy` is one body with
+    ///      two entry points.
+    function _openMarket(address token, uint32 delaySeconds) private returns (Market storage m) {
+        if (markets[token].token != address(0)) revert AlreadyExists();
+
+        m = markets[token];
+        m.token = token;
+        m.creator = msg.sender;
+        m.virtualQuote = initVirtualQuote;
+        m.virtualToken = INIT_VIRTUAL_TOKEN;
+        m.realQuoteReserves = 0;
+        m.realTokenReserves = CURVE_TOKENS;
+        m.lpReservedTokens = LP_RESERVED_TOKENS;
+        m.createdAt = uint64(block.timestamp);
+        // The open, and the snipe-tax epoch with it. Equal to createdAt when the
+        // creator asks for no delay, so a zero-delay launch behaves exactly as it
+        // did before this field existed.
+        m.tradingStartsAt = uint64(block.timestamp) + delaySeconds;
+        // The stall clock starts here and is reset by every trade below.
+        m.lastActivityAt = uint64(block.timestamp);
+    }
+
+    /// @notice Create a GOLD market: the creator leg reflects to the token's
+    ///         holders instead of to the creator, and is not charged at all
+    ///         during the creator's chosen UTC hour. Same curve, same fee
+    ///         total, same open-time rule as createLaunch — only the token
+    ///         behind the market and the leg's destination differ.
+    ///
+    /// NO Big Red parameters, by construction. The creator leg has exactly one
+    /// destination per launch (spec D1) and this entry point IS the Gold
+    /// choice, so there is no argument through which a vault could be asked
+    /// for as well. A later "Gold with Big Red" would be a new function, not a
+    /// flag here.
+    ///
+    /// @param hourUtc The UTC hour (0–23) in which the creator leg is waived.
+    ///        Changeable afterwards by the creator on the token (setGoldHour).
+    function createGoldLaunch(
+        string calldata name_,
+        string calldata symbol_,
+        uint32 delaySeconds,
+        uint8 hourUtc
+    ) external nonReentrant returns (address token) {
+        return _createGoldLaunch(name_, symbol_, delaySeconds, hourUtc);
+    }
+
+    /// @notice Create a Gold market AND take the creator's first position in one
+    ///         call. The twin of launchAndBuy, for the same reason it exists:
+    ///         the snipe tax decays in three seconds and there is no multicall
+    ///         in this tree. The creator's buy is exempt from the TAX and bound
+    ///         by the OPEN, exactly as there.
+    function launchAndBuyGold(
+        string calldata name_,
+        string calldata symbol_,
+        uint256 minTokensOut,
+        uint32 delaySeconds,
+        uint8 hourUtc
+    ) external payable nonReentrant returns (address token) {
+        token = _createGoldLaunch(name_, symbol_, delaySeconds, hourUtc);
+        _buy(token, msg.value, minTokensOut, address(0), false);
+    }
+
+    function _createGoldLaunch(
+        string calldata name_,
+        string calldata symbol_,
+        uint32 delaySeconds,
+        uint8 hourUtc
+    ) internal returns (address token) {
+        if (paused) revert Paused();
+        if (delaySeconds > MAX_LAUNCH_DELAY) revert DelayTooLong();
+        if (hourUtc > 23) revert BadHour();
+        // Refuse rather than create a plain market the creator did not ask for
+        // — they would have no way to tell until the first trade paid them.
+        if (goldFactory == address(0)) revert ZeroAddress();
+
+        token = ISigmaGoldFactory(goldFactory).create(name_, symbol_, TOTAL_SUPPLY, msg.sender, hourUtc);
+        // The factory is a CONFIGURED address where SigmaLaunchToken is embedded
+        // bytecode, so the one assumption the curve makes about a fresh token —
+        // that the whole supply now sits here — is checked rather than trusted.
+        // One balance read; a misconfigured factory fails the launch, not the
+        // first buyer.
+        if (IERC20(token).balanceOf(address(this)) != TOTAL_SUPPLY) revert TransferFailed();
+
+        Market storage m = _openMarket(token, delaySeconds);
+        isGold[token] = true;
+
+        allMarkets.push(token);
+        unchecked {
+            launchCount += 1;
+        }
+        // bigRed is address(0) here and always will be: D1 makes the two
+        // exclusive, and there is no path that attaches a vault afterwards.
+        emit MarketCreated(token, msg.sender, m.virtualQuote, m.virtualToken, address(0));
+        emit GoldLaunched(token, msg.sender, hourUtc);
     }
 
     /// @notice Buy on the curve. Mirrors `buy` (lib.rs:202-367) including the
@@ -720,7 +880,11 @@ contract SigmaBondingCurve {
         if (tokensOut == 0) revert InsufficientCurveTokens();
         if (tokensOut < minTokensOut) revert SlippageExceeded();
 
-        _routeFee(m, fee, snipeTax, referrer);
+        // Gold, inside the hour: the creator leg comes back to the buyer with
+        // the clamp refund. The curve still received `quoteForCurve` computed
+        // from the FULL fee, so the fill is identical to any other buy; only
+        // what the buyer keeps changes. Zero for every other market.
+        uint256 goldRefund = _routeFee(m, fee, snipeTax, referrer);
 
         m.virtualQuote += quoteForCurve;
         m.virtualToken -= tokensOut;
@@ -732,15 +896,19 @@ contract SigmaBondingCurve {
         m.lastActivityAt = uint64(block.timestamp);
 
         if (!IERC20(token).transfer(msg.sender, tokensOut)) revert TransferFailed();
-        if (refund > 0) _send(msg.sender, refund);
+        if (refund + goldRefund > 0) _send(msg.sender, refund + goldRefund);
 
+        // quoteAmount and feePaid are what the buyer was CHARGED, net of a
+        // waived Gold leg, so quoteAmount − feePaid is still exactly what
+        // reached the curve. An indexer summing volume from this event must not
+        // count money the buyer got back.
         emit Trade(
             token,
             msg.sender,
             true,
-            quoteForCurve + fee,
+            quoteForCurve + fee - goldRefund,
             tokensOut,
-            fee,
+            fee - goldRefund,
             snipeTax,
             m.virtualQuote,
             m.virtualToken,
@@ -781,7 +949,11 @@ contract SigmaBondingCurve {
 
         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
 
-        _routeFee(m, fee, 0, referrer);
+        // Gold, inside the hour: the seller is paid the creator leg together with
+        // the net quote — the leg was taken out of THEIR gross, and in the hour
+        // nobody keeps it. The slippage floor above was checked on the net
+        // figure, so the waiver can only ever pay more than was promised.
+        uint256 goldRefund = _routeFee(m, fee, 0, referrer);
 
         m.virtualToken += tokensIn;
         m.virtualQuote -= quoteOutGross;
@@ -792,15 +964,15 @@ contract SigmaBondingCurve {
         // eventually looks abandoned.
         m.lastActivityAt = uint64(block.timestamp);
 
-        _send(msg.sender, quoteOut);
+        _send(msg.sender, quoteOut + goldRefund);
 
         emit Trade(
             token,
             msg.sender,
             false,
-            quoteOut,
+            quoteOut + goldRefund,
             tokensIn,
-            fee,
+            fee - goldRefund,
             0,
             m.virtualQuote,
             m.virtualToken,
@@ -914,6 +1086,21 @@ contract SigmaBondingCurve {
         // which one ran.
         m.pool = pool;
 
+        // GOLD: two introductions, BEFORE anything moves. The token must know
+        // the pool is a venue before the LP allocation lands there, or that
+        // allocation would enter eligibility and the pool would be owed
+        // reflections it can never claim. And the pool must know it is a Gold
+        // pool before seed() fixes the creator-leg recipient, because seed()
+        // reads it to override the recipient with the token — see the note in
+        // SigmaPool.seed on why the override lives there and not in this call.
+        // Both are launchpad-only and one-shot, so a pool handed in by the
+        // authority that is not a SigmaPool fails here, atomically, with the
+        // raise still on the curve.
+        if (isGold[token]) {
+            ISigmaGoldLaunch(token).setPool(pool);
+            ISigmaPool(pool).setGoldToken(token);
+        }
+
         if (!IERC20(token).transfer(pool, lpTokens)) revert TransferFailed();
         _send(pool, lpQuote);
         // CALL the pool, do not merely fund it. Assets sitting in a pool that
@@ -1016,6 +1203,22 @@ contract SigmaBondingCurve {
         authority = next;
     }
 
+    /// @notice Name the Gold factory. Once. See the field for why this is a
+    ///         setter and not a constructor argument, and why it refuses a
+    ///         second write.
+    /// @dev    Requires CODE at the address, as deploy-launchpad.ts does for
+    ///         the two immutable factories: an EOA or a wrong-chain address
+    ///         passes every shape check and makes every Gold launch revert —
+    ///         and with one write allowed, this is the only moment the mistake
+    ///         is fixable.
+    function setGoldFactory(address factory) external onlyAuthority {
+        if (factory == address(0)) revert ZeroAddress();
+        if (factory.code.length == 0) revert ZeroAddress();
+        if (goldFactory != address(0)) revert AlreadySet();
+        goldFactory = factory;
+        emit GoldFactorySet(factory);
+    }
+
     // ── Views ───────────────────────────────────────────────────────────────
 
     function marketCount() external view returns (uint256) {
@@ -1078,6 +1281,13 @@ contract SigmaBondingCurve {
             // quoteForCurve + fee + snipeTax + refund == quoteIn
             refund = quoteIn - executedGross;
         }
+        // Gold, inside the hour: the quote shows what _buy will do — the
+        // creator leg comes back as refund, and the fee the buyer keeps paying
+        // is the rest. Applied AFTER the clamp so it is cut from the fee that
+        // will actually be charged. Zero on every other market.
+        uint256 waived = _goldWaived(token, fee);
+        fee -= waived;
+        refund += waived;
     }
 
     function quoteSell(address token, uint256 tokensIn) external view returns (uint256 quoteOut, uint256 fee) {
@@ -1086,15 +1296,60 @@ contract SigmaBondingCurve {
         uint256 gross = sellQuoteOut(m.virtualQuote, m.virtualToken, tokensIn);
         fee = feeCut(gross, TRADE_FEE_BPS);
         quoteOut = gross - fee;
+        // Mirror of sell(): the waived Gold leg is paid out with the net quote.
+        uint256 waived = _goldWaived(token, fee);
+        fee -= waived;
+        quoteOut += waived;
     }
 
     // ── Internals ───────────────────────────────────────────────────────────
+
+    /// @dev The creator leg a Gold market's hour waives on a fee of `fee`, or
+    ///      zero: not a Gold market, or outside the hour. ONE definition with
+    ///      THREE readers — _routeFee, quoteBuy, quoteSell — so the figure the
+    ///      UI shows and the figure the trade returns cannot drift.
+    ///
+    ///      ⚠️ THE WHOLE 70, NOT THE CREATOR'S 60. This waived CREATOR_FEE_BPS
+    ///      alone and kept charging the 10 bps referral slice — reading D3's
+    ///      "referral unchanged" as a slice that survives the hour — so a
+    ///      Robinhood trader paid 0.70% in the hour while every fee surface
+    ///      (badges.ts goldHourFeeLabelFor, the create form, the dashboard)
+    ///      promised 0.60%, and both gates were green on opposite numbers.
+    ///      The creator leg on Robinhood is 0.7 with the referral CARVED OUT
+    ///      OF IT (the constants above; spec §0.1), and the hour drops "the
+    ///      whole creator leg including the referral slice — nobody is paid"
+    ///      (§1.6), so the trader pays 1.3% − 0.7% = 0.6% (§1.2, D3). What D3
+    ///      leaves unchanged is the referral RULE — still carved from the
+    ///      creator, still following the leg wherever it goes.
+    ///
+    ///      TWO FLOORS, NOT ONE 70/130, so the figure equals to the wei the
+    ///      creatorCut and referralCut _routeFee cuts from the same fee, and
+    ///      the treasury remainder inside the hour is exactly what it is
+    ///      outside it. Self-referral still buys nothing: in the hour every
+    ///      trader gets the same 70 back whoever `referrer` is, and outside
+    ///      it the fold hands the slice to the holders, never the trader
+    ///      (the dodge FeeSplit.t.sol proves worthless).
+    ///
+    ///      The hour is read from the token so the curve and the pool apply
+    ///      one rule, written once (SigmaGoldToken.isGoldHourAt).
+    function _goldWaived(address token, uint256 fee) private view returns (uint256) {
+        if (!isGold[token] || fee == 0) return 0;
+        if (!ISigmaGoldLaunch(token).isGoldHour()) return 0;
+        return (fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS + (fee * REFERRAL_FEE_BPS) / TRADE_FEE_BPS;
+    }
 
     /// @dev Splits the trade fee into its four legs and credits them. The
     ///      creator leg is credited in the QUOTE ASSET, never the launched
     ///      token — a creator's earnings must not be denominated in the thing
     ///      whose price they control.
-    function _routeFee(Market storage m, uint256 fee, uint256 snipeTax, address referrer) private {
+    /// @return goldRefund The creator leg a Gold market's hour waived — the
+    ///         creator's 60 and the referral 10 carved from it — owed back to
+    ///         the trader by the caller, in the same call. Zero on every
+    ///         other market and outside the hour.
+    function _routeFee(Market storage m, uint256 fee, uint256 snipeTax, address referrer)
+        private
+        returns (uint256 goldRefund)
+    {
         if (fee > 0) {
             // Derive legs from the total so rounding dust cannot strand value:
             // creator, lp and referral are computed, treasury takes the
@@ -1104,6 +1359,18 @@ contract SigmaBondingCurve {
             uint256 creatorCut = (fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS;
             uint256 lpCut = (fee * LP_FEE_BPS) / TRADE_FEE_BPS;
             uint256 referralCut = (fee * REFERRAL_FEE_BPS) / TRADE_FEE_BPS;
+            // GOLD'S HOUR IS DECIDED HERE, BEFORE THE FOLD. Inside the hour the
+            // whole creator leg — creatorCut AND the referral slice carved from
+            // it — comes back to the trader (see _goldWaived), so the fold is
+            // moot: nobody is paid the slice whoever `referrer` is. Both cuts
+            // must still stand at their UNFOLDED figures when the remainder is
+            // taken below, so treasury is `fee − c − lp − r` — its own 40, to
+            // the wei what it takes outside the hour with a named referrer
+            // (verify-curve-parity pins that remainder line as the ONLY write
+            // to treasuryCut, which is why the hour is decided here rather
+            // than re-cutting treasury afterwards). Zero on every other market
+            // and outside the hour, where the fold runs exactly as it always has.
+            goldRefund = _goldWaived(m.token, fee);
             // TWO DESTINATIONS. This said the leg "goes to the TREASURY — it is
             // never redirected to the creator, on either chain", which is now
             // exactly backwards for one of the two cases:
@@ -1113,17 +1380,45 @@ contract SigmaBondingCurve {
             //   · address(0) — no one to pay, so the treasury remainder takes
             //     it below.
             // Mirrors sigma-dex's `Referrer` enum on the Solana side.
-            if (referrer == msg.sender) {
-                creatorCut += referralCut;
-                referralCut = 0;
-            } else if (referrer == address(0)) {
-                referralCut = 0;
+            if (goldRefund == 0) {
+                if (referrer == msg.sender) {
+                    creatorCut += referralCut;
+                    referralCut = 0;
+                } else if (referrer == address(0)) {
+                    referralCut = 0;
+                }
             }
             uint256 treasuryCut = fee - creatorCut - lpCut - referralCut;
             // ONLY the creator's leg is paid during bonding. Redirected when
             // Big Red is attached — reading the market's own field rather than
             // a parameter means no call site can route it anywhere else.
-            claimable[m.bigRed == address(0) ? m.creator : m.bigRed] += creatorCut;
+            //
+            // GOLD takes the leg's third destination: the token itself, which
+            // reflects it to holders (it pulls claimable[token] through its own
+            // pull(); pull, never push — a token's receive() in the trade path
+            // would be a second contract every buy depends on). Inside the
+            // creator's hour the leg is not charged: it goes back to the trader
+            // as `goldRefund`, and NOBODY receives it — not the creator, not the
+            // holders, not the referrer. The leg is the WHOLE 0.7: the
+            // creator's 60 and the 10 bps referral carved from it, which is
+            // exactly creatorCut + referralCut as they stand here — the fold
+            // was skipped above, so `goldRefund` equals the two to the wei —
+            // and both are zeroed so nobody is credited them. The undelegated
+            // 10 treasury would otherwise keep is the trader's in the hour; lp
+            // and treasury's own 40 are untouched, so TRADE_FEE_BPS and the
+            // constructor's sum assertion are exactly as they were. Big Red
+            // and Gold never both apply (D1): a Gold market has no vault to be
+            // redirected to.
+            if (isGold[m.token]) {
+                if (goldRefund > 0) {
+                    creatorCut = 0;
+                    referralCut = 0;
+                } else if (creatorCut > 0) {
+                    claimable[m.token] += creatorCut;
+                }
+            } else {
+                claimable[m.bigRed == address(0) ? m.creator : m.bigRed] += creatorCut;
+            }
             // Paid live alongside the creator, NOT held to graduate(). A
             // referrer on a launch that never graduates would otherwise never
             // be paid at all, and most launches never graduate.

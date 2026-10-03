@@ -24,6 +24,7 @@ import { CueCardReactions } from "@/components/cuecards/CueCardReactions";
 import { CueAgeStamp } from "@/components/cuecards/CueAgeStamp";
 import { SyndicatesBoard } from "@/components/syndicates/SyndicatesBoard";
 import { CreateDockPanel } from "@/components/communities/CreateDockPanel";
+import { EngagementLeaderboardPanel } from "@/components/marketing/EngagementLeaderboardPanel";
 import { demoSyndicates, type SyndicateVM } from "@/lib/syndicates/demo";
 import { loadLocalSyndicates } from "@/lib/syndicates/store";
 
@@ -594,6 +595,12 @@ export function CommunitiesView({
           </select>
         </div>
 
+        {/* Engagement leaderboard while the dock is OPEN: the right rail is
+            hidden then (its Top Communities seat moves into the dock), and
+            this board has no dock seat, so it sits full-width above the grid
+            rather than disappearing with the rail. */}
+        {railInDock && <EngagementLeaderboardPanel />}
+
         {/* ── Grid + right rail ──────────────────────────────────────── */}
         <div
           className={cn(
@@ -664,6 +671,7 @@ export function CommunitiesView({
             aria-label="Top Communities leaderboard"
             className="flex min-w-0 flex-col gap-4 max-[1079px]:order-first max-[1079px]:gap-3"
           >
+            <EngagementLeaderboardPanel />
             {topCommunities.length > 0 && (
               <TopCommunitiesPanel
                 topCommunities={topCommunities}

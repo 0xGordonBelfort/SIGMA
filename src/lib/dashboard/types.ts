@@ -11,23 +11,44 @@ export type LaunchPhase = "presale" | "live" | "graduated";
 
 export type LaunchKind = "FAIR_LAUNCH" | "PUMP_MAX";
 
-/** The creator opt-in feature flags persisted on a launch (read-only post-launch). */
+/** The creator opt-in feature flags persisted on a launch (read-only post-launch).
+ *
+ *  RAW flags off the TokenLaunch row — never hashed. The three creator-fee
+ *  destinations (docs/TOKEN_CONTRACTS_SPEC.md §1, D1) are `cashback` / `gold`
+ *  / `bigRed`; the badge resolver (src/lib/launchpad/badges.ts) picks the one
+ *  glyph (bigRed, else gold || goldenHour → Gold, else Cashback) and the chips
+ *  call it rather than reading the booleans. */
 export interface LaunchFeatures {
   degenMode: boolean;
   whitelist: boolean;
+  /** LEGACY standalone Golden Hour card — read-only; the resolver reads it as
+   *  Gold so pre-pass rows keep their meaning. */
   goldenHour: boolean;
   cashback: boolean;
   tokenizedAgent: boolean;
   bigRed: boolean;
+  /** Gold — the merged Holders + Golden Hour contract. OPTIONAL only because
+   *  the DEMO fixtures in lib/dashboard/demo.ts predate the field; the server
+   *  fill (dashboard/page.tsx) always sets it. undefined reads as false. */
+  gold?: boolean;
+  /** A MarketingCampaign row is attached to the launch. Optional for the same
+   *  fixture reason; the server fill always sets it. */
+  marketing?: boolean;
 }
 
 /** Big Red Button state for a launch. Mirrors the on-chain configure_big_red
- *  surface (enabled / buyback_bps split / target) but is "captured intent" only —
- *  the program is not wired to the app yet, so nothing here fires on-chain. */
+ *  surface (enabled / buyback_bps split / target). The split below is the
+ *  CREATOR'S RECORDED CHOICE (TokenLaunch.bigRedBuybackBps); the chain's
+ *  BigRedState.buyback_bps is the authority for a configured market and the
+ *  panel reads it when it can. */
 export interface BigRedState {
   enabled: boolean;
-  /** Buyback share of each fire, 0..100 (complement = two-sided liquidity). */
-  buybackPct: number;
+  /** Buyback share of each fire, 20..80 (complement = two-sided liquidity),
+   *  or NULL when no split is recorded — Big Red off, or a row written before
+   *  the column existed. ⚠️ null is "not recorded": this was a hardcoded 50
+   *  for every launch, a figure nobody chose. A reader renders "—" for null;
+   *  it never substitutes 50. */
+  buybackPct: number | null;
   mode: "TARGET_MCAP" | "MANUAL";
   /** AUTO trigger target (USD market cap, the off-chain mirror). null = manual. */
   targetMcapUsd: number | null;
@@ -86,6 +107,15 @@ export interface CreatorLaunchVM {
   chain: FeeChain;
   features: LaunchFeatures;
   bigRed: BigRedState;
+  /** Gold's one UTC hour (0–23) in which the creator leg is not charged —
+   *  the window the Gold panel's "Save window" edits (set_gold_hour /
+   *  setGoldHour, creator-signed). null = not a Gold launch. Optional only
+   *  because the DEMO fixtures predate it; the server fill always sets it. */
+  goldHourUtc?: number | null;
+  /** Registry key of the paired asset (src/lib/launchpad/quoteAssets.ts);
+   *  the STOCK chip keys off isEquityQuote(quoteAssetKey). null = the row
+   *  predates the column. Optional for the same fixture reason. */
+  quoteAssetKey?: string | null;
   /** Pool exists only post-graduation. */
   pool: PoolState | null;
 }

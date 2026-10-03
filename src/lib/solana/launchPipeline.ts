@@ -30,6 +30,15 @@ import { Keypair } from "@solana/web3.js";
 import type { UseSigmaApi } from "./useSigma";
 import { TxError } from "./useSigma";
 import { buildWhitelistRoot, toHex } from "@/lib/launchpad/merkleWhitelist";
+import { isMarketingProgramConfigured, isPaperhandsProgramConfigured } from "@/lib/marketing/pda";
+import { readSolUsdSync } from "@/lib/launchpad/useSolUsd";
+import { bigRedTargetLamportsForMcap } from "@/lib/launchpad/bigRed";
+import { BIG_RED_BUYBACK_BPS_MAX, BIG_RED_BUYBACK_BPS_MIN } from "./programs";
+
+// Re-exported for the create form, which deliberately does not import
+// @solana/web3.js (programs.ts does) and must render the same bounds the
+// instruction is checked against here.
+export { BIG_RED_BUYBACK_BPS_MAX, BIG_RED_BUYBACK_BPS_MIN };
 
 export type LaunchPipelineStep =
   | "building-whitelist"
@@ -38,6 +47,9 @@ export type LaunchPipelineStep =
   | "uploading-banner"
   | "writing-metadata"
   | "signing-tx"
+  /** Big Red only: the configure_big_red SECOND transaction, after the launch
+   *  confirmed and before the metadata write (spec §1.3). */
+  | "configuring-big-red"
   | "complete";
 
 export interface LaunchPipelineInput {
@@ -72,12 +84,23 @@ export interface LaunchPipelineInput {
    *  Degen-aware path. */
   degenMode: boolean;
   /** Creator feature toggles from the Create New Coin cue cards.
-   *  Persisted on the metadata row; each gates a mechanic we build
-   *  separately. On-chain create is unchanged. */
+   *  Persisted on the metadata row. `cashback` / `gold` / `bigRedButton` are
+   *  the D1 destination radio — exactly one is true — and two of them change
+   *  the on-chain create: `gold` → `create_launch_gold`; `bigRedButton` → a
+   *  `configure_big_red` second transaction after the launch confirms. */
   features: LaunchFeatureFlags;
-  /** Big Red trigger config — present only when features.bigRedButton
-   *  is true. Persisted so the buyback can fire later. */
+  /** Gold's fee-free hour, UTC 0–23. Required when `features.gold`; sent on
+   *  chain in create_launch_gold and persisted as `goldHourUtc`. */
+  goldHourUtc?: number;
+  /** Big Red config — present only when features.bigRedButton is true.
+   *  Sent to configure_big_red right after the launch and persisted so the
+   *  dashboard and the keeper can read it back. */
   bigRed?: BigRedConfig;
+  /** The Pairing step's selection — a `quoteAssets.ts` registry key,
+   *  persisted so the stock badge has data (spec §5, D6). The create
+   *  instruction takes no quote mint today, so this is a record of the
+   *  choice, not an on-chain argument. */
+  quoteAssetKey?: string;
   /** Whitelist-Only Bonding Curve config — present only when
    *  features.whitelistBondingCurve is true (Presale/PUMP_MAX only).
    *  Persisted so the buy gate + auto-graduate cron can read it. */
@@ -95,6 +118,14 @@ export interface LaunchPipelineInput {
    *  and Sigma surfaces refuse buys until it passes (app-layer policy —
    *  the program has no time logic). 0/undefined = opens immediately. */
   launchTimerHours?: number;
+  /** Marketing allocation, in bps of the curve supply (1–2000; 0/undefined =
+   *  none). Solana only (spec §3). When set, the on-chain create is
+   *  `create_launch_marketing` on a hooked Token-2022 mint instead of
+   *  `create_launch`: the launchpad mints TOTAL_SUPPLY × bps / 10_000 into
+   *  the marketing vault at creation, so nothing is funded later. The same
+   *  value goes to /api/launchpad/metadata, which registers the
+   *  MarketingCampaign row the leaderboard and the poll read. */
+  marketingAllocationBps?: number;
 }
 
 export interface AgentPersonaConfig {
@@ -108,10 +139,14 @@ export interface AgentPersonaConfig {
 
 export interface LaunchFeatureFlags {
   tokenizedAgent: boolean;
+  /** The plain default: the creator leg routes to the creator. Nothing on
+   *  chain beyond the launchpad's existing path (spec §1.1). */
   cashback: boolean;
+  /** Creator leg reflected to enrolled holders, one fee-free hour a day
+   *  (spec §1.2). Solana: a Token-2022 mint with the sigma-gold hook. */
+  gold: boolean;
   pairUsdc: boolean;
   bigRedButton: boolean;
-  goldenHour: boolean;
   /** Presale-only: gate bonding-curve buys to a creator-set @handle
    *  allowlist. */
   whitelistBondingCurve: boolean;
@@ -127,19 +162,46 @@ export interface WhitelistConfig {
 
 export interface BigRedConfig {
   mode: "TARGET_MCAP" | "MANUAL";
-  /** USD market cap that auto-fires the buyback (TARGET_MCAP mode).
-   *  Null in MANUAL mode. */
+  /** USD market cap (fully diluted) that auto-fires the buyback (TARGET_MCAP
+   *  mode). Null in MANUAL mode. Converted when the launch is signed to the
+   *  program's `target_sol` — POOL RESERVES, not a cap — at the live rate and
+   *  through the pool's graduation geometry (`bigRedTargetLamportsForMcap`). */
   targetMcapUsd: number | null;
+  /** Buyback / liquidity split, 2000–8000 bps (spec §1.3, D5). Written on
+   *  chain by configure_big_red and persisted as `bigRedBuybackBps`. */
+  buybackBps: number;
 }
+
+/** The metadata route's verdict on the marketing campaign registration
+ *  (`marketing: { registered, reason? }`). `MarketingCampaign.ticker` is the
+ *  unique key while `TokenLaunch.ticker` is not, so a launch can succeed and
+ *  its campaign still be refused (TICKER_TAKEN) — a 200 the form must read. */
+export type MarketingRegistration = { registered: boolean; reason?: string };
 
 export interface LaunchPipelineResult {
   /** Non-null when the on-chain create SUCCEEDED but the metadata POST did
    *  not. The launch exists; its details will be filled in by the indexer. */
   metadataFailed?: string | null;
+  /** null/undefined = unknown: the metadata POST never returned a 200 body,
+   *  or the body carried no verdict. Never invent "registered" from that. */
+  marketing?: MarketingRegistration | null;
   mint: string;
   signature: string;
   imageUrl: string | null;
   bannerUrl: string | null;
+  /** Marketing launches only, when `firstBuySol > 0`: the first buy is a
+   *  SECOND transaction (the hooked launch plus a buy exceeds the 1,232-byte
+   *  packet), so it reports separately — its signature, or the error it
+   *  failed with. The launch above it succeeded either way; a form that
+   *  shows this must not read a failed buy as a failed launch. Absent on the
+   *  plain paths, where the first buy is atomic with the create. */
+  firstBuy?: { signature: string } | { error: string; code: string };
+  /** Big Red only: the configure_big_red SECOND transaction's outcome — its
+   *  signature, or the error it failed with. Same contract as `firstBuy`:
+   *  the launch above it landed either way, so this is reported, never
+   *  thrown. On failure the vault is not yet armed and nothing accrues to it
+   *  until the creator configures it from the dashboard; the form says so. */
+  bigRed?: { signature: string } | { error: string; code: string };
 }
 
 /** Media kind a launch asset can be, as detected server-side by the upload
@@ -161,6 +223,138 @@ export async function runFairLaunchPipeline(
       code: "NO_WALLET",
       message: "Wallet not connected. Connect your Sigma wallet first.",
     });
+  }
+
+  // ── Marketing allocation: refuse BEFORE a grinded mint is consumed ──
+  // A marketing launch names the marketing and paper-hands programs as
+  // accounts and derives PDAs under both, so neither may be the unconfigured
+  // sentinel. Checked here, ahead of step 1, because claiming a mint from the
+  // pool is not free to undo and the wallet prompt would otherwise be the
+  // first place the founder learns the feature is switched off here.
+  const marketingBps = input.marketingAllocationBps ?? 0;
+  if (marketingBps > 0) {
+    if (!isMarketingProgramConfigured()) {
+      throw new PipelineError({
+        step: "claiming-mint",
+        code: "MARKETING_NOT_DEPLOYED",
+        message:
+          "Marketing allocations are not available on this cluster yet: the " +
+          "sigma-marketing program is not configured (NEXT_PUBLIC_SIGMA_MARKETING_PROGRAM_ID). " +
+          "Turn the Marketing Allocation card off to launch without one.",
+      });
+    }
+    if (!isPaperhandsProgramConfigured()) {
+      throw new PipelineError({
+        step: "claiming-mint",
+        code: "PAPERHANDS_NOT_DEPLOYED",
+        message:
+          "Marketing allocations are not available on this cluster yet: the " +
+          "sigma-paperhands program is not configured (NEXT_PUBLIC_SIGMA_PAPERHANDS_PROGRAM_ID). " +
+          "Turn the Marketing Allocation card off to launch without one.",
+      });
+    }
+  }
+
+  // ── Gold: refuse what the chain would refuse, before a mint is consumed ──
+  // A Gold mint carries the sigma-gold transfer hook and a marketing mint the
+  // paper-hands one; a Token-2022 mint has exactly one, so the launchpad
+  // refuses the pair (spec D2a) — and so does the form, which disables each
+  // card while the other is on. Checked here too because the form is not the
+  // only possible caller and the chain's refusal would land after the wallet
+  // prompt. The hour bound is the program's own (`hour_utc <= 23`, BadHour).
+  // The gold program's "not configured on this cluster" refusal lives in
+  // useSigma.createGoldLaunch, which owns that program id, and throws a
+  // TxError before signing — surfaced through the signing-tx catch below.
+  const isGold = input.features.gold;
+  if (isGold) {
+    if (marketingBps > 0) {
+      throw new PipelineError({
+        step: "claiming-mint",
+        code: "GOLD_WITH_MARKETING",
+        message:
+          "Gold and Marketing Allocation can't share a launch on Solana — a mint carries " +
+          "one transfer hook and each needs its own. Turn one of them off.",
+      });
+    }
+    const h = input.goldHourUtc;
+    if (typeof h !== "number" || !Number.isInteger(h) || h < 0 || h > 23) {
+      throw new PipelineError({
+        step: "claiming-mint",
+        code: "GOLD_HOUR_INVALID",
+        message: "Pick the hour of the day (UTC 0–23) when Gold charges no creator fee.",
+      });
+    }
+  }
+
+  // ── Big Red: the second transaction's arguments, resolved up front ──
+  // configure_big_red(enabled, buyback_bps, target_sol) is sent right after
+  // the launch confirms (spec §1.3). Its inputs are validated HERE, before a
+  // grinded mint is claimed, because a refusal after the launch has landed
+  // would leave a live market with an unarmed vault — recoverable from the
+  // dashboard, but a worse place to learn about a bad slider value than the
+  // form. TARGET_MCAP: the creator typed a USD market cap; the program's
+  // threshold is `target_sol`, a u64 of LAMPORTS compared against the pool's
+  // SOL RESERVES when the keeper or anyone calls execute_big_red — and
+  // reserves are not a market cap. The conversion goes USD → SOL at the live
+  // rate the create form already prices with (spec §1.3, the same shared
+  // oracle cache), then through the pool's graduation geometry to the
+  // reserves figure that cap means (`bigRedTargetLamportsForMcap`, which
+  // records why the spot rate alone armed a $1M target at ≈ $284M). No rate
+  // → no honest conversion → refuse and say so; MANUAL needs none (target 0).
+  const bigRed = input.features.bigRedButton ? input.bigRed : undefined;
+  let bigRedTargetLamports = 0n;
+  if (bigRed) {
+    // The product's 20–80 (spec §1.3, D5), checked again here because this
+    // module is the last stop before configure_big_red and the form is not
+    // its only possible caller.
+    if (
+      !Number.isInteger(bigRed.buybackBps) ||
+      bigRed.buybackBps < BIG_RED_BUYBACK_BPS_MIN ||
+      bigRed.buybackBps > BIG_RED_BUYBACK_BPS_MAX
+    ) {
+      throw new PipelineError({
+        step: "claiming-mint",
+        code: "BIG_RED_BAD_SPLIT",
+        message: "Big Red's buyback share must be between 20% and 80%.",
+      });
+    }
+    if (bigRed.mode === "TARGET_MCAP") {
+      const usd = bigRed.targetMcapUsd;
+      if (typeof usd !== "number" || !Number.isFinite(usd) || usd <= 0) {
+        throw new PipelineError({
+          step: "claiming-mint",
+          code: "BIG_RED_NO_TARGET",
+          message: "Enter a target market cap for Big Red, or switch it to Manual trigger.",
+        });
+      }
+      const solUsd = readSolUsdSync();
+      if (solUsd === null || !Number.isFinite(solUsd) || solUsd <= 0) {
+        throw new PipelineError({
+          step: "claiming-mint",
+          code: "BIG_RED_NO_RATE",
+          message:
+            "Big Red's target needs the live SOL/USD rate to be set on chain, and it isn't " +
+            "available right now. Switch Big Red to Manual trigger, or try again in a moment.",
+        });
+      }
+      const converted = bigRedTargetLamportsForMcap({
+        mcapUsd: usd,
+        solUsd,
+        // The minted supply is the cap's denominator: a marketing launch
+        // mints TOTAL_SUPPLY × bps / 10_000 more, so the same cap is fewer
+        // lamports per token. 0 on the plain create_launch path.
+        marketingAllocationBps: input.marketingAllocationBps ?? 0,
+      });
+      if (converted === null || converted <= 0n) {
+        throw new PipelineError({
+          step: "claiming-mint",
+          code: "BIG_RED_NO_TARGET",
+          message:
+            "Big Red's target market cap is too small to arm the auto-trigger. Raise it, or switch Big Red to Manual trigger.",
+        });
+      }
+      bigRedTargetLamports = converted;
+    }
   }
 
   // ── Step 1: claim a grinded mint ──────────────────────────
@@ -248,7 +442,12 @@ export async function runFairLaunchPipeline(
   // Typed rather than inferred: postMetadataOnce below closes over it, and an
   // implicit `any` from a `let` with no initialiser breaks that closure's
   // inference (TS7034).
-  let result: { signature: string; mint: string; tradingStartsAt?: number | null };
+  let result: {
+    signature: string;
+    mint: string;
+    tradingStartsAt?: number | null;
+    firstBuy?: LaunchPipelineResult["firstBuy"];
+  };
   // ⚠️ THE TIMER GOES TO THE PROGRAM, IN SECONDS.
   // It used to reach only /api/launchpad/metadata, which stamped a
   // `launchOpensAt` the chain knew nothing about: the program was the
@@ -259,7 +458,39 @@ export async function runFairLaunchPipeline(
   // LaunchCreateInline passes `launchTimerHours * 3600` to both chains.
   const delaySeconds = Math.round((input.launchTimerHours ?? 0) * 3600);
   try {
-    if (input.kind === "FAIR_LAUNCH") {
+    if (isGold) {
+      // ── THE GOLD PATH (spec §1.2, §3) ──
+      // create_launch_gold on a fresh Token-2022 mint carrying the sigma-gold
+      // transfer hook (authority None), the gold config + vault PDAs created
+      // by CPI with the hour pinned. Same kind / root / timer mapping as the
+      // other two paths; the first buy follows createMarketingLaunch's
+      // contract (a second transaction when requested, reported in
+      // `result.firstBuy`, never thrown). The hour was validated above.
+      result = await sigma.createGoldLaunch(mintKeypair, {
+        kind: input.kind,
+        whitelistRoot: input.kind === "PUMP_MAX" ? whitelistRoot : null,
+        delaySeconds,
+        firstBuySol: input.kind === "FAIR_LAUNCH" ? input.firstBuySol : 0,
+        hourUtc: input.goldHourUtc as number,
+      });
+    } else if (marketingBps > 0) {
+      // ── THE MARKETING PATH (spec §7.1) ──
+      // One transaction: create the Token-2022 mint with the paper-hands
+      // hook, initialise it with the market PDA as authority, then
+      // create_launch_marketing, which mints the curve's supply AND the
+      // allocation and revokes the authority. The mint keypair from the
+      // grinded pool signs the createAccount, so the vanity address is kept.
+      // Kind, root and timer map exactly as the plain path below; the first
+      // buy does NOT ride in this transaction (it would not fit the packet)
+      // and comes back in `result.firstBuy` as its own outcome.
+      result = await sigma.createMarketingLaunch(mintKeypair, {
+        kind: input.kind,
+        whitelistRoot: input.kind === "PUMP_MAX" ? whitelistRoot : null,
+        delaySeconds,
+        firstBuySol: input.kind === "FAIR_LAUNCH" ? input.firstBuySol : 0,
+        marketingBps,
+      });
+    } else if (input.kind === "FAIR_LAUNCH") {
       result = await sigma.createFairLaunch(
         mintKeypair,
         input.firstBuySol,
@@ -286,6 +517,40 @@ export async function runFairLaunchPipeline(
       code: "UNKNOWN",
       message: (e as Error).message,
     });
+  }
+
+  // ── Step 3b: Big Red — configure_big_red, the SECOND transaction ──
+  // (spec §1.3, D5). create_launch initialises BigRedState disabled with every
+  // field zero; this arms it: enabled, the creator's 20–80 split, and the
+  // SOL threshold (0 for MANUAL). Creator-signed, after the launch confirmed,
+  // because the launch transaction is already at the packet limit on the
+  // hooked paths and because configure_big_red is `has_one = creator` on a
+  // Market that must exist first.
+  //
+  // NOT thrown on failure, by the same rule as `firstBuy`: the coin is on
+  // chain and the creator's rent has moved. A thrown error here would report
+  // a failed launch that succeeded, and the retry it invites cannot re-create
+  // an `init`ed mint. The vault is simply not yet armed — configure_big_red
+  // can be sent again from the dashboard — and the form says exactly that.
+  // The metadata write below still runs with bigRedButton = true so the
+  // dashboard shows the Big Red panel the fix lives in.
+  let bigRedOutcome: LaunchPipelineResult["bigRed"];
+  if (bigRed) {
+    onStep?.("configuring-big-red");
+    try {
+      const cfg = await sigma.configureBigRed(mintPubkey, {
+        enabled: true,
+        buybackBps: bigRed.buybackBps,
+        // Lamports, as the instruction's `target_sol: u64` is (0 = MANUAL).
+        targetSol: bigRedTargetLamports,
+      });
+      bigRedOutcome = { signature: cfg.signature };
+    } catch (e) {
+      bigRedOutcome =
+        e instanceof TxError
+          ? { error: e.message, code: e.code }
+          : { error: (e as Error).message, code: "UNKNOWN" };
+    }
   }
 
   // ── Step 4: metadata write, AFTER the chain confirmed ─────
@@ -317,6 +582,9 @@ export async function runFairLaunchPipeline(
   // this write and the market has a whitelist_root on chain that nobody can
   // produce a proof against — an unbuyable launch, not merely an unlabelled one.
   let metadataFailed: string | null = null;
+  // The one 200 body the loop ever consumes (it breaks on the first ok), so
+  // this is the route's verdict on the campaign registration, or null.
+  let marketing: MarketingRegistration | null = null;
   const META_ATTEMPTS = 3;
   const META_BACKOFF_MS = 1200;
   for (let attempt = 0; attempt < META_ATTEMPTS; attempt++) {
@@ -325,7 +593,7 @@ export async function runFairLaunchPipeline(
     }
     try {
       onStep?.("writing-metadata");
-      await postMetadataOnce();
+      marketing = await postMetadataOnce();
       metadataFailed = null;
       break;
     } catch (e) {
@@ -360,8 +628,8 @@ export async function runFairLaunchPipeline(
     }
   }
 
-  async function postMetadataOnce() {
-    await postMetadata({
+  async function postMetadataOnce(): Promise<MarketingRegistration | null> {
+    return postMetadata({
       mint: mintPubkey.toBase58(),
       kind: input.kind,
       name: input.name,
@@ -377,11 +645,14 @@ export async function runFairLaunchPipeline(
       websiteUrl: input.socials.website,
       degenMode: input.degenMode,
       features: input.features,
-      bigRed: input.bigRed,
+      goldHourUtc: isGold ? input.goldHourUtc : undefined,
+      bigRed,
+      quoteAssetKey: input.quoteAssetKey,
       whitelist: input.whitelist,
       agent: input.agent,
       communityMinHoldRaw: input.communityMinHoldRaw,
       launchTimerHours: input.launchTimerHours,
+      marketingAllocationBps: input.marketingAllocationBps,
       // The open time AS THE CHAIN STAMPED IT. The route prefers this over its
       // own `Date.now() + hours` derivation — see /api/launchpad/metadata.
       tradingStartsAt: result.tradingStartsAt ?? undefined,
@@ -402,6 +673,9 @@ export async function runFairLaunchPipeline(
     imageUrl,
     bannerUrl,
     metadataFailed,
+    marketing,
+    ...(result.firstBuy ? { firstBuy: result.firstBuy } : {}),
+    ...(bigRedOutcome ? { bigRed: bigRedOutcome } : {}),
   };
 }
 
@@ -514,11 +788,14 @@ interface MetadataPayload {
   websiteUrl?: string;
   degenMode: boolean;
   features: LaunchFeatureFlags;
+  goldHourUtc?: number;
   bigRed?: BigRedConfig;
+  quoteAssetKey?: string;
   whitelist?: WhitelistConfig;
   agent?: AgentPersonaConfig;
   communityMinHoldRaw?: string;
   launchTimerHours?: number;
+  marketingAllocationBps?: number;
   /** `Market.trading_starts_at`, unix seconds, as the PROGRAM stamped it.
    *  Omitted when the read-back failed, which the route must treat as unknown
    *  rather than re-derive from `launchTimerHours`. */
@@ -549,12 +826,21 @@ interface MetadataWire {
   websiteUrl: string | undefined;
   degenMode: boolean | undefined;
   tokenizedAgent: boolean | undefined;
+  /** The D1 destination, as three flags of which exactly one is true. The
+   *  legacy `goldenHour` column is read-only now and is not sent: a new
+   *  launch's hour lives in `goldHourUtc` under `gold` (spec §5). */
   cashback: boolean | undefined;
+  gold: boolean | undefined;
+  goldHourUtc: number | undefined;
   pairUsdc: boolean | undefined;
   bigRedButton: boolean | undefined;
-  goldenHour: boolean | undefined;
   bigRedMode: string | undefined;
   bigRedTargetMcapUsd: number | undefined;
+  /** 2000–8000 when Big Red is the destination — the split configure_big_red
+   *  was sent; the dashboard reads the chain, this is the row's copy. */
+  bigRedBuybackBps: number | undefined;
+  /** The Pairing step's registry key, so the stock badge has data (D6). */
+  quoteAssetKey: string | undefined;
   whitelistBondingCurve: boolean | undefined;
   whitelistHandles: string[] | undefined;
   customGraduationAt: string | undefined;
@@ -564,6 +850,7 @@ interface MetadataWire {
   agentRevenueSharePct: number | undefined;
   communityMinHoldRaw: string | undefined;
   launchTimerHours: number | undefined;
+  marketingAllocationBps: number | undefined;
   /** `Market.trading_starts_at`, unix seconds, as the program stamped it. */
   tradingStartsAt: number | undefined;
   createTxSig: string | undefined;
@@ -571,7 +858,9 @@ interface MetadataWire {
   whitelistRoot: string | undefined;
 }
 
-async function postMetadata(payload: MetadataPayload): Promise<void> {
+/** Resolves to the route's `marketing` verdict on success (null when the 200
+ *  body carried none — e.g. the update path), throws on any non-2xx. */
+async function postMetadata(payload: MetadataPayload): Promise<MarketingRegistration | null> {
   const wire: MetadataWire = {
         mint: payload.mint,
         kind: payload.kind,
@@ -589,11 +878,14 @@ async function postMetadata(payload: MetadataPayload): Promise<void> {
         degenMode: payload.degenMode,
         tokenizedAgent: payload.features.tokenizedAgent,
         cashback: payload.features.cashback,
+        gold: payload.features.gold,
+        goldHourUtc: payload.goldHourUtc,
         pairUsdc: payload.features.pairUsdc,
         bigRedButton: payload.features.bigRedButton,
-        goldenHour: payload.features.goldenHour,
         bigRedMode: payload.bigRed?.mode,
         bigRedTargetMcapUsd: payload.bigRed?.targetMcapUsd ?? undefined,
+        bigRedBuybackBps: payload.bigRed?.buybackBps,
+        quoteAssetKey: payload.quoteAssetKey,
         whitelistBondingCurve: payload.features.whitelistBondingCurve,
         whitelistHandles: payload.whitelist?.handles,
         customGraduationAt: payload.whitelist?.customGraduationAt ?? undefined,
@@ -603,6 +895,7 @@ async function postMetadata(payload: MetadataPayload): Promise<void> {
         agentRevenueSharePct: payload.agent?.revenueSharePct,
         communityMinHoldRaw: payload.communityMinHoldRaw,
         launchTimerHours: payload.launchTimerHours,
+        marketingAllocationBps: payload.marketingAllocationBps,
         // ⚠️ AND THIS IS THE THIRD SITE THE NOTE BELOW IS ABOUT. `tradingStartsAt`
         // is declared on MetadataPayload and passed by the caller; without it
         // named HERE the fetch would drop it and the route would fall back to
@@ -651,6 +944,13 @@ async function postMetadata(payload: MetadataPayload): Promise<void> {
           : `Metadata write failed: ${res.statusText}`),
     });
   }
+  // The 200 body is read for ONE field. An unparseable body is not a failed
+  // write — the row landed — so it degrades to "unknown", never to a throw.
+  const ok = await safeJson(res);
+  const m = ok?.marketing;
+  return m && typeof m.registered === "boolean"
+    ? { registered: m.registered, ...(typeof m.reason === "string" ? { reason: m.reason } : {}) }
+    : null;
 }
 
 /* ── Errors + helpers ────────────────────────────────────────── */
@@ -716,6 +1016,8 @@ interface ApiErrorBody {
   message?: string;
   code?: string;
   issues?: string[];
+  /** Present on the metadata route's 200 (spec §8.7); read by postMetadata. */
+  marketing?: { registered?: unknown; reason?: unknown } | null;
 }
 
 async function safeJson(res: Response): Promise<ApiErrorBody | null> {
@@ -751,6 +1053,8 @@ export function describeStep(step: LaunchPipelineStep): string {
       return "Building the allowlist…";
     case "signing-tx":
       return "Sign the on-chain create transaction…";
+    case "configuring-big-red":
+      return "Sign the Big Red configuration…";
     case "complete":
       return "Launch confirmed on-chain.";
   }

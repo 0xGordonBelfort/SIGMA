@@ -1,0 +1,26 @@
+[package]
+name = "sigma-marketing"
+version = "0.1.0"
+description = "Sigma marketing allocation — a share of a coin's supply minted into a campaign vault at launch, claimable at once against a merkle snapshot of X engagement, with a paper-hands tax on early sells enforced by the sigma-paperhands transfer hook"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "sigma_marketing"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+anchor-lang = { version = "0.31.1", features = ["init-if-needed"] }
+anchor-spl = "0.31.1"
+# The hook program this crate CPIs: `init_allocation` writes the mint's
+# validation account, `claim` enrolls the claimant, `pay_paper_hands_tax`
+# records the allowance. One direction only — the hook reads our Allocation
+# by offset and never depends back on us (a cycle is not expressible).
+sigma-paperhands = { path = "../sigma-paperhands", features = ["cpi"] }

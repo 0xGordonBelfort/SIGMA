@@ -215,7 +215,13 @@ export function buildSwapInstruction(args: {
 }): TransactionInstruction {
   const [config] = deriveDexConfig();
   const [pool] = deriveDexPool(args.mint);
-  const poolToken = deriveDexPoolVault(args.mint, pool);
+  // The pool vault is the pool PDA's ATA, and an ATA address depends on the
+  // token program (see deriveDexPoolVault). This used to omit the argument,
+  // so a Token-2022 pool got the LEGACY-derived address here while the
+  // liquidity builders below derived the right one — a swap on such a pool
+  // failed the `associated_token::` constraint naming pool_token. Legacy
+  // pools are unchanged: the default is the same program the omission chose.
+  const poolToken = deriveDexPoolVault(args.mint, pool, args.tokenProgram ?? TOKEN_PROGRAM_ID);
   const q = args.quote ?? null;
   return new TransactionInstruction({
     programId: DEX_PROGRAM_ID,

@@ -68,7 +68,23 @@ const { stripComments } = require("./lib/strip-comments.mjs") as {
 
 const ROOT = path.resolve(__dirname, "..");
 const VERBOSE = process.argv.includes("--verbose");
-const IDL_NAMES = ["sigma_launchpad", "sigma_dex", "bounty_escrow", "prediction_escrow"];
+// Every program the workspace builds. A name here and no IDL on disk is a
+// FAILURE (below), which is why this stays a list rather than a readdir: a
+// program that silently fell out of the build would otherwise take its call
+// sites out of the check with it. `sigma_marketing` and `sigma_paperhands`
+// share instruction names with older programs (`claim`, `sweep`), so without
+// them here their callers were being judged against prediction_escrow's IDL.
+const IDL_NAMES = [
+  "sigma_launchpad",
+  "sigma_dex",
+  "bounty_escrow",
+  "prediction_escrow",
+  "sigma_marketing",
+  "sigma_paperhands",
+  // Gold shares `claim` with sigma_marketing and prediction_escrow and
+  // `initialize` with nothing — listed for the same reason as the two above.
+  "sigma_gold",
+];
 
 let failures = 0;
 const fail = (where: string, msg: string, detail?: string) => {

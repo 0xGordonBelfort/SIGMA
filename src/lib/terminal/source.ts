@@ -164,14 +164,35 @@ export interface TerminalApiToken {
     comments: number;
   };
 
-  // product features (glowing icon row)
+  // product features (glowing icon row) — RAW flags off the TokenLaunch row,
+  // never hashed. One pure resolver (src/lib/launchpad/badges.ts) turns them
+  // into the badge set: `bigRed` if set, else `gold` if gold || goldenHour
+  // (the legacy standalone card), else Cashback — the plain default, which is
+  // also what an all-false legacy row reads as.
   features: {
     cashback: boolean;
+    /** Gold — the merged Holders + Golden Hour contract. */
+    gold: boolean;
     bigRed: boolean;
+    /** LEGACY standalone Golden Hour card; the resolver folds it into Gold. */
     goldenHour: boolean;
     tokenizedAgent: boolean;
+    /** A MarketingCampaign row is attached (relation presence, loaded by the
+     *  board route's include). */
+    marketing: boolean;
     pairUsdc: boolean;
   };
+  /** Gold's one UTC hour (0–23) in which the creator leg is not charged.
+   *  null = not a Gold launch. */
+  goldHourUtc?: number | null;
+  /** Big Red's buyback/liquidity split in bps (2000–8000) as recorded at
+   *  launch. null = Big Red off, or the split was never recorded — a reader
+   *  shows "—", never 50%. The chain's BigRedState is the authority. */
+  bigRedBuybackBps?: number | null;
+  /** Registry key of the paired asset (src/lib/launchpad/quoteAssets.ts);
+   *  the stock chip keys off isEquityQuote(quoteAssetKey). null = the row
+   *  predates the column (display as the chain's native coin). */
+  quoteAssetKey?: string | null;
 
   // coin community (Pump.fun "Coin Communities" style)
   community?: {
@@ -304,7 +325,16 @@ export function mapApiTokenToEntry(
         ? api.priceSeries
         : Array.from({ length: 24 }, () => 0.5),
     userLiquidityUsd: api.userLiquidityUsd ?? 0,
-    features: { ...api.features },
+    // The board route serializes `quoteAssetKey` BESIDE `features`, not inside
+    // it (api/terminal/board/route.ts), while every surface — TerminalTokenRow,
+    // TokenTradingView — hands `entry.features` to resolveTokenBadges and reads
+    // the STOCK chip off `stockPair`. A bare spread of `api.features` therefore
+    // dropped the key one hop before the resolver, and a STRCX-paired launch
+    // showed STOCK when deep-linked (terminalEntryFromLaunch carries it) and
+    // nothing when opened from the board. Fold it here so the live board reads
+    // the same data path as every other surface (spec §6.1); null stays null —
+    // a row that predates the column displays as the chain's native coin.
+    features: { ...api.features, quoteAssetKey: api.quoteAssetKey ?? null },
     twitterUrl: terminalLinks.twitter(api.creator.handle, api.creator.twitterUrl),
   };
 }

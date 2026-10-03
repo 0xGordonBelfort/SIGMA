@@ -116,11 +116,26 @@ export const TERMINAL_FIELD_MAP: TerminalFieldMapping[] = [
   { entryField: "twitterUrl", bubble: "X / Twitter link (popover)", service: "sigma-db", endpoint: "board", responsePath: "creator.twitterUrl", transform: "fallback https://x.com/<handle>" },
 
   // ── Product features (glowing icon row) ──────────────────────────
-  { entryField: "features.cashback", bubble: "Cashback feature icon", service: "sigma-db", endpoint: "board", responsePath: "features.cashback", transform: "boolean" },
-  { entryField: "features.bigRed", bubble: "Big Red feature icon", service: "sigma-db", endpoint: "board", responsePath: "features.bigRed", transform: "boolean" },
-  { entryField: "features.goldenHour", bubble: "Golden Hour feature icon", service: "sigma-db", endpoint: "board", responsePath: "features.goldenHour", transform: "boolean" },
-  { entryField: "features.tokenizedAgent", bubble: "Tokenized Agent feature icon", service: "sigma-db", endpoint: "board", responsePath: "features.tokenizedAgent", transform: "boolean" },
-  { entryField: "features.pairUsdc", bubble: "USDC pair feature icon", service: "sigma-db", endpoint: "board", responsePath: "features.pairUsdc", transform: "boolean" },
+  // RAW flags off TokenLaunch — never hashed. The badge resolver
+  // (src/lib/launchpad/badges.ts) picks the one contract glyph: bigRed, else
+  // gold || goldenHour → Gold, else Cashback (the plain default).
+  { entryField: "features.cashback", bubble: "Cashback contract glyph (the plain default)", service: "sigma-db", endpoint: "board", responsePath: "features.cashback", transform: "boolean; resolver derives Cashback for an all-false legacy row" },
+  { entryField: "features.gold", bubble: "Gold contract glyph (reflections + daily hour)", service: "sigma-db", endpoint: "board", responsePath: "features.gold", transform: "boolean" },
+  { entryField: "features.bigRed", bubble: "Big Red contract glyph", service: "sigma-db", endpoint: "board", responsePath: "features.bigRed", transform: "boolean" },
+  { entryField: "features.goldenHour", bubble: "LEGACY standalone Golden Hour — folded into the Gold glyph", service: "sigma-db", endpoint: "board", responsePath: "features.goldenHour", transform: "boolean; resolver reads it as gold" },
+  { entryField: "features.tokenizedAgent", bubble: "Tokenized Agent glyph", service: "sigma-db", endpoint: "board", responsePath: "features.tokenizedAgent", transform: "boolean" },
+  { entryField: "features.marketing", bubble: "Marketing Allocation glyph", service: "sigma-db", endpoint: "board", responsePath: "features.marketing", transform: "boolean — MarketingCampaign relation present (board include)" },
+  { entryField: "features.pairUsdc", bubble: "USDC pair feature icon", service: "sigma-db", endpoint: "board", responsePath: "features.pairUsdc", transform: "boolean; superseded by quoteAssetKey for the pair's truth" },
+
+  // ── Token-side contract fields (docs/TOKEN_CONTRACTS_SPEC.md §5) ────
+  // On the wire today. `quoteAssetKey` binds to `features.quoteAssetKey` —
+  // it rides OUTSIDE `features` on the wire but the surfaces read it off the
+  // entry's feature object (resolveTokenBadges), so the mapper folds it in.
+  // The other two have no TerminalEntry field yet; entryField names the
+  // intended binding. null is "not recorded" on every one — never a default.
+  { entryField: "goldHourUtc", bubble: "Gold hour window (UTC) in the token popover", service: "sigma-db", endpoint: "board", responsePath: "goldHourUtc", transform: "verbatim; null → not Gold" },
+  { entryField: "bigRedBuybackBps", bubble: "Big Red split readout (buyback / liquidity)", service: "sigma-db", endpoint: "board", responsePath: "bigRedBuybackBps", transform: "bps/100 → %; null → '—', never 50" },
+  { entryField: "features.quoteAssetKey", bubble: "STOCK chip (one generic badge when the registry class is equity)", service: "sigma-db", endpoint: "board", responsePath: "quoteAssetKey", transform: "folded into features by mapApiTokenToEntry; isEquityQuote(key) (src/lib/launchpad/quoteClass.ts); null → native coin" },
 
   // ── Interactions (not bubbles, but wired to contract/token) ──────
   { entryField: "onOpen(entry)", bubble: "Card click → LaunchDetailModal", service: "derived", endpoint: "—", responsePath: "(entry.launch)", transform: "modal reads launch built from this token" },
