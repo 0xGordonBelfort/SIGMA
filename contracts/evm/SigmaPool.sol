@@ -49,7 +49,9 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// ============================================================================
 ///     creator  0.60%  ( 60 bps) -> claimable, in ETH
 ///     lp       0.20%  ( 20 bps) -> STAYS IN THE POOL, growing every share
-///     referral 0.10%  ( 10 bps) -> claimable by the referrer named per-swap
+///     referral 0.10%  ( 10 bps) -> claimable by the LAUNCH TEAM WALLET the
+///                                  creator named at creation — not by anyone
+///                                  a swapper names. See _resolvedReferrer.
 ///     house    0.40%  ( 40 bps) -> Sigma treasury
 ///                        ------
 ///     total    1.30%  (130 bps)
@@ -68,6 +70,34 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// returns to the creator (0.70%), so a trader passing their own address gains
 /// nothing. House is a function of the fee alone, never of what a caller
 /// passed. See _routeFee.
+///
+/// ============================================================================
+/// ⚠️ THE TEAM WALLET IS THE MARKET'S, NOT THE SWAPPER'S (D8)
+/// ============================================================================
+/// THE REFERRER ARGUMENT ON BOTH SWAPS IS RETIRED AND IGNORED. This pool used
+/// to honour whatever address the sender of the swap put in that argument, and
+/// that is how a team wallet FAILED TO SURVIVE GRADUATION: the creator named it
+/// once on the curve (`setLaunchReferral`), every bonding trade paid it, and
+/// then the market migrated here and the next trader's word won. 10 bps of the
+/// CREATOR's leg — on a market the creator had already delegated, in public,
+/// to a partner who had already promoted the launch — could be pointed at any
+/// address by anybody, every swap, with no badge check anywhere in the path.
+///
+/// The only referrer this pool honours is now the one the curve recorded at
+/// creation: `referralWallet(token)` on the launchpad. The caller's argument
+/// changes nothing in either state —
+///   · team wallet named -> that wallet takes the 10 bps;
+///   · none named        -> the creator keeps their whole 0.70%.
+/// The argument stays in the ABI, ignored, exactly as the curve kept it on
+/// `buy`/`sell` for the same reason — see _resolvedReferrer.
+///
+/// THE SOLANA SIDE OF THIS RULE HAS A CASE EVM DOES NOT. sigma-dex's Tier 2
+/// pools are permissionless and created with `creator = Pubkey::default()`:
+/// they are not Sigma-launched, they have no recorded team wallet, and their
+/// per-trade referrer is deliberately left alone. There is no such pool here —
+/// the constructor rejects a zero `creator_` — so this contract needs no
+/// branch for it, which is the same thing _routeFee already says about the
+/// creatorless fold.
 ///
 /// ⚠️ THIS BLOCK PREVIOUSLY SAID NO REFERRER MADE HOUSE TAKE 0.50%. That was
 /// the implemented behaviour and it was the defect: Sigma realised 50 bps and
@@ -447,12 +477,22 @@ contract SigmaPool {
     /* ── Swaps ─────────────────────────────────────────────────────────── */
 
     /// @notice Buy tokens with ETH.
-    /// @param referrer The creator's team wallet, which takes the 0.10% slice
-    ///        of their own leg. Pass address(0) for none; the slice then stays
-    ///        with the creator, who keeps their full 0.70%. Passing your own
-    ///        address folds the same way — see `_routeFee`. House is 0.40%
-    ///        either way.
-    function swapQuoteForToken(uint256 minTokensOut, address referrer)
+    ///
+    /// ⚠️ THE THIRD ARGUMENT IS RETIRED AND IGNORED (D8). It used to name a
+    /// per-trade referrer who took the 10 bps. The slice now goes to the team
+    /// wallet the creator recorded at creation, or stays with the creator if
+    /// they recorded none — never to an address a swapper passes. Whatever is
+    /// put here changes nothing; see `_resolvedReferrer`. House is 0.40% either
+    /// way.
+    ///
+    /// KEPT IN THE SIGNATURE RATHER THAN REMOVED, and UNNAMED, both for the
+    /// reasons the curve's `buy` gives: dropping it moves the selector, and a
+    /// short call to a missing selector hits `receive()` or reverts with NO
+    /// DATA, which surfaces as a bare failure with nothing to read. The name is
+    /// commented out because solc is right that it is unused — that unusedness
+    /// is the point, and it is load-bearing here: with no `referrer` in scope,
+    /// an edit that re-routes the slice to a caller's word cannot compile.
+    function swapQuoteForToken(uint256 minTokensOut, address /* referrer */ )
         external
         payable
         nonReentrant
@@ -471,12 +511,15 @@ contract SigmaPool {
         if (out == 0) revert ZeroAmount();
         if (out < minTokensOut) revert SlippageExceeded();
 
-        uint256 lpCut = _routeFee(fee, referrer);
+        // ONE resolution, TWO readers — the splitter and the Gold reversal, so
+        // the debit cannot be taken from a different party than the credit.
+        address paidReferrer = _resolvedReferrer();
+        uint256 lpCut = _routeFee(fee, paidReferrer);
         // Gold, inside the hour: the creator leg the splitter just credited
         // comes back to the buyer. The fill above was priced on the FULL fee,
         // so `out` is what any other buyer gets; only what this one keeps
         // changes. Zero on every other pool.
-        uint256 waived = _takeBackGoldLeg(fee, referrer);
+        uint256 waived = _takeBackGoldLeg(fee, paidReferrer);
         reserveQuote += inAfterFee + lpCut;
         reserveToken -= out;
 
@@ -488,12 +531,16 @@ contract SigmaPool {
     }
 
     /// @notice Sell tokens for ETH.
-    /// @param referrer The creator's team wallet, which takes the 0.10% slice
-    ///        of their own leg. Pass address(0) for none; the slice then stays
-    ///        with the creator, who keeps their full 0.70%. Passing your own
-    ///        address folds the same way — see `_routeFee`. House is 0.40%
-    ///        either way.
-    function swapTokenForQuote(uint256 tokensIn, uint256 minQuoteOut, address referrer)
+    ///
+    /// ⚠️ THE FOURTH ARGUMENT IS RETIRED AND IGNORED (D8), exactly as on the
+    /// buy side — see there for why the slice moved to the recorded team wallet
+    /// and why the slot is kept and unnamed. Retiring it on `swapQuoteForToken`
+    /// alone would leave half of production volume redirectable while every
+    /// assertion about the other half passed: the two paths share `_routeFee`,
+    /// and one of them still honouring a caller's word is how an integrator
+    /// learns the wrong rule from the ABI. The same mistake the curve's own
+    /// `sell` comment records.
+    function swapTokenForQuote(uint256 tokensIn, uint256 minQuoteOut, address /* referrer */ )
         external
         nonReentrant
         returns (uint256 out)
@@ -530,12 +577,14 @@ contract SigmaPool {
         out = gross - fee;
         if (out < minQuoteOut) revert SlippageExceeded();
 
-        uint256 lpCut = _routeFee(fee, referrer);
+        // Resolved once and handed to both, as on the buy side.
+        address paidReferrer = _resolvedReferrer();
+        uint256 lpCut = _routeFee(fee, paidReferrer);
         // Gold, inside the hour: the seller is paid the creator leg together
         // with the net quote — it was cut from THEIR gross and nobody keeps
         // it. The floor above was checked on the net figure, so this only
         // ever pays more than was promised.
-        uint256 waived = _takeBackGoldLeg(fee, referrer);
+        uint256 waived = _takeBackGoldLeg(fee, paidReferrer);
         reserveToken += tokensIn;
         // The pool gives up `gross` and keeps the LP leg, exactly mirroring the
         // buy side.
@@ -813,6 +862,21 @@ contract SigmaPool {
 
     /* ── Views ─────────────────────────────────────────────────────────── */
 
+    /// @notice The ONE address this pool will ever pay the 0.10% slice to: the
+    ///         team wallet the creator named on the curve at creation, or
+    ///         address(0) when they named none and the creator keeps the whole
+    ///         0.70%.
+    ///
+    /// @dev    Exposed because the pool's referrer ARGUMENT no longer answers
+    ///         this question and a client reading the ABI would otherwise have
+    ///         to guess which of the two surfaces is authoritative. A UI that
+    ///         shows "your team wallet earns 0.10% of every trade" reads it
+    ///         here for the AMM and `referralWallet(token)` on the curve, and
+    ///         the two are the same storage slot.
+    function launchTeamWallet() public view returns (address) {
+        return _launchTeamWallet();
+    }
+
     /// @dev On a Gold pool inside the hour `fee` is what the buyer actually
     ///      keeps paying; the waived leg comes back to them and is not part of
     ///      the fill, so `out` is unchanged. Zero adjustment everywhere else.
@@ -835,10 +899,118 @@ contract SigmaPool {
 
     /* ── Internals ─────────────────────────────────────────────────────── */
 
+    /// @dev The launch team wallet recorded for THIS pool's token, read live
+    ///      from the launchpad, or address(0) if there is none.
+    ///
+    ///      ⚠️ READ FROM THE CURVE, NOT PUSHED AT seed(). The curve already
+    ///      hands this pool `creatorLegRecipient` at seed() and the obvious
+    ///      symmetry would be a fourth argument beside it. It is the wrong
+    ///      choice here, for a reason specific to this field:
+    ///      `setLaunchReferral` has NO LIFECYCLE GATE — it is deliberately
+    ///      callable on a graduated, finalized, migrated market, because the
+    ///      post-launch transaction can fail on its own and a creator must be
+    ///      able to retry it (see that function). A value pushed at seed()
+    ///      would be blind to exactly that retry, and `seed()` is one-shot, so
+    ///      the delegation could never arrive: the creator would have named a
+    ///      partner the curve honoured, the pool would pay the creator
+    ///      instead, and nothing on chain could correct it. Reading the slot
+    ///      means the pool and the curve cannot disagree about who the partner
+    ///      is, in any order of operations.
+    ///
+    ///      It also keeps the handover ABI still. `ISigmaPool.seed`'s three
+    ///      arguments and the exact expression the curve calls it with are
+    ///      pinned by scripts/verify-bigred.mjs §C4, which also refuses a
+    ///      second `seed(` call site — so a fourth parameter is a change to
+    ///      SigmaBondingCurve.sol, to the interface, to that gate, and to
+    ///      every already-deployed pool's view of its own launchpad.
+    ///
+    ///      GAS, MEASURED AND NOT ESTIMATED: +5,693 on swapQuoteForToken and
+    ///      +5,669 on swapTokenForQuote (forge --gas-report, minimum case),
+    ///      which is the 2,600 cold-account charge, the curve's own 2,100 cold
+    ///      SLOAD and about 1k of encode/decode. A pushed copy would be one
+    ///      cold SLOAD here, ~2,100, so the live read costs roughly 3.6k more
+    ///      per swap — about 2% of a 180k swap. That is the price of the
+    ///      correctness above, paid by the trader, and it is worth it: the
+    ///      alternative mispays a creator's partner for the life of the market.
+    ///      Not cached either: a cache costs a 20k SSTORE on first read and
+    ///      reintroduces the staleness window this read exists to remove.
+    ///
+    ///      ⚠️ A STATICCALL, NOT AN INTERFACE, FOR THE REASON `_goldWaived`
+    ///      GIVES AT LENGTH: this file must declare exactly ONE top-level
+    ///      contract, because scripts/evm/verify-attestation.mjs §5 plants a
+    ///      shadow copy under contracts/evm/mocks and requires the refusal to
+    ///      name "SigmaPool" — a second declaration collides first and sends
+    ///      that gate red for an unrelated reason.
+    ///
+    ///      FAILS CLOSED, like `_goldWaived`. A launchpad that does not answer
+    ///      `referralWallet(address)` — an EOA, or a pool deployed against
+    ///      something that is not this curve — returns empty returndata, which
+    ///      is treated as "no team wallet": the creator keeps their whole leg
+    ///      and no swap can revert on this read.
+    function _launchTeamWallet() private view returns (address) {
+        (bool ok, bytes memory ret) =
+            launchpad.staticcall(abi.encodeWithSignature("referralWallet(address)", token));
+        if (!ok || ret.length < 32) return address(0);
+        return abi.decode(ret, (address));
+    }
+
+    /// @dev The referrer the splitter is actually given — the market's own
+    ///      record, and NOTHING a caller supplied. On a Sigma-launched market,
+    ///      which on EVM is every market since the constructor rejects a zero
+    ///      `creator_`, there are exactly two states and the caller's word
+    ///      reaches neither:
+    ///
+    ///        · a team wallet is recorded -> that wallet takes the 10 bps,
+    ///          whatever the swapper passed, including a different address;
+    ///        · none is recorded          -> address(0), so `_routeFee` folds
+    ///          the slice into the creator's cut and they keep the whole 0.70%.
+    ///          A caller's word cannot create a payee out of nothing either.
+    ///
+    ///      ⚠️ IT TAKES NO ARGUMENT, AND THAT IS THE GUARD. The swaps' referrer
+    ///      slot is unnamed, so there is no `referrer` identifier in scope
+    ///      anywhere in this contract outside `_routeFee`'s own parameter — an
+    ///      edit that re-routes the slice to what a caller passed has nothing
+    ///      to name and does not compile. A resolver that ACCEPTED the caller's
+    ///      address and discarded it would make that same regression a
+    ///      one-character change.
+    ///
+    ///      ⚠️ AND THE SPLITTER IS LEFT ALONE ON PURPOSE. `_routeFee`'s body is
+    ///      pinned line by line by scripts/evm/harness-fee-split.mjs so that no
+    ///      second rate and no second DESTINATION can hide in it. Resolving the
+    ///      payee BEFORE the call leaves every one of those statements
+    ///      untouched: the fold, the credit, and `_takeBackGoldLeg`'s mirror of
+    ///      the fold all keep working, on one value. Both swaps hand the SAME
+    ///      resolved address to the splitter and to the Gold reversal, which is
+    ///      what keeps the reversal debiting the party that was credited — an
+    ///      in-hour swap underflows and reverts the moment those two disagree.
+    ///
+    ///      ⚠️ `_routeFee`'s `referrer == msg.sender` ARM NOW MEANS SOMETHING
+    ///      NARROWER THAN IT DID. It was an anti-gaming guard: a trader naming
+    ///      themselves to dodge their own fee got the slice folded back to the
+    ///      creator, so the dodge paid nothing. No caller can name anyone now,
+    ///      so the only way that arm fires is when the TEAM WALLET ITSELF is
+    ///      the swapper — and the slice then folds into the creator's cut for
+    ///      that trade. The creator leg is 70 bps either way, house is its own
+    ///      40 either way, and the trader pays 1.30% either way, so the fee
+    ///      model is untouched; it is 10 bps of one trade moving between two
+    ///      parties who are already partners. Left standing rather than removed
+    ///      because removing it would edit the pinned splitter body to change
+    ///      nothing a trader or Sigma can observe.
+    function _resolvedReferrer() private view returns (address) {
+        return _launchTeamWallet();
+    }
+
     /// @dev Credits the creator and house legs and RETURNS the LP leg, which
     ///      the caller folds back into the reserve. House takes the remainder
     ///      so integer division cannot strand wei in a contract nobody can
     ///      sweep — the lesson from the bonding curve's stalled LP reserve.
+    ///
+    ///      ⚠️ `referrer` HERE IS THE MARKET'S, NEVER THE CALLER'S. Both swaps
+    ///      resolve it through `_resolvedReferrer` first, so by the time this
+    ///      runs it is the team wallet the creator recorded at creation or
+    ///      address(0) — a swapper's argument has already been discarded. This
+    ///      body is pinned line by line and is unchanged by that: what moved is
+    ///      where the argument comes from, not what is done with it.
     function _routeFee(uint256 fee, address referrer) private returns (uint256 lpCut) {
         if (fee == 0) return 0;
         uint256 creatorCut = (fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS;
@@ -848,11 +1020,12 @@ contract SigmaPool {
         // The 10 bps is carved OUT OF the creator's 70, never out of Sigma's
         // 40, so when it cannot be paid it belongs back in the leg it was cut
         // from. Both arms fold it to the creator:
-        //   · msg.sender — a trader self-referring to dodge their own fee. The
-        //     slice returns to the creator it was carved from, so the trader
-        //     gains nothing and Sigma is untouched. Removing the incentive is
-        //     what makes this safe, rather than a guard that can be evaded.
-        //   · address(0) — no team wallet named, which is EVERY trade on a
+        //   · msg.sender — once an anti-gaming guard against a trader
+        //     self-referring to dodge their own fee. Since D8 no caller can
+        //     name anyone, so this can only fire when the recorded TEAM WALLET
+        //     is itself the swapper; the slice then stays inside the creator
+        //     leg for that trade. See _resolvedReferrer.
+        //   · address(0) — no team wallet recorded, which is EVERY trade on a
         //     pool whose creator has not delegated. The creator simply keeps
         //     their whole 70.
         //
@@ -875,11 +1048,12 @@ contract SigmaPool {
         // and must keep sweeping the slice to house there; this contract has
         // no equivalent case to preserve.
         //
-        // Neither arm catches a second wallet the trader controls. No chain
-        // can, short of a server-signed attestation. That forged case takes
-        // the slice that would otherwise have stayed with the creator — so the
-        // creator bears it, not Sigma, which is the right owner: it is their
-        // leg being delegated, and the exposure is bounded to one trade.
+        // Neither arm had to catch a second wallet the trader controls, and
+        // since D8 there is nothing to catch: the payee is the market's own
+        // record, so a trader holding a hundred addresses can name none of
+        // them. What the arms decide is only whether the slice sits with the
+        // creator or with the partner the creator chose, and both are inside
+        // the same 70 bps.
         if (referrer == msg.sender || referrer == address(0)) {
             creatorCut += referralCut;
             referralCut = 0;
@@ -953,6 +1127,14 @@ contract SigmaPool {
     ///      into the creator cut, which on a Gold pool is the token itself
     ///      (seed() made it the recipient). Each debit reverses a credit made
     ///      a moment ago in this call on the same fee, so none can underflow.
+    ///
+    ///      ⚠️ AND IT MUST BE HANDED THE SAME RESOLVED ADDRESS THE SPLITTER
+    ///      WAS. Since D8 the swaps call `_resolvedReferrer` once and pass the
+    ///      result to both. Passing the raw argument here while the splitter
+    ///      got the resolved one is precisely the credit/debit mismatch this
+    ///      comment warns about: on a market WITH a team wallet the splitter
+    ///      credits that wallet while this debits whoever the caller typed, and
+    ///      every in-hour swap underflows and reverts.
     ///
     ///      ⚠️ address(0) USED TO DEBIT `treasury` HERE, because the splitter
     ///      used to leak that slice into the house remainder. It folds to the

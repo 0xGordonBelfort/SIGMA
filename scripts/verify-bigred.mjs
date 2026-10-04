@@ -515,8 +515,12 @@ check(
   "and the floor is quote MINUS the band, not the band itself"
 );
 // The referrer argument is PINNED, not merely tolerated. The buyback has no
-// referrer, so address(0) folds the 0.10% referral leg into house, mirroring
-// Solana. A THIRD-PARTY address there would divert that leg on every firing,
+// referrer, so address(0) takes _routeFee's `creatorCut += referralCut` arm:
+// the 10 bps referral leg goes back inside the CREATOR's leg, which is where
+// it was carved from, so the creator's leg is whole at 70 bps and Sigma's
+// 40 bps is untouched. Solana mirrors that shape — an unreferred standard-tier
+// swap returns the slice to the creator, not to the treasury.
+// A THIRD-PARTY address there would divert that leg on every firing,
 // forever. Big Red's own address would not: _routeFee folds on
 // `referrer == msg.sender`, and msg.sender at the pool IS Big Red, so
 // address(this) is a self-referral that lands in the same place — SigmaBigRed

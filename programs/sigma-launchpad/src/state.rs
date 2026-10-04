@@ -112,15 +112,25 @@ pub struct Market {
     /// APPENDED after `bump`: the fork carries the same Market prefix with its
     /// own fields behind this one, and marketDecode.ts reads by OFFSET.
     pub last_activity_at: i64,
-    /// The referral + treasury legs, accrued across bonding and NOT paid out.
+    /// THE TREASURY LEG ALONE, accrued across bonding and NOT paid out.
     ///
-    /// ── WHY THESE ARE HELD BUT THE CREATOR'S IS NOT ──
+    /// This used to read "the referral + treasury legs", which was true of the
+    /// superseded four-leg split: the treasury was charged 50 bps and then
+    /// credited the 10 bps referral leg as well, because nothing else could
+    /// receive it. §1.6 moved the referral INSIDE the creator's leg, so the
+    /// treasury now simply charges its own 60 bps and this field accrues
+    /// `legs.treasury` and nothing else — see every writer, each of which adds
+    /// exactly `treasury_cut`. Sigma's take is therefore the same figure with
+    /// and without a partner.
+    ///
+    /// ── WHY THIS IS HELD BUT THE CREATOR'S LEG IS NOT ──
     /// Founder rule: during bonding the creator receives their share in real
     /// time; everything else is held until graduation and released then. So the
-    /// creator leg is transferred on every trade, while the LP leg
-    /// (lp_fee_reserve) and the protocol leg (this) accumulate in the Market
-    /// PDA. At graduation the LP leg is folded into the pool seed and this one
-    /// is paid to platform_treasury.
+    /// creator leg is transferred on every trade — and with it the partner's
+    /// slice of that leg, which is paid out in the same real time for the same
+    /// reason — while the LP leg (lp_fee_reserve) and the protocol leg (this)
+    /// accumulate in the Market PDA. At graduation the LP leg is folded into
+    /// the pool seed and this one is paid to platform_treasury.
     ///
     /// Like lp_fee_reserve it is tracked SEPARATELY from real_sol_reserves, so
     /// held fees can never push a market over the graduation threshold — that

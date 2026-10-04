@@ -41,8 +41,16 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// control), and the three referral tests drive `setLaunchReferral` instead of a
 /// trade argument that cannot route anything. The in-hour figures did not move:
 /// `_hourLeg` was already the whole 70, which is exactly the creator leg §1.6
-/// defines, so `_goldWaived` needed no second edit. The pool keeps its per-trade
-/// referral (§1.6, D8), so every `test_Pool_*` figure stands.
+/// defines, so `_goldWaived` needed no second edit.
+///
+/// ⚠️ AND THE POOL NO LONGER KEEPS A PER-TRADE REFERRAL EITHER. This block used
+/// to end "The pool keeps its per-trade referral (§1.6, D8), so every
+/// `test_Pool_*` figure stands" — that was the D8 residual, now closed. On a
+/// Sigma-launched market the AMM honours ONLY the team wallet recorded at
+/// creation, so the two pool referral tests drive `setLaunchReferral` like the
+/// curve's three, and the swap's third argument appears only as a word that
+/// must change nothing. The in-hour figures again did not move: the hour waives
+/// the whole creator leg however that leg is divided.
 ///
 /// ⚠️ NO FEE FIGURE HERE IS HAND-TYPED, AND THE GROSS LEG IS TWO FLOORS. _routeFee
 /// cuts creatorCut and referralCut from the fee separately and only then folds
@@ -1078,11 +1086,19 @@ contract SigmaGoldTest is Test {
         assertEq(before - ALICE.balance, SPEND - _poolHourLeg(pool, fee));
     }
 
-    /// The pool's three referral arms inside the hour: a NAMED referrer is not
-    /// paid, a SELF-referral keeps nothing with the holders, and in both the
-    /// buyer gets the same 70 back. _takeBackGoldLeg debits the slice from the
-    /// party the pinned splitter credited, so each arm is driven here (the
-    /// address(0) arm is the test above).
+    /// Inside the hour NOBODY is paid the slice, whatever the swapper passes:
+    /// a named address, their own, or nothing (the address(0) arm is the test
+    /// above). In all three the buyer gets the same 70 back.
+    ///
+    /// ⚠️ SINCE D8 THESE ARMS ARE DRIVEN BY THE MARKET, NOT BY THE ARGUMENT,
+    /// AND THIS MARKET IS UNDELEGATED — so all three resolve to address(0) and
+    /// the three swaps are now three spellings of one path. They are kept
+    /// because _takeBackGoldLeg must debit the party the pinned splitter
+    /// credited, and a swap that passes a NON-ZERO word is the shape that
+    /// underflows and reverts if the resolved referrer ever reaches one of
+    /// those two and the raw argument reaches the other. The delegated in-hour
+    /// arm — a team wallet that is NOT paid inside the hour either — is
+    /// test_Pool_InsideHour_DelegatedPartnerIsNotPaidEither below.
     function test_Pool_InsideHour_ReferrerNotPaid_SelfReferralKeepsNothing() public {
         address token = _gold(nowHour);
         SigmaPool pool = _graduate(token);
@@ -1113,17 +1129,87 @@ contract SigmaGoldTest is Test {
         assertGe(address(pool).balance, pool.reserveQuote() + pool.totalClaimable(), "pool solvent");
     }
 
-    /// OUTSIDE the hour the pool's per-trade referral is untouched by Gold
-    /// (D8): a named referrer is paid its 10 bps, the token gets the 60.
+    /// A DELEGATED GOLD MARKET, INSIDE THE HOUR — the arm that reverts if the
+    /// resolved referrer and the raw argument are ever both in the path.
+    ///
+    /// The hour waives the WHOLE creator leg, the slice included, so the team
+    /// wallet is not paid either and the buyer gets all 70 back. That requires
+    /// `_takeBackGoldLeg` to debit the SAME party `_routeFee` credited: here
+    /// the splitter credits the team wallet its 10 bps, so the reversal must
+    /// debit the team wallet. Hand the raw argument to one and the resolved
+    /// address to the other and this swap UNDERFLOWS — `claimable[REFERRER]`
+    /// was never credited the slice, and a Solidity 0.8 subtraction reverts —
+    /// so every in-hour swap on every delegated Gold market fails. A previous
+    /// pass shipped exactly that shape with address(0) and `treasury`.
+    ///
+    /// Driven with a THIRD address in the swap argument, so neither the
+    /// delegated wallet nor the trader is accidentally the value under test.
+    function test_Pool_InsideHour_DelegatedPartnerIsNotPaidEither() public {
+        address token = _gold(nowHour);
+        vm.prank(CREATOR);
+        curve.setLaunchReferral(token, REFERRER);
+        SigmaPool pool = _graduate(token);
+        assertTrue(SigmaGoldToken(payable(token)).isGoldHour());
+        assertEq(pool.launchTeamWallet(), REFERRER, "fixture: the pool sees the delegation");
+
+        uint256 fee = (SPEND * pool.SWAP_FEE_BPS()) / pool.BPS_DENOMINATOR();
+        uint256 waived = _poolHourLeg(pool, fee);
+        uint256 lpCut = (fee * pool.LP_FEE_BPS()) / pool.SWAP_FEE_BPS();
+        uint256 houseBefore = pool.claimable(TREASURY);
+        uint256 before = ALICE.balance;
+
+        vm.prank(ALICE);
+        pool.swapQuoteForToken{value: SPEND}(0, STRANGER);
+
+        assertEq(before - ALICE.balance, SPEND - waived, "the buyer got the whole 70 back");
+        assertEq(pool.claimable(REFERRER), 0, "the team wallet is not paid inside the hour");
+        assertEq(pool.claimable(STRANGER), 0, "nor is the address the swapper named");
+        assertEq(pool.claimable(token), 0, "and nothing stayed with the holders");
+        assertEq(
+            pool.claimable(TREASURY) - houseBefore, fee - waived - lpCut, "house takes its own 40"
+        );
+        assertGe(
+            address(pool).balance, pool.reserveQuote() + pool.totalClaimable(), "pool solvent"
+        );
+    }
+
+    /// OUTSIDE the hour the pool's referral leg is untouched by Gold (D8): the
+    /// market's team wallet is paid its 10 bps and the token gets the 60, so
+    /// the slice comes out of the holders' reflection and not out of Sigma.
+    ///
+    /// ⚠️ THE PARTNER IS NAMED THROUGH setLaunchReferral, NOT HANDED TO THE
+    /// SWAP — the same correction the curve's three referral tests above
+    /// already carry, now true on the pool as well. This test used to pass
+    /// REFERRER as the swap's third argument, which is what made it green while
+    /// the pool honoured any caller's word: on an UNDELEGATED Gold market a
+    /// stranger could point the slice at themselves and take it out of the
+    /// holders' leg, every swap. The second swap below is that attempt, and it
+    /// changes nothing.
     function test_Pool_OutsideHour_ReferrerPaid() public {
         address token = _gold(farHour);
+        vm.prank(CREATOR);
+        curve.setLaunchReferral(token, REFERRER);
         SigmaPool pool = _graduate(token);
+        assertEq(pool.launchTeamWallet(), REFERRER, "the pool reads the market's partner");
+
         uint256 fee = (SPEND * pool.SWAP_FEE_BPS()) / pool.BPS_DENOMINATOR();
+        uint256 slice = (fee * pool.REFERRAL_FEE_BPS()) / pool.SWAP_FEE_BPS();
+        uint256 net = (fee * pool.CREATOR_FEE_BPS()) / pool.SWAP_FEE_BPS();
         uint256 tokenBefore = pool.claimable(token);
         vm.prank(ALICE);
         pool.swapQuoteForToken{value: SPEND}(0, REFERRER);
-        assertEq(pool.claimable(REFERRER), (fee * pool.REFERRAL_FEE_BPS()) / pool.SWAP_FEE_BPS());
-        assertEq(pool.claimable(token) - tokenBefore, (fee * pool.CREATOR_FEE_BPS()) / pool.SWAP_FEE_BPS());
+        assertEq(pool.claimable(REFERRER), slice);
+        assertEq(pool.claimable(token) - tokenBefore, net);
+
+        // And the word a swapper passes is not read, in either direction: BOB
+        // naming himself takes nothing from the partner the creator chose.
+        uint256 partnerBefore = pool.claimable(REFERRER);
+        tokenBefore = pool.claimable(token);
+        vm.prank(BOB);
+        pool.swapQuoteForToken{value: SPEND}(0, BOB);
+        assertEq(pool.claimable(BOB), 0, "the swapper's own address is paid nothing");
+        assertGt(pool.claimable(REFERRER) - partnerBefore, 0, "the partner was still paid");
+        assertGt(pool.claimable(token) - tokenBefore, 0, "and the holders still got the 60");
     }
 
     /// After graduation the leg accrued during bonding is still on the curve

@@ -197,6 +197,223 @@ fn find_gold_route<'a, 'info>(
     Ok(Some(GoldRoute { vault, hour_utc }))
 }
 
+/* ── The launch team wallet on the AMM (spec §1.6 D8) — APPENDED ─────────── */
+
+/// `(wallet, bump)` out of a launchpad `LaunchReferral` for `mint`, read by
+/// offset (constants.rs), or None when `ai` is not that account.
+///
+/// Four independent checks, the same four `read_gold_config` makes: the OWNER
+/// is the pinned launchpad program (only it can write an account it owns), the
+/// DISCRIMINATOR is `LaunchReferral`'s (Market, Contribution, BigRedState,
+/// QuoteConfig and Config are all launchpad-owned and all ride other
+/// instructions' remaining accounts — a discriminator mismatch is "not this",
+/// not an error), the stored `mint` is THIS pool's mint, and the caller gets
+/// the bump back so `find_launch_team_wallet` can re-derive the address.
+fn read_launch_referral(ai: &AccountInfo, mint: &Pubkey) -> Result<Option<(Pubkey, u8)>> {
+    if ai.owner != &LAUNCHPAD_PROGRAM_ID || ai.data_is_empty() {
+        return Ok(None);
+    }
+    let data = ai.try_borrow_data()?;
+    if data.len() < LAUNCH_REFERRAL_LEN
+        || data[..8] != LAUNCH_REFERRAL_DISCRIMINATOR
+        || data[LAUNCH_REFERRAL_MINT_OFFSET..LAUNCH_REFERRAL_MINT_OFFSET + 32] != mint.to_bytes()
+    {
+        return Ok(None);
+    }
+    let mut wallet = [0u8; 32];
+    wallet.copy_from_slice(&data[LAUNCH_REFERRAL_WALLET_OFFSET..LAUNCH_REFERRAL_WALLET_OFFSET + 32]);
+    Ok(Some((
+        Pubkey::new_from_array(wallet),
+        data[LAUNCH_REFERRAL_BUMP_OFFSET],
+    )))
+}
+
+/// The wallet this launch recorded as its team wallet, found in the swap's
+/// REMAINING accounts, or None for a launch that recorded none.
+///
+/// ── WHY REMAINING ACCOUNTS AND NOT AN APPENDED `Option<>` SLOT ──
+/// Two independent reasons, either one decisive.
+///
+/// 1. IT WOULD BRICK EVERY DEPLOYED SWAP CALLER ON ITS NEXT TRADE. This crate
+///    deliberately dropped `allow-missing-optionals` (Cargo.toml), so a
+///    trailing `Option<T>` is NOT optional on the wire: an exhausted account
+///    slice is `AccountNotEnoughKeys`, not `Ok(None)`. `swap` is LIVE on
+///    devnet and no deployed client sends a slot that does not exist yet.
+///    This is the failure mode §10a records Gold hitting, and the launchpad's
+///    own `find_launch_referral` carries the same note for the same reason.
+/// 2. IT WOULD FAIL `verify:deployed-idl-parity` §B. That gate compares each
+///    pre-existing instruction's WHOLE definition — `canon(b, NON_WIRE)`, which
+///    includes `accounts` — against the deployed commit's IDL. Appending an
+///    account to `swap` changes `swap`, and §B reports exactly that:
+///    `accounts: baseline [...] → current [..., launch_referral]`. "Append an
+///    optional account to `swap`" and "§B stays fully green" cannot both hold.
+///    Remaining accounts are not in the IDL at all, so `swap` stays
+///    BYTE-IDENTICAL on the wire rather than merely compatible.
+///
+/// A forged account is refused by owner, by discriminator, by its stored
+/// `mint` (all three in `read_launch_referral`) and by re-deriving
+/// ["referral", mint] under the pinned launchpad id from its own stored bump —
+/// so a launchpad-owned buffer parked at a non-canonical address cannot name a
+/// team wallet.
+fn find_launch_team_wallet(mint: &Pubkey, remaining: &[AccountInfo]) -> Result<Option<Pubkey>> {
+    for ai in remaining {
+        if let Some((wallet, bump)) = read_launch_referral(ai, mint)? {
+            let expected = Pubkey::create_program_address(
+                &[LAUNCHPAD_REFERRAL_SEED, mint.as_ref(), &[bump]],
+                &LAUNCHPAD_PROGRAM_ID,
+            )
+            .map_err(|_| DexError::BadReferrerAccount)?;
+            require_keys_eq!(*ai.key, expected, DexError::BadReferrerAccount);
+            return Ok(Some(wallet));
+        }
+    }
+    Ok(None)
+}
+
+/// The referrer a swap actually HONOURS, and the account it is paid through.
+struct ReferralRoute<'info> {
+    kind: Referrer,
+    /// The honoured wallet's own account. `Some` exactly when `kind` is
+    /// `Payable`: it is the lamport recipient on a SOL pool, and on a quote
+    /// pool it is the wallet `referrer_quote` must be owned by.
+    dest: Option<AccountInfo<'info>>,
+}
+
+/// WHOSE 10 bps this is — spec §1.6 D8, the whole rule in one place.
+///
+/// ── THE RULE ──
+/// A SIGMA-LAUNCHED market is one that HAS a creator (`pool.creator !=
+/// Pubkey::default()`; only `seed_pool`, reachable only from the launchpad's
+/// `migrate` CPI, ever records one). On such a market the ONLY referrer this
+/// program honours is the wallet `LaunchReferral` recorded at creation:
+///   · creator + a seeds-checked `LaunchReferral`  → that wallet is paid. The
+///     caller's `referrer` slot IS read on this arm — but only as one of the
+///     two places the RECORDED wallet's own `AccountInfo` is allowed to ride.
+///     It survives exactly one test, `*ai.key == team` (the `.filter` below),
+///     and when it fails that test the remaining accounts are searched for the
+///     same key instead. So the slot can SUPPLY the account but never CHOOSE
+///     it: a nominee that is not the recorded wallet is discarded, and if the
+///     recorded wallet's account rides nowhere at all the slice folds to the
+///     CREATOR — never to the nominee, never to House;
+///   · creator + no `LaunchReferral`               → nobody; `compute_fees`
+///     returns the slice to the creator's leg. This arm returns before
+///     `nominee` is ever touched, so here the caller's slot genuinely is not
+///     read at all;
+///   · NO creator (Tier 2 permissionless pool)     → the per-trade referrer,
+///     byte-for-byte the behaviour that shipped, untouched. This is the ONLY
+///     arm on which the caller's slot decides WHO is paid, and the only one
+///     that reads `user` — for the self-referral guard below.
+///
+/// ── `user` IS DELIBERATELY UNUSED ON THE SIGMA ARM ──
+/// The self-referral guard asks "is the trader paying themselves?", which was
+/// the right question when the trader CHOSE the referrer. The team wallet is
+/// chosen by the creator, once, at launch, and `set_launch_referral` already
+/// refuses the creator's own wallet. If the trader happens to BE the team
+/// wallet they are paid the slice — correctly: it is the partner's slice no
+/// matter who is on the other side of the trade, it comes out of the creator's
+/// leg by the creator's own one-shot choice, and the trader still pays the
+/// full 1.30%. Routing it to the creator instead would silently cancel a
+/// partnership whenever the partner traded their own token.
+///
+/// ── HOW A CALLER "PROVES ABSENCE", AND WHY OMISSION IS NOT AN ATTACK ──
+/// There is no proof of absence and there cannot be: the account's EXISTENCE
+/// is the entire flag (the launchpad stores no `referral_wallet: Option<..>`
+/// anywhere), and a program cannot enumerate accounts it was not handed. So
+/// omitting it IS how the no-team-wallet case is expressed, and a malicious
+/// caller can force the no-referrer branch on a referred market by simply not
+/// passing the PDA. That is reasoned, not overlooked, and it is safe in the
+/// only direction that matters:
+///   · the TRADER pays exactly the same. Their debit is `bps_of(leg,
+///     split.total)` — read off `split.total` before any fold runs — and every
+///     fold only moves lamports BETWEEN creator / referral / house, with `lp`
+///     absorbing the remainder as `total − (creator + referral + house)`.
+///     No referrer state can change `fees.total`, so none can change what the
+///     trade costs.
+///   · Sigma and the LPs are untouched: `house` is `bps_of(.., split.house)`
+///     and `lp` the remainder, in every state a pool WITH a creator can reach.
+///   · the 10 bps goes to the CREATOR — the party it was carved from, and the
+///     party that chose to delegate it. Omitting the account pays the creator
+///     MORE (50 instead of 40) and the partner less. It is a creator-versus-
+///     partner question, settled off chain by the creator's own client, with
+///     `LaunchReferralSet` making a market whose trades never pay its partner
+///     visible to the indexer.
+/// It therefore CANNOT pay the caller more, which is the test that would make
+/// it an attack. The one place a referrer state reaches the trader's own debit
+/// is a Gold pool inside the creator's hour, and that is already closed:
+/// `gold_hour_waiver` waives `bps_of(sol_leg, split.creator)` — the 40 bps
+/// constant, capped at `fees.creator` — not `fees.creator` itself, so the
+/// waiver is 40 bps whether the slice folded into that leg or not. Omitting
+/// the PDA there moves the 10 bps to the holders' vault instead of the
+/// partner, and the buyer is debited `amount_in − 40 bps` either way.
+///
+/// Half-present needs no refusal here, unlike the launchpad's curve path: the
+/// honoured wallet's key comes out of the PDA, so a caller who passes the
+/// config and then withholds the destination cannot keep the slice — it folds
+/// to the creator, exactly as omitting both does.
+fn resolve_referral<'info>(
+    has_creator: bool,
+    mint: &Pubkey,
+    user: &Pubkey,
+    nominee: Option<&UncheckedAccount<'info>>,
+    remaining: &[AccountInfo<'info>],
+) -> Result<ReferralRoute<'info>> {
+    let nobody = |kind| ReferralRoute { kind, dest: None };
+
+    // ── NOT A SIGMA LAUNCH: the per-trade referrer, exactly as it shipped ──
+    // A Tier 2 permissionless pool is created with `creator == default`, and
+    // `compute_fees` sweeps creator AND referral to House there because there
+    // is no creator's leg for the slice to be carved out of. The branch is
+    // preserved verbatim so that pool class keeps the behaviour it was given.
+    if !has_creator {
+        return Ok(match nominee {
+            None => nobody(Referrer::None),
+            Some(r) if r.key() == *user => nobody(Referrer::SelfReferral),
+            Some(r) if *r.to_account_info().owner != system_program::ID => nobody(Referrer::None),
+            Some(r) => ReferralRoute {
+                kind: Referrer::Payable,
+                dest: Some(r.to_account_info()),
+            },
+        });
+    }
+
+    // ── A SIGMA LAUNCH: the recorded team wallet, or nobody ──
+    let Some(team) = find_launch_team_wallet(mint, remaining)? else {
+        return Ok(nobody(Referrer::None));
+    };
+    // The team wallet's own account, wherever the caller put it — the
+    // `referrer` slot (so a client that already fills it correctly needs no
+    // change) or the remaining accounts. WHERE it came from cannot change WHO
+    // is paid: the key is pinned to `team` by the filter, so both arms can
+    // only ever yield the wallet the PDA names.
+    let dest = nominee
+        .map(|r| r.to_account_info())
+        .filter(|ai| *ai.key == team)
+        .or_else(|| remaining.iter().find(|ai| *ai.key == team).cloned());
+    Ok(match dest {
+        // The System-owned requirement is the aliasing guard the per-trade
+        // path has always carried, kept here for the same reason: a
+        // program-owned "wallet" (the pool PDA, a token vault) would desync
+        // `sol_reserves` or strand lamports. A recorded wallet this program
+        // will not pay folds to the creator rather than reverting the swap —
+        // a market must not become untradeable because of one stored key.
+        //
+        // ⚠️ `is_writable` IS CHECKED HERE BECAUSE THE SLOT NO LONGER
+        // GUARANTEES IT. `Swap::referrer` is `#[account(mut)]`, so Anchor
+        // refused a read-only account there and this question could not arise.
+        // The destination may now arrive in the REMAINING accounts, which carry
+        // no constraints at all — and an unwritable one would fail inside
+        // `sol_transfer` with a system-program privilege error, breaking the
+        // rule the fold exists to keep ("a swap never reverts on a referrer
+        // state"). Folding is also the SAFE direction, and for the same reason
+        // omission is: it pays the CREATOR more and the caller nothing.
+        Some(ai) if *ai.owner == system_program::ID && ai.is_writable => ReferralRoute {
+            kind: Referrer::Payable,
+            dest: Some(ai),
+        },
+        _ => nobody(Referrer::None),
+    })
+}
+
 /// Move the pool's token. A marketing-allocation mint carries Sigma's
 /// paper-hands transfer hook, and Token-2022 needs the hook's accounts appended
 /// to the transfer: they are resolved from `extra` — the instruction's REMAINING
@@ -549,11 +766,18 @@ pub mod sigma_dex {
     /// pool's tier (`large_cap` → `fee_split`). creator/referral/house are
     /// transferred OUT in SOL; lp stays in the pool. Folds: an un-seeded pool
     /// (`creator == default`) routes the creator share to the House; an absent
-    /// or self-referral team wallet routes the referral share back to the
+    /// or unpayable team wallet routes the referral share back to the
     /// CREATOR, whose leg it was carved from — so an unreferred trade pays the
     /// creator their FULL leg and House exactly its own constant. `lp` absorbs
     /// the rounding remainder so reserve deltas exactly equal the lamports
     /// moved.
+    ///
+    /// WHO THE REFERRAL LEG IS PAID TO (spec §1.6 D8): on a market Sigma
+    /// launched — one that HAS a creator — it is the team wallet the launchpad
+    /// recorded at creation and nothing else; the `referrer` account slot is
+    /// not read there. A Tier 2 permissionless pool keeps its per-trade
+    /// referrer. The rule and its security argument live in
+    /// `resolve_referral`.
     pub fn swap<'info>(
         ctx: Context<'_, '_, '_, 'info, Swap<'info>>,
         amount_in: u64,
@@ -589,51 +813,30 @@ pub mod sigma_dex {
                 .ok_or(DexError::BadCreatorAccount)?;
             require!(c.key() == creator_key, DexError::BadCreatorAccount);
         }
-        // Team wallet is app-supplied (not trustless, accepted) and OPTIONAL.
-        // THREE OUTCOMES, not two — this used to collapse into a single
-        // `has_referrer` bool that sent every unpayable case to House. Under
-        // creator-pays the slice is carved out of the CREATOR's leg, so where
-        // it lands when it cannot be paid is a real economic choice:
-        //   • missing account                 → None         → the CREATOR
-        //   • not System-Program-owned        → None         → the CREATOR
-        //   • self-referral (r.key == user)   → SelfReferral → the CREATOR
-        // ⚠️ THE FIRST TWO SAID "House" AND THAT WAS WRONG — see compute_fees.
-        // With no team wallet set the creator keeps their full 50 bps leg and
-        // Sigma takes exactly its 60; House is a fold destination only on a
-        // Tier 2 pool, which has no creator to fold to.
-        // The System-owned requirement prevents aliasing the referrer to the
-        // pool PDA (program-owned) or the pool token vault (token-program-
-        // owned), which would otherwise desync sol_reserves / strand lamports.
-        // Folding (rather than erroring) means a swap never reverts on a bad
-        // referrer; legitimate referrer wallets (Privy embedded or external)
-        // are always System-owned.
+        // ⚠️ THE TEAM WALLET IS NO LONGER THE CALLER'S TO CHOOSE (spec §1.6 D8).
+        // This block used to read `ctx.accounts.referrer` directly: whoever SENT
+        // the swap named the referrer, so a team wallet a creator recorded at
+        // launch did NOT survive graduation — the moment a market migrated to
+        // this AMM, any trader's word won and 10 bps of the CREATOR's leg could
+        // be pointed at an arbitrary wallet, with no badge check in the path.
+        // The accepted boundary that documented it ("a trader can still pass a
+        // second wallet THEY control to capture the 0.10% slice") is now closed
+        // for every market Sigma launched.
         //
-        // ACCEPTED BOUNDARY, AND ITS SHAPE CHANGED WITH THE MODEL. A trader can
-        // still pass a second wallet THEY control to capture the STANDARD-tier
-        // 0.10% slice; the chain cannot distinguish it from a creator's real
-        // team wallet. What that costs differs by case now:
-        //   • forged (second wallet) — takes the 10 bps that would otherwise
-        //     have folded to the CREATOR. The creator bears it, not Sigma —
-        //     which is a consequence of the fold fix, and is the correct
-        //     direction: the slice has always been the creator's to delegate.
-        //     Making it non-forgeable needs the server-signed attestation
-        //     deferred below; the launchpad's badge gate on setting a team
-        //     wallet does not reach a trader-supplied account on `swap`.
-        //   • honest (own address)   — folds to the creator, so the trader
-        //     gains nothing at all. There is no longer any reason to pass your
-        //     own address, which is precisely why it is safe to route it there.
-        //     That holds on a Gold pool inside the creator's hour too: the
-        //     hour waives the creator's OWN leg only (gold_hour_waiver), so
-        //     the folded 10 bps still reaches the holders' vault.
-        // LARGE-tier referral is 0 bps, so neither case applies above $15M.
-        // Making the forged case non-forgeable would require a server-signed
-        // attestation; deferred as a product decision.
-        let referrer_kind = match ctx.accounts.referrer.as_ref() {
-            None => Referrer::None,
-            Some(r) if r.key() == ctx.accounts.user.key() => Referrer::SelfReferral,
-            Some(r) if *r.to_account_info().owner != system_program::ID => Referrer::None,
-            Some(_) => Referrer::Payable,
-        };
+        // `resolve_referral` holds the rule and the reasoning — including why
+        // omitting the PDA is safe (it pays the CREATOR more and the trader the
+        // same, so it cannot pay the caller more) and why a Tier 2 pool keeps
+        // its per-trade referrer untouched. The ONLY thing decided here is
+        // which pool class this is, and that is `pool.creator`, written solely
+        // by `seed_pool` under the launchpad's `migrate` CPI.
+        let route = resolve_referral(
+            has_creator,
+            &ctx.accounts.token_mint.key(),
+            &ctx.accounts.user.key(),
+            ctx.accounts.referrer.as_ref(),
+            ctx.remaining_accounts,
+        )?;
+        let referrer_kind = route.kind;
 
         // For folding a fee to House when its recipient would be left sub-rent by
         // the credit (see fold_sub_rent_fees). Captured up front as plain u64s so
@@ -679,7 +882,13 @@ pub mod sigma_dex {
         } else {
             (
                 if gold.is_some() { None } else { ctx.accounts.creator.as_ref().map(|c| c.lamports()) },
-                ctx.accounts.referrer.as_ref().map(|r| r.lamports()),
+                // The HONOURED wallet's balance, not the caller's nominee's.
+                // On a Sigma market those are different accounts whenever the
+                // caller nominated anyone else, and the rent test has to be
+                // asked about the account that is actually going to be
+                // credited — otherwise a funded nominee would vouch for an
+                // unfunded team wallet and the credit would fail the swap.
+                route.dest.as_ref().map(|d| d.lamports()),
             )
         };
         let now = Clock::get()?.unix_timestamp;
@@ -698,8 +907,14 @@ pub mod sigma_dex {
             if let (Some(cq), Some(c)) = (&ctx.accounts.creator_quote, &ctx.accounts.creator) {
                 require!(cq.owner == c.key(), DexError::BadCreatorAccount);
             }
-            if let (Some(rq), Some(r)) = (&ctx.accounts.referrer_quote, &ctx.accounts.referrer) {
-                require!(rq.owner == r.key(), DexError::BadReferrerAccount);
+            // ⚠️ AGAINST THE HONOURED WALLET, NOT THE CALLER'S NOMINEE. This
+            // read `ctx.accounts.referrer`, which on a Sigma market is no
+            // longer who gets paid — a caller could pass their own wallet
+            // plus their own quote account and satisfy a self-consistent
+            // pair. `route.dest` is `None` unless the leg is payable, so a
+            // nominee nobody honours is simply not checked and not paid.
+            if let (Some(rq), Some(r)) = (&ctx.accounts.referrer_quote, route.dest.as_ref()) {
+                require!(rq.owner == *r.key, DexError::BadReferrerAccount);
             }
             Some(QuoteLeg {
                 program: qp.to_account_info(),
@@ -770,8 +985,14 @@ pub mod sigma_dex {
                 }
             }
             if fees.referral > 0 {
-                let r = ctx.accounts.referrer.as_ref().unwrap().to_account_info();
-                pay_from_user(q, &sys, &user_ai, &r,
+                // `fees.referral > 0` holds only for `Referrer::Payable`
+                // (compute_fees zeroes it in every other state), and
+                // `resolve_referral` sets `dest` exactly then — so this is an
+                // invariant, stated as an error rather than the `.unwrap()`
+                // that used to be here. A panic inside a fee leg would abort
+                // the swap after lamports had already moved.
+                let r = route.dest.as_ref().ok_or(DexError::BadReferrerAccount)?;
+                pay_from_user(q, &sys, &user_ai, r,
                     ctx.accounts.referrer_quote.as_deref(), fees.referral)?;
             }
             // pool → user (tokens), signed by the pool PDA.
@@ -847,8 +1068,9 @@ pub mod sigma_dex {
                 }
             }
             if fees.referral > 0 {
-                let r = ctx.accounts.referrer.as_ref().unwrap().to_account_info();
-                pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &r,
+                // Same invariant as the buy leg above.
+                let r = route.dest.as_ref().ok_or(DexError::BadReferrerAccount)?;
+                pay_from_pool(q, &ctx.accounts.pool, pool_seeds, r,
                     ctx.accounts.referrer_quote.as_deref(), fees.referral)?;
             }
 
@@ -1287,12 +1509,23 @@ enum Referrer {
     /// creator's leg, so handing it back to the creator is a no-op rather than
     /// a diversion: the trader gains nothing, the creator loses nothing, and
     /// House is untouched.
+    ///
+    /// Reachable only on a TIER 2 permissionless pool now (spec §1.6 D8). On a
+    /// market Sigma launched the trader does not choose the referrer at all,
+    /// so "the trader referred themselves" is not a fact about that trade —
+    /// see `resolve_referral`, which also explains why a trader who IS the
+    /// recorded team wallet is paid rather than folded.
     SelfReferral,
-    /// No team wallet on the trade, or one this program will not pay (not
-    /// System-Program-owned — see the aliasing guard in `swap`). The team
-    /// wallet is OPTIONAL and most trades have none, so this is the ordinary
-    /// path, not an error path: with nobody to delegate to, the creator simply
-    /// keeps the slice they would have funded it from.
+    /// No team wallet to pay, or one this program will not pay (not
+    /// System-Program-owned — see the aliasing guard in `resolve_referral`).
+    /// The team wallet is OPTIONAL and most launches have none, so this is the
+    /// ordinary path, not an error path: with nobody to delegate to, the
+    /// creator simply keeps the slice they would have funded it from.
+    ///
+    /// On a Sigma-launched market this now also covers "the caller nominated
+    /// someone, and this program does not honour nominations here" — the
+    /// nominee is not read, and the slice goes to the creator exactly as if no
+    /// account had been passed.
     None,
 }
 
@@ -1604,8 +1837,19 @@ pub struct Swap<'info> {
     /// pools — omit it for permissionless pools (creator share folds to House).
     #[account(mut)]
     pub creator: Option<UncheckedAccount<'info>>,
-    /// CHECK: app-supplied SOL recipient of the referral fee (accepted as not
-    /// trustless). Omitting it or self-referring folds the share to the House.
+    /// CHECK: SOL recipient of the referral fee.
+    ///
+    /// ⚠️ READ ONLY AS A PLACE TO FIND AN ACCOUNT, NOT AS A CHOICE OF WALLET
+    /// (spec §1.6 D8). On a market Sigma launched (`pool.creator != default`)
+    /// the honoured wallet is the one the launchpad's `LaunchReferral` PDA
+    /// records, passed in the REMAINING accounts; this slot is accepted only
+    /// when its key already equals that wallet, and is otherwise ignored
+    /// entirely — the share then folds to the creator, whose leg it came from.
+    /// A Tier 2 permissionless pool (no creator) still takes its per-trade
+    /// referrer here, where omitting it or self-referring folds the share.
+    /// The slot is kept so clients that already fill it correctly need no
+    /// change, and because it is on the wire of a DEPLOYED instruction and
+    /// cannot be removed.
     #[account(mut)]
     pub referrer: Option<UncheckedAccount<'info>>,
     pub token_program: Interface<'info, TokenInterface>,
@@ -2493,5 +2737,351 @@ mod tests {
         wrong_disc[0] ^= 1;
         let ai3 = AccountInfo::new(&key, false, false, &mut lamports, &mut wrong_disc, &GOLD_PROGRAM_ID, false, 0);
         assert_eq!(read_gold_config(&ai3, &mint).unwrap(), None, "a holder row or the validation account is not a config");
+    }
+
+    /* ── The launch team wallet on the AMM — spec §1.6 D8 ─────────────────── */
+
+    #[test]
+    fn launch_referral_discriminator_is_anchors() {
+        let h = anchor_lang::solana_program::hash::hash(b"account:LaunchReferral");
+        assert_eq!(&h.to_bytes()[..8], &LAUNCH_REFERRAL_DISCRIMINATOR);
+    }
+
+    /// A `LaunchReferral` buffer in sigma-launchpad/src/state.rs's field order.
+    /// The DEX reads this account BY OFFSET (it cannot depend on the launchpad
+    /// crate — the launchpad depends on it), so the offsets must land on the
+    /// right bytes or a team wallet is read out of the wrong 32.
+    fn launch_referral_buf(mint: &Pubkey, wallet: &Pubkey, bump: u8) -> Vec<u8> {
+        let mut b = Vec::with_capacity(LAUNCH_REFERRAL_LEN);
+        b.extend_from_slice(&LAUNCH_REFERRAL_DISCRIMINATOR); // 0..8
+        b.extend_from_slice(&mint.to_bytes()); // 8..40   mint
+        b.extend_from_slice(&wallet.to_bytes()); // 40..72  wallet
+        b.push(bump); // 72
+        assert_eq!(b.len(), LAUNCH_REFERRAL_LEN);
+        b
+    }
+
+    /// The canonical ["referral", mint] address under the PINNED launchpad id.
+    fn referral_pda(mint: &Pubkey) -> (Pubkey, u8) {
+        Pubkey::find_program_address(&[LAUNCHPAD_REFERRAL_SEED, mint.as_ref()], &LAUNCHPAD_PROGRAM_ID)
+    }
+
+    #[test]
+    fn read_launch_referral_by_offset() {
+        let mint = Pubkey::new_unique();
+        let wallet = Pubkey::new_unique();
+        let (key, bump) = referral_pda(&mint);
+        let mut lamports = 1u64;
+
+        let mut buf = launch_referral_buf(&mint, &wallet, bump);
+        let ai = AccountInfo::new(&key, false, false, &mut lamports, &mut buf, &LAUNCHPAD_PROGRAM_ID, false, 0);
+        assert_eq!(
+            read_launch_referral(&ai, &mint).unwrap(),
+            Some((wallet, bump)),
+            "the wallet comes out of bytes 40..72 and the bump out of 72"
+        );
+        assert_eq!(
+            read_launch_referral(&ai, &Pubkey::new_unique()).unwrap(),
+            None,
+            "another launch's referral is not ours — the stored mint is checked"
+        );
+
+        let mut foreign = launch_referral_buf(&mint, &wallet, bump);
+        let other_owner = Pubkey::new_unique();
+        let ai2 = AccountInfo::new(&key, false, false, &mut lamports, &mut foreign, &other_owner, false, 0);
+        assert_eq!(
+            read_launch_referral(&ai2, &mint).unwrap(),
+            None,
+            "only the launchpad program can have written it"
+        );
+
+        let mut wrong_disc = launch_referral_buf(&mint, &wallet, bump);
+        wrong_disc[0] ^= 1;
+        let ai3 = AccountInfo::new(&key, false, false, &mut lamports, &mut wrong_disc, &LAUNCHPAD_PROGRAM_ID, false, 0);
+        assert_eq!(
+            read_launch_referral(&ai3, &mint).unwrap(),
+            None,
+            "a Market, Contribution or QuoteConfig is launchpad-owned too and must not decode as one"
+        );
+
+        let mut short = launch_referral_buf(&mint, &wallet, bump);
+        short.truncate(LAUNCH_REFERRAL_LEN - 1);
+        let ai4 = AccountInfo::new(&key, false, false, &mut lamports, &mut short, &LAUNCHPAD_PROGRAM_ID, false, 0);
+        assert_eq!(read_launch_referral(&ai4, &mint).unwrap(), None, "a truncated buffer is refused, not read short");
+    }
+
+    /// Every branch of the D8 rule, assembled out of real `AccountInfo`s so the
+    /// seeds check and the owner guards are exercised and not merely described.
+    ///
+    /// `nominee` is what the caller put in the `referrer` slot. On a Sigma
+    /// market it must make NO difference to who is honoured — that is the whole
+    /// residual being closed — so every case below states the outcome for the
+    /// nominee the attacker would choose.
+    #[test]
+    fn sigma_market_honours_only_the_recorded_team_wallet() {
+        let mint = Pubkey::new_unique();
+        let team = Pubkey::new_unique();
+        let trader = Pubkey::new_unique();
+        let attacker = Pubkey::new_unique();
+        let (pda, bump) = referral_pda(&mint);
+
+        let mut cfg_data = launch_referral_buf(&mint, &team, bump);
+        let mut cfg_lam = 1u64;
+        let cfg = AccountInfo::new(&pda, false, false, &mut cfg_lam, &mut cfg_data, &LAUNCHPAD_PROGRAM_ID, false, 0);
+
+        let mut team_data: Vec<u8> = vec![];
+        let mut team_lam = 2_000_000u64;
+        let team_ai = AccountInfo::new(&team, false, true, &mut team_lam, &mut team_data, &system_program::ID, false, 0);
+
+        let mut atk_data: Vec<u8> = vec![];
+        let mut atk_lam = 2_000_000u64;
+        let atk_ai = AccountInfo::new(&attacker, false, true, &mut atk_lam, &mut atk_data, &system_program::ID, false, 0);
+        let atk_nominee = UncheckedAccount::try_from(&atk_ai);
+
+        // ── config + the team wallet present, NO nominee → the team wallet ──
+        let remaining = [cfg.clone(), team_ai.clone()];
+        let r = resolve_referral(true, &mint, &trader, None, &remaining).unwrap();
+        assert_eq!(r.kind, Referrer::Payable);
+        assert_eq!(*r.dest.unwrap().key, team, "the wallet the launch recorded");
+
+        // ── THE RESIDUAL: the caller nominates THEIR OWN wallet and the team
+        //    wallet is still the one paid. Before this change the nominee won.
+        let r = resolve_referral(true, &mint, &trader, Some(&atk_nominee), &remaining).unwrap();
+        assert_eq!(r.kind, Referrer::Payable);
+        assert_eq!(
+            *r.dest.unwrap().key, team,
+            "a caller-supplied referrer must NOT be able to point the creator's 10 bps at itself"
+        );
+
+        // ── the team wallet arrives in the `referrer` SLOT rather than the
+        //    remaining accounts — the same wallet, so the same outcome.
+        let team_nominee = UncheckedAccount::try_from(&team_ai);
+        let only_cfg = [cfg.clone()];
+        let r = resolve_referral(true, &mint, &trader, Some(&team_nominee), &only_cfg).unwrap();
+        assert_eq!(r.kind, Referrer::Payable);
+        assert_eq!(*r.dest.unwrap().key, team, "where the account rides cannot change who is paid");
+
+        // ── HALF-PRESENT: the config rides along but the wallet's own account
+        //    does not, so the leg cannot be paid. It folds to the CREATOR —
+        //    never to the caller and never to House — so withholding the
+        //    destination cannot let a caller keep the slice.
+        let r = resolve_referral(true, &mint, &trader, Some(&atk_nominee), &only_cfg).unwrap();
+        assert_eq!(r.kind, Referrer::None);
+        assert!(r.dest.is_none(), "nothing to pay, so nothing is paid");
+
+        // ── the trader IS the recorded team wallet: paid, not folded. The
+        //    creator chose them, one-shot, out of the creator's own leg.
+        let r = resolve_referral(true, &mint, &team, None, &remaining).unwrap();
+        assert_eq!(r.kind, Referrer::Payable);
+        assert_eq!(*r.dest.unwrap().key, team, "a partner trading their own token is still the partner");
+    }
+
+    #[test]
+    fn sigma_market_with_no_launch_referral_ignores_the_nominee() {
+        let mint = Pubkey::new_unique();
+        let trader = Pubkey::new_unique();
+        let attacker = Pubkey::new_unique();
+
+        let mut atk_data: Vec<u8> = vec![];
+        let mut atk_lam = 2_000_000u64;
+        let atk_ai = AccountInfo::new(&attacker, false, true, &mut atk_lam, &mut atk_data, &system_program::ID, false, 0);
+        let nominee = UncheckedAccount::try_from(&atk_ai);
+
+        // No `LaunchReferral` for this mint anywhere in the accounts. The
+        // creator delegated nothing, so they keep their full leg and the
+        // caller's word changes nothing at all.
+        for remaining in [vec![], vec![atk_ai.clone()]] {
+            let r = resolve_referral(true, &mint, &trader, Some(&nominee), &remaining).unwrap();
+            assert_eq!(r.kind, Referrer::None, "an unreferred Sigma market honours nobody");
+            assert!(r.dest.is_none());
+        }
+        let r = resolve_referral(true, &mint, &trader, None, &[]).unwrap();
+        assert_eq!(r.kind, Referrer::None);
+    }
+
+    #[test]
+    fn a_recorded_wallet_that_is_not_system_owned_folds_to_the_creator() {
+        // The aliasing guard: a "wallet" owned by a program could be the pool
+        // PDA or a token vault, and crediting it would desync `sol_reserves`.
+        // The swap must not REVERT on it — a market cannot be allowed to
+        // become untradeable because of one stored key — so it folds.
+        let mint = Pubkey::new_unique();
+        let team = Pubkey::new_unique();
+        let trader = Pubkey::new_unique();
+        let (pda, bump) = referral_pda(&mint);
+
+        let mut cfg_data = launch_referral_buf(&mint, &team, bump);
+        let mut cfg_lam = 1u64;
+        let cfg = AccountInfo::new(&pda, false, false, &mut cfg_lam, &mut cfg_data, &LAUNCHPAD_PROGRAM_ID, false, 0);
+
+        let mut team_data: Vec<u8> = vec![0u8; 8];
+        let mut team_lam = 2_000_000u64;
+        let not_system = Pubkey::new_unique();
+        let team_ai = AccountInfo::new(&team, false, true, &mut team_lam, &mut team_data, &not_system, false, 0);
+
+        let remaining = [cfg, team_ai];
+        let r = resolve_referral(true, &mint, &trader, None, &remaining).unwrap();
+        assert_eq!(r.kind, Referrer::None);
+        assert!(r.dest.is_none());
+    }
+
+    #[test]
+    fn a_read_only_destination_folds_instead_of_reverting_the_swap() {
+        // `Swap::referrer` is `#[account(mut)]`, so this could not happen while
+        // the destination only ever came through that slot. It can now arrive
+        // in the REMAINING accounts, which carry no constraints — and paying an
+        // unwritable account fails inside the system program, taking the whole
+        // swap with it. Folding keeps the rule the enum exists for, and costs
+        // the caller rather than paying them: the slice goes to the creator.
+        let mint = Pubkey::new_unique();
+        let team = Pubkey::new_unique();
+        let trader = Pubkey::new_unique();
+        let (pda, bump) = referral_pda(&mint);
+
+        let mut cfg_data = launch_referral_buf(&mint, &team, bump);
+        let mut cfg_lam = 1u64;
+        let cfg = AccountInfo::new(&pda, false, false, &mut cfg_lam, &mut cfg_data, &LAUNCHPAD_PROGRAM_ID, false, 0);
+
+        let mut team_data: Vec<u8> = vec![];
+        let mut team_lam = 2_000_000u64;
+        // is_writable = false — the only difference from the payable case.
+        let team_ai = AccountInfo::new(&team, false, false, &mut team_lam, &mut team_data, &system_program::ID, false, 0);
+
+        let remaining = [cfg, team_ai];
+        let r = resolve_referral(true, &mint, &trader, None, &remaining).unwrap();
+        assert_eq!(r.kind, Referrer::None, "not payable, so the creator keeps the slice");
+        assert!(r.dest.is_none(), "and no destination is handed to pay_from_user");
+    }
+
+    #[test]
+    fn a_launch_referral_at_a_non_canonical_address_is_refused() {
+        // A launchpad-owned buffer with the right discriminator and the right
+        // stored mint, parked at an address that is NOT ["referral", mint].
+        // Owner and discriminator alone would admit it; re-deriving the seeds
+        // from its own stored bump is what refuses it. A hard error, not a
+        // fold: this is not a market state, it is a forgery.
+        let mint = Pubkey::new_unique();
+        let team = Pubkey::new_unique();
+        let trader = Pubkey::new_unique();
+        let (_, bump) = referral_pda(&mint);
+        let wrong_address = Pubkey::new_unique();
+
+        let mut cfg_data = launch_referral_buf(&mint, &team, bump);
+        let mut cfg_lam = 1u64;
+        let cfg = AccountInfo::new(&wrong_address, false, false, &mut cfg_lam, &mut cfg_data, &LAUNCHPAD_PROGRAM_ID, false, 0);
+
+        let remaining = [cfg];
+        assert!(
+            resolve_referral(true, &mint, &trader, None, &remaining).is_err(),
+            "a forged config must not be able to name a team wallet"
+        );
+    }
+
+    #[test]
+    fn tier2_creatorless_pool_keeps_the_per_trade_referrer() {
+        // THE EXCEPTION D8 HAD TO PRESERVE. A permissionless pool is created
+        // with `creator == Pubkey::default()`; it is not a Sigma launch, has no
+        // `LaunchReferral` and never will, and its per-trade referrer behaviour
+        // is untouched. (`compute_fees` then sweeps the slice to House, because
+        // there is no creator's leg for it to come out of — proven by
+        // `tier2_creatorless_pool_still_sweeps_the_slice_to_house`.)
+        let mint = Pubkey::new_unique();
+        let trader = Pubkey::new_unique();
+        let partner = Pubkey::new_unique();
+
+        let mut p_data: Vec<u8> = vec![];
+        let mut p_lam = 2_000_000u64;
+        let p_ai = AccountInfo::new(&partner, false, true, &mut p_lam, &mut p_data, &system_program::ID, false, 0);
+        let p_nom = UncheckedAccount::try_from(&p_ai);
+
+        let r = resolve_referral(false, &mint, &trader, Some(&p_nom), &[]).unwrap();
+        assert_eq!(r.kind, Referrer::Payable, "a third party the caller named is still honoured here");
+        assert_eq!(*r.dest.unwrap().key, partner);
+
+        let r = resolve_referral(false, &mint, &trader, None, &[]).unwrap();
+        assert_eq!(r.kind, Referrer::None, "omitted, as before");
+
+        let mut s_data: Vec<u8> = vec![];
+        let mut s_lam = 2_000_000u64;
+        let self_ai = AccountInfo::new(&trader, false, true, &mut s_lam, &mut s_data, &system_program::ID, false, 0);
+        let s_nom = UncheckedAccount::try_from(&self_ai);
+        let r = resolve_referral(false, &mint, &trader, Some(&s_nom), &[]).unwrap();
+        assert_eq!(r.kind, Referrer::SelfReferral, "self-referral is still its own fact here");
+
+        let mut o_data: Vec<u8> = vec![0u8; 8];
+        let mut o_lam = 2_000_000u64;
+        let prog = Pubkey::new_unique();
+        let owned_ai = AccountInfo::new(&partner, false, true, &mut o_lam, &mut o_data, &prog, false, 0);
+        let o_nom = UncheckedAccount::try_from(&owned_ai);
+        let r = resolve_referral(false, &mint, &trader, Some(&o_nom), &[]).unwrap();
+        assert_eq!(r.kind, Referrer::None, "the aliasing guard is unchanged here too");
+    }
+
+    /// Someone else's `LaunchReferral` cannot be pointed at this pool. The
+    /// account is genuine, canonical and launchpad-owned — for a DIFFERENT
+    /// mint — so only the stored-mint check stands between it and a redirected
+    /// fee leg. It is ignored (not an error): it is simply not this market's
+    /// account, exactly like any other launchpad account riding along.
+    #[test]
+    fn another_launchs_referral_cannot_redirect_this_pools_slice() {
+        let mint = Pubkey::new_unique();
+        let other_mint = Pubkey::new_unique();
+        let stranger = Pubkey::new_unique();
+        let trader = Pubkey::new_unique();
+        let (other_pda, other_bump) = referral_pda(&other_mint);
+
+        let mut cfg_data = launch_referral_buf(&other_mint, &stranger, other_bump);
+        let mut cfg_lam = 1u64;
+        let cfg = AccountInfo::new(&other_pda, false, false, &mut cfg_lam, &mut cfg_data, &LAUNCHPAD_PROGRAM_ID, false, 0);
+
+        let mut s_data: Vec<u8> = vec![];
+        let mut s_lam = 2_000_000u64;
+        let s_ai = AccountInfo::new(&stranger, false, true, &mut s_lam, &mut s_data, &system_program::ID, false, 0);
+
+        let remaining = [cfg, s_ai];
+        let r = resolve_referral(true, &mint, &trader, None, &remaining).unwrap();
+        assert_eq!(r.kind, Referrer::None, "not this market's referral, so nobody is honoured");
+        assert!(r.dest.is_none());
+    }
+
+    /// THE SAFETY ARGUMENT FOR OMISSION, AS ARITHMETIC.
+    ///
+    /// Omitting the `LaunchReferral` is how "this launch has no team wallet" is
+    /// expressed — the account's existence is the entire flag — so a caller CAN
+    /// force the no-referrer branch on a referred market. That is only
+    /// acceptable while it cannot pay the caller more, which is what this pins.
+    #[test]
+    fn omitting_the_launch_referral_cannot_pay_the_caller_more() {
+        const LEG: u64 = 1_000_000;
+        let s = fee_split(false, true);
+        let honoured = compute_fees(LEG, &s, true, Referrer::Payable).unwrap();
+        let omitted = compute_fees(LEG, &s, true, Referrer::None).unwrap();
+
+        assert_eq!(
+            honoured.total, omitted.total,
+            "the TRADER'S DEBIT is bps_of(leg, split.total) and no referrer state can move it — \
+             if this ever differs, omitting the account becomes a discount and the omission IS an attack"
+        );
+        assert_eq!(omitted.house, honoured.house, "Sigma cannot tell the two apart");
+        assert_eq!(omitted.lp, honoured.lp, "nor can the LPs");
+        assert_eq!(
+            omitted.creator,
+            honoured.creator + honoured.referral,
+            "the 10 bps went to the CREATOR — the leg it was carved from, and the party that chose to delegate it"
+        );
+        assert_eq!(omitted.referral, 0);
+
+        // A GOLD POOL INSIDE THE CREATOR'S HOUR is the one place a referrer
+        // state reaches the trader's own debit: the hour hands `gold_waived`
+        // back to them. The waiver is `split.creator` (the 40 bps constant)
+        // capped at `fees.creator`, NOT `fees.creator` itself — so it is the
+        // same figure whether the slice folded into that leg or not, and
+        // omitting the account buys the trader nothing there either. Were this
+        // `fees.creator`, omission would be worth a 10 bps discount.
+        assert_eq!(
+            gold_hour_waiver(&honoured, LEG, &s).unwrap(),
+            gold_hour_waiver(&omitted, LEG, &s).unwrap(),
+            "the Gold hour must waive the creator's OWN leg, never a folded referral slice"
+        );
     }
 }

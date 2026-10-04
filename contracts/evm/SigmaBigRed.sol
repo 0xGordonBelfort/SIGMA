@@ -353,15 +353,32 @@ contract SigmaBigRed {
     }
 
     function _swap(address p, uint256 quoteIn, uint256 floor_) private returns (uint256 out) {
-        // address(0) — the buyback has no referrer, and the 0.10% leg folds to
-        // house, exactly as it does on Solana. Deliberate, and the reasoning
-        // CHANGED with the creator-pays migration: this used to say that
-        // passing Big Red's own address "folds to the same place anyway". It no
-        // longer would. msg.sender at the pool IS Big Red, so its own address
-        // is a self-referral, and _routeFee now returns that leg to the CREATOR
-        // — which, when a vault is attached, is Big Red itself via
-        // creatorLegRecipient. Passing address(0) is what actually sends it to
-        // house; the alternative would quietly pay the vault 10 bps more.
+        // address(0) — the buyback names no team wallet, which is the honest
+        // declaration: there is no partner to pay on a vault's own trade.
+        //
+        // ⚠️ THIS SAID THE 0.10% SLICE "FOLDS TO HOUSE" AND THAT address(0)
+        // "is what actually sends it to house". INVERTED. SigmaPool._routeFee
+        // folds BOTH unpayable arms — msg.sender and address(0) — into the
+        // CREATOR cut, because the slice is carved out of the creator's 70 and
+        // never out of Sigma's 40, so when it cannot be paid it belongs back
+        // in the leg it came from. address(0) therefore credits
+        // creatorLegRecipient, which on a vault market is Big Red itself. The
+        // vault already receives the whole 70 bps leg here, and
+        // test_CreatorLegAccruesToVault_AndPull pins exactly that against
+        // _wholeLeg. Nothing is sent to house by this argument; house takes
+        // its own 40 and no more.
+        //
+        // So the choice between address(0) and Big Red's own address is no
+        // longer a choice about money — both arms fold the same way, to the
+        // same recipient, to the wei. address(0) stays because it states the
+        // fact (no referrer) rather than relying on a self-referral being
+        // caught, and it is the arm every ordinary client takes.
+        //
+        // The settled model, for the reader who got here from the old text:
+        // 1.3% total, never on top. EVM pool — creator 70 · LP 20 · Sigma 40,
+        // with the 10 bps team-wallet slice carved from the creator's leg. No
+        // team wallet means the creator keeps the full 70. Sigma's take is
+        // identical either way.
         //
         // This interface is a LOCAL redeclaration — solc never checks it
         // against SigmaPool, so a stale arity here compiles clean and reverts

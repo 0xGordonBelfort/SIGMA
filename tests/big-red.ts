@@ -3422,14 +3422,24 @@ describe("S1+S3 — the open gate and the snipe fee, anchored together", () => {
 // same whether or not a team wallet rode along. Those need a validator, a real
 // graduated pool and a real transaction, which is this block.
 //
-// ── WHY HERE AND NOT tests/launch-referral.ts ──────────────────────────────
-// That suite is the LAUNCHPAD's half of the same 10 bps — `set_launch_referral`
-// and the four bonding-curve trade handlers. It has no DEX plumbing at all: no
-// init_pool, no migrate, no pool PDA, no swap. This file already graduates a
-// plain (unhooked) mint into a real AMM pool with a real recorded creator and a
-// real DEX treasury, and it already carried the ONE localnet assertion that
+// ── WHY HERE, AND WHAT MOVED TO tests/launch-referral.ts ───────────────────
+// THE UNREFERRED split belongs here. This file already graduates a plain
+// (unhooked) mint into a real AMM pool with a real recorded creator and a real
+// DEX treasury, and it already carried the ONE localnet assertion that
 // described the old 70-bps house share (see the quote-pool spec above, now
 // corrected). The claim and its counter-example belong in the same file.
+//
+// ⚠️ THE REFERRED SPLIT DOES NOT BELONG HERE, AND USED TO BE ASSERTED HERE
+// ANYWAY (spec §1.6 D8). This file never calls `set_launch_referral`, so no
+// ["referral", mint] account exists for any market in it and nothing is ever
+// delegated. The "40 to the creator, 10 to the team wallet" spec below was
+// therefore measuring a wallet the TRADER handed to `swap` — the residual, not
+// the model — and the AMM no longer reads that slot on a market with a creator.
+// The referred half now lives in tests/launch-referral.ts §7, which is the file
+// that owns `set_launch_referral` and can carry ONE partner keypair from
+// creation through graduation to an AMM swap; it has the DEX plumbing (init_pool,
+// migrate, pool PDA, swap) for exactly that reason. What stays here is the
+// counter-example: a nomination must move nothing.
 // ═══════════════════════════════════════════════════════════════════════════
 firingDescribe("the DEX's unreferred split IS the default model — creator 50 / LP 20 / Sigma 60", () => {
   // Mirrors programs/sigma-dex/src/constants.rs. CREATOR_LEG_BPS is the leg as
@@ -3562,9 +3572,15 @@ firingDescribe("the DEX's unreferred split IS the default model — creator 50 /
   let mint: PublicKey;
   let creator: PublicKey;
   let trader: Keypair;
-  let teamWallet: PublicKey;
+  /** ⚠️ THIS WAS `teamWallet` AND THE RENAME IS THE POINT (spec §1.6 D8).
+   *  A wallet handed to `swap` in the `referrer` slot is a CALLER NOMINATION,
+   *  not a team wallet: on a market Sigma launched, the AMM now honours only
+   *  the wallet the launchpad's ["referral", mint] account records, and this
+   *  file never calls `set_launch_referral`, so every market here has none.
+   *  Calling it `teamWallet` is what made the spec below assert the residual. */
+  let nominee: PublicKey;
   let unreferred: Awaited<ReturnType<typeof measureBuy>>;
-  let referred: Awaited<ReturnType<typeof measureBuy>>;
+  let withNominee: Awaited<ReturnType<typeof measureBuy>>;
 
   before(async () => {
     const fresh = await freshFiredReady(7_000);
@@ -3578,14 +3594,14 @@ firingDescribe("the DEX's unreferred split IS the default model — creator 50 /
 
     trader = Keypair.generate();
     await airdrop(trader.publicKey, 20);
-    // Funded well above the rent floor so its 10 bps is genuinely payable and
-    // the referred figure is the model's, not a sub-rent fold to House.
-    const team = Keypair.generate();
-    teamWallet = team.publicKey;
-    await airdrop(teamWallet, 1);
+    // Funded well above the rent floor, so if this wallet WERE honoured its
+    // 10 bps would be genuinely payable — the specs below must measure the D8
+    // rule, not a sub-rent fold to House that would look just like it.
+    nominee = Keypair.generate().publicKey;
+    await airdrop(nominee, 1);
 
     unreferred = await measureBuy(trader, mint, creator, AMOUNT_IN, null);
-    referred = await measureBuy(trader, mint, creator, AMOUNT_IN, teamWallet);
+    withNominee = await measureBuy(trader, mint, creator, AMOUNT_IN, nominee);
   });
 
   it("THE FOUNDER'S SPEC: an UNREFERRED swap pays creator 0.50%, LP 0.20%, Sigma 0.60% — to the lamport", async () => {
@@ -3629,39 +3645,70 @@ firingDescribe("the DEX's unreferred split IS the default model — creator 50 /
     );
   });
 
-  it("SIGMA'S LEG IS BYTE-IDENTICAL WITH AND WITHOUT A TEAM WALLET — the invariant the defect broke", async () => {
+  // ⚠️ THIS SPEC IS WEAKER THAN ITS NAME SOUNDS, SINCE D8. Both readings are
+  // now the SAME on-chain state — a market with no recorded team wallet, where
+  // the nominee is not read — so "with and without" is not what separates them
+  // here any more. It is kept because it still pins Sigma's leg to its own
+  // constant on two independent transactions, and because a regression that
+  // made the nominee matter again would break it.
+  // THE REAL WITH/WITHOUT PAIR IS NOW MEASURED IN tests/launch-referral.ts §7,
+  // against a market that really did call `set_launch_referral`: that file
+  // compares a trade whose ["referral", mint] account rides along against one
+  // whose does not, and asserts Sigma takes exactly 0.60% in both.
+  it("SIGMA'S LEG IS ITS OWN CONSTANT ON EVERY REFERRER STATE THIS FILE CAN REACH", async () => {
     assert.equal(
-      referred.house,
+      withNominee.house,
       unreferred.house,
-      `Sigma took ${referred.house} on the referred trade and ${unreferred.house} on the ` +
-        "unreferred one, on the same trade size. Sigma's portion is never touched by " +
+      `Sigma took ${withNominee.house} on the nominated trade and ${unreferred.house} on the ` +
+        "bare one, on the same trade size. Sigma's portion is never touched by " +
         "delegation — in EITHER direction. Delegating must not cost Sigma, and NOT " +
         "delegating must not pay Sigma extra."
     );
-    assert.equal(referred.house, bps(AMOUNT_IN, STD_HOUSE_FEE_BPS), "and both are exactly the 0.60% constant");
-    assert.equal(referred.event.lpFee, unreferred.event.lpFee, "the LPs cannot tell the two cases apart either");
+    assert.equal(withNominee.house, bps(AMOUNT_IN, STD_HOUSE_FEE_BPS), "and both are exactly the 0.60% constant");
+    assert.equal(withNominee.event.lpFee, unreferred.event.lpFee, "the LPs cannot tell the two cases apart either");
     assert.equal(
-      referred.event.creatorFee + referred.event.referralFee + referred.event.houseFee + referred.event.lpFee,
+      withNominee.event.creatorFee + withNominee.event.referralFee + withNominee.event.houseFee + withNominee.event.lpFee,
       unreferred.event.creatorFee + unreferred.event.referralFee + unreferred.event.houseFee + unreferred.event.lpFee,
       "the trader paid 1.30% either way"
     );
   });
 
-  it("the 10 bps comes OUT OF THE CREATOR'S LEG: 40 to the creator, 10 to the team wallet, and the leg is conserved", async () => {
-    assert.equal(referred.creator, bps(AMOUNT_IN, STD_CREATOR_FEE_BPS), "the delegating creator nets 0.40%");
-    assert.equal(referred.referrer, bps(AMOUNT_IN, STD_REFERRAL_FEE_BPS), "the team wallet was paid 0.10%, on chain, in the same transaction");
-    assert.equal(referred.event.referralFee, bps(AMOUNT_IN, STD_REFERRAL_FEE_BPS), "SwapEvent.referral_fee reports it");
-    // The identity the whole model rests on: 40 kept + 10 delegated == 50 kept.
-    // Measured, not assumed — these are three independent lamport readings.
+  // ⚠️ THIS SPEC ASSERTED THE D8 RESIDUAL, AND IT PASSED WHILE THE RESIDUAL
+  // WAS LIVE. It read "40 to the creator, 10 to the team wallet" off a wallet
+  // the TRADER handed to `swap`, and called that wallet a team wallet. It was
+  // not one: this file never calls `set_launch_referral`, so no ["referral",
+  // mint] account exists for this market and nobody ever delegated anything.
+  // What the spec actually measured was any caller's ability to point 10 bps of
+  // the CREATOR's leg at an address of their choosing on every post-graduation
+  // trade — and by asserting it as the published model, it made the residual
+  // look like the feature.
+  //
+  // The AMM now honours only the wallet the launchpad recorded at creation
+  // (`resolve_referral`), so on this market the nominee is not read at all and
+  // the creator keeps their whole leg. The "40 to the creator, 10 to the
+  // partner" claim is REAL and still proven — against a market that genuinely
+  // delegated, in tests/launch-referral.ts §7, which carries one partner
+  // keypair from `set_launch_referral` through graduation to an AMM swap.
+  it("a CALLER-SUPPLIED referrer is IGNORED on a Sigma-launched market: the creator keeps the whole 0.50%", async () => {
     assert.equal(
-      referred.creator + referred.referrer,
-      unreferred.creator,
-      "the creator's leg is CONSERVED: what they keep plus what they delegate is " +
-        "exactly what they keep when they delegate nothing. If this fails the slice " +
-        "is coming from, or going to, somewhere other than the creator's 0.50%."
+      withNominee.referrer,
+      0n,
+      `the caller's nominee was paid ${withNominee.referrer}. On a market that HAS a creator the ` +
+        "only referrer the AMM honours is the one ['referral', mint] records, and this market " +
+        "recorded none — so a trader naming a wallet must move nothing to it."
     );
-    // And the pool is untouched by the delegation.
-    assert.equal(referred.reserves, unreferred.reserves, "the pool's share does not depend on the referrer state");
+    assert.equal(withNominee.event.referralFee, 0n, "SwapEvent.referral_fee agrees: no slice was paid out");
+    assert.equal(
+      withNominee.creator,
+      bps(AMOUNT_IN, CREATOR_LEG_BPS),
+      "the creator is paid their FULL 0.50% leg — the undelegated slice returns to the leg it " +
+        "was carved from, not to the caller and not to House"
+    );
+    // The nomination changed NOTHING. Pinned leg by leg against the bare trade,
+    // which is the strongest form of "ignored" that lamports can express.
+    assert.equal(withNominee.creator, unreferred.creator, "the creator is paid the same either way");
+    assert.equal(withNominee.house, unreferred.house, "Sigma is paid the same either way");
+    assert.equal(withNominee.reserves, unreferred.reserves, "and the pool's share does not depend on the referrer state");
   });
 
   it("a SELF-REFERRING trader buys nothing: the split is the unreferred one, lamport for lamport", async () => {

@@ -67,6 +67,7 @@ import {
 import {
   TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
+  ASSOCIATED_TOKEN_PROGRAM_ID,
   ExtensionType,
   getMintLen,
   getAssociatedTokenAddressSync,
@@ -1729,5 +1730,427 @@ describe("launch referral — the quote market's Token-2022 path", () => {
       "the Token-2022 quote account's authority is not the named partner"
     );
     assert.equal(await tokenBal(impostorQuote, T22), 0n, "and the impostor's account stayed empty");
+  });
+});
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * 7 · THE TEAM WALLET SURVIVES GRADUATION — the founder's required spec
+ *
+ * ── THE RESIDUAL THIS PROVES CLOSED (spec §1.6 D8) ──────────────────────────
+ * Sections 1–6 prove the launchpad pays the recorded partner 10 bps on the
+ * BONDING CURVE. They say nothing about what happens after the curve ends, and
+ * what happened was this: the AMM honoured a referrer supplied by whoever SENT
+ * the swap. It never read ["referral", mint] at all. So a team wallet a creator
+ * recorded at creation did NOT survive graduation — the moment a market
+ * migrated, any trader's referrer word won, and 10 bps of the CREATOR's leg
+ * could be pointed at an arbitrary wallet with no badge check anywhere on the
+ * path. `sigma-dex`'s own docblock recorded it as an accepted boundary.
+ *
+ * `resolve_referral` closes it: on a market that HAS a creator — which is
+ * exactly "Sigma launched this" — the ONLY referrer the AMM honours is the
+ * wallet `LaunchReferral` records, and the `referrer` account slot is not read.
+ *
+ * ── WHY THIS FILE AND NOT tests/big-red.ts OR A NEW ONE ─────────────────────
+ * The claim is about ONE OBJECT'S LIFECYCLE: the wallet set at creation is the
+ * wallet still paid after graduation. Its first half is already proven here, by
+ * these fixtures — `createLaunch`, `setLaunchReferral`, `buy`, `legsOf`,
+ * `referralRemaining`. Proving the second half anywhere else would mean the
+ * word "SAME" in the founder's spec spans two files, two launch fixtures and
+ * two partner keypairs, which makes it a claim about two wallets that happen to
+ * be built alike rather than about one wallet that persisted. The spec below
+ * therefore carries ONE partner keypair from `set_launch_referral` through a
+ * curve buy, graduation, migration and an AMM swap, and asserts the figure
+ * against the same `legsOf`/`feeOf` helpers section 1 uses.
+ *
+ * tests/big-red.ts owns the DEX's UNREFERRED split (creator 50 / LP 20 / Sigma
+ * 60) and has no `set_launch_referral` plumbing; tests/gold.ts owns the hook.
+ * Neither can state this claim without importing this file's half of it.
+ *
+ * ── WHY A LOCALNET SPEC AND NOT MORE RUST UNITS ─────────────────────────────
+ * `cargo test -p sigma-dex --lib` sweeps every branch of `resolve_referral`
+ * over hand-built `AccountInfo`s and pins the seeds check, the owner guards and
+ * the fold destinations. It cannot prove that `seed_pool` carried the creator
+ * across migration, that the launchpad's PDA is still found and still decodes
+ * from the DEX's by-offset reader against the REAL account the launchpad wrote,
+ * or that the lamports landed in the partner's wallet. Those need a validator.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
+  // ── constants mirrored from programs/sigma-dex/src/constants.rs ───────────
+  // The AMM's STANDARD tier. These are the NET numbers: the creator's 50 bps
+  // leg already has the 10 bps team-wallet slice carved out of it, so
+  // 40 + 10 is the leg and 40 + 10 + 60 + 20 is the whole 1.30% the trader pays.
+  const STD_CREATOR_FEE_BPS = 40n; // mirrors sigma-dex::STD_CREATOR_FEE_BPS
+  const STD_REFERRAL_FEE_BPS = 10n; // mirrors sigma-dex::STD_REFERRAL_FEE_BPS
+  const STD_HOUSE_FEE_BPS = 60n; // mirrors sigma-dex::STD_HOUSE_FEE_BPS
+  const STD_LP_FEE_BPS = 20n; // mirrors sigma-dex::STD_LP_FEE_BPS
+  const DEX_TOTAL_FEE_BPS = 130n; // mirrors sigma-dex::DEFAULT_FEE_BPS
+  const DEX_CONFIG_FEE_BPS = 130; // mirrors sigma-dex::DEFAULT_FEE_BPS
+  // local — the creator's WHOLE leg, derived from the two constants above so
+  // the identity "kept + delegated == the leg" cannot drift into a third
+  // hardcoded number that agrees with neither.
+  const CREATOR_LEG_BPS = STD_CREATOR_FEE_BPS + STD_REFERRAL_FEE_BPS;
+  // local — one AMM trade, large enough that every leg clears the ~890,880
+  // lamport rent floor `fold_sub_rent_fees` tests against. Below it the RENT
+  // path, not the fee model, would decide where the slice landed.
+  const AMM_IN = BigInt(LAMPORTS_PER_SOL);
+
+  const dex = anchor.workspace.SigmaDex as Program<any>;
+  const dexAccount = dex.account as unknown as Fetchable;
+  const dexPda = (seeds: (Buffer | Uint8Array)[]) =>
+    PublicKey.findProgramAddressSync(seeds, dex.programId)[0];
+  const dexConfig = dexPda([seed("config")]);
+  const poolPda = (mint: PublicKey) => dexPda([seed("pool"), mint.toBuffer()]);
+  const lpMintPda = (mint: PublicKey) => dexPda([seed("lp_mint"), mint.toBuffer()]);
+  /** `pool_quote` is REQUIRED and seeds-bound on `swap`; absent means SOL. */
+  const poolQuotePda = (mint: PublicKey) => dexPda([seed("pool_quote"), mint.toBuffer()]);
+
+  const bpsOfIn = (b: bigint) => (AMM_IN * b) / BigInt(BPS);
+
+  /** Sigma's DEX treasury, reconciled against whoever owns the singleton. */
+  let dexTreasury: PublicKey;
+
+  /** The DEX's `SwapEvent`, decoded with the DEX's own coder. Other programs'
+   *  `Program data:` lines in the same transaction carry discriminators this
+   *  coder does not know, so the match is by name on whatever decoded. Each
+   *  field is read by either spelling: `Program` camel-cases the IDL. */
+  function swapEventOf(logs: string[]) {
+    const found = logs
+      .filter((l) => l.startsWith("Program data: "))
+      .map((l) => {
+        try {
+          return dex.coder.events.decode(l.slice("Program data: ".length));
+        } catch {
+          return null;
+        }
+      })
+      .find((e) => e?.name?.toLowerCase() === "swapevent");
+    assert.ok(found, `SwapEvent was emitted — tail of ${logs.length} log lines:\n${logs.slice(-8).join("\n")}`);
+    const d = found!.data as any;
+    const f = (snake: string): bigint =>
+      big(d[snake] ?? d[snake.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase())]);
+    return {
+      creatorFee: f("creator_fee"),
+      referralFee: f("referral_fee"),
+      houseFee: f("house_fee"),
+      lpFee: f("lp_fee"),
+    };
+  }
+
+  /** graduate → init_pool → migrate, leaving a live Tier-1 pool. Mirrors
+   *  tests/big-red.ts's `graduateAndMigrate`; the four Optional quote accounts
+   *  are NULL on a SOL market and Anchor's client needs them stated. */
+  async function graduateAndMigrate(payer: Keypair, mint: PublicKey) {
+    const market = marketPda(mint);
+    await launchpad.methods
+      .graduate()
+      .accountsPartial({
+        config: lpConfig,
+        market,
+        treasury: platformTreasury,
+        signer: payer.publicKey,
+        marketQuoteVault: null,
+        treasuryQuote: null,
+        quoteMint: null,
+        quoteTokenProgram: null,
+      })
+      .signers([payer])
+      .rpc(TX);
+
+    const pool = poolPda(mint);
+    const poolToken = ataOf(mint, pool);
+    await dex.methods
+      .initPool()
+      .accountsPartial({
+        config: dexConfig,
+        pool,
+        tokenMint: mint,
+        lpMint: lpMintPda(mint),
+        poolToken,
+        payer: payer.publicKey,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        rent: SYSVAR_RENT_PUBKEY,
+      })
+      .signers([payer])
+      .rpc(TX);
+
+    await launchpad.methods
+      .migrate()
+      .accountsPartial({
+        config: lpConfig,
+        market,
+        mint,
+        vault: vaultAuthPda(mint),
+        vaultToken: vaultTokenPda(mint),
+        dexProgram: dex.programId,
+        dexConfig,
+        pool,
+        poolToken,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        marketQuoteVault: null,
+        poolQuoteVault: null,
+        quoteMint: null,
+        quoteTokenProgram: null,
+        payer: wallet.publicKey,
+        systemProgram: SystemProgram.programId,
+      })
+      .rpc(TX);
+  }
+
+  /** One AMM BUY.
+   *
+   *  `referrer` is the caller-supplied `referrer` SLOT — the thing a trader
+   *  used to be able to choose. `remaining` is where the launchpad's
+   *  ["referral", mint] account rides (`referralRemaining`), exactly as it does
+   *  on the curve: `swap` gained NO account slot, which is what keeps
+   *  `verify:deployed-idl-parity` §B green and every deployed client working. */
+  async function ammBuy(
+    trader: Keypair,
+    mint: PublicKey,
+    amountIn: bigint,
+    o: { referrer?: PublicKey | null; remaining?: any[] } = {}
+  ) {
+    const pool = poolPda(mint);
+    const userToken = await createAssociatedTokenAccountIdempotent(
+      connection, trader, mint, trader.publicKey, TX
+    );
+    const { creator } = await dexAccount.pool.fetch(pool, "confirmed");
+    let b = dex.methods
+      .swap(new BN(amountIn.toString()), new BN(0), true)
+      .accountsPartial({
+        config: dexConfig,
+        pool,
+        tokenMint: mint,
+        poolToken: ataOf(mint, pool),
+        user: trader.publicKey,
+        userToken,
+        treasury: dexTreasury,
+        creator,
+        referrer: o.referrer ?? null,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        poolQuote: poolQuotePda(mint),
+        poolQuoteVault: null,
+        quoteMint: null,
+        userQuote: null,
+        treasuryQuote: null,
+        creatorQuote: null,
+        referrerQuote: null,
+        quoteTokenProgram: null,
+      });
+    if (o.remaining) b = b.remainingAccounts(o.remaining);
+    const sig = await b.signers([trader]).rpc(TX);
+    const tx = await connection.getTransaction(sig, {
+      commitment: "confirmed",
+      maxSupportedTransactionVersion: 0,
+    });
+    return { logs: tx?.meta?.logMessages ?? [] };
+  }
+
+  /** Every lamport figure one AMM buy moves, measured as DELTAS.
+   *
+   *  ⚠️ THE TRADER'S OWN BALANCE IS DELIBERATELY NOT MEASURED. It moves by the
+   *  trade AND by the transaction fee, and mixing the two is how a 5,000-lamport
+   *  signature fee gets read as a fee-model difference. Every claim below is
+   *  about a RECIPIENT, so every reading is of a recipient. */
+  async function measureAmmBuy(
+    trader: Keypair,
+    mint: PublicKey,
+    creator: PublicKey,
+    partner: PublicKey,
+    o: { referrer?: PublicKey | null; remaining?: any[] } = {}
+  ) {
+    const pool = poolPda(mint);
+    const snap = async () => ({
+      creator: await lamportsOf(creator),
+      partner: await lamportsOf(partner),
+      house: await lamportsOf(dexTreasury),
+      reserves: big((await dexAccount.pool.fetch(pool, "confirmed")).solReserves),
+    });
+    const a = await snap();
+    const { logs } = await ammBuy(trader, mint, AMM_IN, o);
+    const b = await snap();
+    return {
+      creator: b.creator - a.creator,
+      partner: b.partner - a.partner,
+      house: b.house - a.house,
+      reserves: b.reserves - a.reserves,
+      event: swapEventOf(logs),
+    };
+  }
+
+  // ── ONE market, ONE partner keypair, carried end to end ──────────────────
+  const creator = Keypair.generate();
+  const buyer = Keypair.generate();
+  const trader = Keypair.generate();
+  /** THE team wallet. Set once, at creation, by `set_launch_referral`, and
+   *  never passed to the DEX as a choice — only ever read back out of the PDA. */
+  const partner = Keypair.generate();
+  /** A wallet the TRADER controls, to nominate on the AMM. This is the attack
+   *  the residual allowed: before the fix, this wallet was paid the 10 bps. */
+  const attacker = Keypair.generate();
+  let mint: PublicKey;
+  /** The partner's lamports after the curve buy — the proof the curve paid
+   *  them, and the baseline the post-graduation readings are deltas from. */
+  let curvePaid: bigint;
+
+  before(async () => {
+    // The DEX config is a singleton gated on the BPF upgrade authority, claimed
+    // only when nobody has — the same shape this file's launchpad `before` uses
+    // so several suites can share one validator in a full run.
+    if (!(await exists(dexConfig))) {
+      await dex.methods
+        .initializeConfig(authority.publicKey, Keypair.generate().publicKey, DEX_CONFIG_FEE_BPS)
+        .accountsPartial({ config: dexConfig, payer: wallet.publicKey, systemProgram: SystemProgram.programId })
+        .rpc(TX);
+    }
+    // Follow whoever owns it. Every house figure below is a delta on THIS
+    // address, so reading it is not optional.
+    dexTreasury = (await dexAccount.config.fetch(dexConfig, "confirmed")).treasury;
+
+    await fund(creator.publicKey, 5);
+    await fund(buyer.publicKey, 400);
+    await fund(trader.publicKey, 20);
+    // Both recipients funded well above the rent floor, so their legs are
+    // genuinely payable and a sub-rent fold to House cannot be mistaken for
+    // the model (see `fund`'s own note, and `fold_sub_rent_fees`).
+    await fund(partner.publicKey, 1);
+    await fund(attacker.publicKey, 1);
+
+    mint = await createLaunch(creator);
+    await setLaunchReferral(creator, mint, partner.publicKey);
+    await waitPastSnipeWindow(mint);
+  });
+
+  it("the CURVE pays the recorded team wallet 0.10% — the half this spec starts from", async () => {
+    const before = await lamportsOf(partner.publicKey);
+    const solIn = sol(10);
+    await buy(buyer, mint, solIn, { remaining: referralRemaining(mint, partner.publicKey) });
+    curvePaid = (await lamportsOf(partner.publicKey)) - before;
+    const legs = legsOf(feeOf(big(solIn)));
+    assert.equal(curvePaid, legs.referral, "the launchpad paid the partner the 0.10% slice of the creator's leg");
+    assert.isTrue(curvePaid > 0n, "a zero reading would make every 'SAME wallet' claim below vacuous");
+  });
+
+  it("graduate → init_pool → migrate: the pool records the creator, and the ['referral', mint] account OUTLIVES the curve", async () => {
+    for (let i = 0; i < 40; i++) {
+      const m = await lpAccount.market.fetch(marketPda(mint), "confirmed");
+      if (big(m.realSolReserves) >= big((await lpAccount.config.fetch(lpConfig, "confirmed")).graduationSolThreshold)) break;
+      await buy(buyer, mint, sol(10), { remaining: referralRemaining(mint, partner.publicKey) });
+    }
+    await graduateAndMigrate(buyer, mint);
+
+    const p = await dexAccount.pool.fetch(poolPda(mint), "confirmed");
+    assert.isTrue(p.graduated, "the pool is live, so it prices at TIER 1");
+    assert.isFalse(p.largeCap, "STANDARD tier, not LARGE — the LARGE tier's referral is 0 bps");
+    assert.equal(
+      p.creator.toBase58(), creator.publicKey.toBase58(),
+      "seed_pool recorded the real creator — which is what makes this a SIGMA-LAUNCHED market, " +
+        "the only kind whose referrer the AMM pins"
+    );
+    // ⚠️ THE WHOLE MECHANISM RESTS ON THIS ACCOUNT STILL EXISTING. The
+    // launchpad has no close and no setter for it, and graduation does not
+    // touch it — so the AMM can keep reading the same bytes the curve read.
+    assert.isTrue(await exists(referralPda(mint)), "['referral', mint] survived graduation");
+  });
+
+  it("THE FOUNDER'S SPEC: the SAME wallet is paid 0.10% on the AMM after graduation", async () => {
+    const m = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
+      remaining: referralRemaining(mint, partner.publicKey),
+    });
+    assert.equal(
+      m.partner, bpsOfIn(STD_REFERRAL_FEE_BPS),
+      `the team wallet was paid ${m.partner} on the AMM where its slice is ${bpsOfIn(STD_REFERRAL_FEE_BPS)}. ` +
+        "This is the same keypair set_launch_referral recorded at creation and the curve paid above — " +
+        "the delegation survived graduation or it did not."
+    );
+    assert.equal(m.event.referralFee, bpsOfIn(STD_REFERRAL_FEE_BPS), "SwapEvent.referral_fee reports it");
+    assert.equal(m.creator, bpsOfIn(STD_CREATOR_FEE_BPS), "the delegating creator nets 0.40%");
+    // The identity the model rests on, measured from three independent readings.
+    assert.equal(
+      m.creator + m.partner, bpsOfIn(CREATOR_LEG_BPS),
+      "the creator's leg is CONSERVED across the AMM: kept + delegated == the whole 0.50%"
+    );
+    // Sigma's leg never moves with a delegation, in either direction.
+    assert.equal(m.house, bpsOfIn(STD_HOUSE_FEE_BPS), "Sigma takes exactly its own 0.60%, not 0.70%");
+    assert.equal(m.event.lpFee, bpsOfIn(STD_LP_FEE_BPS), "the LPs keep exactly 0.20%");
+    const e = m.event;
+    assert.equal(
+      e.creatorFee + e.referralFee + e.houseFee + e.lpFee, bpsOfIn(DEX_TOTAL_FEE_BPS),
+      "the four legs are the WHOLE 1.30% — the slice is carved out of it, never charged on top"
+    );
+  });
+
+  it("THE FOUNDER'S SPEC: a swap supplying a DIFFERENT referrer still pays the ORIGINAL team wallet", async () => {
+    // THE RESIDUAL, AS A MEASUREMENT. The trader nominates a wallet they
+    // control in the `referrer` slot — the exact move that used to capture the
+    // creator's 10 bps on every post-graduation trade. The slot is no longer
+    // read on a market that has a creator.
+    const atk0 = await lamportsOf(attacker.publicKey);
+    const m = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
+      referrer: attacker.publicKey,
+      remaining: referralRemaining(mint, partner.publicKey),
+    });
+    assert.equal(
+      await lamportsOf(attacker.publicKey), atk0,
+      "the caller's nominee was paid NOTHING — not one lamport reached the wallet the trader named"
+    );
+    assert.equal(
+      m.partner, bpsOfIn(STD_REFERRAL_FEE_BPS),
+      "and the ORIGINAL team wallet was paid its 0.10% anyway: the AMM honours the wallet " +
+        "LaunchReferral records, not the wallet the caller nominates"
+    );
+    assert.equal(m.creator, bpsOfIn(STD_CREATOR_FEE_BPS), "the creator still nets 0.40%");
+    assert.equal(m.house, bpsOfIn(STD_HOUSE_FEE_BPS), "and Sigma still exactly 0.60%");
+  });
+
+  it("a nominee passed with NO ['referral', mint] account pays the CREATOR, never the caller", async () => {
+    // The other half of the same claim, and the reason omission is not an
+    // attack. A caller CAN force the no-referrer branch by withholding the PDA
+    // — the account's existence is the entire flag, so there is no proof of
+    // absence to demand. What that buys them is nothing: the 10 bps goes to the
+    // CREATOR, the leg it was carved from, and the trader pays the same 1.30%.
+    const atk0 = await lamportsOf(attacker.publicKey);
+    const p0 = await lamportsOf(partner.publicKey);
+    const m = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
+      referrer: attacker.publicKey,
+    });
+    assert.equal(await lamportsOf(attacker.publicKey), atk0, "the nominee gained nothing");
+    assert.equal(await lamportsOf(partner.publicKey), p0, "the partner was not paid on this trade");
+    assert.equal(
+      m.creator, bpsOfIn(CREATOR_LEG_BPS),
+      "the 10 bps went to the CREATOR — their FULL 0.50% leg. Withholding the account is a " +
+        "creator-versus-partner question, not a discount and not a theft."
+    );
+    assert.equal(m.event.referralFee, 0n, "nobody was paid a referral slice");
+    assert.equal(m.house, bpsOfIn(STD_HOUSE_FEE_BPS), "Sigma is untouched by the omission — still exactly 0.60%");
+    assert.equal(m.event.lpFee, bpsOfIn(STD_LP_FEE_BPS), "so are the LPs");
+    const e = m.event;
+    assert.equal(
+      e.creatorFee + e.referralFee + e.houseFee + e.lpFee, bpsOfIn(DEX_TOTAL_FEE_BPS),
+      "THE TEST THAT MAKES OMISSION SAFE: the trader's total is the same 1.30% either way, so " +
+        "forcing this branch can never pay the caller more"
+    );
+  });
+
+  it("the pool's own share is identical in all three referrer states", async () => {
+    // The LP leg and the reserves cannot tell the cases apart — if they could,
+    // the slice would be coming from, or going to, somewhere other than the
+    // creator's 0.50%.
+    const referred = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
+      remaining: referralRemaining(mint, partner.publicKey),
+    });
+    const nominated = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
+      referrer: attacker.publicKey,
+      remaining: referralRemaining(mint, partner.publicKey),
+    });
+    const withheld = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
+      referrer: attacker.publicKey,
+    });
+    assert.equal(referred.reserves, nominated.reserves, "a nomination cannot move the pool's share");
+    assert.equal(referred.reserves, withheld.reserves, "nor can withholding the config");
+    assert.equal(referred.event.lpFee, withheld.event.lpFee, "the LP leg is the 0.20% constant in every state");
+    assert.equal(referred.house, withheld.house, "and so is Sigma's 0.60%");
   });
 });

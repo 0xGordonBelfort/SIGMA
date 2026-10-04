@@ -40,14 +40,31 @@ import {SigmaLaunchToken} from "../../contracts/evm/SigmaLaunchToken.sol";
 ///
 /// ⚠️ LIVES OUTSIDE contracts/evm ON PURPOSE — scripts/evm/compile.mjs walks
 /// that tree exhaustively and cannot resolve forge-std. See FeeSplit.t.sol.
+///
+/// ⚠️ THE TEAM WALLET IS DELEGATED THROUGH THE LAUNCHPAD NOW, NOT THROUGH THE
+/// SWAP (D8). This file used to name the team wallet in the swap's `referrer`
+/// argument, which is how it passed while the pool honoured whatever a caller
+/// typed — the residual that let a trader point 10 bps of the CREATOR's leg
+/// anywhere after graduation. The argument is retired and ignored; the pool
+/// reads `referralWallet(token)` from its launchpad. So the delegated arm is
+/// set up on the LAUNCHPAD STUB below, and the swap argument is now varied
+/// only to prove it changes nothing.
 contract PoolUnreferredSplitTest is Test {
     SigmaPool internal pool;
     SigmaLaunchToken internal token;
 
-    /// The pool's `launchpad` — the only caller seed() accepts. An EOA here:
-    /// this suite is about the splitter, so driving a whole curve to
-    /// graduation would only add failure modes that are not the subject.
-    address internal constant LAUNCHPAD = address(0x1A0CAD);
+    /// The pool's `launchpad` — the only caller seed() accepts, and since D8
+    /// also the only place it will read a team wallet from. A five-line STUB
+    /// rather than a whole curve: this suite is about the splitter, so driving
+    /// a launch to graduation would only add failure modes that are not the
+    /// subject. The property that the wallet SURVIVES a real graduation is
+    /// test/evm/ReferralSurvivesGraduation.t.sol, which does drive one.
+    ///
+    /// ⚠️ IT MUST BE A CONTRACT, AND IT USED TO BE AN EOA. The pool staticcalls
+    /// its launchpad for `referralWallet(token)` and fails CLOSED on empty
+    /// returndata — so against an EOA every arm of this file would read "no
+    /// team wallet" and the delegated assertions would be unfalsifiable.
+    LaunchpadStub internal LAUNCHPAD;
     address internal constant CREATOR = address(0xC0FFEE);
     address internal constant TREASURY = address(0x7EEA);
     address internal constant TRADER = address(0x7AADE);
@@ -65,16 +82,17 @@ contract PoolUnreferredSplitTest is Test {
     uint256 internal constant SPEND = 1 ether;
 
     function setUp() public {
+        LAUNCHPAD = new LaunchpadStub();
         // Supply is minted to msg.sender, i.e. this test, standing in for the
         // launchpad's vault.
         token = new SigmaLaunchToken("Pool Split", "PSPLT", SEED_TOKENS, CREATOR);
-        pool = new SigmaPool(LAUNCHPAD, address(token), CREATOR, TREASURY);
+        pool = new SigmaPool(address(LAUNCHPAD), address(token), CREATOR, TREASURY);
         // The launchpad transfers both sides BEFORE seed() and then tells the
         // pool how much it sent — the pool reads its arguments, not its
         // balance (see seed()), so both halves are needed.
         token.transfer(address(pool), SEED_TOKENS);
         vm.deal(address(pool), SEED_QUOTE);
-        vm.prank(LAUNCHPAD);
+        vm.prank(address(LAUNCHPAD));
         pool.seed(SEED_QUOTE, SEED_TOKENS, CREATOR);
         // One block on, so the pre-block depth snapshot is populated for
         // anything that reads it.
@@ -131,6 +149,14 @@ contract PoolUnreferredSplitTest is Test {
         vm.deal(TRADER, SPEND);
         vm.prank(TRADER);
         pool.swapQuoteForToken{value: SPEND}(0, referrer);
+    }
+
+    /// Delegate the 10 bps on the MARKET, the way a creator does: one call to
+    /// the launchpad at launch, which the pool then reads on every swap. The
+    /// swap argument cannot do this and that is the point of D8.
+    function _delegate(address wallet) internal {
+        LAUNCHPAD.setReferralWallet(address(token), wallet);
+        assertEq(pool.launchTeamWallet(), wallet, "fixture: the pool reads the delegation");
     }
 
     /* ── 1. THE FOUNDER'S REGRESSION SPEC ────────────────────────────────── */
@@ -200,8 +226,14 @@ contract PoolUnreferredSplitTest is Test {
     /// A TEAM WALLET IS PAID THE SLICE OUT OF THE CREATOR'S LEG. The creator
     /// drops to 60 by exactly the 10 the team wallet gains, and Sigma does not
     /// move — the slice is a carve-out, not an addition.
+    ///
+    /// ⚠️ DELEGATED ON THE MARKET, AND THE SWAP PASSES SOMEONE ELSE. The
+    /// trader's argument here is `TRADER` — their own address, the one word
+    /// that used to fold the slice away — and the team wallet is paid anyway,
+    /// because the pool no longer reads that argument at all.
     function test_TeamWallet_PaidTheSliceOutOfTheCreatorLeg() public {
-        uint256 fee = _buy(TEAM);
+        _delegate(TEAM);
+        uint256 fee = _buy(TRADER);
         uint256 unit = _unit(fee);
 
         assertEq(
@@ -234,10 +266,18 @@ contract PoolUnreferredSplitTest is Test {
     /// This is the one assertion the old address(0) arm could not satisfy under
     /// ANY rewrite that kept the leak: it made house a function of what the
     /// CALLER passed.
+    ///
+    /// ⚠️ SINCE D8 THE WHOLE BOOK IS INDIFFERENT, NOT JUST SIGMA'S LEG — the
+    /// argument is ignored, so with no delegation on the market all three arms
+    /// must produce the SAME creator figure too, not merely the same 70 bps
+    /// split two ways. That is asserted below as the stronger statement, and it
+    /// is the one a restored caller-supplied referrer fails: pass TEAM and TEAM
+    /// is paid again.
     function test_HouseIsIndifferentToTheReferrerWord() public {
         address[3] memory arms = [address(0), TEAM, TRADER];
         uint256[3] memory house;
         uint256[3] memory creatorLeg;
+        uint256[3] memory creatorOnly;
 
         for (uint256 i = 0; i < arms.length; i++) {
             setUp(); // a fresh pool per arm, so the balances are separable
@@ -246,6 +286,8 @@ contract PoolUnreferredSplitTest is Test {
             // The creator leg INCLUDING any slice the team wallet took: the
             // quantity the model fixes at 70 bps whoever is paid out of it.
             creatorLeg[i] = pool.claimable(CREATOR) + pool.claimable(TEAM);
+            creatorOnly[i] = pool.claimable(CREATOR);
+            assertEq(pool.claimable(TEAM), 0, "an undelegated market pays no team wallet, on any arm");
             assertEq(house[i], _houseRemainder(fee), "house is the remainder on every arm");
             assertEq(creatorLeg[i], _wholeLeg(fee), "and the creator leg is 70 on every arm");
         }
@@ -254,16 +296,70 @@ contract PoolUnreferredSplitTest is Test {
         assertEq(house[0], house[2], "nor a self-referral");
         assertEq(creatorLeg[0], creatorLeg[1], "the creator leg is conserved across delegation");
         assertEq(creatorLeg[0], creatorLeg[2], "and across a self-referral");
+        assertEq(creatorOnly[0], creatorOnly[1], "and the CREATOR's own balance does not move either");
+        assertEq(creatorOnly[0], creatorOnly[2], "on any referrer word a caller can pass");
     }
 
-    /// A SELF-REFERRAL FOLDS TO THE CREATOR, NOT TO THE TRADER AND NOT TO
-    /// HOUSE — identical books to the unreferred arm, which is what makes
-    /// passing your own address pointless rather than merely guarded.
-    function test_SelfReferral_FoldsToTheCreatorLikeNoReferrerAtAll() public {
-        uint256 fee = _buy(TRADER);
-        assertEq(pool.claimable(TRADER), 0, "the self-referrer is paid nothing");
-        assertEq(pool.claimable(CREATOR), _wholeLeg(fee), "the slice went back to the creator");
+    /// NO CALLER-SUPPLIED REFERRER IS HONOURED, AND THAT IS THE D8 RESIDUAL.
+    /// Passing a stranger's address on an UNDELEGATED market pays the stranger
+    /// nothing and leaves the creator whole — the old splitter paid them 10 bps
+    /// of the creator's leg, every swap, with no badge check in the path.
+    ///
+    /// Formerly `test_SelfReferral_FoldsToTheCreatorLikeNoReferrerAtAll`: a
+    /// self-referral is no longer a special case, it is just one more word the
+    /// pool does not read, so the stronger claim is asserted on a THIRD PARTY
+    /// the fold never covered.
+    function test_CallerSuppliedReferrer_IsIgnoredEntirely() public {
+        address stranger = address(0x57);
+        uint256 fee = _buy(stranger);
+        assertEq(pool.claimable(stranger), 0, "a referrer the caller named is paid nothing");
+        assertEq(pool.claimable(TRADER), 0, "and nor is the trader, naming themselves or anyone");
+        assertEq(pool.claimable(CREATOR), _wholeLeg(fee), "the slice stayed with the creator");
         assertEq(pool.claimable(TREASURY), _houseRemainder(fee), "Sigma whole at its own 40");
+        assertEq(pool.launchTeamWallet(), address(0), "and the market records no team wallet");
+    }
+
+    /// THE DELEGATION CANNOT BE OVERRIDDEN EITHER — the other direction of the
+    /// same rule. With a team wallet on the market, a swapper naming a
+    /// different address pays the TEAM WALLET, not the address they named.
+    function test_DelegatedMarket_CallerCannotRedirectTheSlice() public {
+        address attacker = address(0xBAD);
+        _delegate(TEAM);
+        uint256 fee = _buy(attacker);
+        assertEq(pool.claimable(attacker), 0, "the swapper's own pick is paid nothing");
+        assertEq(pool.claimable(TEAM), _slice(fee), "the market's team wallet took the slice");
+        assertEq(pool.claimable(CREATOR), _creatorNet(fee), "the creator nets 60, as delegated");
+        assertEq(pool.claimable(TREASURY), _houseRemainder(fee), "Sigma whole at its own 40");
+    }
+
+    /// THE SELL PATH IGNORES IT TOO. A fix applied to the buy side alone leaves
+    /// half of production volume redirectable while every assertion about the
+    /// other half passes — the mistake the curve's own `sell` comment records.
+    function test_DelegatedMarket_SellPathAlsoIgnoresTheCallersWord() public {
+        _delegate(TEAM);
+        _buy(address(0)); // only to give the trader something to sell
+        uint256 balance = token.balanceOf(TRADER);
+        uint256 teamBefore = pool.claimable(TEAM);
+        uint256 creatorBefore = pool.claimable(CREATOR);
+        uint256 houseBefore = pool.claimable(TREASURY);
+
+        (, uint256 sellFee) = pool.quoteSwapTokenForQuote(balance);
+        assertGt(sellFee, 0, "fixture: the sell charges a fee");
+
+        address attacker = address(0xBAD);
+        vm.prank(TRADER);
+        token.approve(address(pool), balance);
+        vm.prank(TRADER);
+        pool.swapTokenForQuote(balance, 0, attacker);
+
+        assertEq(pool.claimable(attacker), 0, "sell: the swapper's pick is paid nothing");
+        assertEq(pool.claimable(TEAM) - teamBefore, _slice(sellFee), "sell: the team wallet took the slice");
+        assertEq(
+            pool.claimable(CREATOR) - creatorBefore, _creatorNet(sellFee), "sell: the creator nets 60"
+        );
+        assertEq(
+            pool.claimable(TREASURY) - houseBefore, _houseRemainder(sellFee), "sell: Sigma's own 40"
+        );
     }
 
     /* ── 3. the sell path routes through the same splitter ────────────────── */
@@ -300,5 +396,29 @@ contract PoolUnreferredSplitTest is Test {
             _houseRemainder(sellFee),
             "sell, unreferred: Sigma takes exactly its own 40"
         );
+    }
+}
+
+/// The launchpad, as much of it as this suite needs: the ONE getter the pool
+/// reads to learn the market's team wallet.
+///
+/// ⚠️ THE SELECTOR AND RETURN SHAPE MUST BE THE CURVE'S, NOT MERELY SIMILAR.
+/// SigmaPool resolves the payee with an untyped staticcall of
+/// `referralWallet(address)` — untyped because the file may declare exactly one
+/// top-level contract (see `_goldWaived`) — so a stub with a differently
+/// spelled getter would return empty returndata, the pool would fail closed to
+/// "no team wallet", and every delegated assertion above would pass for the
+/// wrong reason. A PUBLIC MAPPING is the same declaration SigmaBondingCurve
+/// uses, so solc generates the identical selector and ABI encoding.
+contract LaunchpadStub {
+    mapping(address => address) public referralWallet;
+
+    /// Stands in for `setLaunchReferral`. Deliberately NOT one-shot and not
+    /// creator-gated: those rules belong to the curve and are pinned by
+    /// test/evm/LaunchReferral.t.sol, and re-implementing them here would make
+    /// this stub a second, drifting copy of them. What it must reproduce is the
+    /// SLOT the pool reads.
+    function setReferralWallet(address token, address wallet) external {
+        referralWallet[token] = wallet;
     }
 }

@@ -631,13 +631,20 @@ async function main() {
   // would have passed.
   const pc = (n) => Number(evmPool.match(new RegExp(`uint16 public constant ${n} = (\\d+)`))?.[1]);
   // 1.30%, matching the curve's TRADE_FEE_BPS rather than sitting 5 bps under
-  // it. The referral leg was carved out of house on both sides of graduation,
-  // so a trader pays the same rate before and after — and this pin is what
-  // stops the pool's total drifting back apart from the curve's.
+  // it. The settled split this venue declares, which the four-term sum below
+  // pins: creator 60 bps, LP 20 bps, referral 10 bps, house 40 bps — 130 bps in
+  // total. The referral leg is carved out of the CREATOR's leg and never out of
+  // Sigma's: HOUSE_FEE_BPS is 40 on both sides of graduation and has never
+  // moved to fund it, while CREATOR_FEE_BPS went from 70 to 60 to do exactly
+  // that. So the total is identical before and after graduation, a trader pays
+  // the same rate either side — and this pin is what stops the pool's total
+  // drifting back apart from the curve's.
   check(pc("SWAP_FEE_BPS") === 130, `Robinhood pool charges 1.30% (${pc("SWAP_FEE_BPS")} bps)`);
-  // FOUR legs, not three. The referral was carved OUT of house (40 -> 30), so
-  // the total never moved — which means a three-term sum here would now come up
-  // exactly 10 bps short and read as a broken schedule rather than a new leg.
+  // FOUR legs, not three. The fourth is the 10 bps referral leg, and it was
+  // carved OUT of the CREATOR's leg: that leg went from 70 to 60 while Sigma's
+  // leg stayed at 40 bps, so the total never moved — which means a three-term
+  // sum here would now come up exactly 10 bps short and read as a broken
+  // schedule rather than a new leg.
   check(
     pc("CREATOR_FEE_BPS") + pc("LP_FEE_BPS") + pc("REFERRAL_FEE_BPS") + pc("HOUSE_FEE_BPS") ===
       pc("SWAP_FEE_BPS"),

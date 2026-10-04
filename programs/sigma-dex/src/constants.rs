@@ -263,3 +263,42 @@ pub const GOLD_CONFIG_VAULT_BUMP_OFFSET: usize = 150;
 /// sigma-gold/src/constants.rs, pinned equal by scripts/verify-gold.ts.
 pub const SECONDS_PER_HOUR: i64 = 3_600;
 pub const SECONDS_PER_DAY: i64 = 86_400;
+
+// ──────────────────────────────────────────────────────────────────────────
+// The LAUNCH TEAM WALLET on the AMM — docs/TOKEN_CONTRACTS_SPEC.md §1.6 D8.
+// APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+//
+// ⚠️ THE RESIDUAL THIS CLOSES. The 10 bps team-wallet slice is carved out of
+// the CREATOR's leg, and on the bonding curve the launchpad pays it to the one
+// wallet the creator recorded at creation (`LaunchReferral`, one-shot, no
+// setter, no close). The AMM did not read that account at all: it honoured a
+// referrer supplied by whoever SENT the swap. So a team wallet did not survive
+// graduation — the moment a market migrated, any trader's referrer word won,
+// and 10 bps of the creator's leg could be pointed at an arbitrary wallet with
+// no badge check anywhere on the path. `swap` now derives the referrer from
+// this PDA on every market that HAS a creator, and does not read the caller's
+// nominee there at all.
+//
+// WHY THESE ARE READ BY OFFSET AND NOT THROUGH THE LAUNCHPAD CRATE.
+// sigma-launchpad depends on sigma-dex (graduation CPIs `seed_pool`), so a
+// dependency the other way is a cycle cargo will not build. It is also the
+// same rule the Gold block above states: the DEX must not depend on the crate
+// it reads, and a compromised `Config.authority` must not be able to repoint
+// what it trusts. The layout below is sigma-launchpad/src/state.rs's
+// `LaunchReferral` field order, every field fixed-width.
+
+/// Mirror of the launchpad's `REFERRAL_SEED` — ["referral", mint], its own PDA.
+/// Keep in lockstep with sigma-launchpad/src/constants.rs
+/// (`REFERRAL_SEED = b"referral"`), exactly like `LAUNCHPAD_MARKET_SEED` above.
+pub const LAUNCHPAD_REFERRAL_SEED: &[u8] = b"referral";
+
+/// sha256("account:LaunchReferral")[..8] — Anchor's discriminator for that
+/// struct. Pinned by `launch_referral_discriminator_is_anchors` in the unit
+/// tests, the same way the Gold one is.
+pub const LAUNCH_REFERRAL_DISCRIMINATOR: [u8; 8] = [121, 190, 190, 159, 32, 172, 203, 153];
+/// 8 (discriminator) + 32 (`mint`) + 32 (`wallet`) + 1 (`bump`).
+pub const LAUNCH_REFERRAL_LEN: usize = 73;
+pub const LAUNCH_REFERRAL_MINT_OFFSET: usize = 8;
+pub const LAUNCH_REFERRAL_WALLET_OFFSET: usize = 8 + 32;
+pub const LAUNCH_REFERRAL_BUMP_OFFSET: usize = 8 + 32 + 32;

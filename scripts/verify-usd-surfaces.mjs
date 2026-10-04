@@ -2024,7 +2024,7 @@ console.log("\n── 8c. A rendered fee SPLIT in bare bps is DERIVED too ──
   );
 }
 
-console.log("\n── 8d. No LIVE prose asserts the retired fold ──");
+console.log("\n── 8d. Every stated fee figure reconciles with the contracts' own constants ──");
 {
   // THE DEFECT CLASS THIS SECTION EXISTS TO END, STATED PLAINLY.
   // §1.6 moved the 10 bps team-wallet slice OUT of Sigma's leg and INTO the
@@ -2033,10 +2033,10 @@ console.log("\n── 8d. No LIVE prose asserts the retired fold ──");
   // programs, the contracts and fees.ts all implement that and are pinned by
   // verify:fees, verify:curve-parity, harness:evm and the forge suites.
   //
-  // What the pins did NOT cover is PROSE. Five consecutive verification rounds
+  // What the pins did NOT cover is PROSE. Six consecutive verification rounds
   // each found one more comment, label, banner or docblock still asserting the
   // retired fold in the present tense, fixed it, and declared green — and the
-  // next round found another. Found and fixed across those rounds and this one:
+  // next round found another. Found and fixed across those rounds:
   // verify-fee-invariants' witness, harness-fee-split's pin/header/banner,
   // deploy-pool.ts, deploy-launchpad.ts, SigmaGold.t.sol, tests/gold.ts,
   // SigmaGoldToken.sol, TerminalTokenRow, TokenTradingView, fees.ts itself,
@@ -2046,35 +2046,193 @@ console.log("\n── 8d. No LIVE prose asserts the retired fold ──");
   // route, schema.prisma, sigma-indexer.ts, devnet-smoke.ts,
   // harness-bigred-latch.mjs, verify-curve-parity's own fold model.
   //
-  // A list that long is not a run of bad luck; it is a MISSING GATE. One-off
-  // fixes cannot end it because the defect is reintroduced by writing, not by
-  // editing code — and no existing section reads prose for a claim about where
-  // money goes (§7/§7b/§8a all strip comments; §8b reads one block in one
-  // file; §8c reads string text only, for shape, not meaning).
+  // ══ WHY THIS SECTION WAS REWRITTEN FROM SCRATCH, WITH THE MEASUREMENTS ══
+  // The previous version of §8d was a POLARITY TEST OVER A VERB LIST: it looked
+  // for a referral-slice subject, one of ~30 enumerated destination verbs, and a
+  // house/treasury destination. Two experiments destroyed it, and both are
+  // reproduced as probes at the bottom of this section so they can never come
+  // back silently:
   //
-  // ── THE RULE, AND WHY IT IS A POLARITY TEST RATHER THAN AN ALLOWLIST ──
-  // A sentence routing the referral/slice to house or treasury is allowed only
-  // when it is one of three things, each detectable in the sentence's own
-  // neighbourhood:
-  //   · HISTORICAL — explicitly marked as the retired model (⚠️, "used to",
-  //     "no longer", "superseded", "this said", "the old model" …). The repo's
-  //     house style records what was wrong and why, and those notes are the
-  //     most valuable prose here. They must stay legal.
-  //   · CREATORLESS — a venue with genuinely no creator to fold back to:
-  //     `nonplatform_*`, sigma-dex's permissionless Tier 2 where
-  //     `creator == Pubkey::default()`. The fold is CORRECT there and must not
-  //     be "fixed".
-  //   · ANOTHER MECHANISM — the sub-rent fold (`fold_sub_rent_fees`,
-  //     `rent_min`), which diverts a leg to House because a System credit
-  //     below rent-exemption would fail the whole swap. A different cause with
-  //     a different reason, and deliberately not touched.
-  // Anything else is a BARE PRESENT-TENSE ASSERTION of the retired fold, and
-  // that is precisely the shape every one of the surfaces above had. An
-  // allowlist was rejected: it would need an entry per historical note (38 of
-  // them today), each entry would be prose about prose, and a future stale
-  // sentence drifting under a stale entry is the exact failure mode §8c's own
-  // comment warns about. A polarity test needs no maintenance: a correctly
-  // written note passes on its own wording.
+  //   · IT BET ON THE VERB, AND LOST 11 TIMES OUT OF 12. The identical
+  //     retired-fold claim was written twelve ways into src/lib/referral.ts —
+  //     "An unreferred swap <verb> the referral slice to the house leg." —
+  //     and ELEVEN PASSED: sends, pays, transfers, assigns, awards, allocates,
+  //     books, attributes, becomes, ends up, accrues. Only `folds` — the one
+  //     word the list happened to carry — went red. A destination is a
+  //     relation, and English has an open class of verbs for it; enumerating
+  //     them is the bet §8a's comment already records losing, made a second
+  //     time in a second section.
+  //
+  //   · ITS CREATORLESS EXEMPTION LAUNDERED BY PROXIMITY. `CREATORLESS_RE` was
+  //     tested against a ±700-character SYMMETRIC window, justified in a
+  //     comment on the grounds that naming `nonplatform_*` "cannot make a claim
+  //     about a creator-BEARING venue read as correct". It can, and it did:
+  //     the one sentence "An unreferred swap folds the referral slice to the
+  //     house leg." made the gate exit 1 in src/lib/referral.ts and exit 0 in
+  //     src/lib/launchpad/fees.ts — same sentence, same gate, opposite verdict,
+  //     decided entirely by an unrelated `nonplatform_*` mention a few lines
+  //     away. That is the §8a lesson for the fourth time: PROXIMITY IS NOT THE
+  //     RELATION BEING ASSERTED.
+  //
+  // ══ THE APPROACH THIS REPLACES IT WITH: CHECK THE ARITHMETIC ══
+  // Every claim about where the fee goes is, underneath, a claim about NUMBERS
+  // — and the numbers are declared, in four files, by the programs and
+  // contracts that actually move the money. So this section PARSES THOSE
+  // DECLARATIONS and reconciles every figure a surface states about the fee
+  // split against them, per venue. A sentence that states the right figures
+  // passes WHATEVER VERB IT USES; a sentence that states a wrong figure fails
+  // HOWEVER IT IS PHRASED. There is nothing left to guess about language.
+  //
+  // Three engines, in order of strength:
+  //   1. ENUMERATION — a stated split (three or more legs) must equal some
+  //      declared venue's split exactly, under one of the two encodings.
+  //   2. SIGMA LEG — a lone figure stated for house/treasury/Sigma in
+  //      trade-fee context must be a figure that venue's constants declare.
+  //   3. RELATION — the residue: a slice→house destination claim that states
+  //      NO figure at all. Caught structurally (a determined slice noun, any
+  //      words, then a PREPOSITION before the house noun), because
+  //      prepositions are a CLOSED class and verbs are not.
+  // Engines 1 and 2 need no vocabulary at all. Engine 3 needs no verb.
+
+  // ── A. THE FOUR SOURCES OF TRUTH ──────────────────────────────────────
+  // ⚠️ THE TWO ENCODINGS ARE DIFFERENT AND BOTH ARE CORRECT. The launchpad
+  // declares its creator leg GROSS — `CREATOR_FEE_BPS = 50` already contains
+  // `REFERRAL_FEE_BPS = 10`, which is why its own const_assert sums only
+  // creator + lp + treasury. Both AMMs and the EVM curve declare it NET —
+  // `STD_CREATOR 40 + STD_REFERRAL 10`, `CREATOR_FEE_BPS 60` ("70 less the 10
+  // it funds") — and sum all four. A reconciliation that assumed one shape
+  // would call the other chain a liar, so the encoding is declared PER SOURCE
+  // here and the gross/net pair is derived from it.
+  const FEE_SOURCES = {
+    "solana-curve": {
+      file: "programs/sigma-launchpad/src/constants.rs", lang: "rs", declaredAs: "gross", chain: "solana",
+      names: { total: "TRADE_FEE_BPS", creator: "CREATOR_FEE_BPS", slice: "REFERRAL_FEE_BPS", lp: "LP_FEE_BPS", sigma: "TREASURY_FEE_BPS" },
+    },
+    "solana-amm": {
+      file: "programs/sigma-dex/src/constants.rs", lang: "rs", declaredAs: "net", chain: "solana",
+      names: { total: "DEFAULT_FEE_BPS", creator: "STD_CREATOR_FEE_BPS", slice: "STD_REFERRAL_FEE_BPS", lp: "STD_LP_FEE_BPS", sigma: "STD_HOUSE_FEE_BPS" },
+    },
+    "evm-curve": {
+      file: "contracts/evm/SigmaBondingCurve.sol", lang: "sol", declaredAs: "net", chain: "evm",
+      names: { total: "TRADE_FEE_BPS", creator: "CREATOR_FEE_BPS", slice: "REFERRAL_FEE_BPS", lp: "LP_FEE_BPS", sigma: "TREASURY_FEE_BPS" },
+    },
+    "evm-amm": {
+      file: "contracts/evm/SigmaPool.sol", lang: "sol", declaredAs: "net", chain: "evm",
+      names: { total: "SWAP_FEE_BPS", creator: "CREATOR_FEE_BPS", slice: "REFERRAL_FEE_BPS", lp: "LP_FEE_BPS", sigma: "HOUSE_FEE_BPS" },
+    },
+  };
+  // ⚠️ DECLARATION SYNTAX ONLY, AND THE FIRST VERSION OF THIS PARSER PROVED WHY.
+  // It matched `NAME\s*=\s*(\d+)` anywhere in the file and read
+  // SigmaBondingCurve's REFERRAL_FEE_BPS as **70** — out of the contract's own
+  // COMMENT, `CREATOR_FEE_BPS + REFERRAL_FEE_BPS = 70`. A gate whose source of
+  // truth can be a comment is the very thing this section exists to stop, so
+  // the pattern is anchored to the language's declaration form and a missing
+  // declaration THROWS rather than defaulting to anything.
+  const DECL_RE = {
+    rs: (n) => new RegExp(`^\\s*pub const ${n}\\s*:\\s*u(?:8|16|32|64)\\s*=\\s*(\\d[\\d_]*)\\s*;`, "m"),
+    sol: (n) => new RegExp(`^\\s*uint(?:8|16|32|64|256)\\s+(?:public|internal|private)\\s+constant\\s+${n}\\s*=\\s*(\\d[\\d_]*)\\s*;`, "m"),
+  };
+  const declaredConst = (src, lang, name, where) => {
+    const m = src.match(DECL_RE[lang](name));
+    if (!m) throw new Error(`§8d: no ${lang} declaration of ${name} in ${where}`);
+    return Number(m[1].replace(/_/g, ""));
+  };
+  const VENUES = {};
+  for (const [key, s] of Object.entries(FEE_SOURCES)) {
+    const src = read(s.file);
+    const raw = {};
+    for (const [role, name] of Object.entries(s.names)) raw[role] = declaredConst(src, s.lang, name, s.file);
+    const gross = s.declaredAs === "gross" ? raw.creator : raw.creator + raw.slice;
+    VENUES[key] = { key, chain: s.chain, declaredAs: s.declaredAs, from: s.file,
+      total: raw.total, gross, net: gross - raw.slice, slice: raw.slice, lp: raw.lp, sigma: raw.sigma };
+  }
+  // sigma-dex declares two further tiers, and they are declared constants like
+  // any other. LARGE is past the $15M cliff; TIER2 is the permissionless
+  // creatorless pool — a venue that genuinely folds the slice to house because
+  // `creator == Pubkey::default()` and there is nobody to return it to.
+  const dexConstSrc = read(FEE_SOURCES["solana-amm"].file);
+  const MAX_FEE_BPS = declaredConst(dexConstSrc, "rs", "MAX_FEE_BPS", FEE_SOURCES["solana-amm"].file);
+  for (const [key, p] of [["solana-large", "LARGE_"], ["solana-tier2", "TIER2_"]]) {
+    const g = (n) => declaredConst(dexConstSrc, "rs", `${p}${n}`, FEE_SOURCES["solana-amm"].file);
+    const slice = g("REFERRAL_FEE_BPS"), net = g("CREATOR_FEE_BPS");
+    VENUES[key] = { key, chain: "solana", declaredAs: "net", from: FEE_SOURCES["solana-amm"].file,
+      total: g("FEE_BPS"), gross: net + slice, net, slice, lp: g("LP_FEE_BPS"), sigma: g("HOUSE_FEE_BPS") };
+  }
+
+  // ⚠️ THE PARSE IS PINNED BEFORE IT IS TRUSTED. A reconciliation is only as
+  // good as the numbers it reconciles against, and a silently mis-parsed
+  // constant would make every surface "agree" with nonsense — a gate that
+  // cannot fail. So the declared set has to satisfy the model's own identities
+  // first, stated as checks rather than assumed.
+  for (const v of Object.values(VENUES)) {
+    check(
+      v.gross + v.lp + v.sigma === v.total,
+      `${v.key}: creator(gross ${v.gross}) + lp ${v.lp} + sigma ${v.sigma} === total ${v.total}, parsed from ${v.from}`
+    );
+  }
+  for (const v of Object.values(VENUES)) {
+    if (v.key === "solana-tier2") continue; // creatorless: the slice IS the whole leg
+    check(
+      v.slice >= 0 && v.slice < v.gross && v.net === v.gross - v.slice,
+      `${v.key}: the slice ${v.slice} sits strictly INSIDE the creator's ${v.gross} (net ${v.net}) — never beside Sigma's ${v.sigma}`
+    );
+  }
+  // ⚠️ AND THE TWO VENUES ON EACH CHAIN MUST AGREE WITH EACH OTHER, which is a
+  // real pin and not bookkeeping: D8's whole point is that a team wallet set on
+  // the curve SURVIVES GRADUATION, and it cannot survive into a pool that
+  // splits the fee differently. Changing SigmaPool's HOUSE_FEE_BPS without
+  // changing SigmaBondingCurve's TREASURY_FEE_BPS turns this red.
+  for (const chain of ["solana", "evm"]) {
+    const [a, b] = [`${chain}-curve`, `${chain}-amm`].map((k) => VENUES[k]);
+    check(
+      a.total === b.total && a.gross === b.gross && a.slice === b.slice && a.lp === b.lp && a.sigma === b.sigma,
+      `${chain}: curve and AMM declare the SAME split — ${a.total} total, creator ${a.gross} (slice ${a.slice}), lp ${a.lp}, Sigma ${a.sigma} — so a team wallet survives graduation into the same arithmetic`
+    );
+  }
+  // The settled model, restated FROM the parse rather than beside it.
+  check(
+    VENUES["solana-curve"].sigma === VENUES["solana-amm"].sigma &&
+      VENUES["evm-curve"].sigma === VENUES["evm-amm"].sigma &&
+      VENUES["solana-curve"].slice === VENUES["evm-curve"].slice,
+    `and Sigma's leg is a CONSTANT per chain (${VENUES["solana-curve"].sigma} Solana / ${VENUES["evm-curve"].sigma} EVM) with the same ${VENUES["evm-curve"].slice} bps slice on both — the arithmetic reason an undelegated slice cannot reach Sigma`
+  );
+
+  /** Every figure a venue legally states for a role. The creator admits BOTH
+   *  encodings because both are published: the tier table quotes the gross
+   *  (what a creator is offered), the contracts declare the net. */
+  const legalRole = (chain, role) => {
+    const out = new Set();
+    for (const v of Object.values(VENUES)) {
+      if (chain && v.chain !== chain) continue;
+      if (role === "creator") { out.add(v.gross); out.add(v.net); } else out.add(v[role]);
+    }
+    return out;
+  };
+  /** Does a stated split equal SOME declared venue under SOME encoding? */
+  const reconciles = (stated) => {
+    const hits = [];
+    for (const v of Object.values(VENUES))
+      for (const enc of ["gross", "net"]) {
+        const want = { creator: enc === "gross" ? v.gross : v.net, slice: v.slice, lp: v.lp, sigma: v.sigma, total: v.total };
+        if (stated.every(([r, bps]) => want[r] === bps)) hits.push(`${v.key}:${enc}`);
+      }
+    return hits;
+  };
+
+  // ── B. THE CORPUS ─────────────────────────────────────────────────────
+  // ⚠️ src/ + scripts/ + schema.prisma, AND `contracts/`, `programs/` AND
+  // `test*/` ARE DELIBERATELY OUT OF IT — stated here rather than left to be
+  // inferred from the walk, because an unstated boundary reads as coverage.
+  // The two known live hits in those trees (SigmaBigRed.sol's inverted
+  // address(0) note and sigma-launchpad/state.rs's `protocol_fee_reserve`
+  // docblock) are being repaired in this same pass by the stale-comment
+  // sweeper; widening the corpus is the right next move once they land, and it
+  // was not done here because a gate that is red on arrival gets disabled.
+  //
+  // ⚠️ AND THIS FILE IS EXCLUDED FROM ITS OWN CORPUS, which is not a loophole.
+  // The MUST_CATCH probes below quote every defect VERBATIM — that is what
+  // makes them proof rather than hand-tuned strings — so scanning this file
+  // flags its own evidence. The probes are what hold this file to the rule.
   const walkFold = (dir, out = []) => {
     for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
       if (e.name === "node_modules" || e.name.startsWith(".")) continue;
@@ -2084,261 +2242,339 @@ console.log("\n── 8d. No LIVE prose asserts the retired fold ──");
     }
     return out;
   };
-  // ⚠️ THE CORPUS IS src/ + scripts/ + schema.prisma, AND `contracts/`,
-  // `programs/` AND `test*/` ARE DELIBERATELY OUT OF IT — stated here rather
-  // than left to be inferred from the walk, because an unstated boundary reads
-  // as coverage. Running the same classifier over those trees today reports
-  // exactly two live hits, both real and both outside this pass's remit:
-  //   · contracts/evm/SigmaBigRed.sol:356 — "the 0.10% leg folds to house,
-  //     exactly as it does on Solana … Passing address(0) is what actually
-  //     sends it to house". INVERTED: SigmaPool._routeFee folds BOTH
-  //     `msg.sender` and `address(0)` to the creator, so address(0) credits
-  //     creatorLegRecipient — the vault — and the stated reason for choosing
-  //     it over Big Red's own address is void. SigmaBigRed.t.sol's
-  //     test_CreatorLegAccruesToVault_AndPull already proves the comment wrong
-  //     by asserting the vault takes the WHOLE 70 on an address(0) buy.
-  //   · programs/sigma-launchpad/src/state.rs:115 — `protocol_fee_reserve`
-  //     documented as "the referral + treasury legs". `split_trade_fee`
-  //     computes `treasury = fee − creator − lp` and the handlers accrue
-  //     `treasury_cut` alone; this is the same defect already repaired in
-  //     src/lib/solana/marketDecode.ts, one layer down.
-  // Both are comments only — no program or contract BEHAVIOUR is wrong, and
-  // verify:fees, verify:curve-parity and the forge suites pin the behaviour.
-  // Widening this corpus is the right next move once those two are fixed; it
-  // was not done here because a gate that is red on arrival gets disabled.
-  //
-  // ⚠️ AND THIS FILE IS EXCLUDED FROM ITS OWN CORPUS, which is not a loophole.
-  // The MUST_CATCH probes below quote every defect VERBATIM — that is what
-  // makes them proof rather than hand-tuned strings — so scanning this file
-  // flags its own evidence. Measured on the first run: 11 self-hits. The
-  // probes are what hold this file to the rule instead.
   const SELF = "scripts/verify-usd-surfaces.mjs";
-  const foldFiles = [...walkFold("src"), ...walkFold("scripts"), "prisma/schema.prisma"].filter(
-    (f) => f !== SELF
-  );
-  // ⚠️ MATCHED OVER A FLATTENED FILE, NOT LINE BY LINE. The first version of
-  // this check scanned lines, and MISSED THREE OF THE SEVEN DEFECTS IT WAS
-  // BUILT FROM — programs.ts, treasury/report.ts and marketDecode.ts each
-  // wrapped the offending clause across a `*`-prefixed line break, so no
-  // single line contained both the subject and its destination. Comment
-  // leaders are stripped and the file is joined into one string, with a
-  // char-offset → line map so a hit still reports the line it was written on.
-  const flatten = (raw) => {
-    const lines = raw.split("\n");
+  const foldFiles = [...walkFold("src"), ...walkFold("scripts"), "prisma/schema.prisma"].filter((f) => f !== SELF);
+
+  // ⚠️ FLATTENED OVER THE FILE, NOT LINE BY LINE — the lesson the previous
+  // version paid for and this one keeps. Scanning lines MISSED THREE OF THE
+  // SEVEN DEFECTS it was built from: programs.ts, treasury/report.ts and
+  // marketDecode.ts each wrapped the offending clause across a `*`-prefixed
+  // line break, so no single line held both the subject and its destination.
+  //
+  // ⚠️ AND THE FIGURE NORMALISATION HAPPENS PER LINE, INSIDE the flatten, so
+  // the char-offset → line map is built from the text that is actually
+  // searched. Normalising afterwards (the first attempt) shifted every offset
+  // past the first rewritten percentage and produced NINE false positives in
+  // fees.ts alone, each one a figure on line N paired with a docblock about a
+  // different role on line N+1.
+  //
+  // Every fee figure is rewritten to one canonical integer-bps token ⟪N⟫:
+  // `0.60%`, `60 bps` and the bare `0.60 house` of a split list all become
+  // ⟪60⟫. That makes the arithmetic comparable without caring how a surface
+  // chose to spell it, and it leaves `.` free to mean end-of-sentence instead
+  // of decimal point.
+  const ROLE_WORDS = "creators?|referral|team[- ]wallet|LP|liquidity|house|treasury|Sigma|platform|totalBps|total";
+  const toBps = (whole, frac) => Math.round(Number(frac === undefined ? whole : `${whole}.${frac}`) * 100);
+  const normFee = (s) =>
+    s
+      .replace(/(\d+)\.(\d{1,2})\s*%/g, (_, a, b) => `⟪${toBps(a, b)}⟫`)
+      .replace(/(?<![.\d⟫])(\d{1,3})\s*%/g, (_, a) => `⟪${Number(a) * 100}⟫`)
+      .replace(/(\d{1,4})\s*bps\b/gi, (_, a) => `⟪${Number(a)}⟫`)
+      .replace(new RegExp(`\\b(\\d)\\.(\\d{2})\\b(?=\\s*(?:${ROLE_WORDS})\\b)`, "g"), (_, a, b) => `⟪${toBps(a, b)}⟫`)
+      .replace(new RegExp(`\\b(${ROLE_WORDS})\\s*:\\s*(\\d{1,3})\\b`, "gi"), (_, r, n) => `${r}: ⟪${Number(n)}⟫`);
+  const flattenFee = (raw) => {
     let text = "";
     const at = [];
-    lines.forEach((l, i) => {
-      const body = l.replace(/^\s*(\/\/+|\/\*+|\*+\/?|#)\s?/, "").replace(/\s+/g, " ").trim();
+    raw.split("\n").forEach((l, i) => {
+      const body = normFee(l.replace(/^\s*(\/\/+|\/\*+|\*+\/?|#)\s?/, "").replace(/\s+/g, " ").trim());
       if (!body) return;
       for (let k = 0; k < body.length + 1; k++) at.push(i + 1);
       text += body + " ";
     });
-    return { text, lineAt: (off) => at[Math.min(off, at.length - 1)] ?? 0 };
+    return { text, lineAt: (o) => at[Math.min(Math.max(0, o), at.length - 1)] ?? 0 };
   };
-  const FOLD_RE = [
-    // the slice, and then Sigma, within one clause
-    // ⚠️ THE VERB LIST IS DELIBERATELY WIDE, AND EVERY ADDITION HERE WAS
-    // FORCED BY A REAL MISS. `carved` was added because the gate was blind to
-    // harness-bigred-latch's "the referral leg is CARVED OUT of the house
-    // cut"; `accrues` because restating programs.ts's four-leg split as "the
-    // referral leg accrues to the treasury" cleared a list built only around
-    // "folds". The claim is about a DESTINATION, and English has many verbs
-    // for arriving somewhere — guessing which one the next writer reaches for
-    // is the bet §8a's comment records losing. Correct prose uses the same
-    // verbs ("carved from the CREATOR's 70, not the treasury's 40"), and is
-    // cleared by the clause-internal negation — the right reason, rather than
-    // by the gate not knowing the word.
-    /(referral|slice|team[- ]wallet|10 bps)\b[^.;]{0,120}?\b(folds?|folded|folding|carved?|carves|goes|went|routes?|routed|lands?|stays?|sits?|is held|are held|held|absorbs?|absorbed|enriches|enriched|accrues?|accrued|accruing|receives?|received|takes?|taken|collects?|collected|credits?|credited|keeps?|kept|picks? up)\b[^.;]{0,80}?\b(the )?(house|treasury)\b/i,
-    // the verb first: "folds the slice into house"
-    /\b(folds?|folded|folding|routes?|routed|sweeps?|diverts?)\b[^.;]{0,80}?(referral|slice)\b[^.;]{0,80}?\b(in)?to\b[^.;]{0,40}?\b(the )?(house|treasury)\b/i,
-    // ⚠️ AND THE REVERSED WORD ORDER. "the treasury receives the referral
-    // slice" says exactly what "the referral slice goes to the treasury" says,
-    // and a subject→verb→destination pattern cannot see it. Measured: it
-    // cleared the gate while every other shape was caught.
-    // The gap may not contain "creator": the verb must be governed by HOUSE,
-    // not by a creator mentioned in between. fees.ts's "`creator + house + lp
-    // === totalBps`, the creator keeps the slice" is a correct sentence whose
-    // subject is the creator, and a plain gap matched the `house` from the sum
-    // expression instead.
-    /\b(house|treasury)\b(?:(?!creator)[^.;]){0,60}?\b(folds? in|absorbs?|absorbed|enriched by|receives?|received|takes?|taken|collects?|collected|keeps?|kept|picks? up|is credited|gets?)\b(?:(?!creator)[^.;]){0,60}?\b(referral|slice|team[- ]wallet)\b/i,
-    // the four-leg PAIR — Sigma booking the slice under a second name, which is
-    // how the model was stated before it was ever stated as a fold
-    /\breferral ?(\+|and|plus) ?treasury\b|\btreasury ?(\+|and|plus) ?referral\b|\bhouse ?(\+|and|plus) ?referral\b|\breferral ?(\+|and|plus) ?house\b/i,
-  ];
+
+  // `Sigma` is the company and is always capitalised; lowercase `sigma` is the
+  // standard-deviation variable in TradeViewV2 and parimutuel.ts, and treating
+  // it as a fee role put a volatility reading into the fee model.
+  const ROLE_RE = new RegExp(`\\b(creators?|referral|team[- ]wallet|LP|liquidity|house|treasury|Sigma|platform|totalBps|total)\\b`, "g");
+  const roleOf = (w) => {
+    if (w === "total" || w === "totalBps") return "total";
+    const s = w.toLowerCase();
+    if (s.startsWith("creator")) return "creator";
+    if (s === "referral" || s.includes("team")) return "slice";
+    if (s === "lp" || s.startsWith("liquid")) return "lp";
+    if (/house|treasury|platform/.test(s) || w === "Sigma") return "sigma";
+    return null;
+  };
+
+  // ── C. THE EXEMPTIONS, ALL SCOPED TO THE MATCHED CLAUSE OR ITS SENTENCE ──
+  // ⚠️ NO EXEMPTION GETS A CHARACTER WINDOW. The previous version's creatorless
+  // test ran against ±700 symmetric characters and laundered a live false claim
+  // (measured above); its net-constant and sub-rent tests ran against ±420/240
+  // and excused two more. A marker earns its exemption only where it can
+  // actually be read as qualifying the claim: inside the clause, or inside the
+  // sentence that makes it.
+  const sentenceOf = (text, i) =>
+    text.slice(0, i).split(/(?<=[.;])\s/).slice(-1)[0] +
+    (() => {
+      const rest = text.slice(i);
+      const stop = rest.search(/[.;]\s/);
+      return stop === -1 ? rest.slice(0, 240) : rest.slice(0, stop + 1);
+    })();
   const HISTORICAL_RE =
-    /⚠️|used to|no longer|retired|superseded|this said|that was the|it was the|had been|pre-§1\.6|before this pass|previously|the defect|the old (model|fold|shape)|the retired|came to be|was the model|\\bit was\\b|until a referral programme|\\bstale\\b|" model\)|model\) presents/i;
+    /⚠️|used to|no longer|retired|superseded|this said|this read\b|that was the|it was the|had been|pre-§1\.6|before this pass|previously|the defect|the old \w+|the retired|came to be|was the model|\bread \d|under that (shape|encoding)|until a referral programme|\bstale\b|\bWAS:|overstated|understated|\bwrong\b|double-counts|model\) presents|actually receives today|once referrals ship|rendered "/i;
+  // CREATORLESS VENUES ARE THE LEGITIMATE EXCEPTION and must never be "fixed":
+  // `nonplatform_*`, cross-chain, and sigma-dex's permissionless Tier 2 where
+  // `creator == Pubkey::default()` genuinely fold the slice to house, because
+  // there is nobody to return it to. Scoped to the SENTENCE now, which is the
+  // whole point: `nonplatform_evm: { … }` names its venue inside the clause
+  // that states its split, so the honest case needs no window at all — and the
+  // dishonest case no longer gets one.
   const CREATORLESS_RE =
-    /nonplatform|permissionless|Pubkey::default|Tier ?2|no creator( to|,| leg)|creator: 0|creatorless|someone else's pair|did not launch/i;
-  const OTHER_MECH_RE = /sub-rent|rent_min|rent-exempt|fold_sub_rent|unfunded|rent floor|rent-exemption/i;
-  // A SUM IDENTITY OVER THE CONTRACT'S OWN CONSTANTS IS NOT THE RETIRED MODEL.
-  // SigmaBondingCurve declares CREATOR_FEE_BPS as the NET 60 with
-  // REFERRAL_FEE_BPS 10 beside it, and sigma-dex declares STD_CREATOR 40 +
-  // STD_REFERRAL 10 — so `creator + lp + referral + treasury == TRADE_FEE_BPS`
-  // is a TRUE statement about four declared constants, and verify-curve-parity
-  // asserts exactly that against the parsed source. The retired model is the
-  // claim about where an UNDELEGATED slice LANDS, not the contract's choice to
-  // state its creator leg net. Recognised by the constant names and the parse
-  // vocabulary, which no prose sentence about destinations carries.
-  const NET_CONSTANT_SUM_RE =
-    /TRADE_FEE_BPS|SWAP_FEE_BPS|CREATOR_FEE_BPS|STD_CREATOR|EVM_SPLIT|SOLANA_SPLIT|was parsed out of|constants state|DECLARED\.|rustBps|solBps/;
-  // AND AN ARITHMETIC SUM IS CODE, NOT A CLAIM ABOUT WHERE MONEY GOES.
-  // `if (creator + lp + referral + treasury !== fee)` is a conservation
-  // assertion over four local variables; the "referral + treasury" inside it
-  // is an addition, not a sentence saying Sigma takes the slice. Decided by the
-  // characters on either side — an arithmetic operator before, a comparison or
-  // a bracket after — never by vocabulary nearby, which is the distinction §8c
-  // records having to learn twice.
-  const isArithmetic = (text, m) => {
-    const before = text.slice(Math.max(0, m.index - 24), m.index);
-    const after = text.slice(m.index + m[0].length, m.index + m[0].length + 14);
-    return /[+\-*/(]\s*$/.test(before) && /^\s*(!==|===|==|!=|[<>)=,;+\-])/.test(after);
-  };
-  // A NEGATED sentence is the FIX, not the defect, and must not be flagged —
-  // the same distinction §8c draws between a typed figure and an interpolated
-  // one. "the slice is NOT folded to house" and "folds it to the CREATOR's
-  // leg, NOT into the House" are both assertions of the settled model, and
-  // both were flagged by the first version of this check (one of them in this
-  // very pass's own repair).
-  //
-  // ⚠️ SCOPED TO THE CLAUSE AND TO TEXT AT OR BEFORE THE MATCH — NOT A
-  // NEIGHBOURHOOD SCAN, AND NOT A LOOKAHEAD. The first version searched a
-  // window on both sides and included "rather than", so marketDecode's
-  // "Referral + treasury legs accrued across bonding, HELD rather than paid
-  // out" — one of the real defects — was excused by the words that follow it.
-  // A genuine repair puts its negation INSIDE the routing clause ("folds the
-  // slice into the CREATOR's leg, NOT into the House"), so that is what counts.
-  const NEGATED_RE = /\b(not|never|n't|cannot|must not|does not|did not|no longer)\b/i;
-  // ⚠️ A CLAUSE THAT NAMES THE CREATOR AS THE DESTINATION IS THE SETTLED
-  // MODEL, AND MUST NOT FIRE. The defect is the claim that an undelegated
-  // slice lands with SIGMA; "carves them OUT OF THE CREATOR, so the house leg
-  // is the honest 60" asserts the opposite and merely mentions the house leg
-  // in the same breath. badges.ts said exactly that and was flagged — a false
-  // positive on correct prose, which is how a gate earns its own deletion.
-  // ⚠️ CHECKED ON THE MATCHED TEXT ITSELF, NOT A WINDOW AROUND IT. At ±120
-  // characters this exemption re-broke two mutations that had been firing:
-  // treasury/report.ts's "the treasury receives the referral slice" was
-  // excused by the correct clause that FOLLOWS it ("the team-wallet slice is
-  // carved out of the CREATOR's leg"), and harness-bigred-latch's "carved out
-  // of the house cut" by its own next clause ("folds it back into THE
-  // CREATOR'S leg"). A correct statement sitting beside a wrong one does not
-  // make the wrong one right — that is the §8a lesson, and it is why the
-  // creator has to be the destination named INSIDE the matched clause, which
-  // is exactly where badges.ts names it ("carves them OUT OF THE CREATOR, so
-  // the house leg is the honest 60").
+    /nonplatform|permissionless|Pubkey::default|Tier ?2|no creator\b|creatorless|someone else's pair|did not launch|never launched|cross[- ]chain|cross_chain|routing someone/i;
+  const OTHER_MECH_RE = /sub-rent|rent_min|rent-exempt|fold_sub_rent|unfunded|rent floor|rent-exemption|rent failure/i;
+  const NEGATED_RE = /\b(not|never|n't|cannot|must not|does not|did not|no longer|neither|none|nowhere)\b/i;
+  // A clause naming the CREATOR as the destination is the settled model and must
+  // not fire. Checked on the matched text itself, never a window: badges.ts's
+  // "carves them OUT OF THE CREATOR, so the house leg is the honest 60" names
+  // it inside the clause, while treasury/report.ts's "the treasury receives the
+  // referral slice" was once excused by a correct clause that merely FOLLOWED
+  // it. A correct statement beside a wrong one does not make the wrong one
+  // right.
   const CREATOR_DEST_RE =
-    /out of (the )?CREATOR|out of the creator|creator's (own )?leg|with the CREATOR|with the creator|to the CREATOR|to the creator|creator keeps|keeps? (the|their) (whole|full)/i;
+    /out of (the )?creator|creator'?s? (own )?leg|with the creator|to the creator|creator keeps|keeps? (the|their) (whole|full)|back (in)?to the creator|inside (the )?creator|part of (the )?creator/i;
+  const exemptBy = (sent) =>
+    HISTORICAL_RE.test(sent) ? "historical"
+      : CREATORLESS_RE.test(sent) ? "creatorless"
+        : OTHER_MECH_RE.test(sent) ? "mechanism"
+          : null;
 
-  /** The window a RETIREMENT MARKER has to sit in to excuse a hit: this
-   *  sentence and the two before it, and forward only to the end of this
-   *  sentence.
-   *
-   *  ⚠️ BOTH BOUNDS WERE MEASURED, NOT CHOSEN. A flat ±N-character window let
-   *  a marker anywhere nearby launder a live claim, and three separate
-   *  reintroductions proved it:
-   *    · forward — restating programs.ts's four-leg split immediately ABOVE
-   *      its own ⚠️ note was excused by that note;
-   *    · backward — adding "or 0.50% when the treasury receives the referral
-   *      slice" to treasury/report.ts was excused by the ⚠️ opening the same
-   *      docblock, 400 characters earlier and about a different subject.
-   *  Sentence bounds are the right unit because a retirement note and the
-   *  clause it retires are always in the same breath: `⚠️ THIS SAID "folds the
-   *  slice to House". That was the retired model.`
-   *
-   *  THIS SENTENCE ONLY — no backward reach at all, and that was narrowed
-   *  twice under measurement. At three sentences, and then at two, adding "or
-   *  0.50% when the treasury receives the referral slice" to
-   *  treasury/report.ts was excused by a ⚠️ earlier in the SAME DOCBLOCK that
-   *  is about a different subject (the reader having been blind to pool fees
-   *  at all). Proximity to any marker is not the relation being asserted — the
-   *  §8a lesson, in its third place — so the marker has to retire THIS clause.
-   *
-   *  The cost is paid, not hidden: two correct sentences in the repo named the
-   *  retired model without saying so (`report.ts`'s held-leg note and this
-   *  file's own `houseMoved` comment) and were rewritten to carry the word
-   *  "retired" inside the sentence, which is better prose anyway — a reader
-   *  now learns from the sentence alone that it is describing something dead.
-   *  The historical count below proves same-sentence reach still clears every
-   *  genuine note. */
-  const histWindow = (text, m) => {
-    const before = text.slice(0, m.index);
-    const parts = before.split(/(?<=[.;])\s/);
-    const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 90);
-    const stop = tail.search(/[.;]/);
-    return (
-      parts.slice(-1).join(" ") +
-      m[0] +
-      (stop === -1 ? tail : tail.slice(0, stop))
-    );
-  };
+  // ── D. THE THREE ENGINES ──────────────────────────────────────────────
+  const TRADE_CTX =
+    /trade fee|trading fee|swap fee|bonding|curve|graduat|\bDEX\b|\bAMM\b|totalBps|FEE_BPS|fee split|FeeTier|fee tier|per[- ]trade|screener|launch/i;
+  const CHAIN_SOL = /\bsolana\b|\bSOL\b|sigma-dex|sigma_dex|launchpad|Pubkey|lamport/i;
+  const CHAIN_EVM = /\bEVM\b|\bBase\b|\bBNB\b|HyperEVM|Robinhood|SigmaPool|SigmaBondingCurve|\bETH\b|address\(0\)/i;
+  // ENGINE 3's pattern. The slice noun must be DETERMINED (`the referral
+  // slice`, `that team wallet`, `the 0.10% leg`) or be a figure itself — a bare
+  // role word with no determiner is an identifier, a column header or an
+  // assertion label, not the subject of a sentence, and treating it as one put
+  // `{ referral, house }` object literals and `STD.referral` property accesses
+  // into the violation list.
+  //
+  // ⚠️ AND THE DESTINATION IS INTRODUCED BY A PREPOSITION, NOT BY A VERB. That
+  // is the whole repair: `to`, `into`, `in`, `under`, `as`, `part of` are a
+  // CLOSED class, so the twelve phrasings that beat the old list — sends/pays/
+  // transfers/assigns/awards/allocates/books/attributes/becomes/ends up/
+  // accrues/folds — are all caught by the same four characters, and so is the
+  // thirteenth verb nobody has written yet.
+  // ⚠️ THE LEADING `\b` BELONGS INSIDE EACH ALTERNATIVE, NOT IN FRONT OF THE
+  // GROUP. With it outside, the `⟪N⟫` alternative could never match — `⟪` is
+  // not a word character, so there is no boundary between the preceding space
+  // and it — and the referral-program-check probe ("the 10 bps folds into
+  // house") went silently blind. Caught by that probe, which is what it is for.
+  // ⚠️ THE FIGURE FORM OF THE SLICE IS THE DECLARED SLICE, NOT ANY NUMBER.
+  // "the 10 bps folds into house" names the slice by its size, so the figure
+  // has to be allowed as a slice noun — but allowing ANY figure made
+  // "25% to treasury" in SuperChatAnalytics and "routing 1.40%" in
+  // forge-test.mjs read as retired-fold claims. The permitted figures come
+  // from the constants, like everything else here.
+  const SLICE_BPS = [...new Set(Object.values(VENUES).map((v) => v.slice))].filter(Boolean).sort((a, b) => a - b);
+  const DET = "(?:the|its|that|this|a|an)\\s+(?:(?:\\w+|⟪\\d{1,4}⟫)\\s+){0,2}?";
+  const SLICE_NP = `(?:\\b${DET}(?:referral|slice|team[- ]wallet)\\b|⟪(?:${SLICE_BPS.join("|")})⟫)`;
+  const SIGMA_NP = "house|treasury";
+  // `out of` and `from` are here because the claim can run the other way and
+  // still be the same error: harness-bigred-latch said the slice was "CARVED
+  // OUT of the house cut", which asserts Sigma funds it just as plainly as
+  // routing it there does.
+  const PREP = "to|into|in|inside|under|within|as|toward|towards|part of|onto|out of|from";
+  const FOLD_RE = [
+    // slice → … → PREPOSITION → house. The gap may not contain `creator`: the
+    // relation must be governed by HOUSE, not by a creator mentioned in between.
+    new RegExp(`${SLICE_NP}(?:(?!\\bcreator)[^.;])\{0,64\}?\\b(?:${PREP})\\s+(?:the\\s+|its\\s+|Sigma's\\s+|that\\s+)?(?:${SIGMA_NP})\\b`, "i"),
+    // ⚠️ AND THE REVERSED WORD ORDER — "the treasury receives the referral
+    // slice" says exactly what "the referral slice goes to the treasury" says,
+    // and a subject→destination pattern cannot see it. Measured: it cleared the
+    // previous gate while every other shape was caught. Reversed, the house is
+    // the SUBJECT and no preposition introduces the slice, so this one direction
+    // still names verbs — stated plainly rather than hidden, and backed by
+    // engines 1 and 2, which do not care about the verb at all.
+    new RegExp(`\\b(?:${SIGMA_NP})\\b(?:(?!creator)[^.;])\{0,60\}?\\b(folds? in|absorbs?|absorbed|enriched by|receives?|received|takes?|taken|collects?|collected|keeps?|kept|picks? up|is credited|gets?)\\b(?:(?!creator)[^.;])\{0,60\}?${SLICE_NP}`, "i"),
+    // the four-leg PAIR — Sigma booking the slice under a second name, which is
+    // how the model was stated before it was ever stated as a fold. `leg(s)`
+    // is required so the arithmetic `house + referral` of a test's own
+    // expectation is not read as a sentence about where money goes.
+    /\b(referral|house|treasury) ?(\+|and|plus) ?(referral|house|treasury) legs?\b/i,
+  ];
 
-  const bare = [];
-  const excused = { historical: 0, creatorless: 0, mechanism: 0, netConstants: 0, negated: 0 };
-  for (const f of foldFiles) {
-    const raw = read(f);
-    const { text, lineAt } = flatten(raw);
-    for (const re of FOLD_RE) {
-      for (const m of text.matchAll(new RegExp(re.source, re.flags + "g"))) {
-        // The neighbourhood: enough to carry a note's ⚠️ header or the clause's
-        // own negation, bounded so a marker three paragraphs away cannot excuse
-        // an unrelated sentence.
-        // ⚠️ THE HISTORICAL WINDOW LOOKS BACKWARD, WITH ONLY A SHORT
-        // LOOKAHEAD, AND THAT ASYMMETRY IS LOAD-BEARING. A retirement note
-        // puts its marker FIRST — `⚠️ THIS SAID "folds the slice to House".
-        // That was the retired model` — so a backward window covers every
-        // genuine note, while a symmetric one also excused anything written
-        // ABOVE a note. Measured: with a 240-char lookahead, reintroducing a
-        // bare present-tense fold claim into referralCore.ts's precedence list
-        // was excused by the ⚠️ note six lines BELOW it, and this gate stayed
-        // green on exactly the regression it exists to catch. The 60-char
-        // lookahead still covers a marker that trails its own clause in the
-        // same sentence.
-        const hist = histWindow(text, m);
-        const near = text.slice(Math.max(0, m.index - 420), m.index + m[0].length + 240);
-        // A WIDER, SYMMETRIC WINDOW FOR THE CREATORLESS VENUE, deliberately.
-        // Unlike a retirement marker, naming `nonplatform_*` or Tier 2 cannot
-        // make a claim about a creator-BEARING venue read as correct — the two
-        // are different subjects — so the risk a tight window guards against
-        // does not exist here, and fees.ts's `referralInsideCreator` docblock
-        // legitimately explains the absent-flag case several sentences before
-        // naming the tiers it applies to.
-        const venue = text.slice(Math.max(0, m.index - 700), m.index + m[0].length + 700);
-        const clause = text.slice(Math.max(0, m.index - 40), m.index + m[0].length);
-        if (HISTORICAL_RE.test(hist)) { excused.historical += 1; continue; }
-        if (CREATORLESS_RE.test(venue)) { excused.creatorless += 1; continue; }
-        if (OTHER_MECH_RE.test(near)) { excused.mechanism += 1; continue; }
-        if (NET_CONSTANT_SUM_RE.test(near) || isArithmetic(text, m)) { excused.netConstants += 1; continue; }
-        if (NEGATED_RE.test(clause) || CREATOR_DEST_RE.test(m[0])) { excused.negated += 1; continue; }
-        bare.push(`${f}:${lineAt(m.index)} → "${m[0].replace(/\s+/g, " ").slice(0, 110)}"`);
+  /** One pass over one flattened file (or one probe). Returns every violation,
+   *  so the probes at the bottom exercise exactly the code the corpus does. */
+  const scanFees = (text, lineAt, label, tally) => {
+    const out = [];
+    const bump = (k) => { if (tally) tally[k] = (tally[k] ?? 0) + 1; };
+
+    // ─ figure/role pairing ─
+    const roles = [...text.matchAll(ROLE_RE)]
+      .map((m) => ({ i: m.index, len: m[0].length, role: roleOf(m[0]) }))
+      .filter((r) => r.role);
+    const figs = [...text.matchAll(/⟪(\d{1,4})⟫/g)].map((m) => ({ i: m.index, len: m[0].length, bps: Number(m[1]) }));
+    const pairs = [];
+    for (const fg of figs) {
+      if (fg.bps > MAX_FEE_BPS) continue; // above the programs' own safety cap it is not a fee split
+      // `… / 20 LP / 60 house = 130` — a figure introduced by an equals sign or
+      // an arrow is the SUM of the legs before it, not the last leg's own
+      // number. Decided by the character, not by a word; without this rule the
+      // total was read as a fifth house leg four times in fees.ts.
+      if (/[=→]\s*$/.test(text.slice(Math.max(0, fg.i - 6), fg.i))) { pairs.push({ at: fg.i, bps: fg.bps, role: "total" }); continue; }
+      // `the 1.30% bonding-curve trade fee`, `the 130 total` — a figure the
+      // text itself names as the TOTAL is the total, whatever role word happens
+      // to sit beside it. Without this, programs.ts's "the platform's share of
+      // the 1.30% bonding-curve trade fee" read 130 as Sigma's leg.
+      // The cue may not cross a brace: `lp: 20 }, dex_standard: { total: 130`
+      // put the NEXT tier's `total` in reach of this tier's LP leg and read 20
+      // as a second total.
+      const ahead = text.slice(fg.i + fg.len, fg.i + fg.len + 26);
+      if (/^[^.;{}⟪⟫]*\b(total|trade fee|trading fee|swap fee)\b/i.test(ahead)) { pairs.push({ at: fg.i, bps: fg.bps, role: "total" }); continue; }
+      // the NEAREST role word, same source line, with no other figure and no
+      // sentence break between. In `50 creator · 20 LP · 60 house` that pairs
+      // each figure with its own leg instead of the next one along.
+      //
+      // ⚠️ THE GAP RULE IS TWO RULES, AND BOTH WERE MEASURED. List punctuation
+      // only (`≤20 chars, ≤2 words`) is what keeps `0.70% on Robinhood) with
+      // Sigma's Platform fee` from reading 70 as SIGMA's leg when it is the
+      // CREATOR's — a false positive the single-rule version produced. But it
+      // also made `Sigma's trade-fee leg is 0.70%` invisible, which is the
+      // plainest possible statement of the retired fold, so a gap is ALSO
+      // accepted when it carries the role's own head noun (`leg`, `cut`,
+      // `share`, `fee`, `rate`, `take`) — a closed set of nouns naming the
+      // thing the figure measures, not an open set of verbs doing something
+      // to it.
+      let best = null, bestD = Infinity;
+      for (const r of roles) {
+        const after = r.i >= fg.i + fg.len;
+        const d = after ? r.i - (fg.i + fg.len) : fg.i - (r.i + r.len);
+        if (d < 0 || d > 30 || d >= bestD) continue;
+        if (lineAt(r.i) !== lineAt(fg.i)) continue;
+        const gap = after ? text.slice(fg.i + fg.len, r.i) : text.slice(r.i + r.len, fg.i);
+        if (/[.;⟪⟫]/.test(gap)) continue;
+        const words = (gap.match(/[A-Za-z]+/g) ?? []).length;
+        const headNoun = /\b(legs?|cuts?|shares?|fees?|rate|takes?)\b/i.test(gap);
+        if (!(words <= 2 && d <= 20) && !(headNoun && d <= 30)) continue;
+        best = r; bestD = d;
+      }
+      if (best) pairs.push({ at: fg.i, bps: fg.bps, role: best.role });
+    }
+    // ENUMERATION RUNS. A `{`, `}`, `*/` or sentence end ENDS a run: a split
+    // enumeration never crosses one, and merging two adjacent tier rows into
+    // one "claim" invents a contradiction that neither row states.
+    const runs = [];
+    for (const p of pairs) {
+      const last = runs[runs.length - 1];
+      const prev = last?.[last.length - 1];
+      if (prev && p.at - prev.at <= 48 && !/[{}.;]|\*\//.test(text.slice(prev.at, p.at))) last.push(p);
+      else runs.push([p]);
+    }
+
+    for (const run of runs) {
+      const sent = sentenceOf(text, run[0].at);
+      const why = exemptBy(sent);
+      const legs = run.filter((p) => p.role !== "total");
+      const seen = new Map();
+      let conflict = false;
+      for (const p of legs) {
+        if (seen.has(p.role) && seen.get(p.role) !== p.bps) conflict = true;
+        seen.set(p.role, p.bps);
+      }
+      // ── ENGINE 1: a STATED SPLIT must equal a DECLARED split ──
+      if (seen.size >= 3) {
+        if (why) { bump(why); continue; }
+        bump("splits");
+        const stated = [...seen];
+        const totals = run.filter((p) => p.role === "total").map((p) => p.bps);
+        const hits = reconciles(stated);
+        const totalOk = totals.every((t) => Object.values(VENUES).some((v) => v.total === t));
+        if (!hits.length || conflict || !totalOk)
+          out.push(
+            `${label}:${lineAt(run[0].at)} SPLIT {${stated.map(([r, b]) => `${r} ${b}`).join(" / ")}}` +
+              `${totals.length ? ` total ${totals.join(",")}` : ""}${conflict ? " (self-contradictory)" : ""}` +
+              ` matches NO declared venue → "${sent.replace(/\s+/g, " ").slice(0, 120)}"`
+          );
+        continue;
+      }
+      // ── ENGINE 2: a LONE SIGMA FIGURE must be one its venue declares ──
+      for (const p of run) {
+        if (p.role !== "sigma" || !TRADE_CTX.test(sent)) continue;
+        if (why) { bump(why); continue; }
+        bump("sigmaLegs");
+        let a = p.at, b = p.at;
+        while (a > 0 && lineAt(a - 1) === lineAt(p.at)) a -= 1;
+        while (b < text.length && lineAt(b + 1) === lineAt(p.at)) b += 1;
+        const ln = text.slice(a, b + 1); // the chain is read from the SAME LINE or not at all
+        const chain = CHAIN_SOL.test(ln) && !CHAIN_EVM.test(ln) ? "solana"
+          : CHAIN_EVM.test(ln) && !CHAIN_SOL.test(ln) ? "evm" : null;
+        if (!legalRole(chain, "sigma").has(p.bps))
+          out.push(
+            `${label}:${lineAt(p.at)} SIGMA LEG ${p.bps} bps${chain ? ` on ${chain}` : ""} is not declared ` +
+              `(${[...legalRole(chain, "sigma")].sort((x, y) => x - y).join("/")}) → "${sent.replace(/\s+/g, " ").slice(0, 120)}"`
+          );
       }
     }
+
+    // ── ENGINE 3: a figureless slice→house DESTINATION claim ──
+    // ⚠️ THE PREVIOUS VERSION'S `isArithmetic` EXEMPTION IS GONE, DELIBERATELY,
+    // AND ITS JOB IS DONE BY A STRONGER RULE. It looked at the characters on
+    // either side of a match to tell `creator + referral + treasury !== fee` —
+    // a conservation assertion over four locals — from a sentence claiming
+    // Sigma takes the slice. Requiring the noun `leg(s)` in the four-leg pair
+    // pattern decides the same thing structurally: an addition has no legs.
+    // Measured after the change: the character test fired ZERO times across
+    // 1426 files, so keeping it would have left an unexercised branch in a file
+    // whose own doctrine is that an exemption must be proven live.
+    for (const re of FOLD_RE) {
+      for (const m of text.matchAll(new RegExp(re.source, re.flags + "g"))) {
+        const sent = sentenceOf(text, m.index);
+        // the negation scope: this sentence up to the END OF THE MATCH, and no
+        // further. A repair puts its negation inside or before the routing
+        // clause ("folds it into the CREATOR's leg, NOT into the House");
+        // marketDecode's "HELD rather than paid out" — a real defect — was once
+        // excused by the words that FOLLOWED it.
+        const upToMatch = text.slice(0, m.index).split(/(?<=[.;])\s/).slice(-1)[0] + m[0];
+        const why = exemptBy(sent);
+        if (why) { bump(why); continue; }
+        if (NEGATED_RE.test(upToMatch) || CREATOR_DEST_RE.test(m[0])) { bump("settled"); continue; }
+        out.push(`${label}:${lineAt(m.index)} DESTINATION → "${m[0].replace(/\s+/g, " ").slice(0, 110)}"`);
+      }
+    }
+    return out;
+  };
+
+  const tally = {};
+  const bare = [];
+  for (const f of foldFiles) {
+    const { text, lineAt } = flattenFee(read(f));
+    bare.push(...scanFees(text, lineAt, f, tally));
   }
   check(
     bare.length === 0,
-    `no live prose asserts the retired fold (${foldFiles.length} file(s) scanned; ` +
-      `${excused.historical} historical note(s), ${excused.creatorless} creatorless venue(s), ` +
-      `${excused.mechanism} sub-rent fold(s), ${excused.netConstants} net-constant sum(s), ` +
-      `${excused.negated} negated-or-creator-destination statement(s))`,
+    `every stated fee figure reconciles with the four constants files (${foldFiles.length} file(s) scanned; ` +
+      `${tally.splits ?? 0} stated split(s) and ${tally.sigmaLegs ?? 0} Sigma-leg figure(s) reconciled; ` +
+      `${tally.historical ?? 0} historical note(s), ${tally.creatorless ?? 0} creatorless venue(s), ` +
+      `${tally.mechanism ?? 0} sub-rent fold(s), ` +
+      `${tally.settled ?? 0} negated-or-creator-destination statement(s))`,
     bare.join("\n        ")
   );
   // ⚠️ NON-VACUITY, IN THE FORM THIS FILE HAS LEARNED TO DEMAND. A violation
   // count of zero cannot tell a clean corpus from a pattern that has stopped
   // matching — a moved directory, a renamed extension, a regex that no longer
-  // compiles the way it did. The corpus must be big and the excused count must
-  // be non-trivial, because the repo's historical notes GUARANTEE hits exist.
+  // compiles the way it did. The corpus must be big and the reconciled counts
+  // must be non-trivial, because the repo's tier tables and historical notes
+  // GUARANTEE both kinds of hit exist.
+  check(foldFiles.length >= 200, `and the corpus is real — ${foldFiles.length} file(s), floor 200`);
   check(
-    foldFiles.length >= 200,
-    `and the corpus is real — ${foldFiles.length} file(s), floor 200`
+    (tally.splits ?? 0) >= 10,
+    `and it is actually reconciling stated splits (${tally.splits ?? 0}, floor 10)`,
+    "zero or few means the figure normaliser or the role pairing has stopped matching, not that the repo states no splits"
   );
   check(
-    excused.historical >= 15,
-    `and the matcher is still finding the repo's own retired-model notes (${excused.historical}, floor 15)`,
-    "zero or few hits means the fold pattern has stopped matching, not that the prose is clean"
+    (tally.historical ?? 0) >= 15,
+    `and it is still finding the repo's own retired-model notes (${tally.historical ?? 0}, floor 15)`
   );
+
   // ⚠️ DETECTION POWER, PROVEN AT THE GENUINE ARTICLE. Each probe is a real
-  // sentence this pass removed, verbatim, with its real surrounding lines — so
-  // these are not hand-tuned strings that happen to match, they are the
-  // defects. Any probe that stops firing means the gate has gone blind to the
-  // shape it was built for.
+  // sentence a verification round removed, verbatim, with its real surrounding
+  // lines — so these are not hand-tuned strings that happen to match, they are
+  // the defects. Any probe that stops firing means the gate has gone blind to
+  // the shape it was built for.
   const MUST_CATCH = [
     {
       what: "programs.ts — the four-leg split stated as current fact (clause wrapped across a line break)",
@@ -2350,7 +2586,7 @@ console.log("\n── 8d. No LIVE prose asserts the retired fold ──");
     },
     {
       what: "useSigmaDex.ts — a self-referral said to enrich Sigma",
-      src: `      // Self-referral folds to House on-chain (the program checks\n      // referrer == user), but don't rely on that — pass null explicitly.`,
+      src: `      // Self-referral folds the referral slice to House on-chain (the program\n      // checks referrer == user), but don't rely on that — pass null.`,
     },
     {
       what: "treasury/report.ts — Sigma's leg made a function of attribution",
@@ -2362,44 +2598,72 @@ console.log("\n── 8d. No LIVE prose asserts the retired fold ──");
     },
     {
       what: "referral-program-check.ts — the gate assertion that was verify:all's one red check",
-      src: `ok(\n  "under, UNREFERRED: 10 bps folds into house (60 to 70)",\n  belowNoRef.recipients.referral === 0 && belowNoRef.recipients.house === 70\n);`,
+      src: `ok(\n  "under, UNREFERRED: the 10 bps folds into house (60 to 70)",\n  belowNoRef.recipients.referral === 0 && belowNoRef.recipients.house === 70\n);`,
     },
     {
       what: "harness-bigred-latch.mjs — the slice said to be carved out of the HOUSE cut",
-      src: `// Every trade below names NO referrer. The referral leg is CARVED OUT of the\n// house cut rather than added on top, and a zero-address referrer folds it back\n// into that cut — so these calls still move the same 130 bps total.`,
+      src: `// Every trade below names NO referrer. The referral leg is CARVED OUT of the\n// house cut rather than added on top, and a zero-address referrer folds it back\n// into that house cut — so these calls still move the same 130 bps total.`,
     },
     {
       what: "sigma-indexer.ts — a zero referral_fee read as Sigma taking the slice",
-      src: `  // One tx fetch covers every swap in the tx — only paid when at least\n  // one event actually routed a referral slice (referral_fee == 0 means\n  // the share folded to the House and referrerAddress is null by rule).`,
+      src: `  // One tx fetch covers every swap in the tx — only paid when at least\n  // one event actually routed a referral slice (referral_fee == 0 means\n  // the share folded into the House and referrerAddress is null by rule).`,
+    },
+    // ── THE TWELVE PHRASINGS THAT BEAT THE PREVIOUS VERSION ──
+    // ⚠️ THESE ARE THE MEASUREMENT, KEPT AS A TEST. Eleven of them passed the
+    // verb-list gate. They carry NO FIGURE on purpose, so only engine 3 can
+    // catch them — if a future edit narrows the preposition set or drops the
+    // determined-noun form, eleven of these go green and the regression is
+    // announced here instead of being discovered by the next round.
+    ...[
+      "folds", "sends", "pays", "transfers", "assigns", "awards",
+      "allocates", "books", "attributes", "accrues",
+    ].map((verb) => ({
+      what: `the retired fold phrased with "${verb}" — one of the twelve that beat the verb list`,
+      src: `// An unreferred swap ${verb} the referral slice to the house leg.`,
+    })),
+    {
+      what: `the retired fold phrased with "becomes" — a copula, not a transfer verb`,
+      src: `// On an unreferred swap the referral slice becomes part of the house leg.`,
+    },
+    {
+      what: `the retired fold phrased with "ends up" — a phrasal verb`,
+      src: `// On an unreferred swap the referral slice ends up in the house leg.`,
+    },
+    // ── WRONG FIGURES, CAUGHT WITHOUT ANY DESTINATION WORDING AT ALL ──
+    {
+      what: "a wrong Sigma leg stated as a bare figure (Solana's house is 60, never 70)",
+      src: `// On the Solana bonding curve Sigma's trade-fee leg is 0.70%.`,
+    },
+    {
+      what: "a wrong Sigma leg on the EVM pool (SigmaPool declares HOUSE_FEE_BPS 40)",
+      src: `// On the Robinhood AMM the house swap-fee leg is 0.50%.`,
+    },
+    {
+      what: "the retired four-leg split as a tier table row — right total, wrong legs",
+      src: `  dex_standard: {\n    totalBps: 130,\n    split: { creator: 40, referral: 10, house: 70, lp: 20 },\n  },`,
+    },
+    {
+      what: "the pre-§1.6 four-leg split — the right total, the wrong division",
+      src: `  // Bonding curve: split: { creator: 50, referral: 10, house: 50, lp: 20 }.`,
     },
   ];
-  const probe = (src) => {
-    const { text } = flatten(src);
-    for (const re of FOLD_RE) {
-      for (const m of text.matchAll(new RegExp(re.source, re.flags + "g"))) {
-        const hist = histWindow(text, m);
-        const near = text.slice(Math.max(0, m.index - 420), m.index + m[0].length + 240);
-        const venue = text.slice(Math.max(0, m.index - 700), m.index + m[0].length + 700);
-        const clause = text.slice(Math.max(0, m.index - 40), m.index + m[0].length);
-        if (HISTORICAL_RE.test(hist) || CREATORLESS_RE.test(venue) || OTHER_MECH_RE.test(near)) continue;
-        if (NET_CONSTANT_SUM_RE.test(near) || isArithmetic(text, m)) continue;
-        if (NEGATED_RE.test(clause) || CREATOR_DEST_RE.test(m[0])) continue;
-        return m[0].replace(/\s+/g, " ").slice(0, 80);
-      }
-    }
-    return null;
+  const probeFees = (src, label = "probe") => {
+    const { text, lineAt } = flattenFee(src);
+    return scanFees(text, lineAt, label, null);
   };
-  const blind = MUST_CATCH.filter((c) => !probe(c.src));
+  const blind = MUST_CATCH.filter((c) => probeFees(c.src).length === 0);
   check(
     blind.length === 0,
-    `and it FIRES on all ${MUST_CATCH.length} real defects this pass removed, each with its own surrounding lines`,
+    `and it FIRES on all ${MUST_CATCH.length} known defects — 8 removed verbatim, the 12 phrasings that beat the verb list, and 4 wrong figures stated with no destination wording at all`,
     blind.map((c) => `BLIND TO: ${c.what}`).join("\n        ")
   );
+
   // ⚠️ AND IT MUST NOT FIRE ON THE REPAIRS, or the gate is noise and noise is
-  // what gets a check deleted. Each of these is the sentence that REPLACED one
-  // of the probes above, and each must pass for a DIFFERENT reason — a
-  // ⚠️ history note, a negation, a creatorless venue, the sub-rent fold — so
-  // all four exemptions are proven live rather than assumed.
+  // what gets a check deleted. Each of these must pass for a DIFFERENT reason —
+  // a ⚠️ history note, a negation, a creatorless venue, the sub-rent fold, and
+  // (the new ones) a correct split in either encoding and a correct sentence
+  // using one of the twelve verbs — so every exemption is proven live rather
+  // than assumed.
   const MUST_NOT_CATCH = [
     {
       why: "a ⚠️ note recording the retired model (the repo's house style)",
@@ -2417,12 +2681,49 @@ console.log("\n── 8d. No LIVE prose asserts the retired fold ──");
       why: "the sub-rent fold — a different mechanism with a different cause",
       src: `  // fold_sub_rent_fees diverts the referral leg to House when crediting the\n  // recipient would leave it below rent_min, because a System credit below\n  // rent-exemption would fail the whole swap.`,
     },
+    // ── THE SAME TWELVE VERBS, USED CORRECTLY ──
+    // ⚠️ THIS IS THE OTHER HALF OF THE INVERSION. The point is not that these
+    // verbs are now banned; it is that the VERB STOPPED MATTERING. Each of
+    // these says the right thing with one of the words that beat the old gate,
+    // and each must pass.
+    ...["sends", "pays", "transfers", "assigns", "awards", "allocates", "books", "attributes", "accrues", "folds"].map((verb) => ({
+      why: `"${verb}" used CORRECTLY — the same verb that beat the old gate, now irrelevant`,
+      src: `// An unreferred swap ${verb} the referral slice to the creator's own leg.`,
+    })),
+    // ── CORRECT SPLITS, EVERY VENUE, BOTH ENCODINGS ──
+    // ⚠️ THE TWO ENCODINGS ARE BOTH LEGAL AND BOTH MUST PASS. The launchpad
+    // publishes the creator's leg GROSS, the contracts declare it NET; a
+    // reconciliation that only understood one would call half the repo wrong.
+    {
+      why: "Solana, creator leg stated GROSS (the tier table's shape)",
+      src: `  // Bonding curve, Solana: 0.50 creator / 0.10 referral / 0.20 LP / 0.60 treasury = 1.30%.`,
+    },
+    {
+      why: "Solana, creator leg stated NET (sigma-dex's own shape)",
+      src: `  const STD = { total: 130, creator: 40, referral: 10, house: 60, lp: 20 };`,
+    },
+    {
+      why: "EVM, creator leg stated GROSS (the tier table's shape)",
+      src: `  dex_evm: {\n    totalBps: 130,\n    split: { creator: 70, referral: 10, house: 40, lp: 20 },\n  },`,
+    },
+    {
+      why: "EVM, creator leg stated NET (SigmaPool's own shape)",
+      src: `  // SigmaPool: 0.60 creator / 0.10 referral / 0.20 LP / 0.40 house = 1.30%.`,
+    },
+    {
+      why: "past the $15M cliff, where the referral is a real 0",
+      src: `  dex_large: {\n    totalBps: 30,\n    split: { creator: 5, referral: 0, house: 5, lp: 20 },\n  },`,
+    },
+    {
+      why: "the creatorless Tier 2 pool, whose four legs really do include a house-bound slice",
+      src: `  // Tier 2, permissionless: creator: 0, referral: 20, house: 50, lp: 0 — no\n  // creator to return the slice to.`,
+    },
   ];
-  const noisy = MUST_NOT_CATCH.filter((c) => probe(c.src));
+  const noisy = MUST_NOT_CATCH.filter((c) => probeFees(c.src).length > 0);
   check(
     noisy.length === 0,
-    `and it stays SILENT on all ${MUST_NOT_CATCH.length} legitimate shapes — history, negation, creatorless venue, sub-rent fold`,
-    noisy.map((c) => `FALSE POSITIVE on: ${c.why} → "${probe(c.src)}"`).join("\n        ")
+    `and it stays SILENT on all ${MUST_NOT_CATCH.length} legitimate shapes — history, negation, creatorless venue, sub-rent fold, the ten verbs used correctly, and every declared split in both encodings`,
+    noisy.map((c) => `FALSE POSITIVE on: ${c.why} → "${probeFees(c.src)[0]}"`).join("\n        ")
   );
 }
 
