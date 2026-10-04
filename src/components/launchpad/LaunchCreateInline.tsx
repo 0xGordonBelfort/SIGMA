@@ -86,6 +86,7 @@ import {
   Flame,
   Globe2,
   HandCoins,
+  Handshake,
   Image as ImageIcon,
   Info,
   Loader2,
@@ -115,11 +116,13 @@ import {
 import { bigRedTargetDepthUsd } from "@/lib/launchpad/bigRed";
 import {
   creatorFeeLabelFor,
+  creatorNetFeeLabelFor,
   platformFeeLabelFor,
+  referralFeeLabelFor,
   tradeFeeLabelFor,
 } from "@/lib/launchpad/fees";
 import { goldHourFeeLabelFor } from "@/lib/launchpad/badges";
-import { useEvmLaunch } from "@/lib/evm/useEvmLaunch";
+import { EvmLaunchError, useEvmLaunch } from "@/lib/evm/useEvmLaunch";
 import {
   GoldHourPicker,
   defaultGoldHourUtc,
@@ -174,6 +177,10 @@ export interface LaunchCreateSubmitPayload {
   };
   /** The Pairing step's selection — a `quoteAssets.ts` registry key. */
   quoteAssetKey: string;
+  /** The referral partner's wallet (spec §1.6), when the creator named one and
+   *  it passed the verification check. Undefined = none, and the creator keeps
+   *  their whole creator leg. */
+  referralWallet?: string;
   /** Whitelist-Only Bonding Curve config — present only when
    *  whitelistBondingCurve is on (Presale only). `handles` are the
    *  allowed @handles (no leading @); `customGraduationAt` is an
@@ -234,6 +241,23 @@ const LAUNCH_TIMER_CHOICES = [0, 1, 3, 6, 12, 24] as const;
 
 /** Where the creator leg of the 1.3% total goes — D1, one of three. */
 type FeeDestination = "cashback" | "gold" | "bigRed";
+
+// Referral-partner address SHAPES, per chain (spec §1.6). A format test and
+// nothing more: whether the wallet may be named is the server's badge rule
+// (/api/launchpad/referral/check), and whether it exists is the chain's. What
+// this decides is only that the address can be paid on the chain the creator
+// picked — a Solana wallet on a Robinhood launch is not a refusal of the
+// partner, it is the wrong address for this market.
+const REFERRAL_SOLANA_SHAPE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const REFERRAL_EVM_SHAPE = /^0x[0-9a-fA-F]{40}$/;
+function referralShapeMatchesChain(
+  wallet: string,
+  chain: "solana" | "robinhood"
+): boolean {
+  return chain === "robinhood"
+    ? REFERRAL_EVM_SHAPE.test(wallet)
+    : REFERRAL_SOLANA_SHAPE.test(wallet);
+}
 
 // Big Red's buyback / liquidity split bounds (spec §1.3, D5): 20/80 to 80/20,
 // in bps, whole-percent steps — BIG_RED_BUYBACK_BPS_MIN/MAX, imported from the
@@ -312,6 +336,13 @@ export function LaunchCreateInline({
   const creatorFeeLabel = creatorFeeLabelFor(launchChain);
   const platformFeeLabel = platformFeeLabelFor(launchChain);
   const tradeFeeLabel = tradeFeeLabelFor(launchChain);
+  // The referral partner's slice and what the creator keeps beside it — the
+  // two halves of ONE leg (0.10% + 0.40% on Solana, 0.10% + 0.60% on
+  // Robinhood), both read from the tier table so the pair always adds up to
+  // `creatorFeeLabel` above. The field's copy says "of your creator fee", and
+  // these are the numbers that make that literal rather than approximate.
+  const referralFeeLabel = referralFeeLabelFor(launchChain);
+  const creatorNetFeeLabel = creatorNetFeeLabelFor(launchChain);
   // What a trader pays inside Gold's fee-free hour: the total minus the
   // creator leg (docs/TOKEN_CONTRACTS_SPEC.md §1.2 — 0.80% Solana, 0.60%
   // Robinhood; on Robinhood the leg is the creator's 60 AND the 10 bps
@@ -432,6 +463,135 @@ export function LaunchCreateInline({
    *  THIS, never the raw toggle. */
   const marketingOn = marketingAllocation && !isRobinhood && !gold;
 
+  // ── THE REFERRAL PARTNER (spec §1.6) ─────────────────────────────────────
+  // ONE wallet, named at creation, paid 0.10% of every curve trade OUT OF THE
+  // CREATOR'S OWN LEG for the life of the curve. Not an extra fee: the total
+  // is unchanged and the creator receives the rest of their leg. Immutable on
+  // chain once set (`set_launch_referral` is one-shot, no setter, no close),
+  // which is why the check below has to pass before submit rather than being
+  // a hint — a typo here cannot be corrected afterwards.
+  const [referralInput, setReferralInput] = useState("");
+  /** The server's verdict on the wallet CURRENTLY in the input.
+   *
+   *  `wallet` is stamped into the state so a verdict can never be read against
+   *  a different string than it was computed for: the fetch is async and the
+   *  creator keeps typing, so a bare status flag would show a green check from
+   *  the previous address while a new one is in the box. Every consumer
+   *  compares `wallet` to the trimmed input. */
+  const [referralCheck, setReferralCheck] = useState<{
+    wallet: string;
+    status: "checking" | "ok" | "refused" | "error";
+    username?: string;
+    badges?: { kind: string; label: string }[];
+    message?: string;
+  } | null>(null);
+  const referralWallet = referralInput.trim();
+  /** ⚠️ THE WALLET HAS TO BE ON THE LAUNCH'S CHAIN, and that is OURS to check
+   *  rather than the server's. The check endpoint accepts both address shapes
+   *  on purpose — §1.6 is a both-chains rule and a verified partner may have
+   *  linked either wallet — so a Solana address pasted into a Robinhood launch
+   *  passes the badge rule and then cannot be paid: `setLaunchReferral` takes
+   *  an `address`, and the Solana twin takes a Pubkey. Only this screen knows
+   *  which chain the creator picked, so it says so here, in the field, rather
+   *  than letting the mismatch surface as a wallet error after submit. */
+  const referralChainProblem =
+    referralWallet && !referralShapeMatchesChain(referralWallet, launchChain)
+      ? launchChain === "robinhood"
+        ? "A Robinhood launch pays its team wallet on Robinhood — paste an 0x… address."
+        : "A Solana launch pays its team wallet on Solana — paste a base58 wallet address."
+      : null;
+  /** The verdict for THIS wallet: the chain problem above when there is one
+   *  (no request is made for an address that cannot be paid), else the
+   *  server's answer, and null while one is being fetched or while the stored
+   *  answer belongs to a different string (see the note above). */
+  const referralVerdict: {
+    status: "checking" | "ok" | "refused" | "error";
+    username?: string;
+    badges?: { kind: string; label: string }[];
+    message?: string;
+  } | null = referralChainProblem
+    ? { status: "refused", message: referralChainProblem }
+    : referralCheck && referralCheck.wallet === referralWallet
+      ? referralCheck
+      : null;
+
+  // Live check, debounced. GET /api/launchpad/referral/check is the ONE
+  // implementation of the badge rule (D9) — the same function the metadata and
+  // record routes call before persisting — so what this shows is what the
+  // server will do, not a client-side approximation of it.
+  useEffect(() => {
+    const wallet = referralWallet;
+    // Nothing typed, or an address this chain cannot pay — the field already
+    // says why, and a request would only produce a verdict the chain check
+    // overrides.
+    if (!wallet || referralChainProblem) {
+      setReferralCheck(null);
+      return;
+    }
+    let alive = true;
+    setReferralCheck({ wallet, status: "checking" });
+    const timer = setTimeout(() => {
+      fetch(`/api/launchpad/referral/check?wallet=${encodeURIComponent(wallet)}`, {
+        cache: "no-store",
+        credentials: "same-origin",
+      })
+        .then(async (r) => {
+          const body = (await r.json().catch(() => null)) as {
+            ok?: boolean;
+            username?: string;
+            badges?: { kind: string; label: string }[];
+            code?: string;
+            message?: string;
+            error?: string;
+          } | null;
+          if (!alive) return;
+          // A transport or auth failure is its OWN state, never a refusal:
+          // "we could not check" must not read as "this partner is not
+          // eligible". Submit is blocked either way (only `ok` unblocks it),
+          // so the honest message is what differs.
+          if (!r.ok || !body) {
+            setReferralCheck({
+              wallet,
+              status: "error",
+              message:
+                body?.message ??
+                (r.status === 401
+                  ? "Sign in to check a team wallet."
+                  : "Couldn't check that wallet. Try again in a moment."),
+            });
+            return;
+          }
+          if (body.ok) {
+            setReferralCheck({
+              wallet,
+              status: "ok",
+              username: body.username,
+              badges: body.badges ?? [],
+            });
+          } else {
+            setReferralCheck({
+              wallet,
+              status: "refused",
+              message: body.message ?? "That wallet can't be a team wallet.",
+            });
+          }
+        })
+        .catch(() => {
+          if (alive) {
+            setReferralCheck({
+              wallet,
+              status: "error",
+              message: "Couldn't check that wallet. Try again in a moment.",
+            });
+          }
+        });
+    }, 400);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [referralWallet, referralChainProblem]);
+
   // ── Whitelist-Only Bonding Curve (Presale only) ──────────────
   const [whitelistCurve, setWhitelistCurve] = useState(false);
   const [whitelistHandles, setWhitelistHandles] = useState<string[]>([]);
@@ -498,6 +658,12 @@ export function LaunchCreateInline({
      *  was not the destination or the launch was on Robinhood (where the
      *  curve configures it inside the create). */
     bigRed?: { signature: string } | { error: string; code: string } | null;
+    /** The referral partner's own transaction (§1.6) — `set_launch_referral`
+     *  on Solana, `setLaunchReferral` on Robinhood. The launch landed either
+     *  way; a failure means the market trades with NO partner and the creator
+     *  keeps their whole leg, which the pane says rather than reporting a
+     *  failed launch. Absent when no partner was named. */
+    referral?: { signature: string } | { error: string; code: string } | null;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -536,6 +702,15 @@ export function LaunchCreateInline({
   // so a hidden card can't smuggle Gold or Big Red into the submit payload.
   useEffect(() => {
     if (!isCurveToken) setDestination("cashback");
+  }, [isCurveToken]);
+
+  // The referral partner is paid out of CURVE trade fees, so a launch with no
+  // curve has nothing to delegate. Cleared rather than merely hidden: a hidden
+  // field that still rides in the submit payload would send a
+  // set_launch_referral for a market whose trades never pay it, and the row
+  // would advertise a partner who earns nothing.
+  useEffect(() => {
+    if (!isCurveToken) setReferralInput("");
   }, [isCurveToken]);
 
   // ── File handlers ────────────────────────────────────────────
@@ -643,6 +818,15 @@ export function LaunchCreateInline({
     whitelistHandles.length > 0 ||
     isValidHandle(normalizeHandle(whitelistInput));
 
+  // ── THE REFERRAL PARTNER MUST HAVE PASSED, OR BE EMPTY (spec §1.6) ──
+  // Empty is the default and needs nothing. A wallet in the box must carry a
+  // verdict of `ok` FOR THAT EXACT STRING — "checking", a refusal, an
+  // unreachable check and a half-typed address are all "not yet", because the
+  // partner cannot be changed after launch and the write routes refuse the
+  // same wallet anyway (which, after the chain-first create, would mean a live
+  // market whose metadata write was rejected).
+  const referralValid = !referralWallet || referralVerdict?.status === "ok";
+
   const valid =
     nameValid &&
     tickerValid &&
@@ -650,6 +834,7 @@ export function LaunchCreateInline({
     descriptionValid &&
     agentValid &&
     whitelistValid &&
+    referralValid &&
     communityMinHoldValid &&
     // ⚠️ GATED BEFORE THE CHAIN, NOT AFTER IT. Both images are required by
     // POST /api/launchpad/metadata — but that POST runs AFTER the mint has
@@ -754,6 +939,34 @@ export function LaunchCreateInline({
             },
             delaySeconds
           );
+      // ── The referral partner, as its own transaction (§1.6) ──
+      // AFTER the create (the curve's creator check needs a market) and
+      // BEFORE the record write, so the row and the chain are written in the
+      // same order as on Solana. NOT thrown: the market is live and taking
+      // trades either way, and a failure here means it trades with no partner
+      // while the creator keeps their whole leg — nothing is lost or
+      // misrouted. Reported in the success pane instead, exactly as Solana's
+      // configure_big_red failure is.
+      let referralOutcome:
+        | { signature: string }
+        | { error: string; code: string }
+        | null = null;
+      if (referralWallet) {
+        setEvmStep("Sign the team wallet…");
+        try {
+          const set = await evmLaunch.setLaunchReferral(
+            res.token,
+            referralWallet as `0x${string}`
+          );
+          referralOutcome = { signature: set.txHash };
+        } catch (err) {
+          referralOutcome = {
+            error: err instanceof Error ? err.message : "Setting the team wallet failed.",
+            code: err instanceof EvmLaunchError ? err.code : "UNKNOWN",
+          };
+        }
+      }
+
       setEvmStep("Recording your launch…");
       const saved = await fetch("/api/launchpad/evm/record", {
         method: "POST",
@@ -806,6 +1019,10 @@ export function LaunchCreateInline({
           // are msg.value), so the registry key is the native one. The
           // Pairing step's Solana selection does not apply to this chain.
           quoteAssetKey: "robinhood:native",
+          // The referral partner (§1.6). The route re-runs the badge check
+          // before it persists this, exactly as the Solana metadata route
+          // does — one rule, one implementation, both chains.
+          referralWallet: referralWallet || undefined,
         }),
       });
       if (!saved.ok) {
@@ -833,6 +1050,7 @@ export function LaunchCreateInline({
         marketing: recorded?.marketing ?? null,
         // Mirrors the hardcoded `marketingAllocationBps: 0` above.
         marketingRequested: false,
+        referral: referralOutcome,
       });
       setEvmStep(null);
       } catch (err) {
@@ -1071,6 +1289,11 @@ export function LaunchCreateInline({
           // The Pairing step's selection, persisted so the stock badge has
           // data (spec §5, D6). Validated against the registry above.
           quoteAssetKey,
+          // The referral partner (§1.6). `valid` already requires a PASSING
+          // verdict for this exact string, and the metadata route re-runs the
+          // same check before persisting — so the form never sends a wallet it
+          // was told to refuse, and the server never trusts the form.
+          referralWallet: referralWallet || undefined,
         },
         sigma,
         setCurrentStep
@@ -1091,6 +1314,9 @@ export function LaunchCreateInline({
         marketingRequested: marketingOn && marketingBps > 0,
         // configure_big_red's own outcome, when Big Red was the destination.
         bigRed: result.bigRed ?? null,
+        // set_launch_referral's own outcome, when a partner was named. Same
+        // contract: the launch landed either way.
+        referral: result.referral ?? null,
       });
 
       if (onSubmit) {
@@ -1120,6 +1346,7 @@ export function LaunchCreateInline({
             goldHourUtc: gold ? goldHourUtc : undefined,
             bigRed: bigRedConfig,
             quoteAssetKey,
+            referralWallet: referralWallet || undefined,
             whitelist: whitelistConfig,
             // Degen is "Coming soon" (disabled), so there's no window yet.
             degenUntil: null,
@@ -1377,6 +1604,22 @@ export function LaunchCreateInline({
                 isRobinhood={isRobinhood}
               />
             </FeatureToggleCard>
+
+            {/* ── THE REFERRAL PARTNER (spec §1.6) ───────────────────────────
+                Under the destination radio, and INSIDE it, because it splits
+                the same leg the radio routes: the partner's 0.10% comes off
+                the top and whatever remains follows the destination above.
+                It works with all three — including Gold, whose fee-free hour
+                drops the WHOLE leg, the partner's share with it. */}
+            <ReferralPartnerField
+              value={referralInput}
+              setValue={setReferralInput}
+              verdict={referralVerdict}
+              accent={A}
+              referralFeeLabel={referralFeeLabel}
+              creatorNetFeeLabel={creatorNetFeeLabel}
+              creatorFeeLabel={creatorFeeLabel}
+            />
           </div>
         )}
 
@@ -1513,6 +1756,13 @@ export function LaunchCreateInline({
       tradeFeeLabel,
       goldHourTraderFeeLabel,
       createSolUsd,
+      // The referral field renders from all three: a missing dep here would
+      // freeze the live verdict in the rail mount while the form mount
+      // updated — the same defect bigRedBuybackPct had.
+      referralInput,
+      referralVerdict,
+      referralFeeLabel,
+      creatorNetFeeLabel,
     ]
   );
 
@@ -2342,6 +2592,18 @@ export function LaunchCreateInline({
                 You can arm it from your dashboard — nothing accrues to the vault until then.
               </div>
             )}
+            {/* The referral partner is its own transaction too (§1.6), on both
+                chains. A failure is NARROW and benign — the market trades with
+                no partner and the creator keeps their whole leg — and the
+                instruction has no lifecycle gate, so it can be re-sent. Say
+                exactly that; never report a failed launch. */}
+            {success.referral && "error" in success.referral && (
+              <div className="text-[11px] leading-relaxed text-amber-200">
+                Your coin is live, but the team wallet wasn&apos;t set on chain
+                {success.referral.code ? ` (${success.referral.code})` : ""}: {success.referral.error}{" "}
+                Nothing was lost — your full creator fee is coming to you until a team wallet is set.
+              </div>
+            )}
             {success.marketingRequested && success.marketing && success.marketing.registered === false && (
               <div className="text-[11px] leading-relaxed text-amber-200">
                 {success.marketing.reason === "TICKER_TAKEN"
@@ -2955,6 +3217,144 @@ function FeatureToggleCard({
           <div className="pt-3.5">{children}</div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** "Team wallet (optional)" — the launch referral field (spec §1.6).
+ *
+ *  ⚠️ THE USER-VISIBLE NAME IS "TEAM WALLET"; THE WIRE IS STILL "referral".
+ *  Founder rename 2026-10-03: a creator reads this as their own internal
+ *  allocation, like a dev wallet. The on-chain instruction
+ *  (`set_launch_referral`), the PDA, the event, the TokenLaunch.referralWallet
+ *  column and /api/launchpad/referral/check keep their names — renaming any of
+ *  them would break deployed-IDL parity and the API contract for zero user
+ *  benefit. So identifiers here stay `referral*` ON PURPOSE; only the words a
+ *  creator reads changed. Do not "finish" the rename by touching the wire.
+ *
+ *  A creator pastes a wallet; the parent checks it live against
+ *  /api/launchpad/referral/check and passes the verdict down. This component
+ *  only RENDERS that verdict — it never decides eligibility, so the words a
+ *  creator reads are the server's own `message` and the badge rule has exactly
+ *  one implementation.
+ *
+ *  Its own component for the same reason as BigRedSplitControl: `useId`. The
+ *  contracts tree is mounted twice (rail at xl, Step 4 below), and a literal
+ *  id would be duplicated in the DOM with the label pointing at whichever
+ *  input the browser found first — the hidden one half the time.
+ *
+ *  ⚠️ THE COPY IS LOAD-BEARING AND IS NEVER "ON TOP". The partner is paid OUT
+ *  OF the creator's own leg: the trader's total does not move, Sigma's leg
+ *  does not move, and the liquidity leg does not move. Every sentence here
+ *  says "of your creator fee" and prints the split (`0.10%` + what the creator
+ *  keeps) from the tier table, so the arithmetic is visible rather than
+ *  asserted. */
+function ReferralPartnerField({
+  value,
+  setValue,
+  verdict,
+  accent,
+  referralFeeLabel,
+  creatorNetFeeLabel,
+  creatorFeeLabel,
+}: {
+  value: string;
+  setValue: (v: string) => void;
+  /** The server's answer for the wallet CURRENTLY in the box, or null while
+   *  one has not been fetched for it yet. The parent guarantees the pairing —
+   *  this component never has to wonder which address a verdict is about. */
+  verdict: {
+    status: "checking" | "ok" | "refused" | "error";
+    username?: string;
+    badges?: { kind: string; label: string }[];
+    message?: string;
+  } | null;
+  accent: Accent;
+  referralFeeLabel: string;
+  creatorNetFeeLabel: string;
+  creatorFeeLabel: string;
+}) {
+  const id = useId();
+  const refused = verdict?.status === "refused" || verdict?.status === "error";
+  return (
+    <div className="rounded-2xl border border-ink-700/70 bg-ink-900/40 px-4 py-3.5">
+      <div className="flex items-center gap-2">
+        <span className="text-ink-300">
+          <Handshake size={16} />
+        </span>
+        <label
+          htmlFor={id}
+          className="text-[12.5px] font-bold text-ink-100"
+        >
+          Team wallet{" "}
+          <span className="font-semibold text-ink-500">(optional)</span>
+        </label>
+      </div>
+
+      <input
+        id={id}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        placeholder="Paste a wallet address"
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        aria-invalid={refused || undefined}
+        className={cn(
+          "mt-2 w-full rounded-xl border bg-ink-950/60 px-3 py-2 text-[13px] text-white placeholder:text-ink-600 outline-none transition-colors font-mono",
+          refused
+            ? "border-rose-500/60 focus:border-rose-400"
+            : "border-ink-700/80 focus:border-ink-500"
+        )}
+      />
+
+      {/* The verdict. One line, the server's words, and a shape per state —
+          "we could not check" is NOT shown as a refusal (see the parent). */}
+      {verdict?.status === "checking" && (
+        <div className="mt-2 flex items-center gap-1.5 text-[11.5px] text-ink-400">
+          <Loader2 size={12} className="animate-spin" />
+          Checking that wallet…
+        </div>
+      )}
+      {verdict?.status === "ok" && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11.5px]">
+          <ShieldCheck size={12} className="text-emerald-400" />
+          <span className="font-bold text-emerald-300">@{verdict.username}</span>
+          {(verdict.badges ?? []).map((b) => (
+            <span
+              key={`${b.kind}:${b.label}`}
+              className="inline-flex items-center rounded-full border border-emerald-400/30 bg-emerald-500/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-emerald-200"
+            >
+              {b.label}
+            </span>
+          ))}
+          <span className="text-ink-400">
+            gets {referralFeeLabel} of every curve trade; you keep{" "}
+            {creatorNetFeeLabel}.
+          </span>
+        </div>
+      )}
+      {refused && (
+        <div className="mt-2 flex items-start gap-1.5 text-[11.5px] leading-relaxed text-rose-200">
+          <AlertTriangle size={12} className="mt-0.5 shrink-0 text-rose-400" />
+          <span>{verdict?.message}</span>
+        </div>
+      )}
+
+      <div
+        className="mt-2.5 rounded-lg border px-2.5 py-2 text-[11px] leading-relaxed"
+        style={{
+          borderColor: `rgba(${accent.rgb},0.35)`,
+          background: `rgba(${accent.rgb},0.07)`,
+          color: "rgb(203,213,225)",
+        }}
+      >
+        {referralFeeLabel} of your creator fee goes to this team wallet on every
+        curve trade. Leave empty to keep it. Your {creatorFeeLabel} leg becomes{" "}
+        {creatorNetFeeLabel} to you and {referralFeeLabel} to the team wallet —
+        the total trading fee and every other leg are unchanged. The wallet needs
+        a verified Sigma profile, and cannot be changed after launch.
+      </div>
     </div>
   );
 }

@@ -71,12 +71,28 @@ pub const PRESALE_FIXED_TARGET_LAMPORTS: u64 = 1_000 * 1_000_000_000; // 1,000 S
 /// 2026-09-06. Total 1.30%, FLAT FOREVER, NO CLIFF: the $15M tier applies only
 /// after graduation, on the AMM, where a pool and a market cap exist.
 ///
-///   ├─ Creator   0.50% ( 50 bps)  → the creator's wallet, or the Big Red vault
-///   ├─ Referral  0.10% ( 10 bps)  → HELD IN TREASURY for now
+///   ├─ Creator   0.50% ( 50 bps)  → the creator's wallet, the Big Red vault,
+///   │                               or the Gold vault — and when the launch
+///   │                               named a referral partner, 0.10% OF THIS
+///   │                               0.50% goes to that partner instead of the
+///   │                               creator (see REFERRAL_FEE_BPS below).
 ///   ├─ LP        0.20% ( 20 bps)  → stays in the Market PDA, seeds the pool
-///   └─ Treasury  0.50% ( 50 bps)  → Sigma treasury
+///   └─ Treasury  0.60% ( 60 bps)  → Sigma treasury
 ///                ─────
 ///      Total     1.30% (130 bps)
+///
+/// ⚠️ THREE LEGS, NOT FOUR, SINCE 2026-10-03 — AND SIGMA'S TAKE DID NOT MOVE.
+/// The referral used to be a fourth LEG of its own: 10 bps the program routed
+/// to the treasury alongside the treasury's own 50, because nothing else could
+/// receive it yet. That was Sigma taking 60 under two names, and the prose and
+/// the money disagreed about which. The launch referral
+/// (docs/TOKEN_CONTRACTS_SPEC.md §1.6) gives those 10 bps a real destination,
+/// and the founder's call is that they come out of the CREATOR's cut, never
+/// out of Sigma's: TREASURY_FEE_BPS is now the honest 60 it has always
+/// collected, and REFERRAL_FEE_BPS is a SLICE OF CREATOR_FEE_BPS rather than a
+/// leg beside it. No recipient's take changed on the day this landed — only
+/// who is named as taking what, plus the creator's new ability to delegate 10
+/// of their own 50.
 ///
 /// ⚠️ THIS DOCBLOCK WAS THE LAST PLACE THE OLD FEE MODEL SURVIVED.
 /// It described the superseded three-way creator/referral/house split, and
@@ -102,9 +118,17 @@ pub const BPS_DENOMINATOR: u64 = 10_000;
 // while the dashboard promised 50.
 pub const TRADE_FEE_BPS: u16 = 130; // 1.30% total bonding-curve trading fee
 pub const CREATOR_FEE_BPS: u16 = 50; // 0.50% → token creator (or the Big Red vault)
-pub const REFERRAL_FEE_BPS: u16 = 10; // 0.10% → referrals (held in treasury)
+/// 0.10% → the launch's referral partner, taken OUT OF the creator's 50 and
+/// only when `LaunchReferral` ["referral", mint] exists. Not a leg: it does not
+/// appear in the sum below, because CREATOR_FEE_BPS already contains it.
+///
+/// The trailing comment restates the percentage because verify-bigred §4c
+/// compares each fee constant's VALUE against a percentage on its own
+/// declaration line — a docblock above it is invisible to that check, and the
+/// whole point of §4c is that prose and number cannot drift apart.
+pub const REFERRAL_FEE_BPS: u16 = 10; // 0.10% → referral partner, a slice of CREATOR_FEE_BPS
 pub const LP_FEE_BPS: u16 = 20; // 0.20% → LP reserve, seeds the pool
-pub const TREASURY_FEE_BPS: u16 = 50; // 0.50% → Sigma treasury
+pub const TREASURY_FEE_BPS: u16 = 60; // 0.60% → Sigma treasury
 // HOUSE_FEE_BPS is GONE. It claimed to be "kept for the fork's own call sites"
 // and had none — a grep across this crate returned only its own declaration.
 // That is precisely the dead-constant shape the main program's constants.rs
@@ -115,9 +139,22 @@ pub const MAX_FEE_BPS: u16 = 500; // safety cap on configurable fees
 
 /// Same compile-time proof the main program carries: a split that does not add
 /// up fails `cargo check` rather than reaching a validator.
+///
+/// REFERRAL_FEE_BPS is deliberately absent from this sum. It is a slice of the
+/// creator's leg, so adding it would double-count the creator's 10 and the
+/// assert would only pass if some other recipient were short by it — which is
+/// exactly the state this file was in before 2026-10-03.
 const _: () = assert!(
-    CREATOR_FEE_BPS + REFERRAL_FEE_BPS + LP_FEE_BPS + TREASURY_FEE_BPS == TRADE_FEE_BPS,
+    CREATOR_FEE_BPS + LP_FEE_BPS + TREASURY_FEE_BPS == TRADE_FEE_BPS,
     "bonding-curve fee legs must sum to TRADE_FEE_BPS"
+);
+/// The referral has to FIT INSIDE the creator's leg, or `creator - referral`
+/// underflows on every trade of a referred launch. A compile-time bound is the
+/// right place for it: both numbers are constants, so a validator never needs
+/// to find out.
+const _: () = assert!(
+    REFERRAL_FEE_BPS < CREATOR_FEE_BPS,
+    "the launch referral is a slice OF the creator's leg, so it must be smaller than it"
 );
 
 /// Min trade so dust can't spam the curve.
@@ -282,4 +319,15 @@ const _: () = assert!(
     same_key(&GOLD_PROGRAM_ID.to_bytes(), &sigma_gold::ID.to_bytes()),
     "GOLD_PROGRAM_ID must equal sigma_gold::ID"
 );
+
+// ──────────────────────────────────────────────────────────────────────────
+// Launch referral — docs/TOKEN_CONTRACTS_SPEC.md §1.6. APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// PDA seed for `LaunchReferral` — ["referral", mint], this program's own
+/// account. Its EXISTENCE is the whole flag: there is no `referral_wallet`
+/// field on `Market`, because adding one would change a 190-byte layout that
+/// four live devnet markets and marketDecode.ts already read. A sibling PDA is
+/// the same trick BigRedState and QuoteConfig use for the same reason.
+pub const REFERRAL_SEED: &[u8] = b"referral";
 

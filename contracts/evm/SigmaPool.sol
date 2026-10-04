@@ -61,11 +61,17 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// to fund the leg. That was the model this migration replaced. The trader's
 /// total is the one thing that did not move through either change.
 ///
-/// The two unpayable cases no longer share a destination, which is the whole
-/// point of the change. With NO REFERRER the leg folds to house, which then
-/// takes 0.50% on that swap. On a SELF-REFERRAL it returns to the creator
-/// (0.70%) and house stays whole at 0.40% — so a trader passing their own
-/// address gains nothing. See _routeFee.
+/// BOTH UNPAYABLE CASES FOLD TO THE CREATOR, and house is whole at 0.40% in
+/// every one of them. With NO TEAM WALLET SET — the state of every pool whose
+/// creator has not delegated, and so the path of every current client — the
+/// creator keeps their FULL 0.70%. On a SELF-REFERRAL the slice likewise
+/// returns to the creator (0.70%), so a trader passing their own address gains
+/// nothing. House is a function of the fee alone, never of what a caller
+/// passed. See _routeFee.
+///
+/// ⚠️ THIS BLOCK PREVIOUSLY SAID NO REFERRER MADE HOUSE TAKE 0.50%. That was
+/// the implemented behaviour and it was the defect: Sigma realised 50 bps and
+/// the creator 60 on the unreferred path, 10 bps short of the model above.
 ///
 /// Solana's equivalent standard tier is 40 creator / 10 referral / 20 lp / 60
 /// house. Both chains now total 130 bps, both carry a 10 bps referral leg,
@@ -122,8 +128,9 @@ contract SigmaPool {
     /// who happens to hold the old key.
     address public treasury;
 
-    /// @notice Who receives the 0.60% creator leg of every swap — and the
-    ///         referral's 0.10% on top of it when a trader self-refers.
+    /// @notice Who receives the creator leg of every swap: 0.60% when a team
+    ///         wallet takes its slice, and the whole 0.70% whenever that slice
+    ///         folds back — no team wallet named, or a trader self-referring.
     ///
     /// ⚠️ SET BY THE LAUNCHPAD AT SEED, NOT BY THE DEPLOYER. The curve knows
     /// whether the market has a Big Red vault attached (Market.bigRed), and
@@ -440,9 +447,11 @@ contract SigmaPool {
     /* ── Swaps ─────────────────────────────────────────────────────────── */
 
     /// @notice Buy tokens with ETH.
-    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
-    ///        no referrer; the leg then folds to house. Passing your own
-    ///        address also folds — see `_routeFee`.
+    /// @param referrer The creator's team wallet, which takes the 0.10% slice
+    ///        of their own leg. Pass address(0) for none; the slice then stays
+    ///        with the creator, who keeps their full 0.70%. Passing your own
+    ///        address folds the same way — see `_routeFee`. House is 0.40%
+    ///        either way.
     function swapQuoteForToken(uint256 minTokensOut, address referrer)
         external
         payable
@@ -479,9 +488,11 @@ contract SigmaPool {
     }
 
     /// @notice Sell tokens for ETH.
-    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
-    ///        no referrer; the leg then folds to house. Passing your own
-    ///        address also folds — see `_routeFee`.
+    /// @param referrer The creator's team wallet, which takes the 0.10% slice
+    ///        of their own leg. Pass address(0) for none; the slice then stays
+    ///        with the creator, who keeps their full 0.70%. Passing your own
+    ///        address folds the same way — see `_routeFee`. House is 0.40%
+    ///        either way.
     function swapTokenForQuote(uint256 tokensIn, uint256 minQuoteOut, address referrer)
         external
         nonReentrant
@@ -833,33 +844,51 @@ contract SigmaPool {
         uint256 creatorCut = (fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS;
         lpCut = (fee * LP_FEE_BPS) / SWAP_FEE_BPS;
         uint256 referralCut = (fee * REFERRAL_FEE_BPS) / SWAP_FEE_BPS;
-        // TWO DESTINATIONS, NOT ONE — this block used to fold both cases to
-        // house under a single condition. Under creator-pays the 10 bps is
-        // carved out of the CREATOR's leg, so where it lands when it cannot be
-        // paid is a real economic choice, not bookkeeping:
+        // ONE DESTINATION FOR BOTH UNPAYABLE CASES, AND IT IS THE CREATOR.
+        // The 10 bps is carved OUT OF the creator's 70, never out of Sigma's
+        // 40, so when it cannot be paid it belongs back in the leg it was cut
+        // from. Both arms fold it to the creator:
         //   · msg.sender — a trader self-referring to dodge their own fee. The
-        //     leg returns to the creator it was carved from, so the trader
+        //     slice returns to the creator it was carved from, so the trader
         //     gains nothing and Sigma is untouched. Removing the incentive is
         //     what makes this safe, rather than a guard that can be evaded.
-        //   · address(0) — nobody to attribute it to, so house takes it via the
-        //     remainder below.
-        // Mirrors sigma-dex's `Referrer` enum, which had to stop being a bool
-        // for exactly this reason: two cases, two destinations.
+        //   · address(0) — no team wallet named, which is EVERY trade on a
+        //     pool whose creator has not delegated. The creator simply keeps
+        //     their whole 70.
         //
-        // Neither catches a second wallet the trader controls. No chain can,
-        // short of a server-signed attestation. That forged case takes the leg
-        // that would otherwise have folded to house — so Sigma bears it, not
-        // the creator, and the exposure is bounded to one trade's own fee.
-        if (referrer == msg.sender) {
+        // ⚠️ THE address(0) ARM USED TO ZERO THE SLICE AND LET HOUSE TAKE IT
+        // VIA THE REMAINDER. That made Sigma's leg a function of whether a
+        // caller typed an address — 50 bps unreferred, 40 bps referred — and
+        // the unreferred path is the one every current client takes, so the
+        // realised split was 60/20/50 and the creator was 10 bps short of the
+        // 70 the fee model promises. Sigma's portion is never touched by this
+        // feature; the only question the arms answer is which part of the
+        // CREATOR's leg goes where. 50 reappearing in house on an unreferred
+        // swap is that defect returning.
+        //
+        // A creatorless pool would have nobody to fold to, and there is no
+        // such pool on EVM: the constructor rejects a zero `creator_` and
+        // seed() rejects a zero `creatorLegRecipient_`, and no swap can run
+        // before seed() (`if (!seeded) revert NotSeeded()`). So
+        // `creatorLegRecipient` is non-zero wherever this runs. sigma-dex's
+        // permissionless Tier 2 pools DO have `creator = Pubkey::default()`
+        // and must keep sweeping the slice to house there; this contract has
+        // no equivalent case to preserve.
+        //
+        // Neither arm catches a second wallet the trader controls. No chain
+        // can, short of a server-signed attestation. That forged case takes
+        // the slice that would otherwise have stayed with the creator — so the
+        // creator bears it, not Sigma, which is the right owner: it is their
+        // leg being delegated, and the exposure is bounded to one trade.
+        if (referrer == msg.sender || referrer == address(0)) {
             creatorCut += referralCut;
-            referralCut = 0;
-        } else if (referrer == address(0)) {
             referralCut = 0;
         }
         // House takes the REMAINDER so integer division cannot strand wei in a
-        // contract nobody can sweep. A folded referral therefore lands in house
-        // by construction rather than through a second addition that could
-        // drift out of step with the subtraction above.
+        // contract nobody can sweep. With both unpayable cases folded into
+        // creatorCut above, that remainder is now exactly HOUSE_FEE_BPS of the
+        // fee plus whatever dust the three floors left — never a leg that
+        // belonged to someone else.
         uint256 houseCut = fee - creatorCut - lpCut - referralCut;
         claimable[creatorLegRecipient] += creatorCut;
         claimable[treasury] += houseCut;
@@ -919,18 +948,25 @@ contract SigmaPool {
     ///      trader. Runs AFTER the splitter and never inside it — see
     ///      `goldToken` for why: the splitter's body is pinned line by line,
     ///      so the hour cannot be a branch in it. The slice is debited from
-    ///      the SAME party the pinned fold credited, mirroring its three
-    ///      arms: a named referrer; msg.sender, whose self-referral folded it
-    ///      into the creator cut (the token, which seed() made the
-    ///      recipient); address(0), whose slice landed in house via the
-    ///      remainder. Each debit reverses a credit made a moment ago in this
-    ///      call on the same fee, so none can underflow.
+    ///      the SAME party the pinned fold credited, mirroring its arms: a
+    ///      named referrer takes it; msg.sender and address(0) both fold it
+    ///      into the creator cut, which on a Gold pool is the token itself
+    ///      (seed() made it the recipient). Each debit reverses a credit made
+    ///      a moment ago in this call on the same fee, so none can underflow.
+    ///
+    ///      ⚠️ address(0) USED TO DEBIT `treasury` HERE, because the splitter
+    ///      used to leak that slice into the house remainder. It folds to the
+    ///      creator now, so this must debit the creator leg recipient — a
+    ///      stale `treasury` here would underflow a house balance that was
+    ///      never credited the slice, reverting every unreferred swap in a
+    ///      Gold hour.
     function _takeBackGoldLeg(uint256 fee, address referrer) private returns (uint256 waived) {
         waived = _goldWaived(fee);
         if (waived == 0) return 0;
         uint256 referralCut = (fee * REFERRAL_FEE_BPS) / SWAP_FEE_BPS;
-        address paidTheSlice =
-            referrer == address(0) ? treasury : (referrer == msg.sender ? goldToken : referrer);
+        address paidTheSlice = (referrer == address(0) || referrer == msg.sender)
+            ? creatorLegRecipient
+            : referrer;
         claimable[paidTheSlice] -= referralCut;
         claimable[goldToken] -= waived - referralCut;
         totalClaimable -= waived;

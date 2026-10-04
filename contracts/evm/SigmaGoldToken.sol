@@ -25,10 +25,18 @@ interface ISigmaGoldVenue {
 /// with the 0.10% referral slice carved OUT OF IT when a referrer is named —
 /// from the creator's wallet to the holders of the token. Outside the hour the
 /// holders receive what the creator would have: the 0.60% beside a paid
-/// referrer, or the whole 0.70% when the slice folds back (a self-referral).
-/// With no referrer at all the slice folds to the treasury today — the
-/// pre-§1.6 fold, which the referral workflow retires so the undelegated slice
-/// stays with the leg it was carved from. It is NOT an extra fee on traders
+/// referrer, or the whole 0.70% when the slice folds back. BOTH unpayable
+/// cases fold back now — a self-referral AND no referrer at all — so the
+/// holders of an undelegated Gold market receive the whole 0.70%, and the
+/// treasury is its own 0.40% in every one of those states.
+///
+/// ⚠️ THIS SAID THE UNREFERRED SLICE FOLDS TO THE TREASURY "TODAY". That was
+/// the implemented behaviour and it was the defect: the slice is carved out of
+/// the CREATOR's leg, so sending it to Sigma took 0.50% on the unreferred path
+/// — every trade on a market whose creator has not named a team wallet — and
+/// paid the holders 0.60% where this header promised 0.70%. Both venues now
+/// fold it back into the leg it was cut from; see SigmaPool._routeFee and the
+/// curve's launch-referral split. It is NOT an extra fee on traders
 /// and NOT a claim on the treasury's or the LP's share: SigmaBondingCurve and
 /// SigmaPool credit `claimable[token]` where they would have credited
 /// `claimable[creator]`, and nothing else moves. A trader pays 1.30% either

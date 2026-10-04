@@ -193,8 +193,11 @@ export type DexQuoteLeg = {
 /** sigma_dex::swap(amount_in: u64, min_out: u64, sol_to_token: bool).
  *  `sol_to_token`: true = BUY (pay SOL, get token); false = SELL.
  *  `treasury` must equal Config.treasury; `creator` must equal Pool.creator
- *  (omit for permissionless pools — its share folds to House); `referrer` is
- *  the app-supplied referral recipient (omit / self → folds to House). */
+ *  (omit for permissionless pools — its share folds to House, the one fold
+ *  that survives, because a Tier-2 pool has `creator = Pubkey::default()` and
+ *  so no creator to return it to); `referrer` is the app-supplied referral
+ *  recipient (omit / self → the slice stays with the CREATOR, NOT with House —
+ *  `compute_fees` adds it to the creator leg on every non-`Payable` state). */
 export function buildSwapInstruction(args: {
   mint: PublicKey;
   user: PublicKey;

@@ -85,6 +85,27 @@ const LAUNCHPAD_ABI = [
     outputs: [{ name: "token", type: "address" }],
   },
   {
+    // SigmaBondingCurve.setLaunchReferral(address,address) — the launch
+    // referral (docs/TOKEN_CONTRACTS_SPEC.md §1.6): creator-only, ONE SHOT,
+    // and from then on 10 of the creator's own 70 bps goes to `wallet` on
+    // every curve trade while the remaining 60 follows the market's
+    // destination. Sigma's 40 and the liquidity 20 are untouched and the
+    // trader pays the same total — this divides the creator's cut, it does
+    // not add to the fee.
+    //
+    // Same selector rule as the two creators above: this literal IS the
+    // signature, so a drift from the Solidity parameter list reverts with no
+    // data rather than failing to compile.
+    type: "function",
+    name: "setLaunchReferral",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "token", type: "address" },
+      { name: "wallet", type: "address" },
+    ],
+    outputs: [],
+  },
+  {
     type: "event",
     name: "MarketCreated",
     inputs: [
@@ -129,6 +150,54 @@ export function useEvmLaunch() {
   const { sendEvmEoaTransaction, linkedWallets } = usePrivySnapshot();
 
   /**
+   * The launchpad address and the wallet that must send to it — the two
+   * refusals every call here shares, in ONE place.
+   *
+   * Extracted when `setLaunchReferral` arrived: both rules are load-bearing
+   * and neither is obvious. The launchpad address is null while the contract
+   * is undeployed in this environment, and sending anyway costs the user gas
+   * to revert. The wallet MUST be the Sigma embedded one — see the note at the
+   * use site below — and a second copy of that rule is how one of them ends up
+   * with the fallback the other deliberately refuses.
+   */
+  const requireLaunchpadAndCreator = useCallback((): {
+    launchpad: `0x${string}`;
+    from: `0x${string}`;
+  } => {
+    const launchpad = launchpadAddress();
+    if (!launchpad) {
+      // Fail before signing, not after. A null address here means the
+      // contract has not been deployed in this environment; sending anyway
+      // would cost the user gas to revert.
+      throw new EvmLaunchError(
+        "LAUNCHPAD_NOT_DEPLOYED",
+        "The Robinhood launchpad contract is not deployed in this environment."
+      );
+    }
+    // ⚠️ THE EMBEDDED WALLET, EXPLICITLY. NEVER `find(chainType === "ethereum")`.
+    // Privy orders linkedWallets MOST-RECENTLY-CONNECTED first, so that
+    // `find` returns whichever wallet was connected last — and the app
+    // invites the user to connect an external one from Settings → Wallet.
+    // SigmaBondingCurve pins `m.creator = msg.sender` at createLaunch and
+    // never again, so the wrong pick sends the creator fee stream to a
+    // MetaMask address for the life of the token, immutably. The same pick
+    // decides whether `setLaunchReferral` is accepted at all: it is
+    // creator-only, so a call from any other wallet reverts.
+    //
+    // No fallback: refusing is correct. A launch signed from a wallet the
+    // user does not think of as their Sigma wallet cannot be undone.
+    const embedded = findEmbeddedWallet(linkedWallets, "ethereum");
+    const from = embedded?.address as `0x${string}` | undefined;
+    if (!from) {
+      throw new EvmLaunchError(
+        "NO_EVM_WALLET",
+        "No Sigma embedded EVM wallet is available. A connected external wallet cannot be used to launch — the creator fee address is set once, on chain, and cannot be changed."
+      );
+    }
+    return { launchpad, from };
+  }, [linkedWallets]);
+
+  /**
    * The shared send path: refuse while undeployed, pick the embedded wallet,
    * send the calldata to the launchpad, wait for the receipt, read the token
    * back out of MarketCreated. `delaySeconds` is only used to derive
@@ -136,34 +205,7 @@ export function useEvmLaunch() {
    */
   const sendCreate = useCallback(
     async (data: `0x${string}`, delaySeconds: number): Promise<EvmLaunchResult> => {
-      const launchpad = launchpadAddress();
-      if (!launchpad) {
-        // Fail before signing, not after. A null address here means the
-        // contract has not been deployed in this environment; sending anyway
-        // would cost the user gas to revert.
-        throw new EvmLaunchError(
-          "LAUNCHPAD_NOT_DEPLOYED",
-          "The Robinhood launchpad contract is not deployed in this environment."
-        );
-      }
-      // ⚠️ THE EMBEDDED WALLET, EXPLICITLY. NEVER `find(chainType === "ethereum")`.
-      // Privy orders linkedWallets MOST-RECENTLY-CONNECTED first, so that
-      // `find` returns whichever wallet was connected last — and the app
-      // invites the user to connect an external one from Settings → Wallet.
-      // SigmaBondingCurve pins `m.creator = msg.sender` at createLaunch and
-      // never again, so the wrong pick sends the creator fee stream to a
-      // MetaMask address for the life of the token, immutably.
-      //
-      // No fallback: refusing is correct. A launch signed from a wallet the
-      // user does not think of as their Sigma wallet cannot be undone.
-      const embedded = findEmbeddedWallet(linkedWallets, "ethereum");
-      const from = embedded?.address as `0x${string}` | undefined;
-      if (!from) {
-        throw new EvmLaunchError(
-          "NO_EVM_WALLET",
-          "No Sigma embedded EVM wallet is available. A connected external wallet cannot be used to launch — the creator fee address is set once, on chain, and cannot be changed."
-        );
-      }
+      const { launchpad, from } = requireLaunchpadAndCreator();
 
       const txHash = await sendEvmEoaTransaction({
         evmChainId: EVM_LAUNCHPAD_CHAIN_ID,
@@ -231,7 +273,7 @@ export function useEvmLaunch() {
         "The transaction succeeded but no MarketCreated event was found."
       );
     },
-    [sendEvmEoaTransaction, linkedWallets]
+    [sendEvmEoaTransaction, requireLaunchpadAndCreator]
   );
 
   const createLaunch = useCallback(
@@ -294,5 +336,83 @@ export function useEvmLaunch() {
     [sendCreate]
   );
 
-  return { createLaunch, createGoldLaunch };
+  /**
+   * The launch referral (spec §1.6) — name this market's partner wallet.
+   *
+   * Creator-only and ONE SHOT on chain: from here on 0.10% of every curve
+   * trade goes to `wallet` INSTEAD of the creator (0.60% + 0.10% on this
+   * chain), the liquidity and Sigma legs are untouched, and the trader pays
+   * the same total. It is a delegation of the creator's own cut.
+   *
+   * Sent as its own transaction AFTER the launch, not inside it: the market
+   * has to exist for the curve's creator check to have anything to check
+   * against. The caller treats a failure here as a failure to SET A PARTNER,
+   * never as a failed launch — the market is live either way — which is the
+   * same contract the Solana pipeline applies to `set_launch_referral` and
+   * `configure_big_red`.
+   *
+   * ⚠️ THE BADGE RULE IS NOT HERE. Who may be named is a product rule checked
+   * by GET /api/launchpad/referral/check and re-checked by
+   * /api/launchpad/evm/record before the wallet is persisted. A contract
+   * cannot read a Sigma profile; this call stores what it is handed.
+   */
+  const setLaunchReferral = useCallback(
+    async (
+      /** The market's ERC-20 address, as returned by createLaunch. */
+      token: `0x${string}`,
+      /** The partner's wallet. */
+      wallet: `0x${string}`
+    ): Promise<{ txHash: `0x${string}` }> => {
+      const { launchpad, from } = requireLaunchpadAndCreator();
+      // The two refusals the contract itself makes, mirrored so they land
+      // before the wallet prompt instead of as a revert after it. The partner
+      // cannot be changed later, so a zero address would route 0.10% of every
+      // trade nowhere for the life of the curve — almost certainly an
+      // uninitialised field rather than a choice.
+      if (/^0x0{40}$/i.test(wallet)) {
+        throw new EvmLaunchError(
+          "REFERRAL_WALLET_INVALID",
+          "That is the zero address. A referral partner cannot be changed later, so it has to be a wallet someone holds."
+        );
+      }
+      if (wallet.toLowerCase() === from.toLowerCase()) {
+        throw new EvmLaunchError(
+          "SELF_REFERRAL",
+          "A referral partner has to be someone else — naming your own wallet would move your fee to itself."
+        );
+      }
+      const txHash = await sendEvmEoaTransaction({
+        evmChainId: EVM_LAUNCHPAD_CHAIN_ID,
+        address: from,
+        to: launchpad,
+        data: encodeFunctionData({
+          abi: LAUNCHPAD_ABI,
+          functionName: "setLaunchReferral",
+          args: [token, wallet],
+        }),
+        value: 0n,
+        // Same sponsorship rule as the creators: ask only when configured, or
+        // Privy rejects the request outright rather than letting the user pay.
+        sponsor: evmSponsorshipEnabled(),
+      });
+      // WAITED ON, not fire-and-forget. A reverted set is the case the caller
+      // has to report — the launch succeeded and the partner was not named —
+      // and without the receipt that outcome is indistinguishable from
+      // success.
+      const receipt = await createPublicClient({
+        chain: robinhoodChain,
+        transport: http(),
+      }).waitForTransactionReceipt({ hash: txHash });
+      if (receipt.status !== "success") {
+        throw new EvmLaunchError(
+          "TX_REVERTED",
+          "The referral transaction reverted on chain — the partner was not set. Your market is live."
+        );
+      }
+      return { txHash };
+    },
+    [sendEvmEoaTransaction, requireLaunchpadAndCreator]
+  );
+
+  return { createLaunch, createGoldLaunch, setLaunchReferral };
 }

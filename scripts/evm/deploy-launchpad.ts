@@ -159,11 +159,33 @@ async function main() {
   console.log(`  minimum buy        $${minBuyUsd}  (${formatEther(minBuyQuote)} ETH)`);
   console.log(`  graduation fee     ${graduationFeeBps} bps`);
   console.log(`  snipe tax goes to  ${snipeTaxToLp ? "LP reserve" : "treasury"}`);
+  // ⚠️ THREE LEGS, NOT FOUR, AND THE SLICE IS INSIDE THE CREATOR'S.
+  // THIS IS THE REPAIR deploy-pool.ts ALREADY CARRIES, APPLIED TO ITS TWIN.
+  // Both lines were right while bonding_evm stated the creator leg NET of the
+  // slice (60). The tier now states the GROSS 70 (`referralInsideCreator`,
+  // matching what SigmaBondingCurve actually pays an unreferred buy), which
+  // made both of them arithmetically false against their own headline:
+  //   · the four-addend line printed 70 + 20 + 10 + 40 and asserted "= 130",
+  //     a sum that is 140 — the slice counted twice, once inside the creator's
+  //     leg and once beside it;
+  //   · `creator + referral` printed 80, a leg no contract pays in any
+  //     referrer state, as the figure a creator "keeps".
+  // An operator reads this banner holding the private key, at the one step
+  // that cannot be undone, which is why this script derives from the tier at
+  // all. §8c proves the figures are INTERPOLATED rather than typed; it cannot
+  // check that the sentence built from them is true, so the shape is fixed
+  // here and §8d (verify-usd-surfaces) now pins the arithmetic.
   console.log(
-    `  fee split          creator ${SPLIT.creator} / lp ${SPLIT.lp} / referral ${SPLIT.referral} / treasury ${SPLIT.house} bps = ${CURVE_TIER.totalBps} (enforced in the contract)`
+    `  fee split          creator ${SPLIT.creator} / lp ${SPLIT.lp} / treasury ${SPLIT.house} bps = ${CURVE_TIER.totalBps} (enforced in the contract)`
   );
   console.log(
-    `                     referral is carved from the CREATOR's leg; no referrer → it folds to treasury (${SPLIT.house + SPLIT.referral})`
+    `                     the ${SPLIT.referral} bps team-wallet slice is carved from the CREATOR's ${SPLIT.creator}, not the treasury's ${SPLIT.house}`
+  );
+  console.log(
+    `                     no team wallet → the creator keeps their full ${SPLIT.creator} · delegated → ${SPLIT.creator - SPLIT.referral} + ${SPLIT.referral}`
+  );
+  console.log(
+    `                     treasury is its own ${SPLIT.house} in EVERY referrer state — Sigma never takes the slice`
   );
   // ⚠️ A ZERO HERE IS NOT A DEGRADED FEATURE — IT RE-OPENS A FUND TRAP.
   // `poolFactory` is immutable with no setter. Without it migrateStalled

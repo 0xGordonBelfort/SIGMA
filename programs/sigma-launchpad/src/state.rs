@@ -259,3 +259,43 @@ pub struct QuoteConfig {
     pub big_red_vault_bump: u8,
     pub bump: u8,
 }
+
+/// The launch's referral partner — PDA ["referral", mint]. ABSENT MEANS NONE,
+/// and absent is the overwhelmingly common case.
+///
+/// docs/TOKEN_CONTRACTS_SPEC.md §1.6. At creation the creator may delegate
+/// REFERRAL_FEE_BPS of their OWN CREATOR_FEE_BPS to one wallet for the life of
+/// the bonding curve. Sigma's leg and the LP leg are not involved; neither is
+/// the DEX, which keeps its separate per-trade referral (§1.6 D8).
+///
+/// ⚠️ WHAT THIS ACCOUNT DOES NOT CARRY, AND WHY.
+/// There is no badge, no username and no verification state here. Who may be
+/// named is a PRODUCT rule — a Sigma profile holding a verification badge,
+/// checked server-side by /api/launchpad/referral/check before the wallet is
+/// ever put in a transaction. A program cannot read a profile, so pretending
+/// to enforce it on chain would be a field that always says yes. The chain
+/// stores the wallet it is handed and pays it; the gate lives where the data
+/// lives.
+///
+/// One-shot by construction: `set_launch_referral` uses `init`, not
+/// `init_if_needed`, so the second call fails on the account already existing.
+/// There is deliberately no setter and no close — a partner a creator could
+/// swap mid-curve is a partner whose stake in the launch is worth nothing, and
+/// a referral the creator can revoke after the partner has promoted the token
+/// is the same promise with the enforcement removed.
+#[account]
+#[derive(InitSpace)]
+pub struct LaunchReferral {
+    /// The launch mint this belongs to. Redundant with the seed and kept so a
+    /// decoded account is self-describing, matching BigRedState and QuoteConfig
+    /// — and load-bearing on the trade path, where the venue re-checks it
+    /// against `market.mint` before paying anyone.
+    pub mint: Pubkey,
+    /// The partner. On a SOL market the lamport destination itself; on a quote
+    /// market the AUTHORITY of the token account the leg is paid into, never
+    /// that token account's own address — an ATA is derivable from the owner,
+    /// the reverse is not, and storing the owner keeps one stored wallet
+    /// correct if the market's quote asset is ever re-registered.
+    pub wallet: Pubkey,
+    pub bump: u8,
+}

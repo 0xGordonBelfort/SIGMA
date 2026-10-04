@@ -106,27 +106,38 @@ interface ISigmaGoldLaunch {
 /// FEE MODEL — 1.30% TOTAL, ENFORCED HERE, NOT IN APP CODE
 /// ============================================================================
 /// Robinhood platform-launched split (founder-locked 2026-09-06):
-///     creator  0.60%  ( 60 bps)  -> paid in the QUOTE ASSET (ETH), never the
-///                                   launched token
+///     creator  0.70%  ( 70 bps)  -> paid in the QUOTE ASSET (ETH), never the
+///                                   launched token. 0.10% of it is the launch
+///                                   referral slice below.
 ///     lp       0.20%  ( 20 bps)  -> accrues to this market's LP reserve and
 ///                                   seeds the locked pool at graduation
-///     referral 0.10%  ( 10 bps)  -> claimable by the referrer named per-trade,
-///                                   paid live rather than held to graduation
 ///     treasury 0.40%  ( 40 bps)  -> Sigma treasury
 ///                        ------
 ///     total    1.30%  (130 bps)
 ///
-/// The referral leg is CARVED OUT OF THE CREATOR'S LEG, never added on top:
-/// the creator went 0.70% -> 0.60% to fund it, and the treasury is whole at
-/// 0.40%.
+/// The referral is a SLICE OF THE CREATOR'S 0.70%, never a fifth leg and never
+/// added on top: with a partner named the creator takes 0.60% and the partner
+/// 0.10%; with none the creator takes the whole 0.70%. The trader pays 1.30%
+/// either way and Sigma's 0.40% is a function of the fee alone — no contract
+/// touches it (spec §0.1). CREATOR_FEE_BPS below is the creator NET of the
+/// slice, so CREATOR_FEE_BPS + REFERRAL_FEE_BPS is the 70 bps creator leg.
 ///
-/// ⚠️ THIS BLOCK PREVIOUSLY SAID THE OPPOSITE — that treasury went 0.40% ->
-/// 0.30% to fund the leg. That was the model this migration replaced.
+/// ⚠️ THE REFERRAL IS NAMED AT CREATION NOW, NOT PER TRADE (spec §1.6).
+/// It used to be an argument on buy/sell, which is the AMM's model on the
+/// wrong venue: on a curve the party owed the introduction brought the LAUNCH,
+/// not the swap. So the creator names ONE partner once through
+/// `setLaunchReferral`, and every curve trade on that market pays the slice
+/// there instead of to them. `referrer` survives on buy/sell for client
+/// compatibility and is IGNORED — see the comment on `buy`. SigmaPool is
+/// untouched: per-trade referral is the right model on an AMM, and that is
+/// where it stays.
 ///
-/// The two unpayable cases no longer share a destination. With NO REFERRER the
-/// leg folds to treasury, which takes 0.50% on that trade. On a SELF-REFERRAL
-/// it returns to the creator (0.60% + 0.10%), leaving treasury whole at 0.40%
-/// — so a trader passing their own address gains nothing.
+/// ⚠️ THIS BLOCK PREVIOUSLY SPLIT THE TWO UNPAYABLE PER-TRADE CASES: no
+/// referrer folded the slice to TREASURY (0.50% on that trade) and a
+/// self-referral returned it to the creator. Neither survives, and the first
+/// is the shape every warning in this file exists to prevent — Sigma's portion
+/// moving because a referral did or did not fire. There is no per-trade case
+/// left to be unpayable: the slice is the creator's either way.
 ///
 /// The constructor asserts the legs sum to TRADE_FEE_BPS.
 ///
@@ -139,11 +150,11 @@ interface ISigmaGoldLaunch {
 ///
 /// ⚠️ THE TWO CHAINS SPLIT DIFFERENTLY, ON PURPOSE (founder 2026-09-06).
 /// Solana is 50 creator / 20 lp / 60 Sigma (programs/sigma-launchpad
-/// constants.rs — booked today as TREASURY 50 plus a 10 referral leg held in
-/// treasury; spec §1.6 folds that 10 into TREASURY_FEE_BPS = 60 and carves the
-/// referral from the creator's 50 instead). This contract is 60 creator / 20 lp
-/// / 10 referral / 40 treasury — the creator's 70 less the 10 it funds, the
-/// constants below. Both total 130 bps and both carve the referral from the
+/// constants.rs, where §1.6 moved the 10 the treasury used to hold INTO
+/// TREASURY_FEE_BPS = 60 and took the referral slice out of the creator's 50
+/// instead — Sigma's total take did not move). This contract is 60 creator +
+/// 10 referral / 20 lp / 40 treasury, i.e. a 70 bps creator leg with the slice
+/// inside it. Both total 130 bps and on both the slice comes out of the
 /// creator; it is the creator/Sigma division that differs: 0.5/0.6 there,
 /// 0.7/0.4 here.
 ///
@@ -206,22 +217,46 @@ contract SigmaBondingCurve {
     error AlreadySet();
     /// @notice A Gold hour outside 0–23 was requested.
     error BadHour();
+    /// @notice Only the market's creator may do this.
+    error NotCreator();
+    /// @notice A creator named THEMSELVES as the launch referral partner. The
+    ///         slice already belongs to them; routing it through a second
+    ///         payee would only cost them a claim.
+    error SelfReferral();
 
     // ── Fee constants (bps). These are READ by the fee math below. ──────────
     uint16 public constant BPS_DENOMINATOR = 10_000;
     uint16 public constant TRADE_FEE_BPS = 130; // 1.30% total
+    /// @notice The creator NET of the referral slice. The creator LEG is
+    ///         CREATOR_FEE_BPS + REFERRAL_FEE_BPS = 70; this is what is left
+    ///         once a named partner takes its 10, and an unreferred market
+    ///         pays its creator both numbers.
+    ///
+    ///         ⚠️ 60, NOT 70, AND IT IS NOT GOING TO 70. Spelling the leg as a
+    ///         single 70 would be the honest reading of "the creator's 0.70%",
+    ///         but these four constants are pinned by absolute value in
+    ///         test/evm/SigmaGold.t.sol and read as a four-term sum by the
+    ///         constructor, verify-curve-parity and harness-fee-split. The
+    ///         split that moved in §1.6 is WHO the 10 is paid to, not the
+    ///         arithmetic of the legs, so the constants hold still and the
+    ///         sentence above carries the meaning.
     uint16 public constant CREATOR_FEE_BPS = 60; // 0.60% -> creator, in ETH
     uint16 public constant LP_FEE_BPS = 20; // 0.20% -> LP reserve
-    /// @notice Carved OUT of the CREATOR's leg, never added on top: the creator
-    ///         went 70 -> 60 to fund it and the treasury is whole at 40, so
-    ///         TRADE_FEE_BPS is unchanged at 130 and the trader pays exactly
-    ///         what they paid before.
+    /// @notice A SLICE OF the creator's 70 bps leg, never added on top and
+    ///         never taken from Sigma: with a launch referral named the creator
+    ///         takes 60 and the partner 10, with none the creator takes all 70.
+    ///         TRADE_FEE_BPS is 130 in both worlds and the trader pays the
+    ///         same.
     ///
-    ///         ⚠️ THIS SAID THE OPPOSITE. It read "treasury went 40 -> 30 to
-    ///         fund it", which was the previous model — the referral used to
-    ///         come out of Sigma's share. The direction is now inverted, and
-    ///         the total is the only thing that did not move.
-    uint16 public constant REFERRAL_FEE_BPS = 10; // 0.10% -> referrer
+    ///         ⚠️ IT HAS NOW BEEN WRONG IN BOTH DIRECTIONS, AND NEITHER
+    ///         CORRECTION WAS THE LAST ONE. It first read "treasury went 40 ->
+    ///         30 to fund it" (the referral out of Sigma's share); that was
+    ///         inverted to "the creator went 70 -> 60 to fund it", which is
+    ///         the arithmetic here and still describes a PER-TRADE referrer
+    ///         who could fold the slice back to Sigma. §1.6 removed the folding
+    ///         entirely: the slice belongs to the creator leg and the only
+    ///         question is whether a partner was named at creation.
+    uint16 public constant REFERRAL_FEE_BPS = 10; // 0.10% -> launch referral partner
     uint16 public constant TREASURY_FEE_BPS = 40; // 0.40% -> Sigma treasury
     /// @notice Safety ceiling on the configurable graduation fee. Mirrors
     ///         constants.rs:47 MAX_FEE_BPS.
@@ -334,6 +369,26 @@ contract SigmaBondingCurve {
     /// `isGold(token)` is its own getter.
     mapping(address => bool) public isGold;
 
+    /// @notice The launch referral partner for a market, or address(0) when the
+    ///         creator named none. While the token trades on this curve, 10 bps
+    ///         of every trade's fee — a SLICE of the creator's own 70, never an
+    ///         addition and never out of Sigma's 40 — is credited here instead
+    ///         of to the creator. Set once by the creator through
+    ///         `setLaunchReferral`; see there for why it cannot be changed.
+    ///
+    /// ⚠️ A MAPPING, NOT A `Market` FIELD, AND SPEC §1.6 CALLS IT
+    /// `Market.referralWallet`. `markets(address)` returns the struct as a
+    /// tuple and two suites destructure it at EXACT ARITY — SigmaGold.t.sol's
+    /// `_reserves` and SigmaBigRed.t.sol's vault read, 18 components each — so
+    /// a nineteenth field does not fail those files' assertions, it stops them
+    /// COMPILING, and forge builds the whole test tree before it runs any of
+    /// it. The fix is in files this pass does not own, so the field would take
+    /// the entire suite red to move one address into a tuple nothing off chain
+    /// reads positionally. `isGold` above is the same decision for the same
+    /// reason and records it in the same words; `referralWallet(token)` is the
+    /// getter, so every off-chain reader gets the spec's field by name.
+    mapping(address => address) public referralWallet;
+
     // ── Market (mirrors the Solana Market account, state.rs:44-77) ──────────
     struct Market {
         address token;
@@ -358,14 +413,16 @@ contract SigmaBondingCurve {
         uint256 protocolFeeReserve;
         uint256 lpReservedQuote;
         uint64 createdAt;
-        /// @dev Optional Big Red vault. When non-zero the creator's 0.60% leg
-        ///      is credited HERE instead of to the creator's wallet — a
-        ///      REDIRECT of their own share, never an extra fee and never out
-        ///      of the treasury's. A self-referral's returned 0.10% rides the
-        ///      same redirect, since it lands in the creator leg before this
-        ///      choice is made. Set once at createLaunch and never again:
-        ///      a mutable destination would let a creator's fee stream be
-        ///      re-pointed after buyers had priced the launch on it.
+        /// @dev Optional Big Red vault. When non-zero the creator's leg is
+        ///      credited HERE instead of to the creator's wallet — a REDIRECT
+        ///      of their own share, never an extra fee and never out of the
+        ///      treasury's. It is the leg NET of any launch referral: §1.6
+        ///      takes the partner's 10 bps first and the remainder follows the
+        ///      destination's rule, so the vault takes 0.60% on a referred
+        ///      market and the whole 0.70% on an unreferred one. Set once at
+        ///      createLaunch and never again: a mutable destination would let a
+        ///      creator's fee stream be re-pointed after buyers had priced the
+        ///      launch on it — the same reason `referralWallet` is one-shot.
         address bigRed;
         bool graduated;
         bool finalized;
@@ -472,6 +529,10 @@ contract SigmaBondingCurve {
     ///         this one carries what is Gold-specific.
     event GoldLaunched(address indexed token, address indexed creator, uint8 hourUtc);
     event GoldFactorySet(address goldFactory);
+    /// @notice The creator named their launch referral partner. Mirrors the
+    ///         Solana `LaunchReferralSet` event field for field, so one indexer
+    ///         shape serves both chains.
+    event LaunchReferralSet(address indexed token, address indexed creator, address indexed wallet);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentrancy();
@@ -638,9 +699,11 @@ contract SigmaBondingCurve {
         uint32 delaySeconds
     ) external payable nonReentrant returns (address token) {
         token = _createLaunch(name_, symbol_, bigRedBuybackBps, bigRedAutoTriggerMcap, delaySeconds);
-        // No referrer: there is no one to attribute the creator's own first buy to,
-        // and passing the creator would fold to treasury anyway (see _routeFee).
-        _buy(token, msg.value, minTokensOut, address(0), false);
+        // The launch referral cannot be set yet — setLaunchReferral is a separate
+        // transaction and this one has not returned — so the creator's own first buy
+        // always pays its whole 70 bps leg to the creator. That is the same answer
+        // the retired per-trade referrer gave for this call site.
+        _buy(token, msg.value, minTokensOut, false);
     }
 
     function _createLaunch(
@@ -738,7 +801,9 @@ contract SigmaBondingCurve {
         uint8 hourUtc
     ) external payable nonReentrant returns (address token) {
         token = _createGoldLaunch(name_, symbol_, delaySeconds, hourUtc);
-        _buy(token, msg.value, minTokensOut, address(0), false);
+        // No partner can exist yet — setLaunchReferral is a later transaction —
+        // so this buy's creator leg is whole, or waived if the hour is open.
+        _buy(token, msg.value, minTokensOut, false);
     }
 
     function _createGoldLaunch(
@@ -775,18 +840,86 @@ contract SigmaBondingCurve {
         emit GoldLaunched(token, msg.sender, hourUtc);
     }
 
+    /// @notice Name the ONE launch referral partner for this market. Creator
+    ///         only, once, and it delegates 10 bps of every curve trade — a
+    ///         slice of the creator's own 70, not an extra charge on anyone.
+    ///         Leaving it unset keeps the whole 70. Mirrors the Solana
+    ///         `set_launch_referral(wallet)` instruction, spec §1.6.
+    ///
+    /// ⚠️ A SEPARATE CALL, NOT A createLaunch ARGUMENT. The constructor's and
+    /// createLaunch's parameter lists are encoded POSITIONALLY by both
+    /// ethereumjs harnesses, by every suite under test/evm, by
+    /// deploy-launchpad.ts and by the hand-written ABI literal in
+    /// src/lib/evm/useEvmLaunch.ts — the last of which has already shipped one
+    /// silent break when `delaySeconds` was appended to createLaunch and the
+    /// literal did not follow (verify-curve-parity §7 exists because of it).
+    /// A new entry point breaks nothing and is one transaction either way:
+    /// Solana sends `set_launch_referral` right after the launch confirms, and
+    /// the EVM client does the same.
+    ///
+    /// ── WHY ONE-SHOT ──
+    /// Buyers can read the partner before they trade, and a creator who could
+    /// re-point it could sell "I will route my referral to you" twice, or move
+    /// it after a partner had promoted the launch. Same reasoning as
+    /// `Market.bigRed` being set once at creation and `setGoldFactory`
+    /// refusing a second write; `AlreadySet` is the shared refusal.
+    ///
+    /// ── WHY NO LIFECYCLE GATE ──
+    /// Deliberately callable on a graduated or finalized market, matching the
+    /// Solana instruction. The post-launch transaction can fail on its own
+    /// (a dropped tx, a rejected signature) and a creator must be able to
+    /// retry it; a gate on `graduated` would turn a transient failure into a
+    /// permanent loss of the delegation. It cannot route money on a market
+    /// that no longer trades here — `_routeFee` is only reached from buy and
+    /// sell, both of which revert with NotActive after graduation.
+    ///
+    /// @param wallet The partner. Must not be the creator (`SelfReferral`) and
+    ///        must not be zero — `address(0)` IS the unset state, so accepting
+    ///        it would burn the one-shot while changing nothing, and a client
+    ///        with an empty field would do exactly that. It may be a contract:
+    ///        payouts are pull, so a partner that cannot receive ETH strands
+    ///        only its own claim.
+    function setLaunchReferral(address token, address wallet) external {
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        if (msg.sender != m.creator) revert NotCreator();
+        if (wallet == address(0)) revert ZeroAddress();
+        if (wallet == m.creator) revert SelfReferral();
+        if (referralWallet[token] != address(0)) revert AlreadySet();
+        referralWallet[token] = wallet;
+        emit LaunchReferralSet(token, m.creator, wallet);
+    }
+
     /// @notice Buy on the curve. Mirrors `buy` (lib.rs:202-367) including the
     ///         clamped-fill re-pricing at lib.rs:294-300.
     /// @param minTokensOut Slippage floor, checked against the CLAMPED fill.
-    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
-    ///        no referrer; the leg then folds to treasury. Passing your own
-    ///        address also folds — see `_routeFee`.
-    function buy(address token, uint256 minTokensOut, address referrer)
+    ///
+    /// ⚠️ THE THIRD ARGUMENT IS RETIRED AND IGNORED. It used to name a
+    /// per-trade referrer who took 10 bps. §1.6 moved that slice to the LAUNCH
+    /// referral — one partner, named once by the creator through
+    /// `setLaunchReferral` — because on a bonding curve the introduction being
+    /// paid for is the launch, not the swap, and a per-trade field let any
+    /// trader redirect the creator's money to a wallet the creator never
+    /// chose. Whatever is passed here now changes nothing: the slice goes to
+    /// `referralWallet[token]` if the creator named one and stays with the
+    /// creator if they did not.
+    ///
+    /// KEPT IN THE SIGNATURE RATHER THAN REMOVED. Dropping it changes the
+    /// selector, and `buy(address,uint256,address)` is encoded by both
+    /// ethereumjs harnesses, the client ABI literals and anything already
+    /// pointed at a deployed instance; a short call hits the fallback and
+    /// reverts with NO DATA, which surfaces as a bare failure with nothing to
+    /// read (verify-curve-parity §7's own account of the delaySeconds break).
+    /// The name is commented out because solc is right that it is unused —
+    /// that unusedness is the point, and the ABI keeps the type and position.
+    /// SigmaPool's per-trade referrer is NOT retired: on an AMM the swap IS
+    /// the thing being introduced.
+    function buy(address token, uint256 minTokensOut, address /* referrer */ )
         external
         payable
         nonReentrant
     {
-        _buy(token, msg.value, minTokensOut, referrer, true);
+        _buy(token, msg.value, minTokensOut, true);
     }
 
     /// The body of `buy`, parameterised on the amount and on whether the opening
@@ -803,13 +936,9 @@ contract SigmaBondingCurve {
     ///        other buyer in that same block still faces snipeTaxBps(0). Backdating
     ///        createdAt instead would have exempted the snipers too, which is the
     ///        anti-snipe deleted rather than bypassed for one party.
-    function _buy(
-        address token,
-        uint256 quoteIn,
-        uint256 minTokensOut,
-        address referrer,
-        bool applySnipeTax
-    ) internal {
+    function _buy(address token, uint256 quoteIn, uint256 minTokensOut, bool applySnipeTax)
+        internal
+    {
         if (paused) revert Paused();
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
@@ -884,7 +1013,7 @@ contract SigmaBondingCurve {
         // the clamp refund. The curve still received `quoteForCurve` computed
         // from the FULL fee, so the fill is identical to any other buy; only
         // what the buyer keeps changes. Zero for every other market.
-        uint256 goldRefund = _routeFee(m, fee, snipeTax, referrer);
+        uint256 goldRefund = _routeFee(m, fee, snipeTax);
 
         m.virtualQuote += quoteForCurve;
         m.virtualToken -= tokensOut;
@@ -919,10 +1048,14 @@ contract SigmaBondingCurve {
     /// @notice Sell back to the curve. Mirrors `sell` (lib.rs:369-430): the fee
     ///         is taken on the gross quote OUT, i.e. still the quote leg, never
     ///         the token leg.
-    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
-    ///        no referrer; the leg then folds to treasury. Passing your own
-    ///        address also folds — see `_routeFee`.
-    function sell(address token, uint256 tokensIn, uint256 minQuoteOut, address referrer)
+    ///
+    /// ⚠️ THE FOURTH ARGUMENT IS RETIRED AND IGNORED, exactly as on `buy` —
+    /// see there for why the slice moved to the launch referral and why the
+    /// selector is kept. Retiring it on `buy` alone would have been worse than
+    /// retiring it nowhere: the two paths share `_routeFee`, and one of them
+    /// still claiming to honour a per-trade referrer is how a caller learns
+    /// the wrong rule from the ABI.
+    function sell(address token, uint256 tokensIn, uint256 minQuoteOut, address /* referrer */ )
         external
         nonReentrant
     {
@@ -953,7 +1086,7 @@ contract SigmaBondingCurve {
         // the net quote — the leg was taken out of THEIR gross, and in the hour
         // nobody keeps it. The slippage floor above was checked on the net
         // figure, so the waiver can only ever pay more than was promised.
-        uint256 goldRefund = _routeFee(m, fee, 0, referrer);
+        uint256 goldRefund = _routeFee(m, fee, 0);
 
         m.virtualToken += tokensIn;
         m.virtualQuote -= quoteOutGross;
@@ -1325,10 +1458,14 @@ contract SigmaBondingCurve {
     ///      TWO FLOORS, NOT ONE 70/130, so the figure equals to the wei the
     ///      creatorCut and referralCut _routeFee cuts from the same fee, and
     ///      the treasury remainder inside the hour is exactly what it is
-    ///      outside it. Self-referral still buys nothing: in the hour every
-    ///      trader gets the same 70 back whoever `referrer` is, and outside
-    ///      it the fold hands the slice to the holders, never the trader
-    ///      (the dodge FeeSplit.t.sol proves worthless).
+    ///      outside it.
+    ///
+    ///      THE PARTNER IS NOT PAID IN THE HOUR EITHER. §1.6: "Gold's hour
+    ///      drops the WHOLE creator leg including the referral slice — nobody
+    ///      is paid". The slice is part of this figure whether or not a partner
+    ///      was named, which is what makes the hour one rule rather than two:
+    ///      the trader gets the same 70 bps back on a referred market as on an
+    ///      unreferred one.
     ///
     ///      The hour is read from the token so the curve and the pool apply
     ///      one rule, written once (SigmaGoldToken.isGoldHourAt).
@@ -1338,55 +1475,52 @@ contract SigmaBondingCurve {
         return (fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS + (fee * REFERRAL_FEE_BPS) / TRADE_FEE_BPS;
     }
 
-    /// @dev Splits the trade fee into its four legs and credits them. The
-    ///      creator leg is credited in the QUOTE ASSET, never the launched
-    ///      token — a creator's earnings must not be denominated in the thing
-    ///      whose price they control.
+    /// @dev Splits the trade fee into its legs and credits them. The creator
+    ///      leg is credited in the QUOTE ASSET, never the launched token — a
+    ///      creator's earnings must not be denominated in the thing whose price
+    ///      they control.
     /// @return goldRefund The creator leg a Gold market's hour waived — the
-    ///         creator's 60 and the referral 10 carved from it — owed back to
+    ///         creator's 60 and the referral 10 sliced from it — owed back to
     ///         the trader by the caller, in the same call. Zero on every
     ///         other market and outside the hour.
-    function _routeFee(Market storage m, uint256 fee, uint256 snipeTax, address referrer)
+    function _routeFee(Market storage m, uint256 fee, uint256 snipeTax)
         private
         returns (uint256 goldRefund)
     {
         if (fee > 0) {
             // Derive legs from the total so rounding dust cannot strand value:
             // creator, lp and referral are computed, treasury takes the
-            // remainder. The referral is a CARVE-OUT of the CREATOR's leg — the
+            // remainder. The referral is a SLICE OF the CREATOR's leg — the
             // creator constant above is already net of it (70 -> 60) — so the
             // treasury accrual is whole at 40 and TRADE_FEE_BPS never moves.
             uint256 creatorCut = (fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS;
             uint256 lpCut = (fee * LP_FEE_BPS) / TRADE_FEE_BPS;
             uint256 referralCut = (fee * REFERRAL_FEE_BPS) / TRADE_FEE_BPS;
-            // GOLD'S HOUR IS DECIDED HERE, BEFORE THE FOLD. Inside the hour the
-            // whole creator leg — creatorCut AND the referral slice carved from
-            // it — comes back to the trader (see _goldWaived), so the fold is
-            // moot: nobody is paid the slice whoever `referrer` is. Both cuts
-            // must still stand at their UNFOLDED figures when the remainder is
-            // taken below, so treasury is `fee − c − lp − r` — its own 40, to
-            // the wei what it takes outside the hour with a named referrer
-            // (verify-curve-parity pins that remainder line as the ONLY write
-            // to treasuryCut, which is why the hour is decided here rather
-            // than re-cutting treasury afterwards). Zero on every other market
-            // and outside the hour, where the fold runs exactly as it always has.
             goldRefund = _goldWaived(m.token, fee);
-            // TWO DESTINATIONS. This said the leg "goes to the TREASURY — it is
-            // never redirected to the creator, on either chain", which is now
-            // exactly backwards for one of the two cases:
-            //   · msg.sender — self-referral returns the leg to the creator it
-            //     was carved from. The trader gains nothing, which is what
-            //     removes the incentive to pass their own address.
-            //   · address(0) — no one to pay, so the treasury remainder takes
-            //     it below.
-            // Mirrors sigma-dex's `Referrer` enum on the Solana side.
-            if (goldRefund == 0) {
-                if (referrer == msg.sender) {
-                    creatorCut += referralCut;
-                    referralCut = 0;
-                } else if (referrer == address(0)) {
-                    referralCut = 0;
-                }
+            // ONE PAYEE OR TWO, INSIDE THE SAME 70 BPS. The market's partner is
+            // read from storage, never from a caller's argument, so no trade can
+            // redirect the creator's slice to a wallet the creator did not
+            // choose — the defect the retired per-trade `referrer` had by
+            // construction.
+            //
+            // THE FOLD IS NOW SAFE UNCONDITIONALLY, AND IT USED TO BE GUARDED BY
+            // `if (goldRefund == 0)`. That guard existed because the old fold had
+            // two different landing places — creator on a self-referral, the
+            // treasury REMAINDER on address(0) — so folding inside Gold's hour
+            // would have handed Sigma the slice of a fee the trader was told was
+            // waived. This fold moves money only WITHIN the creator leg:
+            // creatorCut + referralCut is the same 70 bps before and after it, so
+            // the remainder below is Sigma's own 40 to the wei with a partner,
+            // without one, inside the hour and outside it — which is the whole
+            // property §1.6 asks for and what FeeSplit.t.sol pins.
+            //
+            // It also makes the hour one rule rather than two: `goldRefund`
+            // equals creatorCut + referralCut however they are divided, so the
+            // zeroing below gives the trader back exactly what was cut.
+            address partner = referralWallet[m.token];
+            if (partner == address(0)) {
+                creatorCut += referralCut;
+                referralCut = 0;
             }
             uint256 treasuryCut = fee - creatorCut - lpCut - referralCut;
             // ONLY the creator's leg is paid during bonding. Redirected when
@@ -1399,16 +1533,14 @@ contract SigmaBondingCurve {
             // would be a second contract every buy depends on). Inside the
             // creator's hour the leg is not charged: it goes back to the trader
             // as `goldRefund`, and NOBODY receives it — not the creator, not the
-            // holders, not the referrer. The leg is the WHOLE 0.7: the
-            // creator's 60 and the 10 bps referral carved from it, which is
-            // exactly creatorCut + referralCut as they stand here — the fold
-            // was skipped above, so `goldRefund` equals the two to the wei —
-            // and both are zeroed so nobody is credited them. The undelegated
-            // 10 treasury would otherwise keep is the trader's in the hour; lp
-            // and treasury's own 40 are untouched, so TRADE_FEE_BPS and the
-            // constructor's sum assertion are exactly as they were. Big Red
-            // and Gold never both apply (D1): a Gold market has no vault to be
-            // redirected to.
+            // holders, not the launch referral partner. The leg is the WHOLE
+            // 0.7: the creator's 60 and the 10 bps slice, which is exactly
+            // creatorCut + referralCut as they stand here however the fold left
+            // them, so `goldRefund` equals the two to the wei — and both are
+            // zeroed so nobody is credited them. lp and treasury's own 40 are
+            // untouched, so TRADE_FEE_BPS and the constructor's sum assertion
+            // are exactly as they were. Big Red and Gold never both apply (D1):
+            // a Gold market has no vault to be redirected to.
             if (isGold[m.token]) {
                 if (goldRefund > 0) {
                     creatorCut = 0;
@@ -1419,11 +1551,13 @@ contract SigmaBondingCurve {
             } else {
                 claimable[m.bigRed == address(0) ? m.creator : m.bigRed] += creatorCut;
             }
-            // Paid live alongside the creator, NOT held to graduate(). A
-            // referrer on a launch that never graduates would otherwise never
-            // be paid at all, and most launches never graduate.
+            // Paid live alongside the creator, NOT held to graduate(). A partner
+            // on a launch that never graduates would otherwise never be paid at
+            // all, and most launches never graduate. Zero here means either no
+            // partner (the slice is in creatorCut) or Gold's hour (nobody is
+            // paid), so `partner` is never credited while address(0).
             if (referralCut > 0) {
-                claimable[referrer] += referralCut;
+                claimable[partner] += referralCut;
             }
             // Held, not credited. Both are released by graduate().
             m.lpFeeReserve += lpCut;

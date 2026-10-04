@@ -10,6 +10,7 @@ import {
   REFERRAL_SUB_PCT_MATRIX,
   REFERRAL_SUB_PCT_FOUNDER,
   REFERRAL_VOLUME_BPS,
+  REFERRAL_VOLUME_LABEL,
   REFERRAL_VOLUME_MAX_MARKET_CAP_USD,
   REFERRAL_ENTITLEMENT_BADGE_KINDS,
   referralSubCutCents,
@@ -129,8 +130,14 @@ console.log(
   )}  (rate applies to the whole invoice — pre-existing behaviour)`
 );
 
-/* ── 2. VOLUME SIDE — 0.15% of volume ───────────────────────────────── */
-console.log("\n[volume side · 0.15% under the ceiling]");
+/* ── 2. VOLUME SIDE — the DEX referral leg, as a rate on volume ─────── */
+// ⚠️ THE HEADING TYPED 0.15% WHILE EVERY ASSERTION BELOW READ 0.10%. The
+// migration that moved the DEX referral leg to 10 bps updated the checks and
+// left the two labels, so this gate PRINTED the superseded rate to whoever ran
+// it, directly above eight green ticks proving the other number. Interpolated
+// from REFERRAL_VOLUME_LABEL now, so the heading cannot disagree with the
+// constant it is introducing.
+console.log(`\n[volume side · ${REFERRAL_VOLUME_LABEL} under the ceiling]`);
 console.log(
   `\n  ${padL("volume USD", 14)} ${padL("bps", 5)} ${padL("referral cut", 14)}`
 );
@@ -145,11 +152,11 @@ for (const v of volumes) {
     )} ${padL(usd(referralVolumeCut(v, UNDER)), 14)}`
   );
 }
-ok("0.10% of $100 = $0.10", referralVolumeCut(100, UNDER) === 0.1);
-ok("0.10% of $1,000 = $1.00", referralVolumeCut(1_000, UNDER) === 1);
-ok("0.10% of $10,000 = $10.00", referralVolumeCut(10_000, UNDER) === 10);
-ok("0.10% of $250,000 = $250.00", referralVolumeCut(250_000, UNDER) === 250);
-ok("0.10% of $1,000,000 = $1,000.00", referralVolumeCut(1_000_000, UNDER) === 1000);
+ok(`${REFERRAL_VOLUME_LABEL} of $100 = $0.10`, referralVolumeCut(100, UNDER) === 0.1);
+ok(`${REFERRAL_VOLUME_LABEL} of $1,000 = $1.00`, referralVolumeCut(1_000, UNDER) === 1);
+ok(`${REFERRAL_VOLUME_LABEL} of $10,000 = $10.00`, referralVolumeCut(10_000, UNDER) === 10);
+ok(`${REFERRAL_VOLUME_LABEL} of $250,000 = $250.00`, referralVolumeCut(250_000, UNDER) === 250);
+ok(`${REFERRAL_VOLUME_LABEL} of $1,000,000 = $1,000.00`, referralVolumeCut(1_000_000, UNDER) === 1000);
 ok("rate is 10 bps", REFERRAL_VOLUME_BPS === 10);
 
 /* ── 3. THE $15M CEILING — at / just under / just over ──────────────── */
@@ -186,8 +193,29 @@ ok("EXACTLY $15M → 0 bps (boundary is inclusive-above)", referralVolumeBpsAtMa
 ok("just OVER $15M → 0 bps", referralVolumeBpsAtMarketCap(CEIL + 1) === 0);
 ok("null market cap → 10 bps (treated as below)", referralVolumeBpsAtMarketCap(null) === 10);
 
-/* ── 4. Above the ceiling the slice does NOT fold to House ──────────── */
-console.log("\n[what happens to the slice above the ceiling]");
+/* ── 4. The slice NEVER reaches House — undelegated or above the cap ── */
+// TWO DIFFERENT QUESTIONS, AND NEITHER ANSWER IS "HOUSE":
+//   · BELOW the cap with nobody named — the common case — the 10 bps stays in
+//     the CREATOR's leg it was carved from. Sigma's leg is byte-identical to
+//     the referred one.
+//   · AT/ABOVE the cap the whole schedule changes (130 → 30 bps) and the slice
+//     is simply never charged; the TRADER keeps it.
+//
+// ⚠️ THIS SECTION ASSERTED THE RETIRED FOLD AND WAS THE ONE RED CHECK IN
+// verify:all. It read `house === 70` on the unreferred DEX trade, carried over
+// from the four-leg model where Sigma took 60 under two names. sigma-dex's
+// `compute_fees` adds the slice to `creator` on every non-`Payable` referrer
+// state and `computeTradeFeesForTier` mirrors it (`referralInsideCreator`), so
+// 70 was unreachable — and a gate asserting an unreachable number is not a
+// weak gate, it is a FAILING one.
+//
+// EVERY FIGURE BELOW IS READ FROM THE TIER TABLE. The old block typed 70, 125,
+// 30 and 5 as literals, which is how it came to assert a house figure no code
+// produces and to print a "125" total that was never dex_standard's 130. A
+// literal cannot notice the model moving; these cannot drift from it at all.
+const STD = FEE_TIERS.dex_standard.split;
+const LARGE = FEE_TIERS.dex_large.split;
+console.log("\n[what happens to the slice — undelegated, and above the ceiling]");
 const belowRef = getTokenTradeFees(
   { graduated: true, marketCapUsd: CEIL - 1 },
   { hasReferrer: true }
@@ -201,39 +229,63 @@ const above = getTokenTradeFees(
   { hasReferrer: true }
 );
 console.log(
-  `\n  ${pad("case", 34)} ${padL("total", 6)} ${padL("ref", 5)} ${padL(
+  `\n  ${pad("case", 40)} ${padL("total", 6)} ${padL("ref", 5)} ${padL(
     "house", 6
   )} ${padL("creator", 8)} ${padL("lp", 4)}`
 );
-console.log(`  ${"-".repeat(66)}`);
+console.log(`  ${"-".repeat(72)}`);
 for (const [label, b] of [
-  ["under $15M, WITH referrer", belowRef],
-  ["under $15M, NO referrer (folds→house)", belowNoRef],
+  ["under $15M, WITH team wallet", belowRef],
+  ["under $15M, NONE named (creator keeps)", belowNoRef],
   ["at/above $15M (tier changes)", above],
 ] as const) {
   const r = b.recipients;
   console.log(
-    `  ${pad(label, 34)} ${padL(String(b.totalBps), 6)} ${padL(
+    `  ${pad(label, 40)} ${padL(String(b.totalBps), 6)} ${padL(
       String(r.referral), 5
     )} ${padL(String(r.house), 6)} ${padL(String(r.creator), 8)} ${padL(
       String(r.lp), 4
     )}`
   );
 }
-ok("under, referred: referral 10 bps", belowRef.recipients.referral === 10);
-// ⚠️ BOTH NUMBERS MOVED, AND NOT BY THE SAME AMOUNT. This read "15 bps folds
-// into house (50→65)". Under creator-pays the DEX referral is 10 bps and
-// dex_standard's house is 60, so an unreferred trade folds 60 → 70. The house
-// figure changed because the CREATOR's leg funds the referral now (50 → 40),
-// not because the fold itself changed.
 ok(
-  "under, UNREFERRED: 10 bps folds into house (60→70)",
-  belowNoRef.recipients.referral === 0 && belowNoRef.recipients.house === 70
+  `under, DELEGATED: the team wallet takes ${STD.referral} bps and the creator keeps ${
+    STD.creator - STD.referral
+  }`,
+  belowRef.recipients.referral === STD.referral &&
+    belowRef.recipients.creator === STD.creator - STD.referral
+);
+ok(
+  `under, UNDELEGATED: the ${STD.referral} bps stays with the CREATOR — their whole ${STD.creator}, nothing to house`,
+  belowNoRef.recipients.referral === 0 && belowNoRef.recipients.creator === STD.creator,
+  `creator realised ${belowNoRef.recipients.creator} where their gross leg is ${STD.creator}`
+);
+// ⚠️ THE LOAD-BEARING ONE, AND IT IS AN EQUALITY ACROSS TWO BREAKDOWNS.
+// Sigma's leg is a function of the fee ALONE: it must not move by one bps
+// depending on whether a creator happened to delegate. Asserted as
+// referred === unreferred === the tier's own constant, because each of the
+// three forms on its own is satisfiable by the retired model:
+//   · `house === STD.house` alone passes if BOTH paths are wrong together.
+//   · `referred === unreferred` alone passes if both drifted to 70.
+// The retired fold produces 60 referred / 70 unreferred and fails the pair;
+// a uniform drift to 70 fails the constant. Both at once is the property.
+ok(
+  `and HOUSE IS ${STD.house} IN BOTH STATES — Sigma never notices the delegation`,
+  belowNoRef.recipients.house === STD.house && belowRef.recipients.house === STD.house,
+  `house was ${belowRef.recipients.house} referred / ${belowNoRef.recipients.house} unreferred against a constant of ${STD.house}`
+);
+// The three legs ARE the total on a carve-out tier — the slice is inside the
+// creator's, not a fourth addend. Checked in the state where it is folded in,
+// which is the state the old `house === 70` assertion silently redefined.
+ok(
+  `and the three legs are the whole ${belowNoRef.totalBps} — the slice is not a fourth term`,
+  belowNoRef.recipients.creator + belowNoRef.recipients.house + belowNoRef.recipients.lp ===
+    belowNoRef.totalBps
 );
 ok("above ceiling: referral 0 bps", above.recipients.referral === 0);
 ok(
-  "above ceiling: slice does NOT fold to house — total drops 125→30",
-  above.totalBps === 30 && above.recipients.house === 5
+  `above ceiling: the slice is NOT folded to house — the whole schedule drops ${belowNoRef.totalBps}→${above.totalBps}`,
+  above.totalBps === FEE_TIERS.dex_large.totalBps && above.recipients.house === LARGE.house
 );
 ok(
   "above ceiling: house is NOT enriched by the referral slice",

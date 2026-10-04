@@ -121,3 +121,17 @@ pub struct GoldLaunched {
     pub creator: Pubkey,
     pub hour_utc: u8,
 }
+
+/// Emitted once per launch that names a referral partner (§1.6). One-shot, so
+/// there is no "changed" counterpart to this and never will be.
+///
+/// The indexer needs this because `TokenLaunch.referralWallet` is written by
+/// the server from the form, BEFORE the set transaction confirms — two writers
+/// for one fact. This event is the chain's half, so a row claiming a partner
+/// the chain never got is findable rather than merely unlikely.
+#[event]
+pub struct LaunchReferralSet {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+    pub wallet: Pubkey,
+}

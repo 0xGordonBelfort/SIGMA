@@ -50,6 +50,10 @@ export type LaunchPipelineStep =
   /** Big Red only: the configure_big_red SECOND transaction, after the launch
    *  confirmed and before the metadata write (spec §1.3). */
   | "configuring-big-red"
+  /** Referral partner only: the set_launch_referral transaction, in the same
+   *  post-launch slot as configure_big_red (spec §1.6). Both can apply to one
+   *  launch — they are different destinations for different parts of the fee. */
+  | "setting-referral"
   | "complete";
 
 export interface LaunchPipelineInput {
@@ -101,6 +105,13 @@ export interface LaunchPipelineInput {
    *  instruction takes no quote mint today, so this is a record of the
    *  choice, not an on-chain argument. */
   quoteAssetKey?: string;
+  /** The launch referral partner's wallet (spec §1.6), already passed by the
+   *  form's live check. Two things happen with it, in this order: a
+   *  `set_launch_referral` transaction right after the launch confirms, and
+   *  the metadata write, which RE-RUNS the badge check server-side before
+   *  persisting it. Undefined = no partner, and the creator keeps their whole
+   *  0.50% leg. */
+  referralWallet?: string;
   /** Whitelist-Only Bonding Curve config — present only when
    *  features.whitelistBondingCurve is true (Presale/PUMP_MAX only).
    *  Persisted so the buy gate + auto-graduate cron can read it. */
@@ -202,6 +213,12 @@ export interface LaunchPipelineResult {
    *  thrown. On failure the vault is not yet armed and nothing accrues to it
    *  until the creator configures it from the dashboard; the form says so. */
   bigRed?: { signature: string } | { error: string; code: string };
+  /** Referral partner only: the set_launch_referral transaction's outcome,
+   *  same contract again. On failure the launch is live with NO partner and
+   *  the creator keeps the whole leg — nothing is lost or misrouted, and the
+   *  instruction has no lifecycle gate (deliberately) so it can be re-sent.
+   *  The form must say that rather than report a failed launch. */
+  referral?: { signature: string } | { error: string; code: string };
 }
 
 /** Media kind a launch asset can be, as detected server-side by the upload
@@ -285,6 +302,17 @@ export async function runFairLaunchPipeline(
       });
     }
   }
+
+  // ── The referral partner, resolved up front (spec §1.6) ──
+  // Trimmed once here so the set transaction and the metadata write send the
+  // same string, and so a field the creator typed and then cleared reads as no
+  // partner rather than as the empty address. Shape and the BADGE rule are the
+  // server's call — the form checked both live against
+  // /api/launchpad/referral/check and the metadata route re-checks before
+  // persisting; `set_launch_referral` refuses a self-referral and the zero
+  // pubkey on chain. This module deliberately re-validates NEITHER: a
+  // duplicate of a product rule here is a second answer to it.
+  const referralWallet = input.referralWallet?.trim() || undefined;
 
   // ── Big Red: the second transaction's arguments, resolved up front ──
   // configure_big_red(enabled, buyback_bps, target_sol) is sent right after
@@ -553,6 +581,43 @@ export async function runFairLaunchPipeline(
     }
   }
 
+  // ── Step 3c: the referral partner — set_launch_referral (spec §1.6) ──
+  // A THIRD transaction, in the same post-launch slot as configure_big_red and
+  // alongside it when both apply: they are not alternatives, they are two
+  // parts of the same creator leg (the partner's 10 bps comes off the top, and
+  // what remains follows the destination — the Big Red vault here).
+  // Creator-signed, after the launch, because `has_one = creator` needs a
+  // Market that exists.
+  //
+  // NOT thrown on failure, by the same rule as `firstBuy` and `bigRed`: the
+  // coin is on chain and the creator's rent has moved, so a throw here would
+  // report a failed launch that succeeded and invite a retry that cannot
+  // re-create an `init`ed mint. The honest consequence of a failure is narrow
+  // and benign — the launch trades with no partner and the creator receives
+  // the whole 0.50% leg — and `set_launch_referral` carries NO lifecycle gate
+  // precisely so it can be re-sent later.
+  //
+  // ⚠️ THE METADATA WRITE BELOW STILL SENDS `referralWallet`. The route
+  // re-runs the badge check and persists it, which is right even when this
+  // transaction failed: the row is what the creator asked for and what a
+  // re-send will make true, and the chain's LaunchReferralSet event is the
+  // other half an indexer can reconcile against (the event exists for exactly
+  // this two-writer window). A row with no wallet would instead lose the
+  // creator's choice entirely.
+  let referralOutcome: LaunchPipelineResult["referral"];
+  if (referralWallet) {
+    onStep?.("setting-referral");
+    try {
+      const set = await sigma.setLaunchReferral(mintPubkey, referralWallet);
+      referralOutcome = { signature: set.signature };
+    } catch (e) {
+      referralOutcome =
+        e instanceof TxError
+          ? { error: e.message, code: e.code }
+          : { error: (e as Error).message, code: "UNKNOWN" };
+    }
+  }
+
   // ── Step 4: metadata write, AFTER the chain confirmed ─────
   // CHAIN-FIRST (founder 2026-08-30). This POST used to run BEFORE the
   // signature, which meant a closed wallet prompt left a PENDING TokenLaunch
@@ -648,6 +713,9 @@ export async function runFairLaunchPipeline(
       goldHourUtc: isGold ? input.goldHourUtc : undefined,
       bigRed,
       quoteAssetKey: input.quoteAssetKey,
+      // Sent whether or not the set transaction above landed — see the note
+      // there. The route re-runs the badge check before it persists this.
+      referralWallet,
       whitelist: input.whitelist,
       agent: input.agent,
       communityMinHoldRaw: input.communityMinHoldRaw,
@@ -676,6 +744,7 @@ export async function runFairLaunchPipeline(
     marketing,
     ...(result.firstBuy ? { firstBuy: result.firstBuy } : {}),
     ...(bigRedOutcome ? { bigRed: bigRedOutcome } : {}),
+    ...(referralOutcome ? { referral: referralOutcome } : {}),
   };
 }
 
@@ -791,6 +860,10 @@ interface MetadataPayload {
   goldHourUtc?: number;
   bigRed?: BigRedConfig;
   quoteAssetKey?: string;
+  /** The referral partner (spec §1.6). The route re-runs the badge check and
+   *  refuses the whole write if it fails, so this is never persisted on the
+   *  form's word alone. */
+  referralWallet?: string;
   whitelist?: WhitelistConfig;
   agent?: AgentPersonaConfig;
   communityMinHoldRaw?: string;
@@ -841,6 +914,8 @@ interface MetadataWire {
   bigRedBuybackBps: number | undefined;
   /** The Pairing step's registry key, so the stock badge has data (D6). */
   quoteAssetKey: string | undefined;
+  /** The referral partner's wallet (§1.6), re-checked by the route. */
+  referralWallet: string | undefined;
   whitelistBondingCurve: boolean | undefined;
   whitelistHandles: string[] | undefined;
   customGraduationAt: string | undefined;
@@ -886,6 +961,7 @@ async function postMetadata(payload: MetadataPayload): Promise<MarketingRegistra
         bigRedTargetMcapUsd: payload.bigRed?.targetMcapUsd ?? undefined,
         bigRedBuybackBps: payload.bigRed?.buybackBps,
         quoteAssetKey: payload.quoteAssetKey,
+        referralWallet: payload.referralWallet,
         whitelistBondingCurve: payload.features.whitelistBondingCurve,
         whitelistHandles: payload.whitelist?.handles,
         customGraduationAt: payload.whitelist?.customGraduationAt ?? undefined,
@@ -1055,6 +1131,8 @@ export function describeStep(step: LaunchPipelineStep): string {
       return "Sign the on-chain create transaction…";
     case "configuring-big-red":
       return "Sign the Big Red configuration…";
+    case "setting-referral":
+      return "Sign the team wallet…";
     case "complete":
       return "Launch confirmed on-chain.";
   }

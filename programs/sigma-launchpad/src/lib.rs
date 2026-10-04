@@ -105,12 +105,33 @@ declare_id!("NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma"); // devnet deploy key
 /// larger base than the fee it came from and `.min(fee)` would hand them the
 /// whole thing. Deriving from `fee` itself makes that unrepresentable.
 pub struct FeeLegs {
+    /// The creator's whole leg, REFERRAL SLICE INCLUDED. Every destination rule
+    /// (wallet / Big Red vault / Gold vault, and Gold's waived hour) applies to
+    /// this figure; the referral is carved out of it at the point of payment,
+    /// not here.
     pub creator: u64,
+    /// The slice of `creator` owed to the launch's referral partner, computed
+    /// on every trade whether or not one exists. It is a SUBSET of `creator`,
+    /// never an addition to it — summing the two over-pays by 10 bps, which is
+    /// what the pre-2026-10-03 shape of this struct invited by listing the
+    /// referral beside the other legs instead of inside one.
     pub referral: u64,
     pub lp: u64,
     pub treasury: u64,
 }
 
+/// ⚠️ THREE LEGS, AND THE TREASURY NO LONGER ABSORBS THE REFERRAL.
+/// This used to subtract a fourth `referral` term here and every call site then
+/// added it straight back onto the treasury's cut — Sigma collecting 60 bps
+/// while the constants and the docblocks said 50 and promised the other 10 to a
+/// referral programme that did not exist. §1.6 gives the 10 a real destination
+/// out of the CREATOR's leg, so the treasury's share is spelled once, in
+/// TREASURY_FEE_BPS, and derived here as the remainder exactly as before.
+///
+/// The remainder is still the treasury's and not the creator's on purpose: the
+/// three `leg()` calls each floor, so up to 2 lamports of a trade's fee are
+/// unassigned, and the house absorbing its own rounding is the only split where
+/// the legs provably sum to `fee` without a second pass.
 fn split_trade_fee(fee: u64) -> Result<FeeLegs> {
     let leg = |bps: u16| -> u64 {
         ((fee as u128)
@@ -118,11 +139,13 @@ fn split_trade_fee(fee: u64) -> Result<FeeLegs> {
             .saturating_div(TRADE_FEE_BPS as u128)) as u64
     };
     let creator = leg(CREATOR_FEE_BPS);
+    // Floored from the same `fee` by the same formula, and REFERRAL_FEE_BPS <
+    // CREATOR_FEE_BPS is asserted at compile time (constants.rs), so this is
+    // always <= `creator` and `creator - referral` can never underflow.
     let referral = leg(REFERRAL_FEE_BPS);
     let lp = leg(LP_FEE_BPS);
     let treasury = fee
         .checked_sub(creator)
-        .and_then(|v| v.checked_sub(referral))
         .and_then(|v| v.checked_sub(lp))
         .ok_or(LaunchpadError::MathOverflow)?;
     Ok(FeeLegs { creator, referral, lp, treasury })
@@ -283,6 +306,118 @@ fn refuse_gold_mint_if_passed(
         }
     }
     Ok(())
+}
+
+/* ── Launch referral (docs/TOKEN_CONTRACTS_SPEC.md §1.6) — APPENDED ───────── */
+
+/// Find the destination for this launch's referral slice in the instruction's
+/// REMAINING accounts, or None for a launch that named no partner.
+///
+/// `quote` is `Some((quote mint, quote token program))` on a pair market and
+/// None on a SOL market; it decides what shape the destination has to be.
+///
+/// ── WHY REMAINING ACCOUNTS, NOT TWO APPENDED `Option<>` SLOTS ──
+/// Spec §1.6 sketches `launch_referral` and `referral_wallet` as two optional
+/// accounts on buy/sell/buy_v2/sell_v2. This crate deliberately dropped
+/// `allow-missing-optionals` (Cargo.toml), so a trailing `Option<T>` is NOT
+/// optional on the wire: an exhausted account slice is AccountNotEnoughKeys,
+/// not `Ok(None)`. All four instructions are LIVE on devnet, so appending two
+/// Option slots would break every deployed client, test and keeper on the very
+/// next trade — the failure mode §10a records Gold hitting, and the exact thing
+/// scripts/verify-deployed-idl-parity.ts exists to forbid. Gold solved it with
+/// remaining accounts; this follows it, and gets the stronger property for free:
+/// remaining accounts are not in the IDL at all, so all four instructions stay
+/// byte-identical on the wire rather than merely compatible.
+///
+/// ── WHY OMISSION IS NOT A BYPASS, AND WHO IT COULD COST ──
+/// Unlike Gold, "is referred" is NOT an immutable fact of the mint — it is this
+/// PDA's existence, and a caller who omits it is simply not read. That is the
+/// spec's own semantics ("when absent, the creator receives the full creator
+/// leg"), and it is safe in the direction that matters: the trader pays the
+/// same 1.30% either way, Sigma's 60 bps and the LP's 20 are computed from the
+/// full fee and never touched, and the 10 bps cannot be stolen — it can only
+/// fail to be split off and stay with the creator, who is the party that chose
+/// to delegate it. The partner's recourse is the creator's own client, and
+/// `LaunchReferralSet` makes a market whose trades never pay it visible.
+///
+/// Half-present is a different thing and is REFUSED: once the PDA is passed,
+/// the partner's destination must be passed too, or the trade fails with
+/// `ReferralWalletMismatch`. A caller cannot hand us the config and then quietly
+/// keep the slice.
+///
+/// A forged config is refused by owner, by discriminator (`try_deserialize`),
+/// by its stored `mint`, and by re-deriving ["referral", mint] from its own
+/// stored bump — the same four checks `find_gold_route` makes.
+fn find_launch_referral<'a, 'info>(
+    market_mint: &Pubkey,
+    quote: Option<(&Pubkey, &Pubkey)>,
+    remaining: &'a [AccountInfo<'info>],
+) -> Result<Option<&'a AccountInfo<'info>>> {
+    let mut partner: Option<Pubkey> = None;
+    for ai in remaining {
+        if ai.owner != &crate::ID || ai.data_is_empty() {
+            continue;
+        }
+        let referral: LaunchReferral = {
+            let data = ai.try_borrow_data()?;
+            let mut slice: &[u8] = &data;
+            match LaunchReferral::try_deserialize(&mut slice) {
+                Ok(r) => r,
+                // Market, BigRedState, Contribution, QuoteConfig and Config are
+                // all owned by this program and all ride other instructions'
+                // remaining accounts; a discriminator mismatch is "not this", not
+                // an error.
+                Err(_) => continue,
+            }
+        };
+        if referral.mint != *market_mint {
+            continue;
+        }
+        let expected = Pubkey::create_program_address(
+            &[REFERRAL_SEED, market_mint.as_ref(), &[referral.bump]],
+            &crate::ID,
+        )
+        .map_err(|_| LaunchpadError::ReferralWalletMismatch)?;
+        require_keys_eq!(*ai.key, expected, LaunchpadError::ReferralWalletMismatch);
+        partner = Some(referral.wallet);
+        break;
+    }
+    let Some(partner) = partner else {
+        return Ok(None);
+    };
+    let dest = match quote {
+        // SOL market: the partner's own address, system-owned. `transfer` would
+        // fail on anything else anyway; naming it here turns a system-program
+        // error about an account the trader never chose into our own message.
+        None => remaining
+            .iter()
+            .find(|ai| *ai.key == partner && ai.owner == &system_program::ID),
+        // Pair market: a token account of the MARKET'S quote mint whose
+        // AUTHORITY is the partner. Address-checked by mint + owner rather than
+        // by re-deriving the ATA, matching the `creator_quote` slot two
+        // instructions over (`token::mint` + `token::authority`): what has to be
+        // true is that the units land in the partner's custody in the market's
+        // asset, and an ATA derivation would additionally forbid a partner whose
+        // quote account is not the canonical one.
+        Some((quote_mint, quote_program)) => remaining.iter().find(|ai| {
+            if ai.owner != quote_program || ai.data_is_empty() {
+                return false;
+            }
+            let Ok(data) = ai.try_borrow_data() else {
+                return false;
+            };
+            let mut slice: &[u8] = &data;
+            match TokenAccount::try_deserialize(&mut slice) {
+                Ok(ta) => ta.mint == *quote_mint && ta.owner == partner,
+                Err(_) => false,
+            }
+        }),
+    };
+    let dest = dest.ok_or(LaunchpadError::ReferralWalletMismatch)?;
+    // A read-only destination cannot be credited. Caught here so the trade
+    // names the referral rather than failing inside a CPI.
+    require!(dest.is_writable, LaunchpadError::ReferralWalletMismatch);
+    Ok(Some(dest))
 }
 
 /// Everything a launch writes into its Market and BigRedState. ONE writer,
@@ -1032,12 +1167,12 @@ pub mod sigma_launchpad {
         let legs = split_trade_fee(fee)?;
         let lp_cut = legs.lp;
         let creator_slice = legs.creator;
-        // Referral is HELD in the treasury until the programme ships, exactly as
-        // in the main program — it is a named leg, not a separate destination.
-        let treasury_cut = legs
-            .referral
-            .checked_add(legs.treasury)
-            .ok_or(LaunchpadError::MathOverflow)?;
+        // Sigma's leg, and nothing else. It used to be `legs.referral +
+        // legs.treasury` — the referral booked as the treasury's — and §1.6
+        // moved the referral inside the creator's leg, so this figure must be
+        // IDENTICAL whether or not the launch has a partner. verify:fees asserts
+        // exactly that on both chains.
+        let treasury_cut = legs.treasury;
         // The snipe fee is HELD, exactly like the LP and treasury legs: it rides
         // into the Market PDA now and is released by `graduate` into the pool
         // seed. Accruing it without funding it would leave lp_fee_reserve
@@ -1065,6 +1200,12 @@ pub mod sigma_launchpad {
             &ctx.accounts.market.mint,
             ctx.remaining_accounts,
         )?;
+        // Launch referral (spec §1.6): ["referral", mint] and the partner's
+        // wallet ride in the remaining accounts too, and None is the common
+        // case. Read beside Gold and for the same reason — the leg's
+        // destinations have to be settled before a lamport moves.
+        let referral_dest =
+            find_launch_referral(&ctx.accounts.market.mint, None, ctx.remaining_accounts)?;
         // The creator leg the trader KEPT: non-zero only inside a Gold
         // market's hour, when nobody is paid it. Reported in the TradeEvent
         // so `sol_amount` stays "what was actually taken".
@@ -1086,60 +1227,81 @@ pub mod sigma_launchpad {
             // rather than guarded, which is the better outcome — but a comment
             // still describing the guard sends the next reader looking for it.
             if creator_slice > 0 {
+                // THE REFERRAL SLICE IS TAKEN FIRST, AND OUT OF THIS LEG (§1.6).
+                // Whatever destination the launch chose then applies to the
+                // remainder — so the three branches below keep their rule
+                // untouched and simply route a smaller number. No partner means
+                // referral_cut = 0 and every branch is byte-for-byte the
+                // behaviour that is live on devnet today.
+                let referral_cut = if referral_dest.is_some() { legs.referral } else { 0 };
+                let creator_cut = creator_slice
+                    .checked_sub(referral_cut)
+                    .ok_or(LaunchpadError::MathOverflow)?;
                 // GOLD TAKES THE LEG FIRST (D1: one destination per launch, and
                 // a Gold mint's hook is not something Big Red's flag can
                 // override). Inside the creator's hour the leg is not charged:
                 // the lamports simply never leave the buyer. Outside it, the
                 // leg goes to the Gold vault for the holders. Sigma's and the
                 // LP legs above are computed from the full `fee` either way.
-                if let Some(g) = gold.as_ref() {
-                    let now = Clock::get()?.unix_timestamp;
-                    if sigma_gold::math::is_gold_hour(now, g.hour_utc) {
-                        creator_leg_waived = creator_slice;
+                //
+                // ⚠️ THE HOUR DROPS THE WHOLE LEG, PARTNER INCLUDED (§1.2/§1.6).
+                // The referral is a slice OF the creator's leg, so a leg that is
+                // never charged has no slice to pay out — nobody is paid, and
+                // the buyer keeps all 50 bps. Paying the partner inside the hour
+                // would mean charging the trader for a leg we just told them was
+                // waived.
+                let gold_hour = match gold.as_ref() {
+                    Some(g) => sigma_gold::math::is_gold_hour(Clock::get()?.unix_timestamp, g.hour_utc),
+                    None => false,
+                };
+                if gold_hour {
+                    creator_leg_waived = creator_slice;
+                } else {
+                    // Where the creator's own remainder goes. Resolved before
+                    // anything moves so a missing Big Red vault cannot leave the
+                    // partner paid and the creator not.
+                    let creator_dest = if let Some(g) = gold.as_ref() {
+                        g.vault.clone()
+                    } else if ctx.accounts.big_red_state.enabled {
+                        // BIG RED IS A REDIRECT, NOT AN EXTRA FEE. Enabled, the
+                        // creator's own leg goes into the ["bigred", mint] vault to fund
+                        // the buyback; disabled, it goes to the creator's wallet exactly
+                        // as in the main program. It never comes out of the treasury's
+                        // share, which is what "same mechanics as Solana" has to mean.
+                        ctx.accounts
+                            .big_red_vault
+                            .as_ref()
+                            .ok_or(LaunchpadError::BigRedVaultMissing)?
+                            .to_account_info()
                     } else {
+                        ctx.accounts.creator.to_account_info()
+                    };
+                    if referral_cut > 0 {
                         system_program::transfer(
                             CpiContext::new(
                                 ctx.accounts.system_program.to_account_info(),
                                 system_program::Transfer {
                                     from: ctx.accounts.user.to_account_info(),
-                                    to: g.vault.clone(),
+                                    to: referral_dest
+                                        .ok_or(LaunchpadError::ReferralWalletMismatch)?
+                                        .clone(),
                                 },
                             ),
-                            creator_slice,
+                            referral_cut,
                         )?;
                     }
-                } else if ctx.accounts.big_red_state.enabled {
-                    // BIG RED IS A REDIRECT, NOT AN EXTRA FEE. Enabled, the
-                    // creator's own leg goes into the ["bigred", mint] vault to fund
-                    // the buyback; disabled, it goes to the creator's wallet exactly
-                    // as in the main program. It never comes out of the treasury's
-                    // share, which is what "same mechanics as Solana" has to mean.
-                    let vault = ctx
-                        .accounts
-                        .big_red_vault
-                        .as_ref()
-                        .ok_or(LaunchpadError::BigRedVaultMissing)?;
-                    system_program::transfer(
-                        CpiContext::new(
-                            ctx.accounts.system_program.to_account_info(),
-                            system_program::Transfer {
-                                from: ctx.accounts.user.to_account_info(),
-                                to: vault.to_account_info(),
-                            },
-                        ),
-                        creator_slice,
-                    )?;
-                } else {
-                    system_program::transfer(
-                        CpiContext::new(
-                            ctx.accounts.system_program.to_account_info(),
-                            system_program::Transfer {
-                                from: ctx.accounts.user.to_account_info(),
-                                to: ctx.accounts.creator.to_account_info(),
-                            },
-                        ),
-                        creator_slice,
-                    )?;
+                    if creator_cut > 0 {
+                        system_program::transfer(
+                            CpiContext::new(
+                                ctx.accounts.system_program.to_account_info(),
+                                system_program::Transfer {
+                                    from: ctx.accounts.user.to_account_info(),
+                                    to: creator_dest,
+                                },
+                            ),
+                            creator_cut,
+                        )?;
+                    }
                 }
             }
             // treasury_cut is NOT transferred — it rode into the market PDA
@@ -1329,10 +1491,8 @@ pub mod sigma_launchpad {
         let legs = split_trade_fee(fee)?;
         let lp_cut = legs.lp;
         let creator_slice = legs.creator;
-        let treasury_cut = legs
-            .referral
-            .checked_add(legs.treasury)
-            .ok_or(LaunchpadError::MathOverflow)?;
+        // Sigma's leg alone — see `buy`. Identical with and without a partner.
+        let treasury_cut = legs.treasury;
         // Gold (spec §3) — see `buy`. On a sell the waived leg is paid OUT
         // with the proceeds: the seller receives sol_out + the creator leg.
         let gold = find_gold_route(
@@ -1340,28 +1500,55 @@ pub mod sigma_launchpad {
             &ctx.accounts.market.mint,
             ctx.remaining_accounts,
         )?;
+        // Launch referral (spec §1.6) — see `buy`. Same accounts, same None in
+        // the common case; the only difference is that the payer here is the
+        // curve, not the trader.
+        let referral_dest =
+            find_launch_referral(&ctx.accounts.market.mint, None, ctx.remaining_accounts)?;
         let mut creator_leg_waived: u64 = 0;
         if fee > 0 {
             if creator_slice > 0 {
-                if let Some(g) = gold.as_ref() {
-                    let now = Clock::get()?.unix_timestamp;
-                    if sigma_gold::math::is_gold_hour(now, g.hour_utc) {
-                        debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), creator_slice)?;
-                        creator_leg_waived = creator_slice;
-                    } else {
-                        debit_market(&ctx.accounts.market, g.vault, creator_slice)?;
-                    }
-                } else if ctx.accounts.big_red_state.enabled {
-                    // Big Red redirects the creator's OWN leg; with it off the
-                    // creator is paid directly, as in the main program.
-                    let vault = ctx
-                        .accounts
-                        .big_red_vault
-                        .as_ref()
-                        .ok_or(LaunchpadError::BigRedVaultMissing)?;
-                    debit_market(&ctx.accounts.market, &vault.to_account_info(), creator_slice)?;
+                // The partner's slice comes out of this leg and is taken first;
+                // the destination rule below then applies to the remainder. See
+                // the long note in `buy`.
+                let referral_cut = if referral_dest.is_some() { legs.referral } else { 0 };
+                let creator_cut = creator_slice
+                    .checked_sub(referral_cut)
+                    .ok_or(LaunchpadError::MathOverflow)?;
+                let gold_hour = match gold.as_ref() {
+                    Some(g) => sigma_gold::math::is_gold_hour(Clock::get()?.unix_timestamp, g.hour_utc),
+                    None => false,
+                };
+                if gold_hour {
+                    // The whole leg goes back to the seller with their proceeds,
+                    // partner's slice included (§1.2): a leg that is not charged
+                    // has no slice to pay.
+                    debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), creator_slice)?;
+                    creator_leg_waived = creator_slice;
                 } else {
-                    debit_market(&ctx.accounts.market, &ctx.accounts.creator, creator_slice)?;
+                    let creator_dest = if let Some(g) = gold.as_ref() {
+                        g.vault.clone()
+                    } else if ctx.accounts.big_red_state.enabled {
+                        // Big Red redirects the creator's OWN leg; with it off the
+                        // creator is paid directly, as in the main program.
+                        ctx.accounts
+                            .big_red_vault
+                            .as_ref()
+                            .ok_or(LaunchpadError::BigRedVaultMissing)?
+                            .to_account_info()
+                    } else {
+                        ctx.accounts.creator.clone()
+                    };
+                    if referral_cut > 0 {
+                        debit_market(
+                            &ctx.accounts.market,
+                            referral_dest.ok_or(LaunchpadError::ReferralWalletMismatch)?,
+                            referral_cut,
+                        )?;
+                    }
+                    if creator_cut > 0 {
+                        debit_market(&ctx.accounts.market, &creator_dest, creator_cut)?;
+                    }
                 }
             }
             // Not debited: HELD in protocol_fee_reserve until graduation.
@@ -2623,10 +2810,8 @@ pub mod sigma_launchpad {
         let legs = split_trade_fee(fee)?;
         let lp_cut = legs.lp;
         let creator_slice = legs.creator;
-        let treasury_cut = legs
-            .referral
-            .checked_add(legs.treasury)
-            .ok_or(LaunchpadError::MathOverflow)?;
+        // Sigma's leg alone — see `buy`. Identical with and without a partner.
+        let treasury_cut = legs.treasury;
         // The snipe fee is held here exactly as it is held in the Market PDA's
         // lamports on a SOL market — the quote vault is that PDA's analogue.
         let to_vault = quote_for_curve
@@ -2657,25 +2842,63 @@ pub mod sigma_launchpad {
         // Big Red enabled: into ["bigred_vault", mint], the creator's buyback
         // pot in the pair asset. Disabled: straight to the creator's own quote
         // account. Custody never leaves the creator either way.
+        //
+        // Launch referral (spec §1.6): on a pair market the partner is paid in
+        // the PAIR ASSET, because that is what the fee was charged in — the
+        // destination is a quote-mint token account they own, found in the
+        // remaining accounts. No Gold branch here: a Gold market is refused a
+        // quote asset outright (`GoldQuoteMarketUnsupported`, above), so the
+        // waived-hour case cannot arise on this path.
         if creator_slice > 0 {
+            let referral_dest = find_launch_referral(
+                &ctx.accounts.market.mint,
+                Some((
+                    &ctx.accounts.quote_mint.key(),
+                    &ctx.accounts.quote_token_program.key(),
+                )),
+                ctx.remaining_accounts,
+            )?;
+            let referral_cut = if referral_dest.is_some() { legs.referral } else { 0 };
+            let creator_cut = creator_slice
+                .checked_sub(referral_cut)
+                .ok_or(LaunchpadError::MathOverflow)?;
             let dest = if ctx.accounts.big_red_state.enabled {
                 ctx.accounts.big_red_quote_vault.to_account_info()
             } else {
                 ctx.accounts.creator_quote.to_account_info()
             };
-            token_interface::transfer_checked(
-                CpiContext::new(
-                    ctx.accounts.quote_token_program.to_account_info(),
-                    TransferChecked {
-                        from: ctx.accounts.user_quote.to_account_info(),
-                        mint: ctx.accounts.quote_mint.to_account_info(),
-                        to: dest,
-                        authority: ctx.accounts.user.to_account_info(),
-                    },
-                ),
-                creator_slice,
-                qdec,
-            )?;
+            if referral_cut > 0 {
+                token_interface::transfer_checked(
+                    CpiContext::new(
+                        ctx.accounts.quote_token_program.to_account_info(),
+                        TransferChecked {
+                            from: ctx.accounts.user_quote.to_account_info(),
+                            mint: ctx.accounts.quote_mint.to_account_info(),
+                            to: referral_dest
+                                .ok_or(LaunchpadError::ReferralWalletMismatch)?
+                                .clone(),
+                            authority: ctx.accounts.user.to_account_info(),
+                        },
+                    ),
+                    referral_cut,
+                    qdec,
+                )?;
+            }
+            if creator_cut > 0 {
+                token_interface::transfer_checked(
+                    CpiContext::new(
+                        ctx.accounts.quote_token_program.to_account_info(),
+                        TransferChecked {
+                            from: ctx.accounts.user_quote.to_account_info(),
+                            mint: ctx.accounts.quote_mint.to_account_info(),
+                            to: dest,
+                            authority: ctx.accounts.user.to_account_info(),
+                        },
+                    ),
+                    creator_cut,
+                    qdec,
+                )?;
+            }
         }
 
         // Tokens out: identical to `buy` — the launch token side does not care
@@ -2795,10 +3018,8 @@ pub mod sigma_launchpad {
         let legs = split_trade_fee(fee)?;
         let lp_cut = legs.lp;
         let creator_slice = legs.creator;
-        let treasury_cut = legs
-            .referral
-            .checked_add(legs.treasury)
-            .ok_or(LaunchpadError::MathOverflow)?;
+        // Sigma's leg alone — see `buy`. Identical with and without a partner.
+        let treasury_cut = legs.treasury;
 
         // Tokens in: seller -> curve vault. Signed by the seller. The hooked
         // mint's paper-hands check runs inside this transfer, as in `sell`.
@@ -2839,26 +3060,62 @@ pub mod sigma_launchpad {
 
         // The creator leg — again the ONLY leg that leaves during bonding, and
         // again into the creator's own custody on both branches.
+        //
+        // Launch referral (spec §1.6) — see `buy_v2`. The payer is the curve's
+        // quote vault rather than the seller, so the partner's slice is signed
+        // by the Market PDA like every other outgoing quote transfer here.
         if creator_slice > 0 {
+            let referral_dest = find_launch_referral(
+                &ctx.accounts.market.mint,
+                Some((
+                    &ctx.accounts.quote_mint.key(),
+                    &ctx.accounts.quote_token_program.key(),
+                )),
+                ctx.remaining_accounts,
+            )?;
+            let referral_cut = if referral_dest.is_some() { legs.referral } else { 0 };
+            let creator_cut = creator_slice
+                .checked_sub(referral_cut)
+                .ok_or(LaunchpadError::MathOverflow)?;
             let dest = if ctx.accounts.big_red_state.enabled {
                 ctx.accounts.big_red_quote_vault.to_account_info()
             } else {
                 ctx.accounts.creator_quote.to_account_info()
             };
-            token_interface::transfer_checked(
-                CpiContext::new_with_signer(
-                    ctx.accounts.quote_token_program.to_account_info(),
-                    TransferChecked {
-                        from: ctx.accounts.quote_vault.to_account_info(),
-                        mint: ctx.accounts.quote_mint.to_account_info(),
-                        to: dest,
-                        authority: ctx.accounts.market.to_account_info(),
-                    },
-                    &[market_seeds],
-                ),
-                creator_slice,
-                qdec,
-            )?;
+            if referral_cut > 0 {
+                token_interface::transfer_checked(
+                    CpiContext::new_with_signer(
+                        ctx.accounts.quote_token_program.to_account_info(),
+                        TransferChecked {
+                            from: ctx.accounts.quote_vault.to_account_info(),
+                            mint: ctx.accounts.quote_mint.to_account_info(),
+                            to: referral_dest
+                                .ok_or(LaunchpadError::ReferralWalletMismatch)?
+                                .clone(),
+                            authority: ctx.accounts.market.to_account_info(),
+                        },
+                        &[market_seeds],
+                    ),
+                    referral_cut,
+                    qdec,
+                )?;
+            }
+            if creator_cut > 0 {
+                token_interface::transfer_checked(
+                    CpiContext::new_with_signer(
+                        ctx.accounts.quote_token_program.to_account_info(),
+                        TransferChecked {
+                            from: ctx.accounts.quote_vault.to_account_info(),
+                            mint: ctx.accounts.quote_mint.to_account_info(),
+                            to: dest,
+                            authority: ctx.accounts.market.to_account_info(),
+                        },
+                        &[market_seeds],
+                    ),
+                    creator_cut,
+                    qdec,
+                )?;
+            }
         }
 
         let m = &mut ctx.accounts.market;
@@ -3006,6 +3263,66 @@ pub mod sigma_launchpad {
             quote_mint: qc.quote_mint,
             quote_decimals: qc.quote_decimals,
             quote_token_program: qc.quote_token_program,
+        });
+        Ok(())
+    }
+
+    /// Name this launch's referral partner — ["referral", mint], creator-signed,
+    /// ONE SHOT. docs/TOKEN_CONTRACTS_SPEC.md §1.6.
+    ///
+    /// From here on, REFERRAL_FEE_BPS of every curve trade's fee — 10 of the
+    /// creator's own 50 — is paid to `wallet` instead of the creator. Sigma's
+    /// 60 and the LP's 20 are not touched, and the trader pays the same 1.30%
+    /// they paid before. This is a DELEGATION OF THE CREATOR'S CUT, which is
+    /// why only the creator can sign it.
+    ///
+    /// ⚠️ ONE SHOT IS THE `init`, NOT A CHECK. `init` (never
+    /// `init_if_needed`) means the runtime refuses the second call on the
+    /// account already existing, so there is no code path that can change or
+    /// clear a partner — see the note on `LaunchReferral` for why that is the
+    /// product rule and not an omission.
+    ///
+    /// ⚠️ NO LIFECYCLE GATE, DELIBERATELY. A market's status is not checked:
+    /// the client sends this right after the launch confirms, and a second
+    /// transaction can fail for reasons that have nothing to do with the
+    /// market (fee payer, blockhash), so a creator must be able to retry it.
+    /// Setting it late only shortens the window in which the partner is paid,
+    /// and setting it after graduation pays nobody anything — the curve is the
+    /// only venue that reads this account, and the DEX keeps its own separate
+    /// per-trade referral (§1.6 D8).
+    ///
+    /// ⚠️ THE BADGE RULE IS NOT HERE AND CANNOT BE. Who may be named — a Sigma
+    /// profile holding a verification badge — is checked by
+    /// GET /api/launchpad/referral/check and re-checked by the metadata route
+    /// before the wallet is persisted. A program cannot read a profile. This
+    /// instruction stores the wallet it is handed; it is honest about that
+    /// rather than carrying a field that would always say yes.
+    pub fn set_launch_referral(ctx: Context<SetLaunchReferral>, wallet: Pubkey) -> Result<()> {
+        // Delegating your own cut to yourself is a no-op that reads on chain,
+        // and on every surface built off it, as a partnership. Refused so the
+        // record cannot say something the money does not.
+        require_keys_neq!(
+            wallet,
+            ctx.accounts.creator.key(),
+            LaunchpadError::SelfReferral
+        );
+        // The default pubkey is the system program's own address: a partner set
+        // to it would route 10 bps per trade somewhere unspendable, forever and
+        // irreversibly (one shot, no setter). Almost certainly an uninitialised
+        // client field rather than a choice.
+        require_keys_neq!(
+            wallet,
+            Pubkey::default(),
+            LaunchpadError::ReferralWalletMismatch
+        );
+        let r = &mut ctx.accounts.launch_referral;
+        r.mint = ctx.accounts.market.mint;
+        r.wallet = wallet;
+        r.bump = ctx.bumps.launch_referral;
+        emit!(LaunchReferralSet {
+            mint: r.mint,
+            creator: ctx.accounts.creator.key(),
+            wallet,
         });
         Ok(())
     }
@@ -3906,6 +4223,38 @@ pub struct InitQuoteConfig<'info> {
     pub system_program: Program<'info, System>,
 }
 
+/// `set_launch_referral` — four accounts, and every one of them load-bearing.
+///
+/// The referral WALLET is NOT an account here: it is an instruction ARGUMENT.
+/// It has to be, because the partner never signs and may not exist on chain
+/// yet (a funded-on-first-trade wallet has no account until it is credited),
+/// and because an account slot would invite a client to pass the partner's ATA
+/// or their profile PDA by mistake. A 32-byte argument has exactly one reading.
+#[derive(Accounts)]
+pub struct SetLaunchReferral<'info> {
+    /// Seeds-bound and `has_one = creator`: the signer below must be THIS
+    /// market's creator, so nobody can delegate a cut that is not theirs.
+    #[account(
+        seeds = [MARKET_SEED, market.mint.as_ref()],
+        bump = market.bump,
+        has_one = creator,
+    )]
+    pub market: Account<'info, Market>,
+    /// ["referral", mint]. `init` — not `init_if_needed` — is what makes this
+    /// one-shot: a second call fails in the runtime, before the handler runs.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + LaunchReferral::INIT_SPACE,
+        seeds = [REFERRAL_SEED, market.mint.as_ref()],
+        bump,
+    )]
+    pub launch_referral: Account<'info, LaunchReferral>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
 #[derive(Accounts)]
 pub struct ConfigureBigRed<'info> {
     #[account(
@@ -4187,4 +4536,153 @@ pub struct ReclaimBigRed<'info> {
     pub creator_quote: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
     pub quote_mint: Option<Box<InterfaceAccount<'info, Mint>>>,
     pub quote_token_program: Option<Interface<'info, TokenInterface>>,
+}
+
+/* ── Fee-split units — docs/TOKEN_CONTRACTS_SPEC.md §1.6 ─────────────────── */
+
+/// `split_trade_fee` is the one place the 1.30% becomes money, and the launch
+/// referral changed what the legs MEAN without changing a single transfer's
+/// arithmetic. These pin the three properties that change was supposed to have,
+/// at the only altitude where they are cheap to check: pure maths, no validator,
+/// no accounts.
+///
+/// Why these and not a localnet suite: tests/launch-referral.ts proves the
+/// lamports land in the right wallets, which needs a chain. What it CANNOT
+/// cheaply prove is that no trade size anywhere makes the treasury's cut depend
+/// on whether a partner exists — that is a sweep over every fee, and it belongs
+/// here.
+#[cfg(test)]
+mod fee_split_tests {
+    use super::*;
+
+    /// What each recipient actually receives from one trade's fee, modelling
+    /// the four handlers' branch rather than re-deriving `split_trade_fee`:
+    /// `referred` is the only input that differs between a launch with a
+    /// partner and one without.
+    ///
+    /// (to_creator, to_partner, to_lp, to_treasury)
+    fn payouts(fee: u64, referred: bool) -> (u64, u64, u64, u64) {
+        let legs = split_trade_fee(fee).unwrap();
+        let partner = if referred { legs.referral } else { 0 };
+        (legs.creator - partner, partner, legs.lp, legs.treasury)
+    }
+
+    /// THE PROPERTY THE WHOLE PASS TURNS ON: naming a partner moves money
+    /// between the creator and the partner and NOWHERE ELSE. Sigma's leg and
+    /// the LP's are bit-identical in both worlds, and both worlds still hand
+    /// out exactly `fee`.
+    ///
+    /// Asserted over every fee rather than argued, because the shape this
+    /// replaced made the same decision at four call sites — each adding the
+    /// referral onto the treasury in its own expression — and four copies of a
+    /// policy is how the referral came to be Sigma's 10 bps under the creator's
+    /// name in the first place.
+    #[test]
+    fn a_referral_moves_money_only_between_the_creator_and_the_partner() {
+        for fee in 0u64..20_000 {
+            let (creator, partner, lp, treasury) = payouts(fee, true);
+            let (solo_creator, solo_partner, solo_lp, solo_treasury) = payouts(fee, false);
+            assert_eq!(solo_partner, 0, "fee {fee}: an unreferred launch paid a partner");
+            assert_eq!(treasury, solo_treasury, "fee {fee}: Sigma's leg moved with the referral");
+            assert_eq!(lp, solo_lp, "fee {fee}: the LP leg moved with the referral");
+            assert_eq!(
+                creator + partner,
+                solo_creator,
+                "fee {fee}: the delegated pair does not add up to the undelegated creator leg"
+            );
+            assert_eq!(
+                creator + partner + lp + treasury,
+                fee,
+                "fee {fee}: a referred trade did not hand out the whole fee"
+            );
+            assert_eq!(
+                solo_creator + solo_lp + solo_treasury,
+                fee,
+                "fee {fee}: an unreferred trade did not hand out the whole fee"
+            );
+        }
+    }
+
+    /// Creator + referral == the creator-leg constant's share, to the lamport:
+    /// the partner's slice is carved OUT of the creator's leg, never added to
+    /// it. Stated as the identity the handlers actually evaluate
+    /// (`creator - referral` paid to the creator, `referral` to the partner) so
+    /// a regression in either direction shows up as unpaid or over-paid money.
+    #[test]
+    fn creator_plus_referral_is_the_creator_leg_and_never_more() {
+        for fee in 0u64..20_000 {
+            let legs = split_trade_fee(fee).unwrap();
+            assert!(
+                legs.referral <= legs.creator,
+                "fee {fee}: the referral slice ({}) exceeded the leg it comes out of ({})",
+                legs.referral,
+                legs.creator
+            );
+            let paid_to_creator = legs.creator - legs.referral;
+            assert_eq!(
+                paid_to_creator + legs.referral,
+                legs.creator,
+                "fee {fee}: the two halves of the creator leg do not reassemble"
+            );
+        }
+    }
+
+    /// The legs still exhaust the fee — unchanged from before the referral, and
+    /// restated because the referral is now INSIDE `creator` and a reader who
+    /// adds all four fields gets 140 bps' worth of nonsense.
+    #[test]
+    fn the_three_legs_exhaust_the_fee_and_the_referral_is_not_a_fourth() {
+        for fee in 0u64..20_000 {
+            let legs = split_trade_fee(fee).unwrap();
+            assert_eq!(
+                legs.creator + legs.lp + legs.treasury,
+                fee,
+                "fee {fee}: the legs did not sum to the fee"
+            );
+        }
+    }
+
+    /// The headline numbers, on a fee big enough that flooring is invisible:
+    /// 1.30% of 1 SOL is 13,000,000 lamports, and the split is 50 / 20 / 60 of
+    /// 130 with 10 of the creator's 50 delegable. Written as PRODUCT figures
+    /// rather than as expressions over the constants, for the reason
+    /// curve.rs's snipe table gives: a test that restates the implementation
+    /// agrees with it no matter what it becomes.
+    #[test]
+    fn one_sol_of_trade_splits_into_the_published_figures() {
+        let fee = 13_000_000u64; // 1.30% of 1 SOL
+        let legs = split_trade_fee(fee).unwrap();
+        assert_eq!(legs.creator, 5_000_000, "the creator's 0.50%");
+        assert_eq!(legs.referral, 1_000_000, "the partner's 0.10%, out of that 0.50%");
+        assert_eq!(legs.lp, 2_000_000, "the LP's 0.20%");
+        assert_eq!(legs.treasury, 6_000_000, "Sigma's 0.60%");
+        assert_eq!(legs.creator - legs.referral, 4_000_000, "the creator's 0.40% when delegated");
+    }
+
+    /// Sigma's take did not move on the day the referral landed. The old shape
+    /// charged TREASURY_FEE_BPS = 50 and then handed the treasury the 10 bps
+    /// referral leg as well; the new one charges 60 and hands it nothing. Pinned
+    /// against the OLD formula computed here, because the only way to show two
+    /// models agree is to evaluate both.
+    #[test]
+    fn sigma_collects_exactly_what_it_collected_before_the_referral_landed() {
+        for fee in 0u64..20_000 {
+            let legs = split_trade_fee(fee).unwrap();
+            // The superseded four-leg split, written out: creator 50, referral
+            // 10, LP 20, and the treasury's own 50 derived as the remainder.
+            let old_leg = |bps: u64| (fee as u128 * bps as u128 / TRADE_FEE_BPS as u128) as u64;
+            let old_creator = old_leg(50);
+            let old_referral = old_leg(10);
+            let old_lp = old_leg(20);
+            let old_treasury = fee - old_creator - old_referral - old_lp;
+            // And what the four call sites then actually credited the treasury:
+            // its own leg PLUS the referral leg, because nothing else could
+            // receive the latter.
+            let old_treasury_cut = old_treasury + old_referral;
+            assert_eq!(
+                legs.treasury, old_treasury_cut,
+                "fee {fee}: Sigma's total take changed"
+            );
+        }
+    }
 }

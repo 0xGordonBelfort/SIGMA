@@ -2654,9 +2654,15 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
     // 50,000,000 raw in => a 200,000 creator fee, well
     // under the floor. That is an ordinary small trade, not a contrived one.
     const QUOTE_IN = 50_000_000n;
-    const CREATOR_BPS = 40n;   // STD_CREATOR_FEE_BPS
+    const CREATOR_BPS = 40n;   // STD_CREATOR_FEE_BPS — what remains after the slice
     const HOUSE_BPS = 60n;     // STD_HOUSE_FEE_BPS
-    const REFERRAL_BPS = 10n;  // STD_REFERRAL_FEE_BPS — no referrer, folds to House by design
+    const REFERRAL_BPS = 10n;  // STD_REFERRAL_FEE_BPS — the team-wallet slice
+    // ⚠️ THIS COMMENT SAID "no referrer, folds to House by design" AND IT WAS
+    // THE DEFECT, not the design. The slice is carved out of the CREATOR's 50,
+    // so with no team wallet it returns to the creator: this trade pays the
+    // creator 50 bps and Sigma exactly 60. See the regression block at the end
+    // of this file.
+    const CREATOR_LEG_BPS = CREATOR_BPS + REFERRAL_BPS; // 50 — the whole leg
     await dex.methods
       .swap(new BN(QUOTE_IN.toString()), new BN(0), true) // quote -> token
       .accountsPartial({
@@ -2696,18 +2702,24 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
     );
 
     // ── AND HOUSE MUST NOT BE HOLDING THE CREATOR'S LEG. ──
-    // With no referrer, House legitimately takes house + referral = 70 bps. If
-    // the creator's 40 bps had been folded in it would hold 110. Asserting the
-    // ceiling as well as the floor is what separates "the creator got paid" from
-    // "the creator got paid AND the diversion is gone" — a half fix could do the
-    // first by paying out of the wrong leg.
-    const foldedHouse = (QUOTE_IN * (HOUSE_BPS + REFERRAL_BPS + CREATOR_BPS)) / 10_000n;
-    const honestHouse = (QUOTE_IN * (HOUSE_BPS + REFERRAL_BPS)) / 10_000n;
-    assert.isTrue(
-      houseGain < foldedHouse,
-      `House gained ${houseGain}, at or above the ${foldedHouse} it would hold ` +
-        `with the creator's leg folded in (honest figure ~${honestHouse}). The ` +
-        "diversion is still happening."
+    // ⚠️ THIS WAS A CEILING-ONLY ASSERT, AND A CEILING IS WHAT LET THE WRONG
+    // FIGURE STAND. It read `houseGain < house + referral + creator` and called
+    // `house + referral` (70 bps) the "honest figure", so the 10 bps diversion
+    // sailed through the very test written to catch a diversion. Both legs are
+    // now pinned by EQUALITY: the creator keeps their whole 50 bps because no
+    // team wallet was named, and Sigma takes exactly its own 60 — never 70.
+    const honestHouse = (QUOTE_IN * HOUSE_BPS) / 10_000n;
+    assert.equal(
+      houseGain,
+      honestHouse,
+      `House gained ${houseGain} where its constant is ${honestHouse}. The ` +
+        "undelegated 10 bps folded to House instead of back to the creator's leg."
+    );
+    assert.equal(
+      creatorGain,
+      (QUOTE_IN * CREATOR_LEG_BPS) / 10_000n,
+      `the creator was paid ${creatorGain} where their FULL leg is ` +
+        `${(QUOTE_IN * CREATOR_LEG_BPS) / 10_000n}. With no team wallet named they keep all 0.50%.`
     );
   });
 
@@ -3384,5 +3396,376 @@ describe("S1+S3 — the open gate and the snipe fee, anchored together", () => {
     }
     assert.isNotNull(threw, "the program accepted a delay past the documented 24h bound");
     assert.match(String(threw), /DelayTooLong/, `got: ${String(threw).slice(0, 220)}`);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// THE DEX's UNREFERRED FEE SPLIT — the founder's required regression.
+//
+// ── WHAT WAS WRONG ─────────────────────────────────────────────────────────
+// The 1.30% is the TOTAL a trader pays. On Solana it divides creator 50 / LP
+// 20 / Sigma 60, and the 10 bps team-wallet slice is carved OUT OF THE
+// CREATOR'S 50 — never out of Sigma's 60, and never charged "on top". The team
+// wallet is OPTIONAL: with none set the creator keeps their whole 50.
+//
+// `compute_fees` did not do that. Its `Referrer::None` arm folded the 10 bps
+// into `house`, so on the path EVERY current client takes — nobody sets a team
+// wallet — Sigma realised 70 bps against a constant of 60 and the creator took
+// 40 against a leg of 50. Ten basis points of every unreferred trade moved from
+// the creator to Sigma, silently, on a deployed program.
+//
+// ── WHY THIS SPEC AND NOT ANOTHER RUST UNIT ────────────────────────────────
+// `cargo test -p sigma-dex --lib` now pins the arithmetic by absolute value in
+// every tier and referrer state. It cannot prove the LAMPORTS went where the
+// arithmetic says: that the creator's wallet grew by 50 bps, that the DEX
+// treasury grew by exactly 60 and not 70, and that the two figures are the
+// same whether or not a team wallet rode along. Those need a validator, a real
+// graduated pool and a real transaction, which is this block.
+//
+// ── WHY HERE AND NOT tests/launch-referral.ts ──────────────────────────────
+// That suite is the LAUNCHPAD's half of the same 10 bps — `set_launch_referral`
+// and the four bonding-curve trade handlers. It has no DEX plumbing at all: no
+// init_pool, no migrate, no pool PDA, no swap. This file already graduates a
+// plain (unhooked) mint into a real AMM pool with a real recorded creator and a
+// real DEX treasury, and it already carried the ONE localnet assertion that
+// described the old 70-bps house share (see the quote-pool spec above, now
+// corrected). The claim and its counter-example belong in the same file.
+// ═══════════════════════════════════════════════════════════════════════════
+firingDescribe("the DEX's unreferred split IS the default model — creator 50 / LP 20 / Sigma 60", () => {
+  // Mirrors programs/sigma-dex/src/constants.rs. CREATOR_LEG_BPS is the leg as
+  // the fee model states it; STD_CREATOR_FEE_BPS is what remains after the
+  // team-wallet slice is carved out of it. The two differ by exactly the slice,
+  // and that identity is asserted below rather than assumed.
+  const STD_CREATOR_FEE_BPS = 40n; // mirrors sigma-dex::STD_CREATOR_FEE_BPS
+  const STD_REFERRAL_FEE_BPS = 10n; // mirrors sigma-dex::STD_REFERRAL_FEE_BPS
+  const STD_HOUSE_FEE_BPS = 60n; // mirrors sigma-dex::STD_HOUSE_FEE_BPS
+  const STD_LP_FEE_BPS = 20n; // mirrors sigma-dex::STD_LP_FEE_BPS
+  const DEFAULT_DEX_FEE_BPS = 130n; // mirrors sigma-dex::DEFAULT_FEE_BPS
+  // local — the creator's WHOLE leg. Derived from the two above rather than
+  // typed as 50 so the identity "kept + delegated == the leg" cannot drift
+  // into a third hardcoded number that agrees with neither.
+  const CREATOR_LEG_BPS = STD_CREATOR_FEE_BPS + STD_REFERRAL_FEE_BPS;
+
+  // `pool_quote` is required-and-seeds-bound on `swap`; absent means SOL.
+  const poolQuotePda = (mint: PublicKey) => pda([seed("pool_quote"), mint.toBuffer()], dex.programId);
+
+  /** floor(amount × bps / 10_000) — `bps_of` in the program, same flooring. */
+  const bps = (amount: bigint, b: bigint) => (amount * b) / 10_000n;
+  const lamportsOf = async (k: PublicKey) => BigInt(await connection.getBalance(k));
+  const big = (v: any) => BigInt(v.toString());
+
+  /** The DEX's SwapEvent out of the transaction logs, decoded with the DEX's
+   *  own coder. Other programs' `Program data:` lines in the same transaction
+   *  carry discriminators this coder does not know and decode to null, so the
+   *  match is by name on what decoded. Each field is read by either spelling:
+   *  `Program` camel-cases the IDL (measured in marketing-allocation.test.ts). */
+  function swapEventOf(logs: string[]) {
+    const found = logs
+      .filter((l) => l.startsWith("Program data: "))
+      .map((l) => {
+        try {
+          return dex.coder.events.decode(l.slice("Program data: ".length));
+        } catch {
+          return null;
+        }
+      })
+      .find((e) => e?.name?.toLowerCase() === "swapevent");
+    assert.ok(found, `SwapEvent was emitted — tail of ${logs.length} log lines:\n${logs.slice(-8).join("\n")}`);
+    const d = found!.data as any;
+    const f = (snake: string): bigint =>
+      big(d[snake] ?? d[snake.replace(/_([a-z])/g, (_: string, c: string) => c.toUpperCase())]);
+    return {
+      amountIn: f("amount_in"),
+      creatorFee: f("creator_fee"),
+      referralFee: f("referral_fee"),
+      houseFee: f("house_fee"),
+      lpFee: f("lp_fee"),
+    };
+  }
+
+  /** One AMM buy on a plain SOL pool. `referrer` null = the unreferred path. */
+  async function ammBuy(
+    trader: Keypair,
+    mint: PublicKey,
+    creator: PublicKey,
+    amountIn: bigint,
+    referrer: PublicKey | null
+  ) {
+    const pool = poolPda(mint);
+    const sig = await dex.methods
+      .swap(new BN(amountIn.toString()), new BN(0), true)
+      .accountsPartial({
+        config: dexConfig(),
+        pool,
+        tokenMint: mint,
+        poolToken: ataOf(mint, pool, true),
+        user: trader.publicKey,
+        userToken: await createAssociatedTokenAccountIdempotent(connection, trader, mint, trader.publicKey),
+        treasury: dexTreasury,
+        creator,
+        referrer,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        poolQuote: poolQuotePda(mint),
+        poolQuoteVault: null,
+        quoteMint: null,
+        userQuote: null,
+        treasuryQuote: null,
+        creatorQuote: null,
+        referrerQuote: null,
+        quoteTokenProgram: null,
+      })
+      .signers([trader])
+      .rpc();
+    // `getTransaction` returns null for a few hundred ms after the signature
+    // confirms — the status cache is ahead of the ledger read. Poll, as
+    // tests/gold.ts's `send` does; a bare read here nulled the whole hook.
+    for (let i = 0; i < 20; i++) {
+      const t = await connection.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+      if (t?.meta) return t.meta.logMessages ?? [];
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.fail(`the swap confirmed (${sig}) but its logs never became readable`);
+  }
+
+  /** Every lamport figure one buy moved, measured on chain rather than decoded. */
+  async function measureBuy(
+    trader: Keypair,
+    mint: PublicKey,
+    creator: PublicKey,
+    amountIn: bigint,
+    referrer: PublicKey | null
+  ) {
+    const pool = poolPda(mint);
+    const before = {
+      creator: await lamportsOf(creator),
+      house: await lamportsOf(dexTreasury),
+      referrer: referrer ? await lamportsOf(referrer) : 0n,
+      reserves: big((await dexAccount.pool.fetch(pool)).solReserves),
+    };
+    const logs = await ammBuy(trader, mint, creator, amountIn, referrer);
+    return {
+      creator: (await lamportsOf(creator)) - before.creator,
+      house: (await lamportsOf(dexTreasury)) - before.house,
+      referrer: referrer ? (await lamportsOf(referrer)) - before.referrer : 0n,
+      reserves: big((await dexAccount.pool.fetch(pool)).solReserves) - before.reserves,
+      event: swapEventOf(logs),
+    };
+  }
+
+  // One graduated pool, both trades, so the only difference between them is
+  // whether a team wallet rode along. 1 SOL is deliberately large enough that
+  // every leg clears the ~890,880-lamport rent floor `fold_sub_rent_fees`
+  // tests against — otherwise the rent path, not the model, would decide where
+  // the slice landed, and the spec would be measuring the wrong thing.
+  const AMOUNT_IN = BigInt(LAMPORTS_PER_SOL);
+  let mint: PublicKey;
+  let creator: PublicKey;
+  let trader: Keypair;
+  let teamWallet: PublicKey;
+  let unreferred: Awaited<ReturnType<typeof measureBuy>>;
+  let referred: Awaited<ReturnType<typeof measureBuy>>;
+
+  before(async () => {
+    const fresh = await freshFiredReady(7_000);
+    mint = fresh.mint;
+    creator = fresh.creator.publicKey;
+
+    const p = await dexAccount.pool.fetch(poolPda(mint));
+    assert.isTrue(p.graduated, "precondition: the pool is graduated, so it prices at TIER 1");
+    assert.isFalse(p.largeCap, "precondition: STANDARD tier, not LARGE");
+    assert.equal(p.creator.toBase58(), creator.toBase58(), "precondition: seed_pool recorded the real creator");
+
+    trader = Keypair.generate();
+    await airdrop(trader.publicKey, 20);
+    // Funded well above the rent floor so its 10 bps is genuinely payable and
+    // the referred figure is the model's, not a sub-rent fold to House.
+    const team = Keypair.generate();
+    teamWallet = team.publicKey;
+    await airdrop(teamWallet, 1);
+
+    unreferred = await measureBuy(trader, mint, creator, AMOUNT_IN, null);
+    referred = await measureBuy(trader, mint, creator, AMOUNT_IN, teamWallet);
+  });
+
+  it("THE FOUNDER'S SPEC: an UNREFERRED swap pays creator 0.50%, LP 0.20%, Sigma 0.60% — to the lamport", async () => {
+    // Creator 50 bps, in their own wallet. This is the assertion the defect
+    // failed: it paid 40 and gave the other 10 to Sigma.
+    assert.equal(
+      unreferred.creator,
+      bps(AMOUNT_IN, CREATOR_LEG_BPS),
+      `the creator was paid ${unreferred.creator} where their FULL leg is ` +
+        `${bps(AMOUNT_IN, CREATOR_LEG_BPS)}. With no team wallet set they keep the whole 0.50% — ` +
+        "the 10 bps slice is theirs to delegate, and nobody was delegated it here."
+    );
+    // Sigma 60 bps, and NOT 70. Pinned by equality, not by a ceiling: a
+    // ceiling-only assert is what let the 70-bps figure stand as "legitimate".
+    assert.equal(
+      unreferred.house,
+      bps(AMOUNT_IN, STD_HOUSE_FEE_BPS),
+      `Sigma realised ${unreferred.house} against a constant of ` +
+        `${bps(AMOUNT_IN, STD_HOUSE_FEE_BPS)}. The undelegated slice folded to House ` +
+        "instead of back to the creator's leg."
+    );
+    // LP 20 bps. The pool keeps principal + lp, so the reserve delta is
+    // amount_in less the three legs that left — which must equal
+    // amount_in − 110 bps exactly.
+    assert.equal(
+      unreferred.reserves,
+      AMOUNT_IN - bps(AMOUNT_IN, CREATOR_LEG_BPS) - bps(AMOUNT_IN, STD_HOUSE_FEE_BPS),
+      "the pool kept something other than principal + the 0.20% LP leg"
+    );
+    assert.equal(unreferred.event.lpFee, bps(AMOUNT_IN, STD_LP_FEE_BPS), "SwapEvent.lp_fee is 0.20%");
+    assert.equal(unreferred.event.referralFee, 0n, "no team wallet, so nothing was paid to one");
+    assert.equal(unreferred.event.creatorFee, bps(AMOUNT_IN, CREATOR_LEG_BPS), "SwapEvent.creator_fee is the full 0.50%");
+    assert.equal(unreferred.event.houseFee, bps(AMOUNT_IN, STD_HOUSE_FEE_BPS), "SwapEvent.house_fee is 0.60%");
+    // The 1.30% is the TOTAL. The four legs are the whole of it and nothing
+    // was charged on top.
+    const ev = unreferred.event;
+    assert.equal(
+      ev.creatorFee + ev.referralFee + ev.houseFee + ev.lpFee,
+      bps(AMOUNT_IN, DEFAULT_DEX_FEE_BPS),
+      "the four legs must be the WHOLE 1.30% — not 1.30% plus something"
+    );
+  });
+
+  it("SIGMA'S LEG IS BYTE-IDENTICAL WITH AND WITHOUT A TEAM WALLET — the invariant the defect broke", async () => {
+    assert.equal(
+      referred.house,
+      unreferred.house,
+      `Sigma took ${referred.house} on the referred trade and ${unreferred.house} on the ` +
+        "unreferred one, on the same trade size. Sigma's portion is never touched by " +
+        "delegation — in EITHER direction. Delegating must not cost Sigma, and NOT " +
+        "delegating must not pay Sigma extra."
+    );
+    assert.equal(referred.house, bps(AMOUNT_IN, STD_HOUSE_FEE_BPS), "and both are exactly the 0.60% constant");
+    assert.equal(referred.event.lpFee, unreferred.event.lpFee, "the LPs cannot tell the two cases apart either");
+    assert.equal(
+      referred.event.creatorFee + referred.event.referralFee + referred.event.houseFee + referred.event.lpFee,
+      unreferred.event.creatorFee + unreferred.event.referralFee + unreferred.event.houseFee + unreferred.event.lpFee,
+      "the trader paid 1.30% either way"
+    );
+  });
+
+  it("the 10 bps comes OUT OF THE CREATOR'S LEG: 40 to the creator, 10 to the team wallet, and the leg is conserved", async () => {
+    assert.equal(referred.creator, bps(AMOUNT_IN, STD_CREATOR_FEE_BPS), "the delegating creator nets 0.40%");
+    assert.equal(referred.referrer, bps(AMOUNT_IN, STD_REFERRAL_FEE_BPS), "the team wallet was paid 0.10%, on chain, in the same transaction");
+    assert.equal(referred.event.referralFee, bps(AMOUNT_IN, STD_REFERRAL_FEE_BPS), "SwapEvent.referral_fee reports it");
+    // The identity the whole model rests on: 40 kept + 10 delegated == 50 kept.
+    // Measured, not assumed — these are three independent lamport readings.
+    assert.equal(
+      referred.creator + referred.referrer,
+      unreferred.creator,
+      "the creator's leg is CONSERVED: what they keep plus what they delegate is " +
+        "exactly what they keep when they delegate nothing. If this fails the slice " +
+        "is coming from, or going to, somewhere other than the creator's 0.50%."
+    );
+    // And the pool is untouched by the delegation.
+    assert.equal(referred.reserves, unreferred.reserves, "the pool's share does not depend on the referrer state");
+  });
+
+  it("a SELF-REFERRING trader buys nothing: the split is the unreferred one, lamport for lamport", async () => {
+    // The accepted boundary stated as a measurement. A trader passing their own
+    // address has the slice folded back into the creator's leg — so they pay
+    // the same 1.30% and the creator is paid the same 0.50%. There is no
+    // cheaper referrer state to find.
+    const self = await measureBuy(trader, mint, creator, AMOUNT_IN, trader.publicKey);
+    assert.equal(self.creator, bps(AMOUNT_IN, CREATOR_LEG_BPS), "the creator still receives their full leg");
+    assert.equal(self.house, bps(AMOUNT_IN, STD_HOUSE_FEE_BPS), "Sigma still takes exactly 0.60%");
+    assert.equal(self.event.referralFee, 0n, "the trader was paid no slice");
+    assert.equal(self.reserves, unreferred.reserves, "and the pool saw the same lamports");
+  });
+
+  it("a TIER 2 permissionless pool is CREATORLESS and UNREACHABLE — so the House sweep is the right code and dead code at once", async () => {
+    // THE EXCEPTION THE FIX HAD TO PRESERVE, and the reason it can only be
+    // pinned here in part. `create_pool` sets `creator = Pubkey::default()`
+    // and `graduated = false`. With no creator there is nothing for the slice
+    // to fold back to, so `compute_fees` must keep sweeping it to House — the
+    // one case where House legitimately holds a folded share.
+    //
+    // ⚠️ AND NO TRANSACTION CAN REACH IT. Measured here, not assumed: the only
+    // writers that give a pool non-zero reserves are `add_liquidity`, which
+    // `require!(pool.graduated)`, and `seed_pool`, which SETS `graduated` true
+    // and records a real creator. So a permissionless pool keeps zero reserves
+    // forever and `swap` refuses it with EmptyPool. TIER 2's 0.70% — and with
+    // it the whole `!has_creator` branch — is unreachable on chain.
+    //
+    // That is why the creatorless sweep is proven by
+    // `tier2_creatorless_pool_still_sweeps_the_slice_to_house` in
+    // `cargo test -p sigma-dex --lib` and NOT by a swap here: a localnet spec
+    // that claimed to exercise it would be asserting against a transaction the
+    // program cannot accept. What this spec pins is the two facts that make
+    // that unreachability true, so if either moves — a pool becomes seedable
+    // without graduation, or a permissionless pool gains a creator — the
+    // Rust-only proof stops being sufficient and this test says so.
+    const outsider = Keypair.generate();
+    await airdrop(outsider.publicKey, 50);
+    const extMint = await createMint(connection, outsider, outsider.publicKey, null, 6);
+    const pool = poolPda(extMint);
+    const poolToken = ataOf(extMint, pool, true);
+    await dex.methods
+      .initPool()
+      .accountsPartial({
+        config: dexConfig(),
+        pool,
+        tokenMint: extMint,
+        lpMint: lpMintPda(extMint),
+        poolToken,
+        payer: outsider.publicKey,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        rent: SYSVAR_RENT_PUBKEY,
+      })
+      .signers([outsider])
+      .rpc();
+
+    const p = await dexAccount.pool.fetch(pool);
+    assert.isFalse(p.graduated, "a permissionless pool is not graduated — it would price at TIER 2");
+    assert.equal(
+      p.creator.toBase58(),
+      PublicKey.default.toBase58(),
+      "and it has NO creator, which is what makes the House sweep correct for it"
+    );
+    assert.equal(big(p.solReserves), 0n, "it starts empty");
+    assert.equal(big(p.tokenReserves), 0n, "on both sides");
+
+    // FACT 1 — liquidity cannot be added to it, so it can never stop being empty.
+    const outsiderToken = await createAssociatedTokenAccountIdempotent(connection, outsider, extMint, outsider.publicKey);
+    await mintTo(connection, outsider, extMint, outsiderToken, outsider, 1_000_000_000_000);
+    await expectReject(
+      dex.methods
+        .addLiquidity(sol(10), new BN(500_000_000_000), new BN(0))
+        .accountsPartial({
+          config: dexConfig(),
+          pool,
+          tokenMint: extMint,
+          lpMint: lpMintPda(extMint),
+          poolToken,
+          user: outsider.publicKey,
+          userToken: outsiderToken,
+          userLp: await createAssociatedTokenAccountIdempotent(connection, outsider, lpMintPda(extMint), outsider.publicKey),
+          tokenProgram: TOKEN_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+          poolQuote: poolQuotePda(extMint),
+          poolQuoteVault: null,
+          quoteMint: null,
+          userQuote: null,
+          quoteTokenProgram: null,
+        })
+        .signers([outsider])
+        .rpc(),
+      "add_liquidity must refuse a pool that has not graduated (NotGraduated) — if it stops " +
+        "refusing, TIER 2 becomes reachable and the creatorless sweep needs an on-chain spec"
+    );
+
+    // FACT 2 — and an empty pool cannot be swapped, so no fee is ever split on it.
+    await expectReject(
+      ammBuy(trader, extMint, PublicKey.default, AMOUNT_IN, null),
+      "swap must refuse an empty pool (EmptyPool) — TIER 2's split is never computed on chain"
+    );
+    const after = await dexAccount.pool.fetch(pool);
+    assert.equal(big(after.solReserves), 0n, "and the pool is still empty afterwards");
   });
 });

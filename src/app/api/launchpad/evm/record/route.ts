@@ -8,6 +8,12 @@ import { launchpadAddress } from "@/lib/evm/launchpadConfig";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { MAX_ALLOCATION_BPS } from "@/lib/marketing/constants";
 import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
+// The launch referral's badge rule (spec §1.6, D9) — one implementation,
+// shared with the create form's live check and the Solana metadata route.
+import {
+  checkReferralWallet,
+  isReferralWalletShape,
+} from "@/app/api/launchpad/referral/check/route";
 
 // Big Red's buyback/liquidity split, PRODUCT bounds (docs/TOKEN_CONTRACTS_SPEC.md
 // §1.3, D5): the 20/80 → 80/20 slider in whole-percent steps. Same three
@@ -172,6 +178,17 @@ const Body = z.object({
       message: "quoteAssetKey must be a robinhood quote-asset registry key",
     })
     .optional(),
+  /** The launch referral partner (spec §1.6): 10 of the creator's own 70 bps
+   *  on this chain goes to it on every curve trade. Shape-checked here and
+   *  then re-checked against the badge rule below — the same function the
+   *  create form's live check and the Solana metadata route call, so one rule
+   *  has one implementation for both chains. */
+  referralWallet: z
+    .string()
+    .refine(isReferralWalletShape, {
+      message: "referralWallet must be a Solana (base58) or Robinhood (0x…) address",
+    })
+    .optional(),
 });
 
 export async function POST(req: Request) {
@@ -238,6 +255,33 @@ export async function POST(req: Request) {
       ? body.bigRedTargetMcapUsd
       : null;
   const bigRedBuybackBps = bigRedOn && body.bigRedBuybackBps != null ? body.bigRedBuybackBps : null;
+
+  // ── The launch referral partner, RE-VERIFIED (spec §1.6, D9) ──
+  // Same rule, same function, same refusal codes as the Solana metadata route:
+  // the wallet must hold a Sigma profile with a verification badge, and it may
+  // not be the creator's own. Refused rather than dropped — a row that says
+  // "no partner" while `setLaunchReferral` has named one on chain is two
+  // writers disagreeing about who receives 10 bps of every trade.
+  //
+  // THE MARKET IS ALREADY ON CHAIN when this runs, so a refusal withholds the
+  // LISTING, not the launch — the same shape as MARKETING_SOLANA_ONLY above,
+  // and the client's catch already surfaces the contract address rather than
+  // reporting a failed launch. `setLaunchReferral` on the curve is a separate
+  // creator-only call the creator can make or re-make afterwards.
+  let referralWallet: string | null = null;
+  if (body.referralWallet) {
+    const verdict = await checkReferralWallet({
+      wallet: body.referralWallet,
+      requesterUserId: user.id,
+    });
+    if (!verdict.ok) {
+      return NextResponse.json(
+        { error: verdict.code, message: verdict.message },
+        { status: 400 }
+      );
+    }
+    referralWallet = body.referralWallet;
+  }
 
   // Addresses are stored LOWERCASE, matching canonicalAddress() in the wallet
   // registry. Postgres unique indexes are case-sensitive, so a checksummed
@@ -340,6 +384,9 @@ export async function POST(req: Request) {
       bigRedBuybackBps,
       tokenizedAgent: body.tokenizedAgent,
       quoteAssetKey: body.quoteAssetKey ? (quoteAssetByKey(body.quoteAssetKey)?.key ?? null) : null,
+      // Verified above (§1.6). Null when the creator named nobody, which is
+      // when they keep their whole 0.70% leg on this chain.
+      referralWallet,
       // Every launch gets its community/chat room at creation, exactly as the
       // Solana path does via its own nested create. Doing it here rather than
       // in a follow-up write means there is no window in which a launch exists

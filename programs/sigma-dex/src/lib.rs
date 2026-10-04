@@ -549,8 +549,11 @@ pub mod sigma_dex {
     /// pool's tier (`large_cap` → `fee_split`). creator/referral/house are
     /// transferred OUT in SOL; lp stays in the pool. Folds: an un-seeded pool
     /// (`creator == default`) routes the creator share to the House; an absent
-    /// or self-referral routes the referral share to the House. `lp` absorbs the
-    /// rounding remainder so reserve deltas exactly equal the lamports moved.
+    /// or self-referral team wallet routes the referral share back to the
+    /// CREATOR, whose leg it was carved from — so an unreferred trade pays the
+    /// creator their FULL leg and House exactly its own constant. `lp` absorbs
+    /// the rounding remainder so reserve deltas exactly equal the lamports
+    /// moved.
     pub fn swap<'info>(
         ctx: Context<'_, '_, '_, 'info, Swap<'info>>,
         amount_in: u64,
@@ -586,14 +589,18 @@ pub mod sigma_dex {
                 .ok_or(DexError::BadCreatorAccount)?;
             require!(c.key() == creator_key, DexError::BadCreatorAccount);
         }
-        // Referrer is app-supplied (not trustless, accepted). THREE OUTCOMES,
-        // not two — this used to collapse into a single `has_referrer` bool
-        // that sent every unpayable case to House. Under creator-pays the
-        // referral is carved out of the CREATOR's leg, so where it lands when
-        // it cannot be paid is a real economic choice, not a formality:
-        //   • missing account                 → None         → House
-        //   • not System-Program-owned        → None         → House
+        // Team wallet is app-supplied (not trustless, accepted) and OPTIONAL.
+        // THREE OUTCOMES, not two — this used to collapse into a single
+        // `has_referrer` bool that sent every unpayable case to House. Under
+        // creator-pays the slice is carved out of the CREATOR's leg, so where
+        // it lands when it cannot be paid is a real economic choice:
+        //   • missing account                 → None         → the CREATOR
+        //   • not System-Program-owned        → None         → the CREATOR
         //   • self-referral (r.key == user)   → SelfReferral → the CREATOR
+        // ⚠️ THE FIRST TWO SAID "House" AND THAT WAS WRONG — see compute_fees.
+        // With no team wallet set the creator keeps their full 50 bps leg and
+        // Sigma takes exactly its 60; House is a fold destination only on a
+        // Tier 2 pool, which has no creator to fold to.
         // The System-owned requirement prevents aliasing the referrer to the
         // pool PDA (program-owned) or the pool token vault (token-program-
         // owned), which would otherwise desync sol_reserves / strand lamports.
@@ -603,10 +610,15 @@ pub mod sigma_dex {
         //
         // ACCEPTED BOUNDARY, AND ITS SHAPE CHANGED WITH THE MODEL. A trader can
         // still pass a second wallet THEY control to capture the STANDARD-tier
-        // 0.10% referral slice; the chain cannot distinguish it from a real
-        // referrer. What that costs differs by case now:
+        // 0.10% slice; the chain cannot distinguish it from a creator's real
+        // team wallet. What that costs differs by case now:
         //   • forged (second wallet) — takes the 10 bps that would otherwise
-        //     have folded to House. Sigma bears it, as before.
+        //     have folded to the CREATOR. The creator bears it, not Sigma —
+        //     which is a consequence of the fold fix, and is the correct
+        //     direction: the slice has always been the creator's to delegate.
+        //     Making it non-forgeable needs the server-signed attestation
+        //     deferred below; the launchpad's badge gate on setting a team
+        //     wallet does not reach a trader-supplied account on `swap`.
         //   • honest (own address)   — folds to the creator, so the trader
         //     gains nothing at all. There is no longer any reason to pass your
         //     own address, which is precisely why it is safe to route it there.
@@ -1251,10 +1263,22 @@ fn bps_of(amount: u64, bps: u16) -> Result<u64> {
 /// WHERE it goes instead.
 ///
 /// ⚠️ THIS REPLACED A `has_referrer: bool`, AND IT HAD TO. Under creator-pays
-/// the three unpayable cases no longer share a destination: a self-referral
-/// returns the leg to the creator it was carved from, while an absent or
-/// unpayable referrer sends it to House. One boolean cannot carry two
-/// destinations, and collapsing them is what the old code did.
+/// the unpayable cases are not merely "no third party": the 10 bps was carved
+/// OUT OF THE CREATOR'S LEG, so when it cannot be paid it must return to the
+/// leg it came from — never to House. One boolean cannot carry a destination at
+/// all, and the enum is what makes the destination explicit at every call site.
+///
+/// ⚠️ `None` USED TO SEND THE SLICE TO HOUSE, AND THAT WAS THE DEFECT.
+/// Every current client passes no team wallet, so that arm was THE live path:
+/// Sigma realised 70 bps where its constant is 60, and the creator took 40
+/// where their whole leg is 50. The slice is not Sigma's to keep — with no team
+/// wallet set the creator keeps their FULL leg, exactly as the fee model says.
+/// Both `None` and `SelfReferral` now fold to the creator; the ONLY case that
+/// still reaches House is `!has_creator` (Tier 2), where there is no creator to
+/// fold to. The two variants are kept distinct because they are distinct facts
+/// about the trade — `swap`'s aliasing guard decides one and the trader decides
+/// the other — and because collapsing them would erase the audit trail for why
+/// each lands where it does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Referrer {
     /// A real, payable third party — the leg is transferred to them.
@@ -1264,9 +1288,11 @@ enum Referrer {
     /// a diversion: the trader gains nothing, the creator loses nothing, and
     /// House is untouched.
     SelfReferral,
-    /// No referrer account, or one this program will not pay (not
-    /// System-Program-owned — see the aliasing guard in `swap`). There is no
-    /// third party to pay, so the leg goes to House.
+    /// No team wallet on the trade, or one this program will not pay (not
+    /// System-Program-owned — see the aliasing guard in `swap`). The team
+    /// wallet is OPTIONAL and most trades have none, so this is the ordinary
+    /// path, not an error path: with nobody to delegate to, the creator simply
+    /// keeps the slice they would have funded it from.
     None,
 }
 
@@ -1277,15 +1303,24 @@ enum Referrer {
 /// sum to `total_bps − lp_bps < total_bps`).
 ///
 /// FOLD DESTINATIONS, and the ORDER MATTERS:
-///   1. `SelfReferral` → the referral returns to `creator`.
-///   2. `None`         → the referral goes to `house`.
-///   3. `!has_creator` → `creator` AND anything folded into it go to `house`.
-/// Step 3 runs last on purpose. A self-referral on a pool with NO creator must
-/// end in House, not be credited to a creator that does not exist — running
-/// step 1 first and letting step 3 sweep the result is what guarantees that.
-/// Step 3 also takes the referral itself when there is no creator: the leg is
-/// carved OUT of the creator's share, so with no creator there is no share for
-/// it to come from.
+///   1. not `Payable` (`SelfReferral` or `None`) → the referral returns to
+///      `creator`, the leg it was carved out of.
+///   2. `!has_creator` → `creator` AND anything folded into it go to `house`.
+/// Step 2 runs last on purpose. An unpayable referral on a pool with NO creator
+/// must end in House, not be credited to a creator that does not exist —
+/// running step 1 first and letting step 2 sweep the result is what guarantees
+/// that. Step 2 also takes the referral itself when there is no creator: the
+/// leg is carved OUT of the creator's share, so with no creator there is no
+/// share for it to come from.
+///
+/// ⚠️ HOUSE IS NEVER A FOLD DESTINATION FOR A POOL THAT HAS A CREATOR, AND IT
+/// USED TO BE. `None` folded to `house`, which handed Sigma 70 bps where its
+/// constant is 60 and left the creator 40 where their whole leg is 50 — on the
+/// path EVERY current client takes, since the team wallet is optional and
+/// almost always unset. `house` is now `bps_of(.., split.house)` in every
+/// reachable state except `!has_creator`; the regression tests below pin that
+/// by absolute value, which is the only form of assert that catches it (a
+/// sum-only invariant passed happily while the money was wrong).
 fn compute_fees(
     sol_leg: u64,
     split: &FeeSplit,
@@ -1296,12 +1331,8 @@ fn compute_fees(
     let mut creator = bps_of(sol_leg, split.creator)?;
     let mut referral = bps_of(sol_leg, split.referral)?;
     let mut house = bps_of(sol_leg, split.house)?;
-    if referrer == Referrer::SelfReferral {
+    if referrer != Referrer::Payable {
         creator = creator.checked_add(referral).ok_or(DexError::MathOverflow)?;
-        referral = 0;
-    }
-    if referrer == Referrer::None {
-        house = house.checked_add(referral).ok_or(DexError::MathOverflow)?;
         referral = 0;
     }
     if !has_creator {
@@ -1841,14 +1872,126 @@ mod tests {
     }
 
     #[test]
-    fn fold_referral_into_house() {
+    fn unreferred_folds_to_creator_not_house() {
+        // ⚠️ THIS TEST USED TO ASSERT THE DEFECT. It read `house == 7_000` and
+        // `creator == 4_000` and called that "no third party to pay", which
+        // pinned the wrong direction of the fold on the ONE path every current
+        // client takes: the team wallet is optional and almost nobody sets one.
+        // The 10 bps is carved out of the creator's 50, so with nobody to
+        // delegate to the creator keeps the whole 50 and Sigma takes its own 60
+        // — not 70. Pinned by ABSOLUTE VALUE on every leg, because a sum-only
+        // invariant passed throughout the defect's life.
         let s = fee_split(false, true);
         let f = compute_fees(1_000_000, &s, true, Referrer::None).unwrap();
-        assert_eq!(f.referral, 0);
-        assert_eq!(f.house, 7_000); // 6000 + 1000 — no third party to pay
-        assert_eq!(f.creator, 4_000); // untouched: the creator still funds it
+        assert_eq!(f.creator, 5_000, "the creator keeps their FULL 50 bps leg");
+        assert_eq!(f.referral, 0, "nobody to pay");
+        assert_eq!(f.house, 6_000, "Sigma's own 60 bps, never 70");
         assert_eq!(f.lp, 2_000);
         check_invariants(&f);
+    }
+
+    #[test]
+    fn unreferred_matches_the_default_model_and_leaves_house_identical() {
+        // THE FOUNDER'S MODEL, ASSERTED AS ONE STATEMENT: on an unreferred
+        // STANDARD trade the split is creator 50 / LP 20 / Sigma 60 of a 130
+        // bps total, and Sigma's figure is IDENTICAL to the referred case. The
+        // second half is the half that matters — it is what makes "Sigma's
+        // portion is never touched" a property of the code rather than a claim,
+        // in both directions: delegating must not cost Sigma and NOT delegating
+        // must not pay Sigma extra.
+        let s = fee_split(false, true);
+        let leg = 1_000_000u64;
+        let unreferred = compute_fees(leg, &s, true, Referrer::None).unwrap();
+        let referred = compute_fees(leg, &s, true, Referrer::Payable).unwrap();
+
+        // Unreferred: the default model, to the lamport.
+        assert_eq!(unreferred.creator, bps_of(leg, 50).unwrap());
+        assert_eq!(unreferred.lp, bps_of(leg, 20).unwrap());
+        assert_eq!(unreferred.house, bps_of(leg, 60).unwrap());
+        assert_eq!(unreferred.referral, 0);
+        assert_eq!(unreferred.total, bps_of(leg, 130).unwrap());
+
+        // Referred: the 10 bps moves OUT OF THE CREATOR'S LEG and nowhere else.
+        assert_eq!(referred.creator, bps_of(leg, 40).unwrap());
+        assert_eq!(referred.referral, bps_of(leg, 10).unwrap());
+        assert_eq!(
+            referred.creator + referred.referral,
+            unreferred.creator,
+            "the creator's leg is conserved: 40 + 10 delegated == 50 kept"
+        );
+
+        // Sigma and the LPs cannot tell the two cases apart.
+        assert_eq!(referred.house, unreferred.house, "Sigma's leg is untouched by delegation");
+        assert_eq!(referred.lp, unreferred.lp);
+        assert_eq!(referred.total, unreferred.total, "the trader pays 1.30% either way");
+        check_invariants(&unreferred);
+        check_invariants(&referred);
+    }
+
+    #[test]
+    fn self_referral_and_unreferred_are_identical_splits() {
+        // Both fold to the creator now, so they must produce byte-identical
+        // amounts. Kept as its own test because the two variants remain
+        // DISTINCT facts about the trade — if a later change gives one of them
+        // a different destination, this is the test that says so out loud
+        // rather than letting the pair drift apart silently.
+        let s = fee_split(false, true);
+        let a = compute_fees(1_000_000, &s, true, Referrer::None).unwrap();
+        let b = compute_fees(1_000_000, &s, true, Referrer::SelfReferral).unwrap();
+        assert_eq!((a.creator, a.referral, a.house, a.lp), (b.creator, b.referral, b.house, b.lp));
+    }
+
+    #[test]
+    fn tier2_creatorless_pool_still_sweeps_the_slice_to_house() {
+        // THE EXCEPTION, AND IT MUST SURVIVE THE FOLD FIX. A permissionless
+        // Tier 2 pool is created with `creator = Pubkey::default()`
+        // (has_creator false), so there is no creator to fold to and the slice
+        // must keep going to House. Asserted for EVERY referrer state,
+        // including Payable: with no creator leg there is nothing for a team
+        // wallet to be carved out of, so even a real payable wallet is paid
+        // nothing here.
+        let s = fee_split(false, false); // Tier 2: 0 / 20 / 50 / 0
+        for rk in [Referrer::Payable, Referrer::None, Referrer::SelfReferral] {
+            let f = compute_fees(1_000_000, &s, false, rk).unwrap();
+            assert_eq!(f.creator, 0, "{rk:?}: no creator exists");
+            assert_eq!(f.referral, 0, "{rk:?}: nothing to carve a referral out of");
+            assert_eq!(f.house, 7_000, "{rk:?}: the whole 0.70% sweeps to House");
+            assert_eq!(f.lp, 0, "{rk:?}: Tier 2 has no LP leg");
+            assert_eq!(f.total, 7_000);
+            check_invariants(&f);
+        }
+        // And a STANDARD (graduated) pool that somehow has no creator behaves
+        // the same way — the sweep is keyed on `has_creator`, not on the tier.
+        let std = fee_split(false, true);
+        let f = compute_fees(1_000_000, &std, false, Referrer::None).unwrap();
+        assert_eq!((f.creator, f.referral), (0, 0));
+        assert_eq!(f.house, 11_000); // 6_000 + (4_000 + 1_000)
+        check_invariants(&f);
+    }
+
+    #[test]
+    fn house_equals_its_own_constant_in_every_state_that_has_a_creator() {
+        // The invariant the defect violated, stated directly and swept across
+        // all three tiers and all three referrer states: wherever a creator
+        // exists, House is EXACTLY `split.house` of the leg. Sigma never gains
+        // from a fold. Only `!has_creator` may exceed it, and that case is
+        // pinned by the test above.
+        let leg = 1_000_000u64;
+        for (large, graduated) in [(false, true), (true, true), (false, false)] {
+            let s = fee_split(large, graduated);
+            let want = bps_of(leg, s.house).unwrap();
+            for rk in [Referrer::Payable, Referrer::None, Referrer::SelfReferral] {
+                let f = compute_fees(leg, &s, true, rk).unwrap();
+                assert_eq!(
+                    f.house, want,
+                    "large={large} graduated={graduated} {rk:?}: House must equal its own constant"
+                );
+                // And the creator's leg + whatever was delegated out of it is
+                // always the whole creator leg — conserved, never shared.
+                assert_eq!(f.creator + f.referral, bps_of(leg, s.creator + s.referral).unwrap());
+                check_invariants(&f);
+            }
+        }
     }
 
     #[test]
@@ -1903,11 +2046,30 @@ mod tests {
             assert_eq!(waived, 4_000, "{rk:?}: the hour waives STD_CREATOR_FEE_BPS, whoever the referrer is");
             let to_vault = f.creator - waived;
             match rk {
-                // 4_000 + 1_000 folded; the 1_000 is the referral leg and
+                // 4_000 + 1_000 folded; the 1_000 is the undelegated slice and
                 // still reaches the holders, as it does outside the hour.
-                Referrer::SelfReferral => assert_eq!(to_vault, 1_000, "the folded referral leg still reaches the vault"),
-                _ => assert_eq!(to_vault, 0),
+                //
+                // ⚠️ `None` MOVED INTO THIS ARM WITH THE FOLD FIX. It used to
+                // land `to_vault == 0` because the slice went to House; now it
+                // folds to the creator, and on a Gold pool the creator's leg
+                // belongs to the HOLDERS. So the 10 bps goes to the vault
+                // instead of to Sigma. The trader's cost is unchanged (the
+                // `f.total - waived` assert below is the same 9_000 in all
+                // three states), which is the property the hour has to keep.
+                Referrer::SelfReferral | Referrer::None => {
+                    assert_eq!(to_vault, 1_000, "{rk:?}: the undelegated slice still reaches the vault")
+                }
+                // A real team wallet is paid its 1_000 directly; the creator
+                // leg is exactly the 4_000 the hour waives.
+                Referrer::Payable => {
+                    assert_eq!(to_vault, 0);
+                    assert_eq!(f.referral, 1_000);
+                }
             }
+            // Sigma's leg is its own constant inside the hour too — the hour
+            // waives the CREATOR's money, never Sigma's, and never pays Sigma
+            // a slice it failed to deliver to a team wallet.
+            assert_eq!(f.house, 6_000, "{rk:?}: Sigma's 60 bps, untouched by the hour");
             assert_eq!(f.total - waived, 9_000, "{rk:?}: 130 − 40 bps, the same in every referrer state");
             check_invariants(&f);
         }
@@ -1979,11 +2141,13 @@ mod tests {
         assert_eq!(f.creator, 0);
         assert_eq!(f.referral, 0);
         // Same 11_000 as the sub-rent case, reached a DIFFERENT way and derived
-        // here from its own inputs: no referrer folds the 1_000 to house first
-        // (6_000 + 1_000 = 7_000), then the absent creator's 4_000 sweeps in.
-        // Order is the reverse of the rent path's. Matching totals by different
-        // routes is exactly where a transcription slip hides a routing bug.
-        assert_eq!(f.house, 11_000); // 6000 + 1000 + 4000
+        // here from its own inputs: no team wallet returns the 1_000 to the
+        // creator's leg first (4_000 + 1_000 = 5_000), then step 2 finds no
+        // creator and sweeps the whole leg into House (6_000 + 5_000). The
+        // rent path reaches 11_000 by folding onto House twice instead.
+        // Matching totals by different routes is exactly where a transcription
+        // slip hides a routing bug.
+        assert_eq!(f.house, 11_000); // 6000 + (4000 + 1000)
         assert_eq!(f.lp, 2_000);
         check_invariants(&f);
     }
@@ -1999,10 +2163,12 @@ mod tests {
                 // combination, rather than a single happy-path assertion.
                 for &grad in &[false, true] {
                     for &hc in &[false, true] {
-                        // ALL THREE referrer states, not two. SelfReferral
-                        // routes to the creator and None to House, so a
-                        // two-value sweep would leave the creator-return path
-                        // entirely unswept across every amount and tier.
+                        // ALL THREE referrer states, not two. Payable pays a
+                        // third party while the other two return the slice to
+                        // the creator, so a two-value sweep would leave the
+                        // creator-return path unswept across every amount and
+                        // tier — and that path is the one every live trade
+                        // takes.
                         for &rk in
                             &[Referrer::Payable, Referrer::SelfReferral, Referrer::None]
                         {
@@ -2026,6 +2192,36 @@ mod tests {
                             }
                             if rk != Referrer::Payable {
                                 assert_eq!(f.referral, 0);
+                            }
+                            // SIGMA NEVER GAINS FROM A FOLD. Swept here across
+                            // every amount, tier and referrer state rather
+                            // than at one round number, because the defect
+                            // this guards was a routing error that a
+                            // sum-only invariant could not see: wherever a
+                            // creator exists, House is exactly its own
+                            // constant, and the creator's leg (kept plus
+                            // delegated) is exactly its own.
+                            if hc {
+                                let want_house =
+                                    ((amount as u128) * (s.house as u128) / 10_000) as u64;
+                                assert_eq!(
+                                    f.house, want_house,
+                                    "house for amount={amount} large={large} grad={grad} {rk:?}"
+                                );
+                                let want_creator_leg = ((amount as u128)
+                                    * ((s.creator + s.referral) as u128)
+                                    / 10_000)
+                                    as u64;
+                                // Floored independently, so the two legs can
+                                // sum to one lamport less than the combined
+                                // bps floor — never more, and never less than
+                                // that by more than the single rounding step.
+                                let got_creator_leg = f.creator + f.referral;
+                                assert!(
+                                    got_creator_leg <= want_creator_leg
+                                        && want_creator_leg - got_creator_leg <= 1,
+                                    "creator leg for amount={amount} large={large} grad={grad} {rk:?}: got {got_creator_leg}, want {want_creator_leg}"
+                                );
                             }
                         }
                     }

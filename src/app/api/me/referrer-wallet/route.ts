@@ -1,9 +1,11 @@
 // Resolves the current user's referral payout wallet for DEX swaps — the
-// VOLUME side of the referral program (0.15% up to $15M market cap; see
-// src/lib/referralProgram.ts for the ceiling semantics).
+// VOLUME side of the referral program (REFERRAL_VOLUME_BPS — 10 bps today,
+// not the 0.15% this line used to type — up to $15M market cap; see
+// src/lib/referralProgram.ts for the rate and the ceiling semantics).
 //
 // A valid ?ref=<code> link wins; otherwise the user's signup referrer; else
-// null (the on-chain swap folds the referral slice to House). The client
+// null, in which case the on-chain swap leaves the slice with the CREATOR
+// whose leg it was carved from — never with House. The client
 // (useReferrerWallet) cannot resolve this itself — code→wallet needs Prisma.
 //
 // THIS ENDPOINT IS THE VOLUME-SIDE GATE. resolveReferrerWallet drops any

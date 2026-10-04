@@ -1,15 +1,26 @@
 {
-  "recordedAt": "2026-10-03T05:08:13.168Z",
+  "recordedAt": "2026-10-03T19:42:00.000Z",
   "deployedCommit": "8d86e23b65d9ae2907c00286da8bf4612a827a20",
+  "_note": {
+    "writtenBy": "hand, deliberately — NOT by --record",
+    "why": "The launchpad rows below are re-pinned to this pass's reviewed state. The two sigma_dex rows are LEFT UNRECORDED by the founder's standing instruction — record the launchpad only, leave the DEX alone — so both of their §C checks FAIL. Those failures are the record, not a regression.",
+    "dexDriftHasTwoCauses": "The gap between the recorded DEX fingerprints and what is on disk is NOT one phenomenon. (a) A build-environment artifact that predates this pass: the record pins sigma_dex.so at 552,392 B / 815f0612..., and the note written by the previous pass observed 552,728 B / 70a19074... on disk at a time when `git diff HEAD -- programs/sigma-dex` was empty — same source, different bytes, so that component is the toolchain and not the code. (b) This pass's deliberate fee-routing change to compute_fees, made at the founder's explicit instruction: `git diff --stat HEAD -- programs/sigma-dex` is now 2 files changed, 260 insertions(+), 54 deletions(-) (src/constants.rs, src/lib.rs). The unreferred fold was reversed — `if referrer != Referrer::Payable { creator += referral; referral = 0; }`, with the Tier 2 `!has_creator` sweep to house left intact — so an unreferred swap now returns the creator their FULL leg (50 bps on the Tier 1 standard split, i.e. STD_CREATOR_FEE_BPS 40 + STD_REFERRAL_FEE_BPS 10) while Sigma takes exactly its own constant (STD_HOUSE_FEE_BPS 60) and never more. The on-disk 552,624 B / 6c47148c... carries BOTH causes at once; the single number cannot be decomposed into them, so no claim is made here about how many bytes each contributed.",
+    "whyTheIdlMovedToo": "§C fails on TWO DEX rows, not one. The IDL moved as well — recorded 696707cc... (58,844 B) vs 624e1aeb... (59,020 B) on disk — because Anchor embeds doc comments in the IDL and swap's docblock was rewritten alongside the fee change. The gate's own §B calls this out: `instructions: docs/msg-only change on swap — not wire, reported for the record`. It is prose, not an interface change.",
+    "gateBehaviourExpected": "On a plain `npm run verify:deployed-idl-parity` run: §A green (baseline 8d86e23b resolves). §B fully green on BOTH programs — launchpad 17/17 pre-existing instructions identical with only appends, sigma_dex 9/9 instructions, 3/3 accounts, 7/7 types, 4/4 events identical and 24/24 errors identical plus 2 appended (GoldAccountsMissing, GoldQuotePoolUnsupported) at codes 6024, 6025. §C green on every launchpad row and on both baselineIdl rows, and FAILING on exactly two rows — `sigma_dex.so unchanged` and `sigma_dex IDL unchanged`. Exit is `2 check(s) FAILED.` by design. §B staying green is what proves the DEX drift is bytecode and prose only: no deployed wire moved.",
+    "doNotRunRecord": "`npm run verify:deployed-idl-parity -- --record` WOULD WRITE. Under --record the §C comparison branch is skipped entirely (see the `if (RECORDING)` / `else` split around line 286), so the write is gated on §A and §B alone — and both are green. It would therefore pin the DEX bytes the founder asked to leave unrecorded, AND it would silently delete this note, since it rewrites the whole file from {recordedAt, deployedCommit, programs} and nothing else. Do not run it.",
+    "launchpadRowsRecorded": "sigma_launchpad.so 1,034,016 -> 1,060,976 B and sigma_launchpad IDL 00fdba76 -> ce9f97ff, both intended and wire-safe: §B proves all 17 pre-existing instructions byte-identical and every change an append. 39,808 B of programdata headroom remain.",
+    "schemaNote": "This key is not part of the gate's schema. verify-deployed-idl-parity.ts reads only recordedAt, deployedCommit and programs[<name>].{so,idl,baselineIdl}.{bytes,sha256}, and iterates its own hardcoded PROGRAMS list rather than this object's keys, so an extra top-level key is inert. See §10b.",
+    "trackedIn": "docs/TOKEN_CONTRACTS_SPEC.md §10b"
+  },
   "programs": {
     "sigma_launchpad": {
       "so": {
-        "bytes": 1034016,
-        "sha256": "f35b32ddd0637d50ce5f5d4fc22b43534896842d810701ae6f1497c6dddeda7e"
+        "bytes": 1060976,
+        "sha256": "e321a4535ae83973240c731b5f9ecc2947cab841685eda52925ccfa7ea04ffe6"
       },
       "idl": {
-        "bytes": 163401,
-        "sha256": "00fdba76e2ce3ff9e04766607cba15436d7834cc24c53ed1985b93295f7402e2"
+        "bytes": 172066,
+        "sha256": "ce9f97ffd7def80290c48853f81ec2b67586cbe7a6c54eb57433dc95eb8618dd"
       },
       "baselineIdl": {
         "bytes": 137553,

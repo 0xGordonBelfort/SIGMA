@@ -50,6 +50,13 @@ import {
 } from "@/lib/launchpad/agent";
 import type { TokenLaunchKind } from "@prisma/client";
 import { registerMarketingCampaign } from "@/lib/marketing/campaigns";
+// The launch referral's badge rule, from the endpoint that is its public face
+// (spec §1.6, D9). ONE implementation: the form's live check and this write
+// path call the same function, so they cannot answer differently.
+import {
+  checkReferralWallet,
+  isReferralWalletShape,
+} from "@/app/api/launchpad/referral/check/route";
 import { MAX_ALLOCATION_BPS } from "@/lib/marketing/constants";
 import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
 
@@ -150,6 +157,12 @@ interface MetadataPostBody {
    *  records no pair (null) — never defaulted, so a legacy client's launch
    *  does not get a pair it did not state. */
   quoteAssetKey?: string;
+  /** The launch referral partner's wallet (spec §1.6): 10 of the creator's own
+   *  50 bps goes to it on every curve trade. RE-CHECKED HERE against the same
+   *  rule the create form's live check applies (checkReferralWallet) before it
+   *  is persisted — the form's verdict is advisory, this one is the record.
+   *  Absent/empty = no partner, and the creator keeps their whole leg. */
+  referralWallet?: string;
   /** Whitelist-Only Bonding Curve (Presale/PUMP_MAX only). When on, only
    *  wallets linked to one of `whitelistHandles` may buy on the curve.
    *  `customGraduationAt` is an optional earlier-than-30-day graduation
@@ -586,6 +599,45 @@ export async function POST(req: Request) {
     }
   }
 
+  // ── The launch referral partner, RE-VERIFIED (spec §1.6, D9) ──
+  // The chain stores whatever wallet `set_launch_referral` is handed — a
+  // program cannot read a Sigma profile — so the badge rule is a PRODUCT rule
+  // and this is where it is enforced for the record. The create form runs the
+  // same function live as the creator types; running it again here is not
+  // belt-and-braces but the actual gate, because the form's answer arrives
+  // over a wire anyone can write to.
+  //
+  // A FAILING WALLET IS REFUSED, NOT DROPPED. Silently persisting null would
+  // leave a creator who named a partner with a row that says they did not, and
+  // the on-chain set transaction (sent by the pipeline right after this) would
+  // still pay that wallet — two writers disagreeing about who gets 10 bps of
+  // every trade for the life of the curve. Refusing is also safe in the
+  // chain-first ordering: `set_launch_referral` has NO lifecycle gate (its own
+  // docs say so, deliberately, so a creator can retry), so a corrected re-POST
+  // and a re-sent set transaction both still work.
+  let referralWallet: string | null = null;
+  if (typeof body.referralWallet === "string" && body.referralWallet.trim()) {
+    const candidate = body.referralWallet.trim();
+    if (!isReferralWalletShape(candidate)) {
+      issues.push("referralWallet must be a Solana (base58) or Robinhood (0x…) address");
+    } else {
+      const verdict = await checkReferralWallet({
+        wallet: candidate,
+        requesterUserId: user.id,
+      });
+      if (!verdict.ok) {
+        // The check's own code and sentence, verbatim: the creator reads the
+        // same words the form showed them, and a client branches on one
+        // vocabulary for both endpoints.
+        return NextResponse.json(
+          { error: verdict.code, message: verdict.message },
+          { status: 400 }
+        );
+      }
+      referralWallet = candidate;
+    }
+  }
+
   if (issues.length > 0) {
     return NextResponse.json(
       { error: "VALIDATION_FAILED", issues },
@@ -874,6 +926,10 @@ export async function POST(req: Request) {
           bigRedTargetMcapUsd,
           bigRedBuybackBps,
           quoteAssetKey,
+          // The launch referral partner, verified above (§1.6). Null when the
+          // creator named nobody — the common case, and the one in which they
+          // keep their whole creator leg.
+          referralWallet,
           whitelistBondingCurve: whitelistOn,
           customGraduationAt: whitelistOn ? customGraduationAt : null,
           launchOpensAt,
@@ -924,6 +980,13 @@ export async function POST(req: Request) {
           bigRedTargetMcapUsd,
           bigRedBuybackBps,
           quoteAssetKey,
+          // A PENDING retry is a full resave, so this follows the latest
+          // accepted value like every other creator setting — including back
+          // to null when the creator cleared the field. The row can only move
+          // while the launch is still PENDING (past that the SELECT above
+          // 409s), and the chain's own copy is one-shot, so a retry cannot
+          // produce a row claiming a partner the chain will not pay.
+          referralWallet,
           whitelistBondingCurve: whitelistOn,
           customGraduationAt: whitelistOn ? customGraduationAt : null,
           // A PENDING retry is a full resave of creator settings — the
@@ -1133,6 +1196,13 @@ function serializeLaunch(
     goldHourUtc: row.goldHourUtc,
     bigRedBuybackBps: row.bigRedBuybackBps,
     quoteAssetKey: row.quoteAssetKey,
+    // The referral partner's WALLET, and nothing about who holds it. Public
+    // for the same reason as the fields above: ["referral", mint] is readable
+    // on chain by anyone and every trade credits the address, so withholding
+    // it here would hide nothing. The @handle and badges are NOT echoed — this
+    // GET is anonymous, and the check endpoint pairs a wallet with an identity
+    // only for a signed-in caller (see its AUTH note).
+    referralWallet: row.referralWallet,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     virtualSolLamports: row.virtualSolLamports.toString(),

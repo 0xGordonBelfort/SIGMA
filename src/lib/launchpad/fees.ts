@@ -39,16 +39,20 @@
 // ║  Official fee structure (the numbers below are the source of truth):    ║
 // ║                                                                          ║
 // ║  1) BONDING CURVE / PRESALE  (SOLANA)  Total 1.30%  (130 bps)          ║
-// ║       ├─ Creator     0.50%  ( 50 bps)                                   ║
-// ║       ├─ Referral    0.10%  ( 10 bps)  held in treasury until live      ║
+// ║       ├─ Creator     0.50%  ( 50 bps)  incl. the optional 0.10% below   ║
+// ║       │    └─ Referral 0.10% ( 10 bps) A SLICE OF the creator's 50,     ║
+// ║       │                                paid to the launch referral      ║
+// ║       │                                partner when one is named        ║
 // ║       ├─ Liquidity   0.20%  ( 20 bps)  accrues, seeds the pool          ║
-// ║       └─ House/Sigma  0.50%  ( 50 bps)                                  ║
+// ║       └─ House/Sigma  0.60%  ( 60 bps)  NEVER touched by the referral   ║
+// ║     The three legs — creator, liquidity, house — sum to the total. The   ║
+// ║     referral is INSIDE the creator's leg and is not a fourth leg.       ║
 // ║     FLAT FOREVER, NO CLIFF. The $15M tier below is post-graduation only. ║
 // ║                                                                          ║
 // ║  1b) BONDING CURVE (ROBINHOOD / EVM)   Total 1.30%  (130 bps)           ║
-// ║       ├─ Creator     0.60%  ( 60 bps)  paid in ETH, never the token     ║
+// ║       ├─ Creator     0.70%  ( 70 bps)  paid in ETH, never the token;    ║
+// ║       │    └─ Referral 0.10% ( 10 bps) the same slice, same rule        ║
 // ║       ├─ Liquidity   0.20%  ( 20 bps)                                   ║
-// ║       ├─ Referral    0.10%  ( 10 bps)  carved from the CREATOR's leg    ║
 // ║       └─ House/Sigma  0.40%  ( 40 bps)  whole — it funds no referral    ║
 // ║     Enforced in contracts/evm/SigmaBondingCurve.sol, NOT from this file. ║
 // ║     The chains split differently on purpose (founder 2026-09-06), but    ║
@@ -58,22 +62,55 @@
 // ║                                                                          ║
 // ║  2) DEX (POST-GRADUATION)                                               ║
 // ║     a) $69K – $15M market cap        Total 1.30%  (130 bps)            ║
-// ║       ├─ Creator     0.40%  ( 40 bps)  funds the referral below         ║
-// ║       ├─ Referral    0.10%  ( 10 bps)  carved from the creator's leg    ║
-// ║       ├─ House/Sigma  0.60%  ( 60 bps)  whole                           ║
+// ║       ├─ Creator     0.50%  ( 50 bps)  incl. the optional 0.10% below   ║
+// ║       │    └─ Team wallet 0.10% (10 bps) A SLICE OF the creator's 50,   ║
+// ║       │                                 theirs when none is named      ║
+// ║       ├─ House/Sigma  0.60%  ( 60 bps)  whole, attributed or not        ║
 // ║       └─ Liquidity   0.20%  ( 20 bps)                                   ║
+// ║     Creator + house + lp sum to the total; the slice is INSIDE creator. ║
+// ║     ⚠️ THIS READ "Creator 0.40 / Referral 0.10" AS FOUR LEGS, so an     ║
+// ║     unreferred swap folded the slice into Sigma's — quoting creator      ║
+// ║     0.40% / Sigma 0.70% where sigma-dex pays 0.50% / 0.60%.             ║
+// ║     b2) ROBINHOOD / EVM AMM         Total 1.30%  (130 bps)              ║
+// ║       ├─ Creator     0.70%  ( 70 bps)  incl. the same optional 0.10%    ║
+// ║       ├─ House/Sigma  0.40%  ( 40 bps)  whole, attributed or not        ║
+// ║       └─ Liquidity   0.20%  ( 20 bps)                                   ║
+// ║     Same correction, same 10 bps — contracts/evm/SigmaPool.sol.         ║
 // ║     b) $15M+ market cap              Total 0.30%  ( 30 bps)            ║
 // ║       ├─ Creator     0.05%  (  5 bps)                                   ║
 // ║       ├─ Referral    0.00%  (  0 bps)                                   ║
 // ║       ├─ House/Sigma  0.05%  (  5 bps)                                  ║
 // ║       └─ Liquidity   0.20%  ( 20 bps)                                   ║
 // ╠═══════════════════════════════════════════════════════════════════════╣
-// ║  Referral: the referral share is part of the headline total. When a    ║
-// ║  trade has no attributed referrer, that share stays with the House     ║
-// ║  (it never increases the total). ON EVM THE PAYOUT IS LIVE: both       ║
-// ║  SigmaBondingCurve and SigmaPool credit the referrer per trade, so     ║
-// ║  "attribution is a future task" is true of SOLANA only, which still    ║
-// ║  holds its 0.10% leg in treasury until that ships.                     ║
+// ║  Referral — TWO DIFFERENT MECHANISMS, AND THE STAGE DECIDES WHICH.     ║
+// ║                                                                          ║
+// ║  BONDING STAGE: the LAUNCH REFERRAL (docs/TOKEN_CONTRACTS_SPEC.md      ║
+// ║  §1.6). At creation the creator may name ONE partner wallet for the     ║
+// ║  life of the curve; 0.10% of every trade is then paid to that wallet    ║
+// ║  INSTEAD of the creator (creator 0.40 + partner 0.10 on Solana, 0.60    ║
+// ║  + 0.10 on Robinhood). No partner → the creator receives the whole      ║
+// ║  cut. It is a DELEGATION OF THE CREATOR'S OWN LEG: the liquidity and    ║
+// ║  Sigma legs are identical with and without a partner, and the trader    ║
+// ║  pays the same 1.30% either way. Never describe it as "on top".         ║
+// ║  ⚠️ THIS BLOCK USED TO SAY the unattributed share "stays with the       ║
+// ║  House" and that Solana "holds its 0.10% leg in treasury". Both are    ║
+// ║  repealed: TREASURY_FEE_BPS is 60 on chain (it was 50 + the 10 it      ║
+// ║  held), the launchpad no longer pays the referral to the treasury at   ║
+// ║  all, and an unreferred launch leaves the slice with the CREATOR.      ║
+// ║  Sigma's take did not move — which is the point.                       ║
+// ║                                                                          ║
+// ║  DEX STAGE: the ATTRIBUTION is still per-trade (§1.6 D8) — the AMM on  ║
+// ║  both chains names a referrer per swap rather than once at creation.   ║
+// ║  ⚠️ BUT THE MONEY RULE IS THE SAME AS BONDING, AND THIS BLOCK SAID IT  ║
+// ║  WAS NOT. It said the slice is "a fourth leg beside the creator's and  ║
+// ║  folds elsewhere when unattributed". It does not fold elsewhere: on    ║
+// ║  sigma-dex the unattributed slice stays in the creator's 50 and Sigma  ║
+// ║  takes STD_HOUSE_FEE_BPS = 60 either way; on SigmaPool `_routeFee`     ║
+// ║  returns it to the creator's 70 and HOUSE_FEE_BPS = 40 either way.     ║
+// ║  Both AMM tiers therefore carry `referralInsideCreator` too, and the   ║
+// ║  fourth-leg shape survives only on `nonplatform_*`, which has no       ║
+// ║  creator to return anything to. Every tier still states which — see    ║
+// ║  `FeeTier.referralInsideCreator`.                                      ║
 // ║                                                                          ║
 // ║  Cashback: NOT IMPLEMENTED ON CHAIN, AND NOT SHOWN AS A SPLIT.         ║
 // ║  This block used to say the toggle redirects "the creator's 0.45%" to  ║
@@ -118,11 +155,30 @@ export const CLIFF_MARKET_CAP_USD = DEX_LARGE_TIER_MARKET_CAP_USD;
 /* ── Recipients & tiers ──────────────────────────────────────────────── */
 
 /** The four fee recipients in the master revenue model. Every tier's split
- *  is expressed in these terms; the values sum to the tier's total. */
+ *  is expressed in these terms.
+ *
+ *  ⚠️ WHAT SUMS TO THE TOTAL DEPENDS ON `FeeTier.referralInsideCreator`.
+ *  On a tier with that flag — every tier that HAS a creator: both bonding
+ *  tiers and both AMM tiers — `referral` is a SLICE OF `creator`, so
+ *  `creator + house + lp === totalBps` and adding `referral` to that sum
+ *  double-counts 10 bps. On a tier without it (`nonplatform_*`, where there is
+ *  no creator) it is a fourth leg and all four sum to the total. Read the
+ *  flag; never assume either shape.
+ *
+ *  This said the flagged shape was "both BONDING tiers" and the four-leg shape
+ *  was "the DEX's per-trade referrer" — see the flag's own docblock for why
+ *  that split was wrong on both chains' AMMs. */
 export interface FeeSplitBps {
-  /** Token creator. */
+  /** Token creator. On every tier that pays one this is the creator's WHOLE
+   *  leg, including the `referral` slice they may delegate out of it — the
+   *  figure a creator is quoted before they choose to delegate any of it. */
   creator: number;
-  /** Referrer/affiliate. Folds into `house` on an unreferred trade. */
+  /** The referral slice — the creator's optional TEAM WALLET, carved out of
+   *  `creator` and left with the creator when none is named. The bonding tiers
+   *  name it once at creation (§1.6); the AMM tiers attribute per trade (D8).
+   *  Either way it is part of `creator` and never touches `house`. On a tier
+   *  with no creator (`nonplatform_*`) it is a leg of its own and folds into
+   *  `house` when unattributed. */
   referral: number;
   /** House — the Sigma platform. */
   house: number;
@@ -183,6 +239,37 @@ export interface FeeTier {
    *  referrer). Cross-chain only; the Solana tiers instead pay a referrer out
    *  of `split.referral`. */
   referralDiscountPct?: number;
+  /** True when `split.referral` is a SLICE OF `split.creator` rather than a
+   *  leg beside it. Then `creator + house + lp === totalBps`, the creator
+   *  keeps the slice when nobody was named, and `house` is the same number in
+   *  both worlds. Absent/false is a leg of its own: four legs summing to the
+   *  total, the slice folding into `house` when unattributed.
+   *
+   *  ⚠️ IT IS NOT A BONDING-ONLY FLAG ANY MORE, AND THAT WAS THE WHOLE DEFECT.
+   *  This said "the LAUNCH REFERRAL (§1.6), which both bonding tiers use", and
+   *  that the DEX tiers were the absent/false case. Both AMMs now carve the
+   *  slice out of the CREATOR's leg and return it to the creator when no team
+   *  wallet is named — sigma-dex's `STD_CREATOR 40 + STD_REFERRAL 10` and
+   *  SigmaPool's `CREATOR 60 + REFERRAL 10` are the creator's 50 and 70
+   *  divided, not a creator leg plus a house-funded extra. So all four trading
+   *  tiers that HAVE a creator carry the flag, and the fold survives only
+   *  where there is no creator to fold back to (`nonplatform_*`, where
+   *  `creator` is 0 and Sigma is routing someone else's pair).
+   *
+   *  The MECHANISM still differs by stage — bonding names one partner for the
+   *  life of the curve (§1.6), the AMM attributes per trade (D8) — but this
+   *  flag is about the MONEY: whose leg the slice comes out of, and whether
+   *  Sigma's leg moves with attribution. On every venue above, it does not.
+   *
+   *  `dex_large` deliberately has no flag: its `referral` is a real 0, so the
+   *  fold is a no-op either way and setting it would claim a slice inside a
+   *  leg that has none (verify:fees §1 asserts `0 < referral < creator` on
+   *  every flagged tier, and would fail).
+   *
+   *  It is a FLAG rather than a tier-id check on purpose: three functions
+   *  below and two gates have to branch on this, and a list of tier ids in
+   *  five places is how the fifth one gets missed. */
+  referralInsideCreator?: boolean;
 }
 
 /**
@@ -217,13 +304,24 @@ export const CROSS_CHAIN_BANDS: readonly FeeBand[] = [
 /** THE source-of-truth tier table. Everything else is derived from this. */
 export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
   // ── BONDING CURVE — founder-locked 2026-09-06, FLAT FOREVER, NO CLIFF ──
-  // 0.50 creator / 0.10 referral / 0.20 LP / 0.50 house = 1.30%.
+  // 0.50 creator (0.10 of it delegable) / 0.20 LP / 0.60 house = 1.30%.
+  //
+  // ⚠️ THE 10 BPS MOVED SIDES, AND THE TOTAL DID NOT MOVE WITH IT (§1.6,
+  // founder 2026-10-03). It used to be a fourth leg "held in treasury until
+  // the referral programme ships", so Sigma's real take was 50 + 10 and
+  // `house` here said 50. The launchpad now declares TREASURY_FEE_BPS = 60
+  // and `split_trade_fee` computes `treasury = fee − creator − lp`, so the
+  // same 60 bps reaches Sigma — the difference is where the OTHER 10 comes
+  // from. It is the creator's now: `referral` below is a slice of their 50,
+  // paid to the partner they named at creation and kept by them when they
+  // named nobody. Hence `referralInsideCreator`, and hence creator + house +
+  // lp — not all four fields — is what sums to 130.
   //
   // The previous 45/15/70/0 was not merely a different number, it was FICTION:
   // nothing on chain split anything. programs/sigma-launchpad routed the whole
   // 130 bps to platform_treasury in one transfer and its CREATOR/REFERRAL/HOUSE
   // constants had zero readers. The program now enforces this exact split
-  // (constants.rs + split_trade_fee in lib.rs), so these four numbers finally
+  // (constants.rs + split_trade_fee in lib.rs), so these numbers finally
   // describe behaviour instead of intent.
   //
   // `lp: 20` is real and is NOT paid out during bonding — the curve IS the
@@ -237,11 +335,12 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
     stage: "bonding",
     label: "Bonding curve",
     totalBps: 130, // 1.30%
-    split: { creator: 50, referral: 10, house: 50, lp: 20 },
+    split: { creator: 50, referral: 10, house: 60, lp: 20 },
+    referralInsideCreator: true,
   },
   // ── BONDING CURVE, ROBINHOOD / EVM — founder-locked 2026-09-06 ──
-  // 0.60 creator / 0.20 LP / 0.10 referral / 0.40 house = 1.30%. Same total as Solana, a
-  // DIFFERENT split, and that is deliberate rather than drift.
+  // 0.70 creator (0.10 of it delegable) / 0.20 LP / 0.40 house = 1.30%. Same
+  // total as Solana, a DIFFERENT split, and that is deliberate rather than drift.
   //
   // ⚠️ WHY THIS TIER HAD TO EXIST. Without it every Robinhood disclosure read
   // CREATOR_FEE_LABEL — the SOLANA constant — and understated the creator by
@@ -249,12 +348,10 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
   // chains that pay differently, so the tier is the fix and the chain-aware
   // helpers below are how surfaces reach it.
   //
-  // A REAL REFERRAL LEG, CARVED OUT OF THE CREATOR'S LEG. This block used to say
-  // the EVM split had no such carve-out and that `referral: 0` was "a real zero,
-  // not an unfilled placeholder". That is no longer true: SigmaBondingCurve
-  // declares REFERRAL_FEE_BPS = 10 and credits claimable[referrer] on every
-  // trade. The 10 bps came OUT of the creator's leg (70 -> 60); treasury is
-  // whole at 40 and the trader's total never moved.
+  // A REAL REFERRAL SLICE, CARVED OUT OF THE CREATOR'S LEG. This block used to
+  // say the EVM split had no such carve-out and that `referral: 0` was "a real
+  // zero, not an unfilled placeholder". That is no longer true: the curve
+  // declares REFERRAL_FEE_BPS = 10 and pays it out of the creator's 70.
   //
   // ⚠️ THIS BLOCK SAID THE OPPOSITE — "carved out of treasury (40 -> 30)" —
   // three lines above a row whose house is 40. That was the model the contract
@@ -262,22 +359,33 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
   // is never touched by the referral on any contract (spec §0.1); a 30 written
   // here would have been copied into the next fee surface as Sigma's number.
   //
-  // Where the slice lands when it cannot be paid is the contract's call
-  // (_routeFee), and the two cases differ: a SELF-referral returns it to the
-  // creator it was carved from, so the trader gains nothing; NO referrer folds
-  // it to treasury via the remainder. §1.6 moves that second case to the
-  // creator with the launch referral (unset → the creator keeps the whole
-  // cut); this row follows the contract as written until that lands.
+  // ⚠️ `creator` IS 70 HERE, NOT 60, AND THAT IS THE §1.6 CHANGE.
+  // Under the retired PER-TRADE referrer the creator really did receive only
+  // 60 on every referred trade and the slice went to whichever address the
+  // TRADER named — so 60 was the creator's honest expectation. The launch
+  // referral makes the partner the CREATOR's one-time choice: name nobody (the
+  // overwhelmingly common case) and the whole 70 is theirs. A row that still
+  // said 60 would understate a Robinhood creator's own leg by 10 bps on every
+  // disclosure, which is the same class of defect this tier was added to fix.
+  // The contract keeps its two constants (CREATOR 60 + REFERRAL 10 = this 70);
+  // `referralInsideCreator` is how one row describes both.
+  //
+  // Where the slice lands when there is no partner is the contract's call
+  // (_routeFee): it folds into the CREATOR's cut, never into Sigma's — the
+  // one behaviour §1.6 changed on this chain beyond retiring the per-trade
+  // `referrer` parameter (kept in the ABI, ignored on the curve; SigmaPool
+  // keeps its own).
   //
   // Enforced on chain by contracts/evm/SigmaBondingCurve.sol, whose constructor
-  // asserts the same four numbers sum to 130. This table mirrors that contract;
+  // asserts its own constants sum to 130. This table mirrors that contract;
   // it does not drive it.
   bonding_evm: {
     id: "bonding_evm",
     stage: "bonding",
     label: "Bonding curve · Robinhood",
     totalBps: 130, // 1.30%
-    split: { creator: 60, referral: 10, house: 40, lp: 20 },
+    split: { creator: 70, referral: 10, house: 40, lp: 20 },
+    referralInsideCreator: true,
   },
   // ── POST-GRADUATION AMM, ROBINHOOD / EVM ──
   // 0.60 creator / 0.20 lp / 0.10 referral / 0.40 house = 1.30%. Total, LP share
@@ -296,8 +404,21 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
   // slice to the creator it was carved from (so there is nothing to gain), and
   // only address(0) — no referrer at all — lands in house via the remainder.
   //
-  // Enforced by contracts/evm/SigmaPool.sol, whose constructor asserts the same
-  // four numbers sum to 130. This table mirrors the contract, not vice versa.
+  // ⚠️ `creator` IS 70 HERE, NOT 60, AND IT IS THE GROSS CUT — same correction
+  // bonding_evm already carries, now applied to the pool it mirrors. The row
+  // read 60 with the slice BESIDE it, which is the contract's own encoding
+  // (CREATOR_FEE_BPS 60 + REFERRAL_FEE_BPS 10) but NOT the shape this table
+  // publishes. Under that shape an unreferred swap folded the slice into HOUSE,
+  // so the fee popover quoted creator 0.60% / Sigma 0.50% on the overwhelmingly
+  // common path while SigmaPool._routeFee pays creator 0.70% / Sigma 0.40%.
+  // `referralInsideCreator` is how one row describes both numbers, and it is
+  // the same flag, with the same meaning, as the two bonding tiers above:
+  // creator + house + lp === totalBps, and HOUSE IS 40 EITHER WAY.
+  //
+  // Enforced by contracts/evm/SigmaPool.sol, whose constructor asserts its four
+  // numbers (the NET creator 60 among them) sum to 130. This table mirrors the
+  // contract, not vice versa — it just states the creator's leg gross, because
+  // the gross figure is the one a creator is quoted.
   //
   // NO LARGE-CAP CLIFF ENTRY. The $15M tier is Solana-only today: the EVM pool
   // has no large_cap flag and charges one rate at every size. When that
@@ -307,18 +428,41 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
     stage: "dex",
     label: "AMM · Robinhood",
     totalBps: 130, // 1.30%
-    split: { creator: 60, referral: 10, house: 40, lp: 20 },
+    split: { creator: 70, referral: 10, house: 40, lp: 20 },
     minMarketCapUsd: GRADUATION_MARKET_CAP_USD,
+    referralInsideCreator: true,
   },
+  // ── POST-GRADUATION AMM, SOLANA (TIER 1, $69K–$15M) ──
+  // 0.50 creator (0.10 of it delegable) / 0.20 LP / 0.60 house = 1.30%.
+  //
+  // ⚠️ SAME CORRECTION AS dex_evm, AND THE SAME 10 BPS. `creator` read 40 with
+  // the slice beside it — sigma-dex's own encoding (STD_CREATOR_FEE_BPS 40 +
+  // STD_REFERRAL_FEE_BPS 10) — so an unreferred swap folded the slice into
+  // house and the popover quoted creator 0.40% / Sigma 0.70%. The DEX program
+  // pays Sigma STD_HOUSE_FEE_BPS = 60 and nothing else, on every trade,
+  // attributed or not; the unattributed slice goes back to the creator's 50.
+  // A row that still said 40 overstated Sigma by 10 bps and understated the
+  // creator by 10 on the common path — the retired fold, one venue over.
+  //
+  // THE SLICE IS THE CREATOR'S OPTIONAL TEAM WALLET, never an extra charge: the
+  // trader pays 1.30% with or without one, and Sigma's 60 is untouched by it
+  // (spec §0.1). Hence `referralInsideCreator` — creator + house + lp === 130.
   dex_standard: {
     id: "dex_standard",
     stage: "dex",
     label: "DEX · $69K–$15M",
     totalBps: 130, // 1.30%
-    split: { creator: 40, referral: 10, house: 60, lp: 20 },
+    split: { creator: 50, referral: 10, house: 60, lp: 20 },
     minMarketCapUsd: GRADUATION_MARKET_CAP_USD,
     maxMarketCapUsd: DEX_LARGE_TIER_MARKET_CAP_USD,
+    referralInsideCreator: true,
   },
+  // NO `referralInsideCreator` HERE, AND IT IS NOT AN OVERSIGHT. Past the cliff
+  // the referral is a real 0, so there is no slice to be inside anything: the
+  // flag would change no rendered figure (the fold adds 0) while claiming a
+  // carve-out that does not exist, and verify:fees §1 — which requires
+  // `0 < referral < creator` on every flagged tier — would fail. Four legs or
+  // three, this tier renders creator 5 / house 5 / lp 20 either way.
   dex_large: {
     id: "dex_large",
     stage: "dex",
@@ -384,26 +528,48 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
 
 /** BONDING CURVE / PRESALE */
 export const TRADE_FEE_BPS = FEE_TIERS.bonding.totalBps; // 130 · 1.30%
+/** The creator's WHOLE bonding leg, including the 10 bps they may delegate to
+ *  a launch referral partner. Mirrors the launchpad's CREATOR_FEE_BPS. */
 export const CREATOR_FEE_BPS = FEE_TIERS.bonding.split.creator; // 50 · 0.50%
+/** The launch referral slice — part of CREATOR_FEE_BPS above, never beside it
+ *  (§1.6). Mirrors the launchpad's REFERRAL_FEE_BPS. */
 export const REFERRAL_FEE_BPS = FEE_TIERS.bonding.split.referral; // 10 · 0.10%
-export const HOUSE_FEE_BPS = FEE_TIERS.bonding.split.house; // 50 · 0.50%
+/** Sigma's bonding leg. Mirrors the launchpad's TREASURY_FEE_BPS, which went
+ *  50 → 60 with §1.6 WITHOUT changing Sigma's take: it was 50 plus the 10 it
+ *  held for a referral programme that never paid out. */
+export const HOUSE_FEE_BPS = FEE_TIERS.bonding.split.house; // 60 · 0.60%
 /** LP's share of the bonding fee. Accrued on chain, paid into the pool at
  *  graduation — never paid out mid-bonding. */
 export const LP_FEE_BPS = FEE_TIERS.bonding.split.lp; // 20 · 0.20%
 /** @deprecated use REFERRAL_FEE_BPS — kept for back-compat. */
 export const AFFILIATE_FEE_BPS = REFERRAL_FEE_BPS; // 10
-/** House's GROSS share before the referral carve-out (house + referral).
- *  Matches what the treasury actually receives today, because the referral
- *  programme is not live and its leg is held in the treasury — see the note in
- *  programs/sigma-launchpad/src/constants.rs. */
-export const PLATFORM_FEE_BPS = HOUSE_FEE_BPS + REFERRAL_FEE_BPS; // 60 · 0.60%
-/** House's NET take once referrals ship and the 0.10% is paid out. */
-export const PLATFORM_NET_FEE_BPS = HOUSE_FEE_BPS; // 50 · 0.50%
+/** What the treasury receives on a bonding trade. 0.60%.
+ *
+ *  ⚠️ IT IS `HOUSE_FEE_BPS` NOW, NOT `HOUSE + REFERRAL`. The old expression
+ *  was right for the old model — the 10 bps sat in the treasury waiting for a
+ *  referral programme — and it produced the same 60 by adding 50 + 10. Under
+ *  §1.6 the referral comes out of the CREATOR's leg, so adding it here would
+ *  present 10 bps of the creator's money as Sigma revenue and print 0.70%. */
+export const PLATFORM_FEE_BPS = HOUSE_FEE_BPS; // 60 · 0.60%
+/** House's NET take. IDENTICAL to PLATFORM_FEE_BPS, and now identical BY
+ *  CONSTRUCTION rather than by coincidence: no referral is ever paid out of
+ *  Sigma's leg, on either chain, so there is no gross/net distinction left to
+ *  draw. Both names are kept because surfaces import both. */
+export const PLATFORM_NET_FEE_BPS = HOUSE_FEE_BPS; // 60 · 0.60%
 
 /** DEX · $69K–$15M (standard tier) */
 export const DEX_TRADE_FEE_BPS = FEE_TIERS.dex_standard.totalBps; // 130 · 1.30%
-export const DEX_CREATOR_FEE_BPS = FEE_TIERS.dex_standard.split.creator; // 40 · 0.40%
+/** The creator's WHOLE Tier-1 AMM leg, including the 10 bps they may delegate
+ *  to a team wallet — the figure sigma-dex pays a creator who named nobody.
+ *
+ *  ⚠️ IT IS 50 NOW, NOT 40. It read `STD_CREATOR_FEE_BPS` (40), the program's
+ *  constant NET of the slice, so every surface importing it quoted the
+ *  delegated figure to creators who had delegated nothing. */
+export const DEX_CREATOR_FEE_BPS = FEE_TIERS.dex_standard.split.creator; // 50 · 0.50%
+/** The team-wallet slice — part of DEX_CREATOR_FEE_BPS above, never beside it.
+ *  Mirrors sigma-dex's STD_REFERRAL_FEE_BPS. */
 export const DEX_REFERRAL_FEE_BPS = FEE_TIERS.dex_standard.split.referral; // 10 · 0.10%
+/** Sigma's Tier-1 AMM leg — STD_HOUSE_FEE_BPS, whole, attributed or not. */
 export const DEX_HOUSE_FEE_BPS = FEE_TIERS.dex_standard.split.house; // 60 · 0.60%
 export const DEX_LP_FEE_BPS = FEE_TIERS.dex_standard.split.lp; // 20 · 0.20%
 /** @deprecated DEX no longer pays trader cashback in the master model. */
@@ -431,22 +597,24 @@ export function feeLabel(bps: number): string {
 export const TRADE_FEE_LABEL = feeLabel(TRADE_FEE_BPS); // "1.30%"
 export const CREATOR_FEE_LABEL = feeLabel(CREATOR_FEE_BPS); // "0.50%"
 export const REFERRAL_FEE_LABEL = feeLabel(REFERRAL_FEE_BPS); // "0.10%"
-export const HOUSE_FEE_LABEL = feeLabel(HOUSE_FEE_BPS); // "0.50%"
+export const HOUSE_FEE_LABEL = feeLabel(HOUSE_FEE_BPS); // "0.60%"
 export const PLATFORM_FEE_LABEL = feeLabel(PLATFORM_FEE_BPS); // "0.60%"
 export const AFFILIATE_FEE_LABEL = feeLabel(AFFILIATE_FEE_BPS); // "0.10%"
-export const PLATFORM_NET_FEE_LABEL = feeLabel(PLATFORM_NET_FEE_BPS); // "0.50%"
+export const PLATFORM_NET_FEE_LABEL = feeLabel(PLATFORM_NET_FEE_BPS); // "0.60%"
 /** LP's bonding-curve share as copy. */
 export const LP_FEE_LABEL = feeLabel(LP_FEE_BPS); // "0.20%"
 
 /** DEX labels. `DEX_TRADE_FEE_LABEL` is the standard (first) DEX tier. */
 export const DEX_TRADE_FEE_LABEL = feeLabel(DEX_TRADE_FEE_BPS); // "1.30%"
-export const DEX_PLATFORM_NET_FEE_LABEL = feeLabel(DEX_HOUSE_FEE_BPS); // "0.50%"
+export const DEX_PLATFORM_NET_FEE_LABEL = feeLabel(DEX_HOUSE_FEE_BPS); // "0.60%"
 export const DEX_LP_FEE_LABEL = feeLabel(DEX_LP_FEE_BPS); // "0.20%"
-/** Creator's share of a POST-GRADUATION swap. Distinct from
+/** Creator's WHOLE share of a POST-GRADUATION swap. Distinct from
  *  CREATOR_FEE_LABEL, which is the bonding-curve share — conflating the two
  *  is why a dashboard line about locked graduation liquidity quoted the
- *  bonding number. */
-export const DEX_CREATOR_FEE_LABEL = feeLabel(DEX_CREATOR_FEE_BPS); // "0.40%"
+ *  bonding number. Includes the optional team-wallet slice, for the same
+ *  reason CREATOR_FEE_LABEL does: delegating is the creator's own choice and
+ *  most make it for nobody. */
+export const DEX_CREATOR_FEE_LABEL = feeLabel(DEX_CREATOR_FEE_BPS); // "0.50%"
 export const DEX_AFFILIATE_FEE_LABEL = feeLabel(DEX_REFERRAL_FEE_BPS); // "0.10%"
 export const DEX_LARGE_TRADE_FEE_LABEL = feeLabel(DEX_LARGE_TRADE_FEE_BPS); // "0.30%"
 
@@ -615,36 +783,60 @@ export function bondingTierFor(chain?: FeeChain | null): FeeTier {
  * CREATOR_FEE_LABEL / HOUSE_FEE_LABEL constants below are the SOLANA numbers
  * and are correct only for a Solana launch. */
 
-/** "0.50%" on Solana, "0.60%" on Robinhood — the EVM creator leg funds that
- *  chain's referral (70 -> 60), which is why the two differ by 10 rather than
- *  the 20 they did before creator-pays. */
+/** The creator's WHOLE leg: "0.50%" on Solana, "0.70%" on Robinhood.
+ *
+ *  ⚠️ IT INCLUDES THE 10 BPS THEY MAY DELEGATE (§1.6), and that is the honest
+ *  number for this label: naming a partner is the creator's own choice, made
+ *  once at creation, and most launches name nobody — so a label net of the
+ *  slice would understate what the median creator is paid. A surface that
+ *  needs the split prints `creatorNetFeeLabelFor` + `referralFeeLabelFor`
+ *  beside it; the create form's referral field does exactly that.
+ *
+ *  This said "0.60% on Robinhood" while the per-trade referrer was live,
+ *  which was correct then — see the bonding_evm block. */
 export function creatorFeeLabelFor(chain?: FeeChain | null): string {
   return feeLabel(bondingTierFor(chain).split.creator);
 }
+/** The launch referral slice: "0.10%" on both chains (§1.6). Zero on a tier
+ *  that has no launch referral, so a caller cannot print the DEX's per-trade
+ *  leg as if a creator had delegated it. */
+export function referralFeeLabelFor(chain?: FeeChain | null): string {
+  return feeLabel(launchReferralBpsFor(chain));
+}
+/** The launch referral slice in bps — 10 while the tier carries one, else 0. */
+export function launchReferralBpsFor(chain?: FeeChain | null): number {
+  const t = bondingTierFor(chain);
+  return t.referralInsideCreator ? t.split.referral : 0;
+}
+/** What the CREATOR keeps once a partner is named: "0.40%" on Solana, "0.60%"
+ *  on Robinhood. Only meaningful beside `referralFeeLabelFor` — the pair is
+ *  the creator's own leg divided, never a new fee. */
+export function creatorNetFeeLabelFor(chain?: FeeChain | null): string {
+  return feeLabel(
+    bondingTierFor(chain).split.creator - launchReferralBpsFor(chain)
+  );
+}
 /** Sigma's take at the BONDING stage: "0.60%" on Solana, "0.40%" on Robinhood.
+ *  The same two figures this printed before §1.6 — Sigma's take did not move.
  *
- *  ⚠️ THE OLD RATIONALE WAS FALSE ON BOTH HALVES. It read "house + referral,
- *  since the referral leg is held in treasury on Solana and does not exist on
- *  EVM" and added the referral unconditionally. EVM has a referral leg now, and
- *  under creator-pays that leg is carved out of the CREATOR's share on both
- *  chains — so adding it everywhere presented 10 bps of the creator's money as
- *  Sigma revenue.
+ *  ⚠️ IT IS `split.house` ALONE NOW, ON BOTH CHAINS. This used to add the
+ *  referral leg on Solana, with a careful rationale: the leg was DORMANT there,
+ *  routed to the treasury by `split_trade_fee` because no curve-side payout
+ *  existed, so those 10 bps really were Sigma's. That is over — the launchpad
+ *  declares TREASURY_FEE_BPS = 60 and pays the referral out of the creator's
+ *  leg or not at all (§1.6). The addition would now double-count 10 bps and
+ *  print 0.70%, presenting the creator's money as Sigma revenue.
  *
- *  The leg counts here only while it is DORMANT. On the Solana curve
- *  `split_trade_fee` routes it to the treasury because no curve-side referral
- *  payout exists yet, so those 10 bps really are Sigma's today and belong in
- *  this number. On the EVM curve SigmaBondingCurve credits claimable[referrer]
- *  per trade, so they are not.
+ *  ⚠️ A DUPLICATE OF THIS RULE LIVES IN src/lib/launchpad/badges.ts
+ *  (`sigmaBpsFor`, which goldHourFeeLabelFor and verify-badges read). It still
+ *  adds the Solana referral and must drop that term for the same reason.
  *
  *  Scope is the bonding stage by construction: every caller passes a chain and
  *  nothing else (chains/route.ts, LaunchCreateInline), and all of them describe
  *  what a creator will pay on a launch they are about to make. A graduated DEX
  *  pool reaches its numbers through resolveFeeTier, not through here. */
 export function platformFeeLabelFor(chain?: FeeChain | null): string {
-  const t = bondingTierFor(chain);
-  // Matches bondingTierFor's own default: absent/unknown chain means Solana.
-  const referralIsDormant = chain !== "robinhood";
-  return feeLabel(t.split.house + (referralIsDormant ? t.split.referral : 0));
+  return feeLabel(bondingTierFor(chain).split.house);
 }
 /** "0.20%" on both today, but read it from the tier rather than assuming. */
 export function lpFeeLabelFor(chain?: FeeChain | null): string {
@@ -665,9 +857,17 @@ export interface FeeRecipientsBps {
    *  curve when the coin's Cashback toggle is on"; nothing implements cashback
    *  and computeTradeFeesForTier no longer moves the leg. */
   creator: number;
-  /** Referrer/affiliate. Folded into `house` when the trade is unreferred. */
+  /** The referral, as ACTUALLY PAID on this trade — unlike FeeSplitBps.referral
+   *  this is never inside `creator`. On every tier that has a creator (bonding
+   *  AND both AMMs) it was taken out of the creator's leg above and is 0 when
+   *  nobody is named, leaving the creator whole; on `nonplatform_*` it is its
+   *  own leg and is 0 when unattributed, having folded into `house`. Every
+   *  field here sums to `totalBps` in both cases. */
   referral: number;
-  /** House — the Sigma platform. */
+  /** House — the Sigma platform. On every tier that has a creator it is the
+   *  same number with and without a referral, on both chains and at both
+   *  stages: the team-wallet slice never touches Sigma's leg. This said
+   *  "on a bonding tier", which read as a licence for the AMM to differ. */
   house: number;
   /** Liquidity providers. Same correction as FeeSplitBps.lp above: not
    *  DEX-only, the bonding tiers carry 20 bps. */
@@ -693,9 +893,20 @@ export interface TradeFeeBreakdown {
 }
 
 export interface ComputeTradeFeesOptions {
-  /** True when the trade is attributed to a referrer, so the referral share
-   *  goes to them instead of folding into the House. Defaults to true so the
-   *  canonical published split is shown. */
+  /** Is there a referral to pay?
+   *
+   *  Every tier with a creator (`referralInsideCreator` — both bonding tiers,
+   *  both AMM tiers): a team wallet is named, so the slice comes out of the
+   *  creator's leg instead of staying with them. The House is the same either
+   *  way — pass `false` for the unnamed case, which is most trades.
+   *
+   *  `nonplatform_*`: the trade is attributed to a referrer, so the referral
+   *  leg goes to them instead of folding into the House.
+   *
+   *  ⚠️ THIS DESCRIBED THE DEX TIERS AS THE FOLDING CASE. They are not, on
+   *  either chain — see `FeeTier.referralInsideCreator`.
+   *
+   *  Defaults to true so the canonical published split is shown. */
   hasReferrer?: boolean;
   /** Bonding curve ONLY: whether the coin's per-coin Cashback toggle is on.
    *  It moves NO money — no program pays cashback, so the creator's share stays
@@ -707,19 +918,37 @@ export interface ComputeTradeFeesOptions {
   marketCapUsd?: number | null;
 }
 
-/** Compute the full fee split for a trade at a given tier. Applies the
- *  referral carve-out (referral → house when unreferred). The cashback toggle
- *  moves nothing: no program pays cashback, so the creator leg is always the
- *  creator's. */
+/** Compute the full fee split for a trade at a given tier. Applies whichever
+ *  referral rule the tier carries (see `FeeTier.referralInsideCreator`). The
+ *  cashback toggle moves nothing: no program pays cashback, so the creator leg
+ *  is always the creator's. */
 export function computeTradeFeesForTier(
   tier: FeeTier,
   { hasReferrer = true, cashbackEnabled = false }: ComputeTradeFeesOptions = {}
 ): TradeFeeBreakdown {
   const s = tier.split;
 
-  // Referral folds into the House when the trade is unreferred.
+  // ── TWO RULES, AND THE TIER SAYS WHICH ──
+  // Slice inside the creator (`referralInsideCreator` — both bonding tiers AND
+  // both AMM tiers): the slice is part of the CREATOR's leg, so it moves
+  // between the creator and their team wallet and the House never sees it.
+  // That is the invariant both chains enforce — Sigma's leg is a function of
+  // the fee alone — and the breakdown has to show the same thing or a fee
+  // popover would claim the team wallet was paid by Sigma.
+  //
+  // Leg of its own (`nonplatform_*`): the slice folds into the House when the
+  // trade is unattributed, because there is no creator leg to fold it back
+  // into — Sigma is routing a pair it did not launch.
+  //
+  // ⚠️ THE BRANCH IS UNCHANGED; WHAT MOVED IS THE DATA. The AMM tiers used to
+  // take the `else` path, so an unreferred swap added the slice to `house` and
+  // understated the creator by 10 bps on both chains. They now declare the
+  // flag and a GROSS creator leg, which is the shape the programs actually
+  // pay. Fixing it here instead — by special-casing a list of tier ids — is
+  // what the flag exists to prevent (see its docblock).
+  const insideCreator = tier.referralInsideCreator === true;
   const referral = hasReferrer ? s.referral : 0;
-  let house = hasReferrer ? s.house : s.house + s.referral;
+  let house = insideCreator ? s.house : hasReferrer ? s.house : s.house + s.referral;
 
   // ⚠️ CASHBACK IS NOT PAID BY ANY PROGRAM, SO IT IS NOT SHOWN AS A SPLIT.
   //
@@ -743,7 +972,10 @@ export function computeTradeFeesForTier(
   // `cashbackEnabled` is still accepted and still surfaces on the FEATURE list;
   // what it no longer does is move money on a screen where none moves on chain.
   const cashbackApplies = false;
-  const creator = s.creator;
+  // On a launch-referral tier the partner's slice comes OUT of this number, so
+  // the rows still add up to the total; on a per-trade-referrer tier the
+  // creator's leg is untouched by attribution.
+  const creator = insideCreator ? s.creator - referral : s.creator;
   const cashback = 0;
 
   const recipients: FeeRecipientsBps = {

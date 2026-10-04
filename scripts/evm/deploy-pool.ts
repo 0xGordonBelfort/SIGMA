@@ -101,12 +101,26 @@ async function main() {
   console.log(`  launchpad          ${launchpad}`);
   console.log(`  creator            ${creator}  (provenance; the fee recipient comes from the market)`);
   console.log(`  treasury           ${treasury}`);
+  // ⚠️ THREE LEGS, NOT FOUR, AND THE SLICE IS INSIDE THE CREATOR'S.
+  // This printed "creator · LP · referral · house" as four addends and
+  // "creator keeps their full creator+referral". Both were right while
+  // dex_evm stated the creator leg NET of the slice (60). The tier now states
+  // the GROSS 70 (`referralInsideCreator`, matching what SigmaPool actually
+  // pays an unreferred swap), so the four-addend line summed to 1.40 against
+  // its own 1.30% headline and the "full" figure read 0.80. An operator reads
+  // this banner holding the private key, at the one step that cannot be
+  // undone — which is the reason this script derives from the tier at all.
   console.log(
-    `  swap fee           ${feeLabel(POOL_TIER.totalBps)}  (${leg(SPLIT.creator)} creator · ${leg(SPLIT.lp)} LP · ${leg(SPLIT.referral)} referral · ${leg(SPLIT.house)} house)`
+    `  swap fee           ${feeLabel(POOL_TIER.totalBps)}  (${leg(SPLIT.creator)} creator · ${leg(SPLIT.lp)} LP · ${leg(SPLIT.house)} house)`
   );
-  console.log(`                     referral is carved from the CREATOR's leg, not Sigma's`);
   console.log(
-    `                     no referrer → folds to house (${leg(SPLIT.house + SPLIT.referral)}) · self-referral → back to creator (${leg(SPLIT.creator + SPLIT.referral)})`
+    `                     the ${leg(SPLIT.referral)} team-wallet slice is carved from the CREATOR's ${leg(SPLIT.creator)}, not Sigma's`
+  );
+  console.log(
+    `                     no team wallet → creator keeps their full ${leg(SPLIT.creator)} · self-referral → the same ${leg(SPLIT.creator)} · delegated → ${leg(SPLIT.creator - SPLIT.referral)} + ${leg(SPLIT.referral)}`
+  );
+  console.log(
+    `                     house is ${leg(SPLIT.house)} in EVERY referrer state — Sigma never takes the slice`
   );
   console.log(`  seed liquidity     LOCKED forever — no path burns the seed shares`);
   console.log(`  LP rewards         swap fee only; no protocol-margin subsidy exists`);

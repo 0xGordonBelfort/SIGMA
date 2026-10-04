@@ -357,19 +357,67 @@ const SOLANA_SPLIT = {
 for (const [k, v] of Object.entries(SOLANA_SPLIT)) {
   ok(v >= 0n, `Solana ${k} bps was parsed out of constants.rs (${v})`);
 }
+// ⚠️ THREE LEGS ON SOLANA, FOUR ON THE EVM — AND THAT IS NOT AN INCONSISTENCY.
+// Both chains charge the same 1.30% and both carve the referral out of the
+// creator. They differ only in how the creator leg is SPELLED: constants.rs
+// declares CREATOR_FEE_BPS = 50 as the leg NET of a 10 bps slice that lives
+// inside it, so the referral must NOT appear beside it (50+10+20+60 = 140, the
+// same 10 bps counted twice). SigmaBondingCurve.sol declares the leg as two
+// constants that sum to its 70, so there the four-term sum is the right one.
+//
+// This mirrors the program's own compile-time assert — constants.rs:147,
+// `CREATOR_FEE_BPS + LP_FEE_BPS + TREASURY_FEE_BPS == TRADE_FEE_BPS` — rather
+// than inventing a shape the program never asserts. The old four-term form was
+// the arithmetic of the retired model, where the referral was taken out of
+// SIGMA's share and a 50 bps treasury balanced the books; §1.6 moved the slice
+// to the creator and the treasury became the honest 60 it had always collected.
 check(
-  "Solana creator+referral+lp+treasury == TRADE_FEE_BPS",
-  SOLANA_SPLIT.creator + SOLANA_SPLIT.referral + SOLANA_SPLIT.lp + SOLANA_SPLIT.treasury,
+  "Solana creator+lp+treasury == TRADE_FEE_BPS (the referral is a slice of the creator)",
+  SOLANA_SPLIT.creator + SOLANA_SPLIT.lp + SOLANA_SPLIT.treasury,
   SOLANA_SPLIT.total
 );
+// The slice is still PINNED, just not as a leg: it has to fit inside the leg it
+// is carved from, which is the program's second compile-time assert
+// (constants.rs:155) and what makes "a slice of the creator" a checkable claim
+// rather than a sentence. Without this, the three-term sum above would stay
+// green with REFERRAL_FEE_BPS set to anything at all.
+ok(
+  SOLANA_SPLIT.referral > 0n && SOLANA_SPLIT.referral < SOLANA_SPLIT.creator,
+  `and the Solana referral slice fits inside the creator leg (${SOLANA_SPLIT.referral} < ${SOLANA_SPLIT.creator} bps)`
+);
+// THE TWO CHAINS' LEGS DIFFER BY DESIGN; THE TOTAL DOES NOT. Each chain's
+// creator leg is the figure its OWN declaration spells: on Solana
+// CREATOR_FEE_BPS is already the whole leg (the slice lives inside it), on the
+// EVM it is the leg net of the slice and the leg is the pair's sum. Written out
+// so the asymmetry is a pinned fact rather than a thing a reader has to
+// re-derive — and so a "harmonisation" that moved one chain's leg to look like
+// the other's has to come through this check.
+const SOL_CREATOR_LEG = SOLANA_SPLIT.creator; // 50 — the slice is carved from inside it
+const EVM_CREATOR_LEG = EVM_SPLIT.creator + EVM_SPLIT.referral; // 60 + 10 = 70
+check("both chains charge the same 1.30% total", SOLANA_SPLIT.total, EVM_SPLIT.total);
+ok(
+  SOL_CREATOR_LEG === 50n &&
+    SOLANA_SPLIT.treasury === 60n &&
+    EVM_CREATOR_LEG === 70n &&
+    EVM_SPLIT.treasury === 40n,
+  "Solana is creator 50 / LP 20 / Sigma 60; Robinhood is creator 70 / LP 20 / Sigma 40 — same total, different splits",
+  `got Solana creator-leg ${SOL_CREATOR_LEG} / Sigma ${SOLANA_SPLIT.treasury}, ` +
+    `EVM creator-leg ${EVM_CREATOR_LEG} / Sigma ${EVM_SPLIT.treasury}`
+);
+// AND ON BOTH CHAINS THE SLICE COMES OUT OF THE CREATOR, NEVER OUT OF SIGMA:
+// the leg plus LP plus Sigma is the total with the slice counted ONCE, which is
+// false the moment a chain starts funding the referral from the treasury.
+check("Solana: creator leg + LP + Sigma == total", SOL_CREATOR_LEG + SOLANA_SPLIT.lp + SOLANA_SPLIT.treasury, SOLANA_SPLIT.total);
+check("Robinhood: creator leg + LP + Sigma == total", EVM_CREATOR_LEG + EVM_SPLIT.lp + EVM_SPLIT.treasury, EVM_SPLIT.total);
 
 // Rounding dust: the contract computes creator, lp and referral, then gives
 // treasury the remainder, so no wei can be stranded. That ordering is also what
 // stops the referral being an ADDITION to the fee — the total cannot grow past
-// TRADE_FEE_BPS no matter what the legs do. What makes it a CARVE-OUT rather
-// than merely a bounded leg is the FOLD, pinned below: with no referrer the leg
-// returns to treasury instead of being paid out. Both are proved here, because
-// the sentence is only true if both hold.
+// TRADE_FEE_BPS no matter what the legs do. What makes it a CARVE-OUT OF THE
+// CREATOR rather than merely a bounded leg is the FOLD, pinned below: with no
+// partner named, the slice returns to the CREATOR leg it was carved from, never
+// to the treasury remainder. Both are proved here, because the sentence is only
+// true if both hold.
 console.log("\n5. FEE ROUTING — no wei stranded by integer division");
 {
   // ⚠️ THE PROPERTY IS IN THE CONTRACT, NOT IN THIS LOOP.
@@ -397,49 +445,116 @@ console.log("\n5. FEE ROUTING — no wei stranded by integer division");
   );
   // ⚠️ THE FOLD, PINNED — AND IT WAS NOT, UNTIL THIS LINE. Deleting
   // `referralCut = 0` from _routeFee leaves every other check in this section
-  // green, while 10 bps of every no-referrer trade is credited to address(0)
-  // and treasury silently drops from 40/130 to 30/130. The remainder form above
-  // cannot see it: the legs still sum, they are just paid to the wrong place.
-  // The carve-out claim at the top of this section is true ONLY because of this
-  // conditional, so the conditional is named rather than assumed.
-  // ⚠️ TWO DESTINATIONS NOW, SO TWO PINS. This was a single regex over
-  // `if (referrer == address(0) || referrer == msg.sender) { referralCut = 0; }`
-  // and a message saying both cases "fold back to treasury". Creator-pays split
-  // them: a self-referral returns the leg to the CREATOR it was carved from,
-  // and only an absent referrer reaches treasury. Pinning them together would
-  // now assert something false, and pinning only one would leave the other
-  // deletable without a gate noticing.
+  // green, while 10 bps of every unreferred trade is credited to address(0).
+  // The remainder form above cannot see it: the legs still sum, they are just
+  // paid to the wrong place. The carve-out claim at the top of this section is
+  // true ONLY because of this conditional, so the conditional is named rather
+  // than assumed.
+  //
+  // ⚠️ ONE DESTINATION NOW, SO ONE PIN — AND IT IS THE CREATOR.
+  // This pinned the LITERAL SOURCE TEXT of two branches §1.6 deleted:
+  // `if (referrer == msg.sender) { creatorCut += referralCut; referralCut = 0; }`
+  // and `} else if (referrer == address(0)) { referralCut = 0; }`, over a
+  // per-trade `referrer` argument that no longer routes anything. Both regexes
+  // match nothing now, so both were red — the right shape for a gate whose
+  // subject was removed, but a gate that merely goes red teaches nothing. These
+  // pin the shape that IS there: the partner read from STORAGE, and the slice
+  // folding into the creator leg when none was named.
+  //
+  // The storage read is half the property. A per-trade argument could route the
+  // creator's slice to a wallet the creator never chose; `referralWallet[token]`
+  // is set once by the creator through setLaunchReferral and cannot be passed
+  // in. If that line ever became a parameter again, the retired defect would be
+  // back with every other check in this section still green.
   ok(
-    /if \(referrer == msg\.sender\) \{\s*creatorCut \+= referralCut;\s*referralCut = 0;/.test(
-      routeFee
-    ),
-    "a SELF-REFERRAL returns the leg to the creator, not to treasury"
+    /address partner = referralWallet\[m\.token\];/.test(routeFee),
+    "the partner is read from STORAGE, not taken from a trade argument"
   );
   ok(
-    /\} else if \(referrer == address\(0\)\) \{\s*referralCut = 0;/.test(routeFee),
-    "and an ABSENT referrer folds it to treasury via the remainder"
+    /if \(partner == address\(0\)\) \{\s*creatorCut \+= referralCut;\s*referralCut = 0;\s*\}/.test(
+      routeFee
+    ),
+    "and with NO PARTNER the slice folds into the CREATOR leg it was carved from"
+  );
+  // ⚠️ AND NOT INTO THE TREASURY, WHICH IS THE WHOLE OF §1.6.
+  // The fold the spec retired zeroed the slice WITHOUT the `creatorCut +=`, so
+  // the 10 bps fell through to the remainder and Sigma's leg went 40 -> 50 on
+  // every unreferred trade. Dropping the `creatorCut +=` restores exactly that,
+  // which the regex above catches only because the two statements are pinned as
+  // ONE match. So the slice may be zeroed in exactly two places, and both are
+  // named: paired with the fold, and inside Gold's hour alongside creatorCut.
+  //
+  // The second one is not slack. §1.6's hour drops the WHOLE creator leg,
+  // partner's slice included — zeroing creatorCut alone there would charge a
+  // referred market's trader 70 bps in an hour every fee surface prints as 60.
+  // A bare `referralCut = 0;` in any THIRD place is the retired fold returning.
+  {
+    const zeroings = routeFee.match(/referralCut = 0;/g)?.length ?? 0;
+    ok(zeroings === 2, `the slice is zeroed in exactly two places (${zeroings})`);
+    ok(
+      /creatorCut \+= referralCut;\s*referralCut = 0;/.test(routeFee),
+      "one of them is the fold, paired with the credit to the creator"
+    );
+    ok(
+      /creatorCut = 0;\s*referralCut = 0;/.test(routeFee),
+      "and the other is Gold's hour, which drops BOTH — nobody is paid the leg"
+    );
+  }
+  // The fold is UNCONDITIONAL on the Gold hour. creatorCut + referralCut is the
+  // same 70 bps before and after it, so the remainder is Sigma's own 40 with a
+  // partner, without one, inside the hour and outside it. A `goldRefund == 0`
+  // guard around it — which the old two-destination fold needed, because its
+  // landing places differed — would make the hour two rules again and hand
+  // Sigma the slice of a fee the trader was told was waived.
+  ok(
+    !/if \(goldRefund == 0\)/.test(routeFee),
+    "and the fold is not re-guarded on the Gold hour — one rule, not two"
   );
   ok(
     !/treasuryCut = \(fee \* TREASURY_FEE_BPS\)/.test(routeFee),
     "and is not computed by an independent division, which would"
   );
   let stranded = 0;
+  let houseMoved = 0;
   for (let fee = 1n; fee <= 5_000n; fee += 7n) {
-    const creator = (fee * EVM_SPLIT.creator) / EVM_SPLIT.total;
+    const creatorNet = (fee * EVM_SPLIT.creator) / EVM_SPLIT.total;
     const lp = (fee * EVM_SPLIT.lp) / EVM_SPLIT.total;
-    // BOTH paths, not just the carved one. Referral at 10/130 is what a
-    // REFERRED trade pays; referral forced to 0 is the FOLDED path, which is
-    // what every trade with no referrer pays — the majority of them, and the
-    // split harness-fee-split actually measures on chain. Conservation has to
-    // hold on both, and modelling only the carved path left the dominant
-    // runtime branch unswept.
-    for (const referral of [(fee * EVM_SPLIT.referral) / EVM_SPLIT.total, 0n]) {
+    const slice = (fee * EVM_SPLIT.referral) / EVM_SPLIT.total;
+    // BOTH PATHS, AND THE FOLD MUST BE MODELLED THE WAY THE CONTRACT DOES IT.
+    //
+    // ⚠️ THIS MODELLED THE RETIRED FOLD AND SO SWEPT A BRANCH THE CONTRACT NO
+    // LONGER HAS. It held `creator` at the NET 60/130 and set `referral = 0n`
+    // for the unreferred case, leaving `treasury = fee − creator − lp` to pick
+    // the slice up — 50/130. _routeFee does the opposite: on
+    // `partner == address(0)` it runs `creatorCut += referralCut;
+    // referralCut = 0;` and only THEN takes the remainder, so the creator leg
+    // is the gross 70/130 and the treasury is its own 40/130.
+    //
+    // Conservation held on the stale model — the three legs still summed to
+    // the fee — which is exactly why no assertion here noticed. So the sweep
+    // now also asserts the property the retired fold VIOLATES: Sigma's leg is
+    // the same number in both referrer states. A retired-model mirror that
+    // folds the slice to the treasury fails `houseMoved`, where it passed
+    // `stranded`.
+    const paths = [
+      { creator: creatorNet, referral: slice }, // a partner is named
+      { creator: creatorNet + slice, referral: 0n }, // none named: the fold
+    ];
+    let treasuryOf = null;
+    for (const { creator, referral } of paths) {
       const treasury = fee - creator - lp - referral;
       if (creator + lp + referral + treasury !== fee) stranded += 1;
       if (treasury < 0n) stranded += 1;
+      if (treasuryOf === null) treasuryOf = treasury;
+      else if (treasuryOf !== treasury) houseMoved += 1;
     }
   }
   check("and the parsed bps never make the remainder negative", BigInt(stranded), 0n);
+  check(
+    "and Sigma's remainder is IDENTICAL named vs unnamed — the fold moves money only inside the creator leg",
+    BigInt(houseMoved),
+    0n
+  );
 }
 
 // ── 6. Snipe tax decay ──────────────────────────────────────────────────────
@@ -540,20 +655,38 @@ console.log("\n5b. SNIPE TAX — levied on what was executed, not what was sent"
     `${buyBody.length} chars; a wrapper is ~120 and contains neither taxBps nor realTokenReserves`
   );
   // ⚠️ THE SIGNATURES, PINNED APART FROM THE BODY. The extraction above ignores
-  // parameters on purpose, which means nothing there would notice the referrer
-  // being DELETED, or reordered ahead of minTokensOut. sell() had no pin at all
-  // anywhere in the repo. Both fee legs enter through these two signatures, so
-  // both are named here — the position matters as much as the presence, because
-  // a reorder keeps the arity and changes what every caller is paying for.
+  // parameters on purpose, which means nothing there would notice the trailing
+  // address being DELETED, or reordered ahead of minTokensOut. sell() had no pin
+  // at all anywhere in the repo. Both entry points are named here — the position
+  // matters as much as the presence, because a reorder keeps the arity and
+  // changes what every caller's third word means.
+  //
+  // ⚠️ THE PARAMETER IS NAMELESS NOW, AND THAT IS THE POINT.
+  // These pinned `address referrer` and went red when §1.6 retired the per-trade
+  // referral: the slot survives for ABI and client compatibility, but the name
+  // is commented out — `address /* referrer */` — because the curve IGNORES it
+  // and a named parameter would read as a promise to honour it. `curveSrc` is
+  // comment-stripped, so what is there to match is a bare trailing `address`.
+  // Keeping the slot pinned still catches the two breaks this check existed for:
+  // deleting it (which silently changes every caller's calldata) and moving it
+  // ahead of the amount (which keeps the arity and swaps two arguments).
   ok(
-    /function buy\(\s*address token,\s*uint256 minTokensOut,\s*address referrer\s*\)/.test(curveSrc),
-    "buy() takes the referrer LAST, after minTokensOut"
+    /function buy\(\s*address token,\s*uint256 minTokensOut,\s*address\s*\)/.test(curveSrc),
+    "buy() still takes the (ignored) referrer slot LAST, after minTokensOut"
   );
   ok(
-    /function sell\(\s*address token,\s*uint256 tokensIn,\s*uint256 minQuoteOut,\s*address referrer\s*\)/.test(
+    /function sell\(\s*address token,\s*uint256 tokensIn,\s*uint256 minQuoteOut,\s*address\s*\)/.test(
       curveSrc
     ),
-    "and sell() takes it last too — the sell path routes through the same splitter"
+    "and sell() still takes it last too — same arity, same ABI, same splitter"
+  );
+  // AND THE SLOT IS UNNAMED IN THE SOURCE, which is how a reader of the ABI
+  // learns the rule the curve actually follows. A re-named `address referrer`
+  // would compile, pass both checks above, and tell every integrator the
+  // opposite of §1.6 — so the un-stripped source is checked for the name.
+  ok(
+    !/function (?:buy|sell)\([^)]*address referrer[^)]*\)/.test(evmCurveSrc),
+    "and neither signature NAMES it — the retired per-trade referrer is not re-advertised"
   );
   ok(
     /uint256 executedGross = taxBps == 0 \? charged : grossUp\(charged, taxBps\);/.test(buyBody),

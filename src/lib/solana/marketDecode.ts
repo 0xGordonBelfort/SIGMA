@@ -73,10 +73,20 @@ export interface SigmaMarketSnapshot {
    *  point for `sweep_stalled_lp_reserve` — it measures STALENESS, not age, so
    *  a market that is still trading can never be swept however old it is. */
   lastActivityAt: bigint;
-  /** Referral + treasury legs accrued across bonding (lamports), HELD rather
-   *  than paid out. Released to the treasury at graduation; swept with the LP
-   *  reserve if the market stalls. The creator's leg is the only one paid in
-   *  real time during bonding. */
+  /** The TREASURY leg accrued across bonding (lamports), HELD rather than paid
+   *  out. Released to the treasury at graduation; swept with the LP reserve if
+   *  the market stalls.
+   *
+   *  ⚠️ THE REFERRAL LEG IS NOT IN HERE, and this said "Referral + treasury".
+   *  `split_trade_fee` computes `treasury = fee − creator − lp` and the trade
+   *  handlers accrue `treasury_cut` alone (programs/sigma-launchpad/src/lib.rs);
+   *  the 10 bps team-wallet slice is paid out of the CREATOR's leg, in real
+   *  time, to the partner — or kept by the creator when none is named. Reading
+   *  this field as "referral + treasury" overstates Sigma's held revenue by the
+   *  partner's slice, which is the retired four-leg model.
+   *
+   *  The creator and referral legs are the ones paid in real time during
+   *  bonding. */
   protocolFeeReserve: bigint;
   createdAt: bigint;
   tradingStartsAt: bigint;

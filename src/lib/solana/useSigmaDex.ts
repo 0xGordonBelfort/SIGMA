@@ -205,7 +205,8 @@ export interface DexSwapOpts {
   /** Execution preferences for THIS swap. Only `priorityFeeSol` is actionable
    *  on the AMM path — see sendDexTx. */
   execution?: TradeExecutionOverrides;
-  /** Referrer SOL recipient (app-supplied). Omit → folds to House on-chain. */
+  /** Referrer SOL recipient (app-supplied). Omit → the slice stays with the
+   *  CREATOR on-chain, never with House. */
   referrer?: PublicKey | null;
 }
 
@@ -337,8 +338,15 @@ export function useSigmaDex(): UseSigmaDexApi {
       const treasury = await requireTreasury();
       const creator = pool.creator === SENTINEL ? null : new PublicKey(pool.creator);
 
-      // Self-referral folds to House on-chain (the program checks
-      // referrer == user), but don't rely on that — pass null explicitly.
+      // Self-referral folds to the CREATOR on-chain — sigma-dex checks
+      // `r.key() == user.key()` FIRST and returns `Referrer::SelfReferral`,
+      // which `compute_fees` adds to the creator leg — so passing your own
+      // address buys you nothing. Don't rely on that; pass null explicitly.
+      //
+      // ⚠️ THIS SAID "folds to House", the retired model's destination. The
+      // distinction matters: under the old fold a self-referral enriched
+      // Sigma, so the client guard protected Sigma; it now protects the
+      // CREATOR, which is whose leg the slice comes out of.
       const referrer =
         opts.referrer && !opts.referrer.equals(userPk) ? opts.referrer : null;
 

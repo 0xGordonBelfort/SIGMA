@@ -238,10 +238,19 @@ async function main(): Promise<void> {
       const mk = lpIdl.instructions.find((i) => i.name === "create_launch_marketing")!;
       eq(names.slice(0, 7), mk.accounts.slice(0, 7).map((a) => a.name), "…the first seven accounts are the marketing launch's prefix");
     }
+    // ⚠️ THE EXPECTATION IS THE SIX GOLD CODES, NOT "EVERYTHING FROM 6046 UP".
+    // An open-ended filter against a closed list makes this gate fail on the
+    // next append by ANY other pass — which is what the launch referral's
+    // appended 6052/6053 did, reporting a Gold renumbering that had not
+    // happened. Comparing the FIRST SIX keeps the property this check is
+    // actually about (Gold's codes start at 6046, in this order, with nothing
+    // inserted before or among them) and stays silent about later appends,
+    // which verify-deployed-idl-parity §B is the gate for.
     const lpErrs = (lpIdl.errors ?? []).filter((e) => e.code >= 6046).map((e) => `${e.code} ${e.name}`);
+    const goldErrs = ["6046 GoldHourOutOfRange", "6047 GoldMintNotFresh", "6048 GoldMintExtensions", "6049 GoldMarket", "6050 GoldAccountsMissing", "6051 GoldQuoteMarketUnsupported"];
     eq(
-      lpErrs,
-      ["6046 GoldHourOutOfRange", "6047 GoldMintNotFresh", "6048 GoldMintExtensions", "6049 GoldMarket", "6050 GoldAccountsMissing", "6051 GoldQuoteMarketUnsupported"],
+      lpErrs.slice(0, goldErrs.length),
+      goldErrs,
       "launchpad Gold errors are APPENDED after 6045 (MarketingMintExtensions)"
     );
   }

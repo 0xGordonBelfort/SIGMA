@@ -53,22 +53,27 @@ const formatWei = (w) => `${Number(w) / 1e18} ETH`;
 
 const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
 
-// The referrer word every buy below passes. address(0) FOLDS the 0.10%
-// referral leg into the treasury leg — see _routeFee — so what this file
-// measures is the NO-REFERRER split: creator 60/130, lp 20/130, treasury
-// 50/130.
+// The referrer word every buy below passes. address(0) means NO TEAM WALLET,
+// so the 0.10% slice folds back into the leg it was carved from — the
+// CREATOR's — see _routeFee. What this file measures is therefore the
+// NO-REFERRER split: creator 70/130, lp 20/130, treasury 40/130.
 //
-// ⚠️ THIS USED TO SAY 70/20/40 AND THAT THE EXPECTATIONS "DID NOT HAVE TO
-// MOVE". Both were true while the referral was carved out of Sigma's leg: the
-// fold returned Sigma's own 10 bps, so the measured numbers matched the
-// pre-carve-out three-leg split exactly. Creator-pays inverts that. The 10 bps
-// now comes out of the CREATOR's leg (70 -> 60), so an unreferred trade hands
-// treasury 10 bps it did not fund — 40 of its own plus the folded 10 — and the
-// expectations below moved with it.
+// ⚠️ THIS USED TO SAY THE SLICE FOLDED INTO THE TREASURY LEG, AND THAT THE
+// MEASURED SPLIT WAS 60/20/50. That was the implemented behaviour and it was
+// the defect: the 10 bps comes out of the CREATOR's leg (70 -> 60 when a team
+// wallet is named), so folding it to Sigma handed the treasury 10 bps it never
+// funded and left the creator 10 short of the 70 the model promises. Sigma
+// takes exactly its constant 40 in every referrer state and never more.
 //
-// address(0) is also the ONLY branch this file exercises. A self-referral
-// returns the leg to the creator instead, and nothing here executes that path;
-// test/evm/FeeSplit.t.sol covers it.
+// So the figures are back to 70/20/40 — the same numbers this file measured
+// before the referral was a leg at all, for a different reason than it
+// measured them then: not because the fold returns Sigma's own 10, but because
+// an unreferred creator is never charged for a delegation that did not happen.
+//
+// address(0) is also the ONLY branch this file exercises. A self-referral folds
+// identically — same arm, same destination — and a NAMED team wallet is the
+// only state that splits the 70; nothing here executes either path.
+// test/evm/FeeSplit.t.sol and test/evm/PoolUnreferredSplit.t.sol cover them.
 const NO_REFERRER = encAddr("0x0000000000000000000000000000000000000000");
 
 const SEL = {
@@ -284,22 +289,34 @@ async function main() {
 
   // With the snipe tax at 99%: afterTax = 0.01 ETH, fee = 1.30% of that.
   // The treasury leg is the REMAINDER — the contract computes creator, lp and
-  // referral and hands treasury what is left, and NO_REFERRER folds the
-  // referral to zero. Only `expectedCreator` is pinned to a constant here;
-  // treasury is derived by subtraction below, so it tracks the contract rather
-  // than restating it. That is why this block needed one number changed
-  // (70 -> 60) rather than two, and why a wrong creator constant cannot be
+  // referral and hands treasury what is left. Only `expectedCreator` is pinned
+  // to constants here; treasury is derived by subtraction below, so it tracks
+  // the contract rather than restating it, and a wrong creator figure cannot be
   // masked by a compensating treasury constant — there isn't one.
+  //
+  // ⚠️ THE CREATOR LEG IS THE GROSS 70, AND IT IS TWO FLOORS.
+  // This market has no launch referral partner (`setLaunchReferral` is never
+  // called in this harness), so §1.6's fold puts the 10 bps slice back into the
+  // leg it was carved from: the creator is credited CREATOR_FEE_BPS +
+  // REFERRAL_FEE_BPS. It read `(fee * 60n) / 130n` — the creator NET of a slice
+  // that nobody was named to receive — which was the arithmetic of the RETIRED
+  // fold, where an unnamed slice went to the treasury REMAINDER and made the
+  // protocol leg 50/130 instead of its own 40.
+  //
+  // Two divisions, not `(fee * 70n) / 130n`: _routeFee cuts creatorCut and
+  // referralCut from the fee separately and only then folds them, so the sum of
+  // the two floors is the figure to the wei, and the single floor would be a wei
+  // high at some fee sizes.
   const afterTax = BUY - (BUY * 9900n) / 10000n;
   const fee = (afterTax * 130n) / 10000n;
-  const expectedCreator = (fee * 60n) / 130n;
+  const expectedCreator = (fee * 60n) / 130n + (fee * 10n) / 130n;
   const expectedLp = (fee * 20n) / 130n;
   const expectedTreasuryFromFee = fee - expectedCreator - expectedLp;
   const snipeTax = BUY - afterTax;
 
   check(
     creatorOwed === expectedCreator,
-    `creator credited exactly 60/130 of the fee (${creatorOwed} wei)`,
+    `creator credited exactly the gross 70/130 of the fee — its 60 plus the unnamed 10 (${creatorOwed} wei)`,
     `expected ${expectedCreator}`
   );
   // ⚠️ THE LP-RESERVE RULE, ASSERTED BY EXECUTION.
@@ -339,10 +356,28 @@ async function main() {
     `the LP leg is HELD on chain at exactly 20/130 of the fee (${onChainLp} wei)`,
     `expected ${expectedLp}`
   );
+  // ⚠️ 40/130, NOT 50/130. The message said "its own 40 plus the 10 the folded
+  // referral hands it", which described the fold §1.6 retired: an unnamed slice
+  // used to land in this remainder. It never does now — the slice folds into the
+  // creator leg instead — so Sigma's portion is its own 40 whether a partner was
+  // named or not. That identity is the whole point of the §1.6 model, and this
+  // is the on-chain check that holds it: the remainder cannot quietly grow by a
+  // leg that belongs to someone else.
   check(
     onChainProtocol === expectedTreasuryFromFee,
-    `the protocol leg is HELD on chain at exactly 50/130 — its own 40 plus the 10 the folded referral hands it (${onChainProtocol} wei)`,
+    `the protocol leg is HELD on chain at exactly 40/130 — Sigma's own 40, which the referral never touches (${onChainProtocol} wei)`,
     `expected ${expectedTreasuryFromFee}`
+  );
+  // An INDEPENDENT 40, not derived from the three constants above, so a drift
+  // that moved contract and harness together would still be caught. Bounded
+  // rather than equal because the remainder also absorbs the floor dust of the
+  // three computed legs — at most one wei each, where the retired 50/130 fold
+  // would put it 10 bps of the fee out.
+  const protocolFloor = (fee * 40n) / 130n;
+  check(
+    onChainProtocol >= protocolFloor && onChainProtocol <= protocolFloor + 3n,
+    `and that remainder IS 40/130 plus floor dust, not 50/130 (${onChainProtocol} vs ${protocolFloor})`,
+    `a remainder near ${(fee * 50n) / 130n} means a leg folded into Sigma's share`
   );
   check(
     onChainLp > 0n && onChainProtocol > 0n,
@@ -539,10 +574,23 @@ async function main() {
   }
   check(rc("REFERRAL_FEE_BPS") === 10, `Solana referral 0.10% (${rc("REFERRAL_FEE_BPS")} bps)`);
   check(rc("LP_FEE_BPS") === 20, `Solana LP 0.20% (${rc("LP_FEE_BPS")} bps)`);
-  check(rc("TREASURY_FEE_BPS") === 50, `Solana treasury 0.50% (${rc("TREASURY_FEE_BPS")} bps)`);
+  check(rc("TREASURY_FEE_BPS") === 60, `Solana treasury 0.60% (${rc("TREASURY_FEE_BPS")} bps)`);
+  // ⚠️ THREE LEGS, NOT FOUR, AND THE TREASURY IS 60 NOT 50.
+  // REFERRAL_FEE_BPS is a SLICE OF CREATOR_FEE_BPS (§1.6), so adding it beside
+  // the creator counts the same 10 bps twice and totals 140. constants.rs makes
+  // exactly this sum a compile-time assert — CREATOR + LP + TREASURY ==
+  // TRADE_FEE_BPS — and this check mirrors it rather than inventing a second
+  // shape the program never asserts. The treasury's 60 is the honest figure it
+  // has always collected: the old pairing of a 50 treasury with a referral leg
+  // beside the creator only balanced because the referral was being taken out
+  // of Sigma's share instead of the creator's.
   check(
-    rc("CREATOR_FEE_BPS") + rc("REFERRAL_FEE_BPS") + rc("LP_FEE_BPS") + rc("TREASURY_FEE_BPS") === 130,
-    "Solana legs sum to 1.30%"
+    rc("CREATOR_FEE_BPS") + rc("LP_FEE_BPS") + rc("TREASURY_FEE_BPS") === 130,
+    "Solana's three legs sum to 1.30% — the referral is a slice of the creator, not a fourth leg"
+  );
+  check(
+    rc("REFERRAL_FEE_BPS") < rc("CREATOR_FEE_BPS"),
+    `and the referral slice fits inside the creator leg (${rc("REFERRAL_FEE_BPS")} < ${rc("CREATOR_FEE_BPS")} bps)`
   );
 
   // ── THE CLIFF, which is a DIFFERENT EVENT from graduation ──
@@ -618,7 +666,7 @@ async function main() {
   // that skips a zero leg — and neither reads a rate. That distinction is the
   // whole point of pinning the body line by line rather than counting branches:
   // a branch that SELECTED a bps constant would change these exact statements
-  // and fail here, while the fold, which only zeroes a cut already computed
+  // and fail here, while the fold, which only moves a cut already computed
   // from REFERRAL_FEE_BPS, is spelled out and accounted for.
   const routeBody = (
     evmPool.match(/function _routeFee\(uint256 fee, address referrer\) private returns \(uint256 lpCut\) \{([\s\S]*?)\n    \}/)?.[1] ?? ""
@@ -633,19 +681,28 @@ async function main() {
         "uint256 creatorCut = (fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS;",
         "lpCut = (fee * LP_FEE_BPS) / SWAP_FEE_BPS;",
         "uint256 referralCut = (fee * REFERRAL_FEE_BPS) / SWAP_FEE_BPS;",
-        // ⚠️ TWO BRANCHES SINCE CREATOR-PAYS, AND THIS PIN IS EXACT ON PURPOSE.
-        // This was one line — `if (referrer == address(0) || referrer ==
-        // msg.sender)` — folding both cases to house. The referral is now
-        // carved out of the CREATOR's leg, so the two cases pay different
-        // parties: a self-referral returns it to the creator, an absent
-        // referrer leaves it to the house remainder. Loosening the comparison
-        // to tolerate either shape would retire the guarantee this check
-        // exists for — that no OTHER rate can appear in _routeFee — which a
-        // leg-sum check alone has already been shown not to catch.
-        "if (referrer == msg.sender) {",
+        // ⚠️ ONE ARM AGAIN, AND THAT MERGE IS THE FIX — NOT A LOOSENING.
+        // This pinned a two-arm shape that sent the two unpayable cases to
+        // DIFFERENT parties: `if (referrer == msg.sender)` folded the slice
+        // back into the creator cut, while `else if (referrer == address(0))`
+        // merely zeroed it and let the house remainder below absorb it. The
+        // referral is carved out of the CREATOR's 70, so that second arm made
+        // Sigma's realised leg 50 bps on the unreferred path — every trade on
+        // every pool whose creator has not named a team wallet — and left the
+        // creator 10 short of the 70 the model promises.
+        //
+        // Both cases now fold to the creator, in one arm, and the pin is
+        // STRICTER for it: the two statements below are the only thing that
+        // may happen to `referralCut`, so the fold's destination is pinned as
+        // exactly as its rate. A `referralCut = 0;` with nothing added to
+        // `creatorCut` — the old leak, in either arm's spelling — no longer
+        // matches this array and fails here. The pin stays exact on purpose:
+        // loosening the comparison to tolerate either shape would retire the
+        // guarantee this check exists for, that no OTHER rate and no other
+        // DESTINATION can appear in _routeFee, which a leg-sum check alone has
+        // already been shown not to catch.
+        "if (referrer == msg.sender || referrer == address(0)) {",
         "creatorCut += referralCut;",
-        "referralCut = 0;",
-        "} else if (referrer == address(0)) {",
         "referralCut = 0;",
         "}",
         "uint256 houseCut = fee - creatorCut - lpCut - referralCut;",
@@ -950,12 +1007,14 @@ async function main() {
     failures === 0
       ? `\nAttested against bytecode compiled by THIS run (solc ${SOLC_VERSION}),\n` +
           "verified byte-for-byte against the sources on disk.\n" +
-          "  • Robinhood 60/20/10/40 flat — and with no referrer passed, as\n" +
-          "    everywhere in this run, the referral leg folds into treasury\n" +
-          "    and it is measured as 60/20/50. Graduation at 4.2 ETH (Pons) —\n" +
+          "  • Robinhood 60/20/10/40 flat — and with no team wallet passed, as\n" +
+          "    everywhere in this run, the 10 bps folds back into the leg it\n" +
+          "    was carved from, the CREATOR's, so it is measured as 70/20/40.\n" +
+          "    Treasury is its own 40 in every referrer state and never the\n" +
+          "    50 this banner used to report. Graduation at 4.2 ETH (Pons) —\n" +
           "    BY EXECUTION in @ethereumjs/vm. The curve was driven to\n" +
           "    graduation and the resulting balances read back from it.\n" +
-          "  • Solana bonding 50/10/20/50, cliff 5/5/20, and graduation at\n" +
+          "  • Solana bonding 50/10/20/60, cliff 5/5/20, and graduation at\n" +
           "    85 SOL (Pump.fun) — BY SOURCE only. There is no in-process SVM\n" +
           "    here; the Anchor program's own compile-time assert is what fails\n" +
           "    the build if its legs stop summing.\n" +

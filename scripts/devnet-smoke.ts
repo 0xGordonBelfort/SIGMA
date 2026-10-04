@@ -50,6 +50,9 @@ import {
   getAccount,
   createAssociatedTokenAccountInstruction,
 } from "@solana/spl-token";
+// The fee mirror below reads its legs from the master revenue model rather than
+// typing them — see the ⚠️ at the mirror itself.
+import { FEE_TIERS } from "../src/lib/launchpad/fees";
 
 const RPC = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
 const repo = path.resolve(__dirname, "..");
@@ -366,17 +369,31 @@ async function main() {
   //
   //   creator leg              → the creator's wallet          (leaves now)
   //   LP leg                   → Market.lp_fee_reserve         (held)
-  //   referral + treasury legs → Market.protocol_fee_reserve   (held)
+  //   TREASURY leg             → Market.protocol_fee_reserve   (held)
+  //
+  // ⚠️ THE REFERRAL LEG IS NOT IN THE PROTOCOL RESERVE, and this mirror said
+  // it was. `split_trade_fee` computes `treasury = fee − creator − lp` — three
+  // terms, the slice already inside the creator's — and the trade handlers
+  // accrue `treasury_cut` alone. The four-term mirror below
+  // (`legTreasury = fee − creator − referral − lp`, then
+  // `expectProtocol = legTreasury + legReferral`) reached the RIGHT TOTAL by
+  // two cancelling errors: it understated the treasury leg by the slice and
+  // then added the slice back. Numerically green, structurally the retired
+  // model, and it would have gone wrong the moment either figure moved.
   //
   // The treasury WALLET therefore receives nothing on a trade, by design. The
   // legs use integer division by TRADE_FEE_BPS, so this mirror must too.
-  const TRADE_FEE_BPS = 130;
+  const TRADE_FEE_BPS = FEE_TIERS.bonding.totalBps;
   const fee = Math.floor((sol(0.5) * TRADE_FEE_BPS) / 10000);
-  const legCreator = Math.floor((fee * 50) / TRADE_FEE_BPS);
-  const legReferral = Math.floor((fee * 10) / TRADE_FEE_BPS);
-  const legLp = Math.floor((fee * 20) / TRADE_FEE_BPS);
-  const legTreasury = fee - legCreator - legReferral - legLp; // remainder, as the program does
-  const expectProtocol = legTreasury + legReferral;
+  // READ FROM THE TIER TABLE, NOT TYPED. These were literal 50 / 10 / 20, so
+  // nothing connected them to the constants the program compiles in.
+  const SPLIT = FEE_TIERS.bonding.split;
+  const legCreator = Math.floor((fee * SPLIT.creator) / TRADE_FEE_BPS);
+  const legLp = Math.floor((fee * SPLIT.lp) / TRADE_FEE_BPS);
+  // THREE TERMS, as `split_trade_fee` has: the creator leg is GROSS and the
+  // slice is already inside it, so the treasury remainder is its own leg.
+  const legTreasury = fee - legCreator - legLp; // remainder, as the program does
+  const expectProtocol = legTreasury;
   ok(
     "treasury wallet received nothing (held until graduation, by design)",
     treDelta === 0,
@@ -384,7 +401,7 @@ async function main() {
   );
   const protoDelta = Number(m.protocolFeeReserve) - protoPre;
   ok(
-    "protocol_fee_reserve accrued referral + treasury",
+    `protocol_fee_reserve accrued the TREASURY leg (${SPLIT.house} bps), the slice not among it`,
     protoDelta === expectProtocol,
     `+${protoDelta} lamports this buy (expected ${expectProtocol}); ` +
       `reserve now ${Number(m.protocolFeeReserve)}`

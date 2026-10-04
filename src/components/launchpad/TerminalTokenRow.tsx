@@ -433,13 +433,15 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // (It also still described the Cashback redirect as live; nothing implements
   // cashback on either chain — see the CASHBACK note in fees.ts.)
   //   • Bonding curve ("new"/"mid"), SOLANA → 1.30%  (0.50 creator ·
-  //     0.10 referral · 0.20 LP · 0.50 house).
-  //   • Bonding curve, ROBINHOOD → 1.30%  (0.60 creator · 0.20 LP ·
-  //     0.10 referral · 0.40 house).
-  //   • Graduated, ROBINHOOD → DEX 1.30%  (0.60 creator · 0.20 LP ·
-  //     0.10 referral · 0.40 house) — same split as its curve, no MC tiering.
-  //   • Graduated, $69K–$15M MC → DEX 1.30%  (0.40 creator · 0.10 referral ·
-  //     0.60 house · 0.20 LP).
+  //     0.20 LP · 0.60 house; the 0.10 referral is a SLICE OF the creator's
+  //     0.50, so the three legs are what sum to 1.30).
+  //   • Bonding curve, ROBINHOOD → 1.30%  (0.70 creator · 0.20 LP ·
+  //     0.40 house; the 0.10 referral is a slice of the creator's 0.70).
+  //   • Graduated, ROBINHOOD → DEX 1.30%  (0.70 creator · 0.20 LP ·
+  //     0.40 house; the 0.10 referral is a slice of the creator's 0.70) —
+  //     same split as its curve, no MC tiering.
+  //   • Graduated, $69K–$15M MC → DEX 1.30%  (0.50 creator · 0.20 LP ·
+  //     0.60 house; the 0.10 referral is a slice of the creator's 0.50).
   //   • Graduated, $15M+ MC → DEX 0.30%  (0.05 creator · 0.05 house ·
   //     0.20 LP; the referral leg is 0 at this tier).
   // Detection keys off the same `bucket` + market cap the board already
@@ -449,21 +451,42 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // the CREATOR's leg, never Sigma's and never added on top — this block said
   // "carved out of house" through the migration that inverted it.
   //
-  // THE TWO UNPAYABLE CASES NO LONGER LAND IN THE SAME PLACE. With no referrer
-  // the leg folds to house, so on Robinhood house takes 0.40% referred and
-  // 0.50% unreferred. On a SELF-REFERRAL it returns to the creator instead
-  // (0.70%), leaving house whole at 0.40% — a trader passing their own address
-  // gains nothing, which is what removes the incentive to try.
+  // TWO DIFFERENT MECHANISMS SHARE THE WORD "REFERRAL", and the bullets above
+  // mix them. On the BONDING tiers it is the launch referral (§1.6): a partner
+  // the creator names ONCE, per market, paid on chain on every curve trade out
+  // of the creator's own leg. Name nobody — the common case — and the creator
+  // keeps the whole leg; the slice cannot land anywhere else. On the DEX tiers
+  // it is still the per-trade referrer (D8) — the creator's team wallet, passed
+  // by the client — and it folds back into the CREATOR's leg when the trade
+  // carries none, exactly as on the bonding tiers. Two mechanisms, one
+  // destination for an unpayable slice. It used to fold to house, which is what
+  // made Sigma's realised leg depend on whether a caller typed an address.
   //
-  // WHERE THE SLICE GOES ALSO DIFFERS BY CHAIN: both EVM contracts credit the
-  // referrer on chain, per trade, while Solana's BONDING leg is still HELD IN
-  // TREASURY until attribution ships. Canonical on both chains; actually paid
-  // out on one.
+  // ⚠️ SIGMA'S LEG IS NOT PART OF EITHER FOLD ON THE CURVE. House is 0.60% on
+  // Solana and 0.40% on Robinhood whether or not a launch named a partner, and
+  // the trader pays the same 1.30% either way. This block used to say the
+  // Solana slice was HELD IN TREASURY until attribution shipped — that was the
+  // old four-leg model, where Sigma took 60 under two names. §1.6 retired it:
+  // the 10 bps now has a real destination and it comes out of the creator.
   //
-  // ⚠️ THESE BULLETS ARE A PARAPHRASE OF fees.ts AND HAVE DRIFTED TWICE — once
-  // listing only Solana, once carrying the previous migration's EVM numbers.
-  // verify-usd-surfaces §8b now reads this block RAW and pins it to the tier
-  // table, because §7/§7b strip comments and cannot see it.
+  // ⚠️ THESE BULLETS ARE A PARAPHRASE OF fees.ts AND HAVE DRIFTED THREE TIMES
+  // — once listing only Solana, once carrying the previous migration's EVM
+  // numbers, and once (the two DEX rows above) stating the creator leg NET of
+  // the slice with the slice beside it as a fourth addend, while the two
+  // bonding rows beside them stated it GROSS. All four tiers carry
+  // `referralInsideCreator`, so all four describe ONE model, and the two
+  // shapes disagreed about who keeps the 10 bps on the common path. Every row
+  // now states the GROSS creator leg with the slice declared inside it.
+  //
+  // verify-usd-surfaces §8b reads this block RAW and pins it to the tier
+  // table, because §7/§7b strip comments and cannot see it. It used to do that
+  // with four `rowRaw.includes("<figure>")` presence checks, which had NO
+  // TEETH: the figures repeat across bullets, so changing one bullet's
+  // "0.40 house" to "0.50 house" left the other bullet's "0.40 house" to
+  // satisfy the same `includes` and the gate stayed green. §8b now parses each
+  // bullet, binds it to its tier, and rejects ANY fee figure in the block that
+  // is not one of that bullet's own tier's legs — so a wrong figure fails even
+  // when the right figure survives next door.
   const tradeFee: TradeFeeBreakdown = getTokenTradeFees(
     { bucket: entry.bucket, marketCapUsd: launch.marketCapUsd, chain: toFeeChain(launch.chain) },
     { hasReferrer: true, cashbackEnabled: features.cashback }
@@ -2089,7 +2112,32 @@ function FeeBreakdown({
       },
       {
         key: "referral",
-        label: "Referral",
+        // ⚠️ THE LABEL READS THE FLAG, AND THE FLAG NOW COVERS THE DEX TOO —
+        // SO A GRADUATED ROW SAYS "TEAM WALLET".
+        //
+        // This comment used to justify the opposite outcome: "On a DEX tier it
+        // is still the per-trade referrer (D8): someone else's attribution, a
+        // leg beside the creator's, folding to house when unattributed.
+        // Calling that one 'Team wallet' would be wrong." The first half
+        // described the old client fold, not the chain — sigma-dex and
+        // SigmaPool both carve the slice out of the CREATOR's leg and return
+        // it to the creator when nobody is named — so the premise is gone and
+        // with it the reason to call a DEX row anything else. The ATTRIBUTION
+        // is still per-trade (D8); whose money it is was never in question.
+        //
+        // "Team wallet" is the founder's user-visible name for it (2026-10-03)
+        // and it is what the create form calls the field a creator fills in,
+        // so a creator now reads one word for one slice of their own leg on
+        // every venue — curve and AMM, Solana and Robinhood.
+        //
+        // THE ELSE BRANCH IS STILL REACHABLE AND STILL CORRECT: `nonplatform_*`
+        // has no creator leg (`creator: 0`), so its slice really is a third
+        // party's per-trade attribution on a pair Sigma did not launch, and it
+        // really does fold to house unattributed. "Team wallet" there would
+        // name a creator who does not exist. Hence the flag rather than a
+        // hardcoded string. `key` stays "referral" — it is a React key and a
+        // recipient id, not copy.
+        label: fee.tier.referralInsideCreator ? "Team wallet" : "Referral",
         bps: r.referral,
         tone: "text-fuchsia-300",
       },

@@ -33,7 +33,15 @@ Buy adds SOL → `virtual_sol`, removes tokens; sell reverses. Defaults (stored 
 | Curve tokens (sellable) | 793,100,000 | sold along the curve |
 | LP-reserved tokens | ~206,900,000 | seeded into the DEX pool at graduation |
 | Graduation threshold | `real_sol_reserves ≥ ~85 SOL` | the SOL-denominated equivalent of ~$69K FDV (on-chain can't read USD; pump.fun graduates on the SOL completion point) |
-| Trade fee | 1.30% | bonding curve · 0.45 creator / 0.15 referral / 0.70 house — see src/lib/launchpad/fees.ts |
+| Trade fee | 1.30% | Solana bonding curve · 0.50 creator / 0.20 LP / 0.60 house — THREE legs summing to the total. The 0.10 team-wallet slice is carved out of the creator's 0.50 and kept by the creator when none is named; house is 0.60 either way. See src/lib/launchpad/fees.ts (`FEE_TIERS.bonding`, `referralInsideCreator`). |
+
+> ⚠️ THE ROW ABOVE READ `0.45 creator / 0.15 referral / 0.70 house` AND WAS TWO
+> GENERATIONS STALE. 0.45/0.15 was the pre-2026-06 split; the four-leg shape
+> with a separate `referral` addend and a 0.70 house is the retired model in
+> which Sigma booked 60 bps under two names (house 50 + an undelegated referral
+> 10 "held in treasury"). Both were superseded: the creator's leg is 0.50 GROSS
+> and the slice is INSIDE it, so no unreferred trade has ever paid house 0.70.
+> `fees.ts` is the single source of truth and this table mirrors it.
 
 > NOTE: "$69K market cap" is implemented as the **SOL completion point** of the
 > curve (~85 SOL real reserves / curve tokens exhausted), exactly like pump.fun —

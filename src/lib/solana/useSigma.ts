@@ -72,6 +72,8 @@ import {
   buildCreateLaunchInstruction,
   buildCreateLaunchMarketingInstruction,
   buildSellInstruction,
+  buildSetLaunchReferralInstruction,
+  readLaunchReferral,
   deriveSigmaConfig,
   deriveSigmaContribution,
   deriveSigmaMarket,
@@ -812,6 +814,27 @@ export interface UseSigmaApi {
 
   /** PRESALE_FIXED: claim pro-rata tokens after the presale graduates. */
   claimPresale: (mint: PublicKey) => Promise<SigmaTxResult>;
+
+  /** `set_launch_referral` — creator-signed, ONE SHOT (spec §1.6). Names the
+   *  launch's referral partner: from then on 10 of the creator's own 50 bps
+   *  goes to that wallet on every curve trade, and the creator receives 40.
+   *  Sigma's 60 and the liquidity 20 are untouched and the trader pays the
+   *  same total.
+   *
+   *  The launch pipeline sends this right after the create confirms, beside
+   *  configure_big_red. Refused BEFORE the prompt when the wallet is the
+   *  creator's own (SELF_REFERRAL — the program's `SelfReferral`) or is not a
+   *  valid pubkey; a SECOND call fails in the runtime on the account already
+   *  existing, which is what makes it one-shot.
+   *
+   *  ⚠️ IT DOES NOT CHECK THE BADGE RULE, and cannot. Who may be named is a
+   *  product rule enforced by GET /api/launchpad/referral/check and re-checked
+   *  server-side before `TokenLaunch.referralWallet` is written. A program
+   *  cannot read a Sigma profile. */
+  setLaunchReferral: (
+    mint: PublicKey,
+    wallet: string
+  ) => Promise<SigmaTxResult>;
 
   /** Estimated tokens out (raw, bigint) for a buy of `solIn` SOL at
    *  current reserves — exact mirror of the on-chain curve math
@@ -1637,9 +1660,14 @@ export function useSigma(): UseSigmaApi {
         // bug in one branch, not a precondition for trading.
       }
 
-      const [treasury, marketCreator] = await Promise.all([
+      const [treasury, marketCreator, referralWallet] = await Promise.all([
         requireTreasury(connection),
         requireCreator(connection, mint),
+        // The launch's referral partner (spec §1.6), cached per market in
+        // programs.ts — so this is one read on the first trade of a market and
+        // free afterwards. Null when the launch has none, which is most of
+        // them: the creator then receives their whole leg.
+        readLaunchReferral(connection, mint),
       ]);
       // Which program owns the mint decides the ATA address and the
       // token_program slot; whether it is hooked decides the extra accounts.
@@ -1668,6 +1696,9 @@ export function useSigma(): UseSigmaApi {
         // ungated market ignores it, and a gated one refuses on chain rather
         // than on our say-so.
         proof: await fetchWhitelistProof(mint.toBase58(), user.toBase58()),
+        // Appended as remaining accounts when the launch named a partner; the
+        // builder sends both or neither (spec §1.6).
+        referralWallet,
       });
       // A buy moves tokens vault_token → user_token, signed by the vault
       // authority PDA — that PDA is the source OWNER the hook keys its row
@@ -1711,9 +1742,12 @@ export function useSigma(): UseSigmaApi {
       requireConfigured();
       if (!wallet.address) throw new NoWalletError();
       const user = new PublicKey(wallet.address);
-      const [treasury, marketCreator] = await Promise.all([
+      const [treasury, marketCreator, referralWallet] = await Promise.all([
         requireTreasury(connection),
         requireCreator(connection, mint),
+        // See `buy` — the same cached per-market read, so a sell pays the
+        // partner on exactly the markets a buy does.
+        readLaunchReferral(connection, mint),
       ]);
       const mintInfo = await readMintInfoOrLegacy(connection, mint);
       requireKnownHook(mintInfo, mint);
@@ -1727,6 +1761,7 @@ export function useSigma(): UseSigmaApi {
         tokensIn,
         minSolOut: opts.minSolOut ?? 0n,
         tokenProgram: mintInfo.tokenProgram,
+        referralWallet,
       });
       const instructions: TransactionInstruction[] = [];
       let paperHandsTax: SigmaTxResult["paperHandsTax"];
@@ -1812,6 +1847,55 @@ export function useSigma(): UseSigmaApi {
       return { signature, mint: mint.toBase58() };
     },
     [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
+  );
+
+  /* ── The launch referral (spec §1.6) ──────────────────────── */
+  //
+  // One creator-signed transaction, sent once, right after the launch. It
+  // delegates 10 of the creator's own 50 bps to a partner for the life of the
+  // curve. Nothing here touches Sigma's leg or the liquidity leg, and the
+  // trader's total is unchanged — this only divides the creator's own cut.
+
+  const setLaunchReferral = useCallback(
+    async (mint: PublicKey, partner: string): Promise<SigmaTxResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      // A malformed address would otherwise throw a bare "Invalid public key
+      // input" from web3.js with no indication of which field was wrong.
+      let partnerKey: PublicKey;
+      try {
+        partnerKey = new PublicKey(partner);
+      } catch {
+        throw new TxError({
+          message: `"${partner}" is not a valid Solana address.`,
+          code: "BAD_REFERRAL_WALLET",
+        });
+      }
+      // The program's own two refusals, mirrored so they land before the
+      // wallet prompt rather than as an error code after a signature.
+      if (partnerKey.equals(new PublicKey(wallet.address))) {
+        throw new TxError({
+          message:
+            "A team wallet has to be a different wallet — naming your own would move your fee to itself.",
+          code: "SELF_REFERRAL",
+        });
+      }
+      if (partnerKey.equals(PublicKey.default)) {
+        throw new TxError({
+          message:
+            "That is the all-zero address. The team wallet cannot be changed later, so a wallet nobody holds would route your 0.10% nowhere for the life of the curve.",
+          code: "REFERRAL_WALLET_MISMATCH",
+        });
+      }
+      const ix = buildSetLaunchReferralInstruction({
+        mint,
+        creator: new PublicKey(wallet.address),
+        wallet: partnerKey,
+      });
+      const signature = await sendInstructions([ix], wallet.address);
+      return { signature, mint: mint.toBase58() };
+    },
+    [wallet.address, sendInstructions]
   );
 
   /* ── Big Red ────────────────────────────────────────────── */
@@ -2200,6 +2284,8 @@ export function useSigma(): UseSigmaApi {
     buy,
     sell,
     claimPresale,
+    // The launch referral (spec §1.6)
+    setLaunchReferral,
     quoteBuy,
     quoteSell,
     fetchMarket,

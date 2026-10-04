@@ -26,9 +26,15 @@ export function payoutWallet(user: NonNullable<ReferrerCandidate>): string | nul
  * Pick the referrer SOL wallet to credit, by precedence:
  *   1. the ?ref= referrer (runtime override), if non-self and payable;
  *   2. else the signup referrer, if non-self and payable;
- *   3. else null → the on-chain swap folds the referral slice to House.
+ *   3. else null → nobody is named, and the on-chain swap leaves the slice
+ *      with the CREATOR (sigma-dex's `compute_fees` adds it to the creator leg
+ *      on every non-`Payable` referrer state). It does NOT reach House.
  * A present-but-unpayable ?ref= referrer (no wallet) falls THROUGH to the
  * signup referrer rather than blackholing the fee.
+ *
+ * ⚠️ THIS SAID "folds the referral slice to House". That was the retired
+ * four-leg model, where Sigma collected the undelegated 10 bps; returning null
+ * now costs Sigma nothing and pays the creator their whole leg.
  */
 export function chooseReferrerWallet(
   traderUserId: string,

@@ -4,9 +4,13 @@
 // referral fee on this user's AMM swaps. A ?ref=<code> link (sticky for the
 // session) takes precedence over the user's signup referrer; the server does
 // the code→wallet resolution (GET /api/me/referrer-wallet). Returns null until
-// resolved, or when there's no eligible referrer — the swap then folds the
-// referral slice to House, exactly as before. Resolved once per mount
-// (Affiliate attribution is immutable after signup).
+// resolved, or when there's no eligible referrer — the swap then leaves the
+// slice with the CREATOR, whose leg it was carved from. Resolved once per
+// mount (Affiliate attribution is immutable after signup).
+//
+// ⚠️ THIS SAID THE SLICE FOLDS TO HOUSE "exactly as before". It did under the
+// retired four-leg model; sigma-dex now adds it to the creator leg on every
+// non-`Payable` referrer state, so returning null costs Sigma nothing.
 //
 // Trust boundary: ?ref= attribution is ADVISORY, last-touch, and client-
 // controlled — a later ?ref= overrides an earlier one (by design). It can only
@@ -50,11 +54,11 @@ export function useReferrerWallet(): PublicKey | null {
         try {
           setReferrer(new PublicKey(data.referrerWallet));
         } catch {
-          // Malformed address — leave null (folds to House).
+          // Malformed address — leave null (the creator keeps the slice).
         }
       })
       .catch(() => {
-        // Network/auth failure — leave null (folds to House).
+        // Network/auth failure — leave null (the creator keeps the slice).
       });
 
     return () => {

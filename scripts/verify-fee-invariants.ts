@@ -34,8 +34,14 @@ import {
   computeCrossChainFeeMicroUsd,
   computeTradeFeesForTier,
   creatorFeeLabelFor,
+  creatorNetFeeLabelFor,
+  launchReferralBpsFor,
+  referralFeeLabelFor,
   CROSS_CHAIN_BANDS,
   FEE_TIERS,
+  feeLabel,
+  PLATFORM_FEE_BPS,
+  PLATFORM_NET_FEE_BPS,
   platformFeeLabelFor,
   resolveFeeTier,
   toFeeChain,
@@ -80,8 +86,22 @@ function solConst(file: string, name: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
+/** What a tier's split adds up to — and the two referral rules are not the same
+ *  sum.
+ *
+ *  ⚠️ `referral` IS NOT ALWAYS A LEG (§1.6). On a launch-referral tier
+ *  (`referralInsideCreator`, both BONDING tiers) the 10 bps is a SLICE of the
+ *  creator's leg, carved at the point of payment — so counting it here would
+ *  demand a 140 bps total and the honest 1.30% would fail. On every other tier
+ *  (the DEX's per-trade referrer, D8) it is a recipient of its own and folds
+ *  into the House on an unattributed trade, so it counts.
+ *
+ *  The flag therefore decides what this function MEANS, which is why §1b pins
+ *  the flag per tier instead of trusting it: set it on a per-trade tier and
+ *  10 bps quietly leaves the only sum that was checking it. */
 function splitSum(t: FeeTier): number {
-  return t.split.creator + t.split.referral + t.split.house + t.split.lp;
+  const countedAsItsOwnLeg = t.referralInsideCreator === true ? 0 : t.split.referral;
+  return t.split.creator + countedAsItsOwnLeg + t.split.house + t.split.lp;
 }
 
 function main() {
@@ -93,8 +113,70 @@ function main() {
   for (const t of Object.values(FEE_TIERS)) {
     check(
       splitSum(t) === t.totalBps,
-      `${t.id}: split sums to ${splitSum(t)} == totalBps ${t.totalBps}`
+      `${t.id}: split sums to ${splitSum(t)} == totalBps ${t.totalBps}` +
+        (t.referralInsideCreator === true ? " (creator + house + lp — the referral is inside the creator)" : "")
     );
+    // On a launch-referral tier the slice must FIT in the leg it is carved
+    // from, or `creator − referral` goes negative on every referred launch.
+    // The same bound programs/sigma-launchpad/src/constants.rs asserts at
+    // COMPILE time (§3d reads that assert); this is the mirror's copy of it.
+    if (t.referralInsideCreator === true) {
+      check(
+        t.split.referral > 0 && t.split.referral < t.split.creator,
+        `${t.id}: the referral slice ${t.split.referral} fits inside the creator's ${t.split.creator} bps`
+      );
+    }
+  }
+
+  // ── 1b. WHICH TIERS CARVE THE SLICE FROM THE CREATOR, AND WHICH DO NOT ──
+  // The flag decides what `splitSum` means, so it is pinned per tier.
+  //
+  // ⚠️ THIS LIST WAS `["bonding", "bonding_evm"]` AND IT PINNED THE DEFECT.
+  // The comment said "Nothing else may: the DEX tiers keep their PER-TRADE
+  // referrer (D8) as a leg of its own" — so the flag was FORBIDDEN on exactly
+  // the two tiers that needed it, and this gate failed anyone who fixed
+  // fees.ts. The per-trade ATTRIBUTION is indeed unchanged (D8); what was
+  // wrong is the claim that it implies a house-funded leg. Neither AMM funds
+  // it from house: sigma-dex pays STD_HOUSE_FEE_BPS = 60 and SigmaPool
+  // HOUSE_FEE_BPS = 40 on every swap, attributed or not, and the unattributed
+  // slice returns to the creator's leg (§3/§3b read both from source).
+  //
+  // The rule that replaces the hardcoded pair: a tier carves the slice from
+  // the creator IFF it has a creator leg to carve it from AND a non-zero slice.
+  // `nonplatform_*` has `creator: 0` — nothing to fold back to, so Sigma takes
+  // the slice when unattributed. `dex_large`/`cross_chain` have `referral: 0`
+  // — no slice at all. Derived rather than listed, so a new tier cannot be
+  // added on the wrong side of this by omission.
+  for (const [id, t] of Object.entries(FEE_TIERS)) {
+    const want = t.split.referral > 0 && t.split.creator > 0;
+    check(
+      (t.referralInsideCreator === true) === want,
+      `${id}: referralInsideCreator=${t.referralInsideCreator === true} == ${want}` +
+        (want
+          ? " — a slice of the creator's own leg, so Sigma's leg cannot move with attribution"
+          : " — no creator leg to carve from, or no slice to carve")
+    );
+  }
+  // NON-VACUITY FOR THE RULE ABOVE: it must actually DISCRIMINATE. A predicate
+  // that came out the same for every tier would pin nothing — which is how the
+  // hardcoded list passed while naming the wrong two tiers.
+  {
+    const flagged = Object.values(FEE_TIERS).filter((t) => t.referralInsideCreator === true);
+    const unflagged = Object.values(FEE_TIERS).filter((t) => t.referralInsideCreator !== true);
+    check(
+      flagged.length === 4 && unflagged.length === 4,
+      `1b is discriminating: ${flagged.length} tiers carve from the creator ` +
+        `(${flagged.map((t) => t.id).join(", ")}), ${unflagged.length} do not ` +
+        `(${unflagged.map((t) => t.id).join(", ")})`
+    );
+    // And specifically that BOTH AMM tiers are on the carve-out side, named.
+    // The regression this pass fixed is exactly these two being absent.
+    for (const id of ["dex_evm", "dex_standard"] as const) {
+      check(
+        FEE_TIERS[id].referralInsideCreator === true,
+        `  and ${id} is on the carve-out side — the AMM slice comes out of the CREATOR, not the House`
+      );
+    }
   }
 
   // ── 2. The three Solana tiers are exactly what shipped ──
@@ -105,7 +187,24 @@ function main() {
     // Founder-locked 2026-09-06. Changed together with
     // programs/sigma-launchpad/src/constants.rs and its split_trade_fee, in the
     // same commit — which is what this pin exists to force.
-    bonding: { total: 130, creator: 50, referral: 10, house: 50, lp: 20 },
+    //
+    // ⚠️ UPDATED DELIBERATELY (docs/TOKEN_CONTRACTS_SPEC.md §1.6, 2026-10-03):
+    // house 50 -> 60, and the referral LEG is retired from this split.
+    //
+    // SIGMA'S TAKE DID NOT MOVE, and that is the point. It was 50 plus the 10
+    // bps `split_trade_fee` routed to the treasury "until a referral programme
+    // ships" — 60 bps collected while the constants and the docblocks said 50.
+    // The launch referral gives that 10 a real destination OUT OF THE CREATOR's
+    // 50, so TREASURY_FEE_BPS is now the honest 60 it always collected.
+    //
+    // The referral keeps its 10 and STOPS BEING A LEG: it is a slice of
+    // `creator`, carved at the point of payment, which is what
+    // `referralInsideCreator` says and what makes creator + house + lp — not
+    // all four — the sum that must be 130. `creator` is therefore the GROSS 50,
+    // what the creator is owed before they choose to delegate 10 of it, which
+    // is the figure §0.1 locks ("0.5 creator") and the one every creator-facing
+    // disclosure must quote. The trader pays the same 1.30% either way.
+    bonding: { total: 130, creator: 50, referral: 10, house: 60, lp: 20 },
     // Robinhood / EVM. Different split, same total — deliberate, not drift.
     // ⚠️ THE COMMENT SAID "Enforced on chain by SigmaBondingCurve.sol" AND
     // NOTHING READ THAT FILE. Every other tier here is anchored to a constant
@@ -114,7 +213,16 @@ function main() {
     // table. Editing fees.ts and this line together, in one commit, moved the
     // published EVM split away from what the contract charges and the gate
     // exited 0. The anchor is section 2b below; the comment is now true.
-    bonding_evm: { total: 130, creator: 60, referral: 10, house: 40, lp: 20 },
+    //
+    // ⚠️ AND THE SAME DELIBERATE UPDATE, FOR THE SAME REASON (§1.6). This was
+    // `creator: 60, referral: 10` — the creator leg stated NET of a referral
+    // that had not been named yet. Under the launch referral an undelegated
+    // Robinhood creator receives the WHOLE 70 (`_routeFee` folds the slice back
+    // into their cut), so a 0.60% creator label understated the default case by
+    // 10 bps — which is the exact failure this tier was added to prevent, one
+    // chain over. `creator` is the gross cut on both chains now, with the slice
+    // inside it; §3d ties both numbers to the contract's own constants.
+    bonding_evm: { total: 130, creator: 70, referral: 10, house: 40, lp: 20 },
     // Robinhood AMM. Same total, same LP share AND the same referral leg as
     // dex_standard — the EVM referral is real on chain (SigmaPool.sol credits
     // claimable[referrer] per swap). It is carved out of the CREATOR's leg,
@@ -126,10 +234,22 @@ function main() {
     // to 60 as its creator drops to 40. Same rule, two starting points. Do not
     // reconcile these to a single pair of numbers.
     //
-    // On an absent referrer the leg folds to house; on a SELF-REFERRAL it
-    // returns to the creator it was carved from, so the trader gains nothing.
-    dex_evm: { total: 130, creator: 60, referral: 10, house: 40, lp: 20 },
-    dex_standard: { total: 130, creator: 40, referral: 10, house: 60, lp: 20 },
+    // BOTH unpayable cases fold back to the CREATOR, and house is its own 40
+    // in every one of them. An absent referrer — no team wallet named, which is
+    // every pool whose creator has not delegated — leaves the creator their
+    // full 70. A SELF-REFERRAL returns the same 70, so the trader gains
+    // nothing. House folding the slice is the retired behaviour: it made
+    // Sigma's realised leg 50 on the unreferred path and the creator 10 short.
+    //
+    // ⚠️ AND THESE TWO LINES SAID 60 AND 40 WHILE THE PARAGRAPH ABOVE SPELLED
+    // OUT 70. The pin stated the creator leg NET of a slice nobody had named —
+    // the contract's own encoding — so the mirror published the delegated
+    // figure as every creator's figure, and `computeTradeFeesForTier` added
+    // the difference to Sigma. `creator` is the GROSS cut on all four tiers
+    // that have one now; §3 and §3b tie each one to the program constant that
+    // enforces it, in whichever encoding that program uses.
+    dex_evm: { total: 130, creator: 70, referral: 10, house: 40, lp: 20 },
+    dex_standard: { total: 130, creator: 50, referral: 10, house: 60, lp: 20 },
     dex_large: { total: 30, creator: 5, referral: 0, house: 5, lp: 20 },
   } as const;
 
@@ -150,6 +270,15 @@ function main() {
   // a UI quoting a different number is lying about the price.
   console.log("");
   const b = FEE_TIERS.bonding;
+  // ⚠️ THESE FIVE STILL PAIR UP ONE-TO-ONE, BUT REFERRAL_FEE_BPS NO LONGER
+  // MEANS WHAT IT MEANT (§1.6). Both sides moved it inside the creator's leg in
+  // the same pass — the program's docblock calls it "a slice of
+  // CREATOR_FEE_BPS", the tier carries `referralInsideCreator` — so the two
+  // numbers describe the same 10 bps and the comparison is still exact. What
+  // changed is that it is no longer a term in either side's SUM: §1 skips it on
+  // a launch-referral tier and §3d reads the program's compile-time assert that
+  // leaves it out. Pairing it here and summing it there is what the old model
+  // did, and that is how Sigma came to collect 60 while the constants said 50.
   const pairsLaunchpad: Array<[string, number]> = [
     ["TRADE_FEE_BPS", b.totalBps],
     ["CREATOR_FEE_BPS", b.split.creator],
@@ -161,12 +290,34 @@ function main() {
     const rs = rustConst(LAUNCHPAD_RS, name);
     check(rs === ts, `launchpad program ${name}=${rs} matches fees.ts ${ts}`);
   }
+  // And the three the program splits a trade into must still exhaust the fee —
+  // read from the program, so a leg moved into the referral's old slot fails
+  // here rather than in a trader's wallet.
+  {
+    const c = rustConst(LAUNCHPAD_RS, "CREATOR_FEE_BPS");
+    const l = rustConst(LAUNCHPAD_RS, "LP_FEE_BPS");
+    const h = rustConst(LAUNCHPAD_RS, "TREASURY_FEE_BPS");
+    const t = rustConst(LAUNCHPAD_RS, "TRADE_FEE_BPS");
+    check(
+      c !== null && l !== null && h !== null && t !== null && c + l + h === t,
+      `launchpad program CREATOR+LP+TREASURY (${c}+${l}+${h}) == TRADE_FEE_BPS ${t} — three legs, no fourth`
+    );
+  }
 
   const d = FEE_TIERS.dex_standard;
   const l = FEE_TIERS.dex_large;
+  // ⚠️ STD_CREATOR_FEE_BPS IS THE **NET** CREATOR LEG, AND THE MIRROR STATES
+  // THE GROSS ONE. sigma-dex declares four legs summing to DEFAULT_FEE_BPS
+  // (40 + 10 + 60 + 20), with the creator's constant stated net of the slice —
+  // the same encoding SigmaPool uses and the OPPOSITE of the launchpad's,
+  // which states the creator gross and sums three. fees.ts publishes gross on
+  // every tier, because gross is what a creator is quoted. So the pairing is
+  // `STD_CREATOR + STD_REFERRAL == tier.creator`, asserted below as two
+  // constants against one — not `STD_CREATOR == tier.creator`, which is what
+  // this line said and what forced the mirror to publish 40.
   const pairsDex: Array<[string, number]> = [
     ["DEFAULT_FEE_BPS", d.totalBps],
-    ["STD_CREATOR_FEE_BPS", d.split.creator],
+    ["STD_CREATOR_FEE_BPS", d.split.creator - d.split.referral],
     ["STD_REFERRAL_FEE_BPS", d.split.referral],
     ["STD_HOUSE_FEE_BPS", d.split.house],
     ["STD_LP_FEE_BPS", d.split.lp],
@@ -185,6 +336,495 @@ function main() {
   for (const [name, ts] of pairsDex) {
     const rs = rustConst(DEX_RS, name);
     check(rs === ts, `dex program ${name}=${rs} matches fees.ts ${ts}`);
+  }
+  // ── 3a2. THE SOLANA AMM'S CREATOR LEG, STATED AS THE PROGRAM STATES IT ──
+  // The pairing above is net-vs-net; this is the gross identity it implies,
+  // spelled out, plus the half that actually protects a creator: Sigma's leg is
+  // a CONSTANT, so the slice has nowhere to come from except the creator's.
+  {
+    const stdCreator = rustConst(DEX_RS, "STD_CREATOR_FEE_BPS");
+    const stdReferral = rustConst(DEX_RS, "STD_REFERRAL_FEE_BPS");
+    const stdHouse = rustConst(DEX_RS, "STD_HOUSE_FEE_BPS");
+    const stdLp = rustConst(DEX_RS, "STD_LP_FEE_BPS");
+    const stdTotal = rustConst(DEX_RS, "DEFAULT_FEE_BPS");
+    check(
+      stdCreator !== null && stdReferral !== null && stdHouse !== null && stdLp !== null && stdTotal !== null,
+      "sigma-dex declares all five Tier-1 constants in a form this gate can read"
+    );
+    if (stdCreator !== null && stdReferral !== null && stdHouse !== null && stdLp !== null && stdTotal !== null) {
+      check(
+        stdCreator + stdReferral === d.split.creator,
+        `dex program STD_CREATOR ${stdCreator} + STD_REFERRAL ${stdReferral} == fees.ts dex_standard creator ${d.split.creator} — the GROSS cut, which is what a creator is quoted`
+      );
+      // The creator's gross cut is whatever the fee leaves after Sigma and LP.
+      // Derived from the program's own four constants, so a leg moved between
+      // creator and house fails here even if both sides were edited together.
+      check(
+        stdTotal - stdHouse - stdLp === d.split.creator,
+        `dex program total ${stdTotal} − house ${stdHouse} − lp ${stdLp} == the creator's ${d.split.creator} bps — the slice is INSIDE that, not beside it`
+      );
+      check(
+        stdHouse === d.split.house,
+        `dex program STD_HOUSE ${stdHouse} == Sigma's published ${d.split.house} bps — one constant, so attribution cannot move it`
+      );
+      check(
+        stdReferral > 0 && stdReferral < stdCreator + stdReferral,
+        `dex program STD_REFERRAL ${stdReferral} is a real, non-zero slice that fits inside the creator's cut`
+      );
+    }
+  }
+
+  // ── 3d. THE LAUNCH REFERRAL IS CARVED FROM THE CREATOR, ON BOTH CHAINS ──
+  // docs/TOKEN_CONTRACTS_SPEC.md §1.6, and §0.1's one hard rule about money:
+  // "Sigma's portion is never touched by any contract." The launch referral is
+  // the first mechanism that pays a THIRD party out of a curve trade, so it is
+  // the first one that could take its 10 bps from the wrong leg — and the
+  // launchpad is where that had already happened once, in the other direction:
+  // `split_trade_fee` booked the 10 as a fourth leg and every call site added it
+  // straight onto the treasury's cut, so Sigma collected 60 while the constants
+  // said 50 and the docblocks promised the difference to a referral programme
+  // that did not exist. §1.6 gives the 10 a real destination out of the
+  // CREATOR's leg and makes TREASURY_FEE_BPS the honest 60.
+  //
+  // WHAT CAN AND CANNOT BE MEASURED FROM HERE, STATED. A lamport-exact proof
+  // that the treasury leg is identical with and without a partner is a TRADE,
+  // and it lives where trades are: `cargo test -p sigma-launchpad --lib`
+  // (fee_split_tests sweeps every fee 0..20_000), tests/launch-referral.ts pays
+  // a real partner on localnet, test/evm/LaunchReferral.t.sol does the EVM side.
+  // What this gate adds is the half none of those can see — that the CONSTANTS
+  // leave the referral nowhere to come from except the creator, that the mirror
+  // publishes the same arrangement, and that no source line has quietly
+  // reconnected the slice to the treasury. The greps are labelled as greps.
+  console.log("\n── 3d. The launch referral comes out of the CREATOR — Sigma is never touched ──");
+  {
+    // Founder-locked, spec §0.1 + §1.6. The only literals in this section;
+    // everything else is read from a program, a contract or fees.ts.
+    const MODEL = {
+      solana: {
+        label: "launchpad",
+        creatorCut: 50, // the creator's WHOLE cut — the slice lives INSIDE it
+        slice: 10, //      delegated out of that cut, never added to it
+        creatorWhenDelegated: 40,
+        sigma: 60,
+        lp: 20,
+        total: 130,
+        tier: FEE_TIERS.bonding,
+      },
+      robinhood: {
+        label: "SigmaBondingCurve",
+        creatorCut: 70,
+        slice: 10,
+        creatorWhenDelegated: 60,
+        sigma: 40,
+        lp: 20,
+        total: 130,
+        tier: FEE_TIERS.bonding_evm,
+      },
+    } as const;
+
+    const DECLARED = {
+      solana: {
+        total: rustConst(LAUNCHPAD_RS, "TRADE_FEE_BPS"),
+        creator: rustConst(LAUNCHPAD_RS, "CREATOR_FEE_BPS"),
+        referral: rustConst(LAUNCHPAD_RS, "REFERRAL_FEE_BPS"),
+        lp: rustConst(LAUNCHPAD_RS, "LP_FEE_BPS"),
+        treasury: rustConst(LAUNCHPAD_RS, "TREASURY_FEE_BPS"),
+      },
+      robinhood: {
+        total: solConst(CURVE_SOL, "TRADE_FEE_BPS"),
+        creator: solConst(CURVE_SOL, "CREATOR_FEE_BPS"),
+        referral: solConst(CURVE_SOL, "REFERRAL_FEE_BPS"),
+        lp: solConst(CURVE_SOL, "LP_FEE_BPS"),
+        treasury: solConst(CURVE_SOL, "TREASURY_FEE_BPS"),
+      },
+    };
+
+    for (const chain of ["solana", "robinhood"] as const) {
+      const m = MODEL[chain];
+      const d = DECLARED[chain];
+      const unreadable = Object.entries(d)
+        .filter(([, v]) => v === null)
+        .map(([k]) => k);
+      check(
+        unreadable.length === 0,
+        `${m.label}: declares all five fee constants in a form this gate can read`,
+        `${unreadable.join(", ")} — a constant this gate cannot parse is a constant ` +
+          `nothing below is checking, so this is a HARD failure, not a skip`
+      );
+      if (unreadable.length > 0) continue;
+      const total = d.total!,
+        creatorConst = d.creator!,
+        referral = d.referral!,
+        lp = d.lp!,
+        treasury = d.treasury!;
+
+      // THE CREATOR'S WHOLE CUT, DERIVED FROM THE CHAIN'S OWN NUMBERS: whatever
+      // is left of the trade fee once the LP and Sigma are paid. Derived rather
+      // than read off CREATOR_FEE_BPS on purpose — that is what makes the checks
+      // below independent of how each chain chose to ENCODE the carve-out, and
+      // it is the identity the old Solana model failed: with TREASURY at 50 this
+      // came out at 60 against a CREATOR_FEE_BPS of 50, and the missing 10 was
+      // the referral leg the treasury was absorbing.
+      const grossCreator = total - lp - treasury;
+      check(total === m.total, `  ${chain}: total ${total} == ${m.total} bps`);
+      check(lp === m.lp, `  ${chain}: liquidity ${lp} == ${m.lp} bps`);
+      check(treasury === m.sigma, `  ${chain}: SIGMA ${treasury} == ${m.sigma} bps — untouched by the referral`);
+      check(
+        grossCreator === m.creatorCut,
+        `  ${chain}: the creator's whole cut is ${grossCreator} == ${m.creatorCut} bps (total − lp − sigma)`
+      );
+
+      // THE SLICE, AND THAT IT IS REAL. `> 0` is the non-vacuity: a zeroed
+      // referral satisfies every identity in this section and pays nobody.
+      check(referral === m.slice, `  ${chain}: the partner's slice is ${referral} == ${m.slice} bps`);
+      check(
+        referral > 0,
+        `  ${chain}: and it is NOT zero — a 0 bps slice satisfies every identity here and pays no partner`
+      );
+      check(
+        referral < grossCreator,
+        `  ${chain}: the slice FITS INSIDE the creator's cut (${referral} < ${grossCreator}) — "creator − referral" cannot underflow`
+      );
+
+      // ⚠️ THE TWO CHAINS ENCODE THE CARVE-OUT DIFFERENTLY, AND THAT IS NOT
+      // DRIFT. The launchpad's CREATOR_FEE_BPS is the GROSS 50 with the slice
+      // inside it (the program subtracts at the point of payment); the curve's
+      // is the NET 60 with REFERRAL_FEE_BPS declared beside it (the contract
+      // folds the slice back when nobody is named). Both describe a creator
+      // owed `grossCreator`, so demand exactly ONE of the two readings — a
+      // CREATOR_FEE_BPS coherent with neither means some leg is short by the
+      // slice, which is the pre-2026-10-03 state of the launchpad.
+      const sliceInsideCreatorConst = creatorConst === grossCreator;
+      const creatorConstNetOfSlice = creatorConst + referral === grossCreator;
+      check(
+        sliceInsideCreatorConst !== creatorConstNetOfSlice,
+        `  ${chain}: CREATOR_FEE_BPS=${creatorConst} is coherent with exactly one encoding ` +
+          `(${sliceInsideCreatorConst ? "slice INSIDE it" : creatorConstNetOfSlice ? "declared NET of it" : "NEITHER"})`,
+        `${creatorConst} is neither ${grossCreator} nor ${grossCreator - referral}. The creator is ` +
+          `owed ${grossCreator} bps (total − lp − sigma) and the slice is ${referral}, so some ` +
+          `recipient is short or over by the difference on every trade.`
+      );
+      // CREATOR + REFERRAL == THE CREATOR-LEG CONSTANT (§1.6's own words), in
+      // whichever encoding this chain uses. Ties the DECLARED constant back to
+      // the derived cut, so neither can move alone.
+      const creatorWhenDelegated = sliceInsideCreatorConst ? creatorConst - referral : creatorConst;
+      check(
+        creatorWhenDelegated + referral === grossCreator,
+        `  ${chain}: creator ${creatorWhenDelegated} + referral ${referral} == the creator-leg constant ${grossCreator} — the slice is MOVED, never minted`
+      );
+      check(
+        creatorWhenDelegated === m.creatorWhenDelegated,
+        `  ${chain}: delegated, the creator keeps ${creatorWhenDelegated} == ${m.creatorWhenDelegated} bps and the partner ${referral}`
+      );
+
+      // THE MIRROR PUBLISHES THE SAME ARRANGEMENT — the slice inside the
+      // creator's leg, not beside it, and the trader's total unmoved.
+      const t = m.tier;
+      check(t.totalBps === total, `  ${chain}: fees.ts ${t.id} total ${t.totalBps} == ${total}`);
+      check(
+        t.split.creator === grossCreator,
+        `  ${chain}: fees.ts ${t.id} creator ${t.split.creator} == the GROSS cut ${grossCreator} — what a creator is quoted before they delegate`
+      );
+      check(
+        t.referralInsideCreator === true,
+        `  ${chain}: fees.ts ${t.id} marks the slice as INSIDE the creator's leg, not a fifth recipient`
+      );
+      check(
+        t.split.referral === referral,
+        `  ${chain}: fees.ts ${t.id} slice ${t.split.referral} == the chain's own ${referral} bps`
+      );
+      check(t.split.house === treasury, `  ${chain}: fees.ts ${t.id} house ${t.split.house} == ${treasury}`);
+      check(t.split.lp === lp, `  ${chain}: fees.ts ${t.id} lp ${t.split.lp} == ${lp}`);
+      check(
+        t.split.creator + t.split.house + t.split.lp === total,
+        `  ${chain}: fees.ts ${t.id} creator + house + lp == the trader's ${total} bps — the slice is NOT a fourth term`
+      );
+
+      // THE LABELS, EXECUTED — the strings a creator and a trader actually read,
+      // against the chain's own constants rather than a typed percentage.
+      check(
+        creatorFeeLabelFor(chain) === feeLabel(grossCreator),
+        `  ${chain}: creatorFeeLabelFor -> ${creatorFeeLabelFor(chain)} == the creator's whole cut ${feeLabel(grossCreator)}`
+      );
+      check(
+        platformFeeLabelFor(chain) === feeLabel(treasury),
+        `  ${chain}: platformFeeLabelFor -> ${platformFeeLabelFor(chain)} == the program's own treasury leg ${feeLabel(treasury)}`,
+        `Sigma's published take must BE the treasury constant. Adding the referral to it ` +
+          `(the "held in treasury until the programme ships" model) presents the partner's ` +
+          `10 bps as Sigma revenue; subtracting it understates Sigma by the same 10.`
+      );
+      // The create form prints these two BESIDE each other under the referral
+      // field — "0.10% of your 0.50% goes to your partner, you keep 0.40%" —
+      // so they are the copy a creator decides on, and they must come to the
+      // creator's whole cut or the field is describing a fee that does not
+      // exist. Anchored to the chain, never to a typed percentage (§8a).
+      check(
+        launchReferralBpsFor(chain) === referral,
+        `  ${chain}: launchReferralBpsFor -> ${launchReferralBpsFor(chain)} == the chain's slice ${referral} bps`
+      );
+      check(
+        referralFeeLabelFor(chain) === feeLabel(referral),
+        `  ${chain}: referralFeeLabelFor -> ${referralFeeLabelFor(chain)} == ${feeLabel(referral)}`
+      );
+      check(
+        creatorNetFeeLabelFor(chain) === feeLabel(grossCreator - referral),
+        `  ${chain}: creatorNetFeeLabelFor -> ${creatorNetFeeLabelFor(chain)} == ${feeLabel(grossCreator - referral)} (what the creator keeps once they delegate)`
+      );
+      check(
+        creatorNetFeeLabelFor(chain) !== creatorFeeLabelFor(chain),
+        `  ${chain}: and the two creator labels are DIFFERENT strings — a surface that mixed them up would quote the delegated figure to every creator`
+      );
+
+      // THE TREASURY LEG IS IDENTICAL WITH AND WITHOUT A REFERRAL — executed on
+      // the quoting path, which is the half of the claim that lives in TS.
+      // computeTradeFeesForTier folds `split.referral` into the house when a
+      // trade is unreferred; with the leg retired there is nothing to fold, so
+      // Sigma's quoted leg is the same number in both worlds. The witness below
+      // proves this check has teeth.
+      const referred = computeTradeFeesForTier(t, { hasReferrer: true });
+      const unreferred = computeTradeFeesForTier(t, { hasReferrer: false });
+      check(
+        referred.recipients.house === unreferred.recipients.house && referred.recipients.house === treasury,
+        `  ${chain}: Sigma's quoted leg is ${referred.recipients.house} bps delegated and ${unreferred.recipients.house} not — identical, and == TREASURY ${treasury}`
+      );
+      check(
+        referred.recipients.lp === unreferred.recipients.lp && referred.recipients.lp === lp,
+        `  ${chain}: and the liquidity leg never moves (${lp} bps)`
+      );
+      // The ONLY thing delegation moves: the creator's leg down by the slice and
+      // the partner's up by it. Both halves, or "nothing changed" would pass a
+      // breakdown that quietly paid the partner nothing.
+      check(
+        unreferred.recipients.creator === grossCreator && unreferred.recipients.referral === 0,
+        `  ${chain}: with no partner the creator is quoted the whole ${grossCreator} and nobody else is paid`
+      );
+      check(
+        referred.recipients.creator === grossCreator - referral && referred.recipients.referral === referral,
+        `  ${chain}: with one, the creator is quoted ${grossCreator - referral} and the partner ${referral} — moved, not minted`
+      );
+      for (const [world, br] of [["delegated", referred], ["undelegated", unreferred]] as const) {
+        const r = br.recipients;
+        check(
+          r.creator + r.referral + r.house + r.lp + r.cashback === total,
+          `  ${chain}: and the ${world} breakdown still sums to the trader's ${total} bps`
+        );
+      }
+    }
+
+    // NON-VACUITY FOR THE TWO CHECKS ABOVE. With `split.referral` at 0 the fold
+    // is a no-op, so "identical referred and unreferred" would also hold for a
+    // tier that had no referral mechanism at all. The witness has to rule that
+    // out — and it has to do so WITHOUT asserting the retired fold.
+    //
+    // ⚠️ THIS WITNESS USED TO ASSERT THE DEFECT, IN SO MANY WORDS: "dex_standard
+    // DOES fold its per-trade referral into the house (60 -> 70)". It was a
+    // deliberate, well-reasoned witness for a model that has since been
+    // repealed on chain — sigma-dex pays STD_HOUSE_FEE_BPS = 60 on every swap
+    // and returns the unattributed slice to the creator's 50 — so the gate was
+    // REQUIRING the client to misquote both legs, and fixing fees.ts alone
+    // turned this red for the right reason. Both had to move together.
+    //
+    // WHAT MAKES THE INVERTED FORM A REAL WITNESS AND NOT A TAUTOLOGY. Three
+    // independent facts, and the first two are what a single `wUn === wRef`
+    // would have missed:
+    //   1. the slice is NON-ZERO, so there is something that could have moved;
+    //   2. `hasReferrer` is WIRED — flipping it moves the creator's leg by
+    //      exactly the slice, in the right direction. A `computeTradeFeesForTier`
+    //      that ignored the flag entirely would pass "house unchanged" and fail
+    //      this;
+    //   3. Sigma's leg does NOT move, and equals the program's own constant.
+    // Together they say: attribution demonstrably changes the breakdown, and
+    // the one leg it does not change is Sigma's.
+    {
+      const w = FEE_TIERS.dex_standard;
+      const wRef = computeTradeFeesForTier(w, { hasReferrer: true }).recipients;
+      const wUn = computeTradeFeesForTier(w, { hasReferrer: false }).recipients;
+      const stdHouse = rustConst(DEX_RS, "STD_HOUSE_FEE_BPS");
+      check(
+        w.split.referral > 0,
+        `witness: dex_standard's slice is a real ${w.split.referral} bps — something could have moved`
+      );
+      check(
+        wUn.creator === wRef.creator + w.split.referral &&
+          wUn.referral === 0 &&
+          wRef.referral === w.split.referral,
+        `witness: attribution MOVES the creator's leg by exactly the slice ` +
+          `(${wUn.creator} undelegated -> ${wRef.creator} + ${wRef.referral} delegated) — ` +
+          `so hasReferrer is wired and the check above is not reading a dead parameter`
+      );
+      check(
+        wUn.house === wRef.house && wUn.house === stdHouse,
+        `witness: and Sigma's leg does NOT move with it (${wRef.house} == ${wUn.house} == STD_HOUSE_FEE_BPS ${stdHouse}) — ` +
+          `the AMM renders the creator's FULL leg unreferred; the retired fold would read ${wRef.house + w.split.referral}`
+      );
+      check(
+        wUn.creator === w.split.creator,
+        `witness: unreferred, dex_standard renders the creator's whole ${w.split.creator} bps — not the delegated ${w.split.creator - w.split.referral}`
+      );
+    }
+    // AND THE FOLD BRANCH IS STILL LIVE SOMEWHERE, which is what keeps the flag
+    // load-bearing rather than cosmetic. `nonplatform_solana` has `creator: 0`
+    // — Sigma routes a pair it did not launch, so there is no creator leg to
+    // return an unattributed slice to and the House does take it. If NO tier
+    // took the else branch, `insideCreator` would be dead code and every
+    // "identical referred and unreferred" check above would be vacuous by
+    // construction.
+    {
+      const f = FEE_TIERS.nonplatform_solana;
+      const fRef = computeTradeFeesForTier(f, { hasReferrer: true }).recipients;
+      const fUn = computeTradeFeesForTier(f, { hasReferrer: false }).recipients;
+      check(
+        f.referralInsideCreator !== true &&
+          f.split.referral > 0 &&
+          f.split.creator === 0 &&
+          fUn.house === fRef.house + f.split.referral,
+        `witness: the fold branch is LIVE — nonplatform_solana has no creator leg, so its ` +
+          `unattributed slice does reach the House (${fRef.house} -> ${fUn.house}); ` +
+          `referralInsideCreator therefore selects between two real behaviours`
+      );
+    }
+
+    // SIGMA'S SOLANA TAKE DID NOT MOVE ACROSS THIS CHANGE. The claim §0.1 makes
+    // and the one a reader is most likely to doubt, since TREASURY_FEE_BPS went
+    // 50 -> 60 in the same commit. Literals, because they are history: the
+    // pre-pass source is gone, so there is nothing left to read them from.
+    const SIGMA_BEFORE_BOOKED = 50; // TREASURY_FEE_BPS as it was declared
+    const SIGMA_BEFORE_ABSORBED = 10; // the referral leg every call site added to it
+    check(
+      DECLARED.solana.treasury === SIGMA_BEFORE_BOOKED + SIGMA_BEFORE_ABSORBED,
+      `TREASURY_FEE_BPS ${DECLARED.solana.treasury} == the ${SIGMA_BEFORE_BOOKED} it booked + the ${SIGMA_BEFORE_ABSORBED} it absorbed — Sigma's take is unchanged, only honest`
+    );
+    // ⚠️ AND THE GROSS/NET PAIR MUST STAY ONE NUMBER. fees.ts exported
+    // PLATFORM_FEE_BPS ("house + referral — what the treasury actually receives
+    // today") and PLATFORM_NET_FEE_BPS ("once referrals ship and the 0.10% is
+    // paid out") — two Sigma figures 10 bps apart, which existed ONLY to
+    // describe the held-in-treasury model. The referral is the creator's now,
+    // so there is one Sigma number and both names must be it. Pinned because
+    // the pair is still exported and a surface reaching for the "gross" one
+    // would overstate Sigma by the partner's slice — the same 10 bps, the same
+    // mistake, from the other end.
+    check(
+      PLATFORM_FEE_BPS === PLATFORM_NET_FEE_BPS && PLATFORM_FEE_BPS === DECLARED.solana.treasury,
+      `and Sigma has ONE published figure: PLATFORM_FEE_BPS ${PLATFORM_FEE_BPS} == PLATFORM_NET_FEE_BPS ${PLATFORM_NET_FEE_BPS} == TREASURY_FEE_BPS ${DECLARED.solana.treasury}`,
+      `a gross/net pair 10 bps apart is the retired model: the referral is not held in the treasury any more`
+    );
+
+    // ── BY SOURCE: the launchpad never pays the referral to the treasury ──
+    // Greps, and labelled as such. They are here because the property is about
+    // code SHAPE: there is no input that makes a treasury leg computed as
+    // `fee − creator − lp` depend on the referral, so the thing to assert is
+    // that it is still computed that way and that no call site adds it back.
+    const LIB_RS = join(ROOT, "programs/sigma-launchpad/src/lib.rs");
+    const libSrc = stripComments(readFileSync(LIB_RS, "utf8"), ".rs");
+    const constsSrc = stripComments(readFileSync(LAUNCHPAD_RS, "utf8"), ".rs");
+
+    check(
+      /CREATOR_FEE_BPS\s*\+\s*LP_FEE_BPS\s*\+\s*TREASURY_FEE_BPS\s*==\s*TRADE_FEE_BPS/.test(constsSrc),
+      "BY SOURCE: constants.rs proves CREATOR + LP + TREASURY == TRADE at COMPILE time"
+    );
+    check(
+      !/REFERRAL_FEE_BPS\s*\+[^;]*==\s*TRADE_FEE_BPS/.test(constsSrc) &&
+        !/\+\s*REFERRAL_FEE_BPS[^;]*==\s*TRADE_FEE_BPS/.test(constsSrc),
+      "  └ and the referral is NOT one of the legs that sum to the total"
+    );
+    check(
+      /REFERRAL_FEE_BPS\s*<\s*CREATOR_FEE_BPS/.test(constsSrc),
+      "  └ and REFERRAL_FEE_BPS < CREATOR_FEE_BPS, so `creator − referral` cannot underflow on any trade"
+    );
+    // POSITIVE, AND BOUNDED BY A REAL DELIMITER — the contiguous run of `///`
+    // lines immediately above the declaration, not a character window. A
+    // blocklist is useless here: house style quotes the superseded model in
+    // order to repudiate it, so the thing to assert is what the docblock SAYS.
+    {
+      const constsRaw = readFileSync(LAUNCHPAD_RS, "utf8").split("\n");
+      const declAt = constsRaw.findIndex((l) => /^pub const REFERRAL_FEE_BPS\b/.test(l));
+      let top = declAt;
+      while (top > 0 && /^\s*\/\/\//.test(constsRaw[top - 1])) top -= 1;
+      const doc = declAt < 0 ? "" : constsRaw.slice(top, declAt).join(" ");
+      check(declAt >= 0 && doc.trim().length > 0, "the REFERRAL_FEE_BPS docblock was found (the run of /// lines above it)");
+      check(
+        /out of (?:the )?creator/i.test(doc),
+        "  └ and it says in words that the slice is taken OUT OF the creator's leg",
+        doc.replace(/\s+/g, " ").trim().slice(0, 170)
+      );
+    }
+
+    // split_trade_fee's treasury leg: `fee`, less the creator and the LP, and
+    // NOTHING ELSE. A `checked_sub(referral)` reappearing here is the whole
+    // regression this section exists to catch.
+    {
+      const at = libSrc.indexOf("fn split_trade_fee");
+      const end = at < 0 ? -1 : libSrc.indexOf("\n}", at);
+      const fn = at < 0 || end < 0 ? "" : libSrc.slice(at, end);
+      check(fn.length > 0, "split_trade_fee was found in lib.rs and bounded by its own closing brace");
+      const expr = /let\s+treasury\s*=\s*fee([\s\S]*?);/.exec(fn)?.[1] ?? "";
+      check(expr.length > 0, "  └ and its treasury leg is derived from `fee`");
+      check(
+        /checked_sub\(creator\)/.test(expr) && /checked_sub\(lp\)/.test(expr),
+        "  └ by subtracting the creator's leg and the LP's"
+      );
+      check(
+        !/referral/i.test(expr),
+        "  └ and NOTHING else — no referral term, so Sigma's leg is a function of the fee alone",
+        expr.replace(/\s+/g, " ").trim().slice(0, 160)
+      );
+    }
+
+    const reconnected = libSrc.match(/legs\.referral\s*\+\s*legs\.treasury|legs\.treasury\s*\+\s*legs\.referral/g) ?? [];
+    check(
+      reconnected.length === 0,
+      "BY SOURCE: no handler adds the referral back onto the treasury's cut (the retired `legs.referral + legs.treasury`)",
+      `${reconnected.length} site(s) still do`
+    );
+    const treasuryCutSites = libSrc.match(/let\s+treasury_cut\s*=\s*legs\.treasury\s*;/g) ?? [];
+    check(
+      treasuryCutSites.length === 4,
+      `BY SOURCE: all four trade handlers take Sigma's cut as the leg itself (${treasuryCutSites.length}/4 — buy, sell, buy_v2, sell_v2)`
+    );
+    const otherTreasuryWrites = libSrc.match(/\btreasury_cut\b\s*=(?!=)(?!\s*legs\.treasury\s*;)/g) ?? [];
+    check(
+      otherTreasuryWrites.length === 0,
+      `  └ and nothing else ever writes treasury_cut (${otherTreasuryWrites.length} other assignment(s))`
+    );
+    // The slice is paid ONLY to a partner that exists, and ONLY out of the
+    // creator's leg. Four of each: one per trade handler.
+    const gated =
+      libSrc.match(
+        /let\s+referral_cut\s*=\s*if\s+referral_dest\.is_some\(\)\s*\{\s*legs\.referral\s*\}\s*else\s*\{\s*0\s*\}\s*;/g
+      ) ?? [];
+    check(
+      gated.length === 4,
+      `BY SOURCE: all four handlers pay the slice only when a partner exists (${gated.length}/4); no partner means 0 and the creator keeps the lot`
+    );
+    const fromCreator = libSrc.match(/checked_sub\(referral_cut\)/g) ?? [];
+    check(
+      fromCreator.length === 4,
+      `  └ and all four take it OUT OF the creator's leg (${fromCreator.length}/4 subtract it from the creator's slice)`
+    );
+
+    // ── BY SOURCE: the EVM curve's treasury is the remainder, both ways ──
+    // The contract computes creator, lp and referral, then `treasury = fee − the
+    // three`. When nobody is named the slice is FOLDED into the creator and
+    // zeroed, so the remainder is arithmetically the same wei either way — that
+    // pair of statements IS the "identical with and without" property on this
+    // chain, which is why both halves are pinned.
+    {
+      const curveSrc = stripComments(readFileSync(CURVE_SOL, "utf8"), ".sol");
+      const remainder = curveSrc.match(/treasuryCut\s*=\s*fee\s*-\s*creatorCut\s*-\s*lpCut\s*-\s*referralCut\s*;/g) ?? [];
+      check(
+        remainder.length === 1,
+        `BY SOURCE: SigmaBondingCurve takes the treasury as the remainder after creator+lp+referral (${remainder.length} site)`
+      );
+      const anyTreasuryWrite = curveSrc.match(/\btreasuryCut\b\s*=(?!=)/g) ?? [];
+      check(
+        anyTreasuryWrite.length === 1,
+        `  └ and that remainder is the ONLY write to treasuryCut (${anyTreasuryWrite.length}) — nothing re-cuts Sigma's leg afterwards`
+      );
+      check(
+        /creatorCut\s*\+=\s*referralCut\s*;/.test(curveSrc) && /referralCut\s*=\s*0\s*;/.test(curveSrc),
+        "  └ and an undelegated slice FOLDS into the creator's cut and is zeroed — so the remainder is the same wei with or without a partner"
+      );
+    }
   }
 
   // ── 3b. AN EXTERNAL PAIR MUST NOT CARRY A SIGMA PLATFORM RATE ──
@@ -237,25 +877,36 @@ function main() {
         t.totalBps === evmChain.total,
         `bonding_evm total ${t.totalBps} == SigmaBondingCurve TRADE_FEE_BPS ${evmChain.total}`
       );
+      // ⚠️ AGAINST THE CREATOR'S WHOLE CUT, NOT CREATOR_FEE_BPS (§1.6, 2026-10-03).
+      // The contract declares the creator NET of the referral slice (60) and
+      // REFERRAL_FEE_BPS beside it (10); `_routeFee` folds the slice back into
+      // the creator's cut when nobody is named, so an undelegated Robinhood
+      // creator receives the whole 70. fees.ts publishes that 70 — the figure
+      // §0.1 locks and the one a creator must be quoted before they delegate —
+      // so this compares against `total − lp − treasury` and §3d is what ties
+      // the two declared constants to it.
       check(
-        t.split.creator === evmChain.creator,
-        `bonding_evm creator ${t.split.creator} == CREATOR_FEE_BPS ${evmChain.creator}`
+        t.split.creator === (evmChain.total ?? -1) - (evmChain.lp ?? 0) - (evmChain.house ?? 0),
+        `bonding_evm creator ${t.split.creator} == the contract's whole creator cut ` +
+          `(TRADE ${evmChain.total} − LP ${evmChain.lp} − TREASURY ${evmChain.house})`
       );
       check(t.split.lp === evmChain.lp, `bonding_evm lp ${t.split.lp} == LP_FEE_BPS ${evmChain.lp}`);
       check(
         t.split.house === evmChain.house,
         `bonding_evm house ${t.split.house} == TREASURY_FEE_BPS ${evmChain.house}`
       );
-      // ⚠️ THIS WAS PINNED AS AN ABSENCE AND IS NOW PINNED AS A VALUE.
-      // It used to assert `solConst(CURVE_SOL, "REFERRAL_FEE_BPS") === null` —
-      // that the contract declared no such constant at all. SigmaBondingCurve
-      // now declares REFERRAL_FEE_BPS = 10 and pays claimable[referrer] per
-      // trade, so the old check asserted the opposite of the truth. An absence
-      // pin cannot simply be renumbered; it has to be inverted, or it goes on
-      // defending a design that no longer exists.
+      // ⚠️ PINNED AS AN ABSENCE, THEN AS A VALUE, AND THE VALUE STILL HOLDS —
+      // but it is no longer a LEG on either side. It first asserted the
+      // contract declared no REFERRAL_FEE_BPS at all; the contract grew one and
+      // the check was inverted. §1.6 now puts the same 10 bps INSIDE the
+      // creator's cut on both chains, so the figures still pair exactly while
+      // the arithmetic around them changed: `creator` above is the gross 70 and
+      // the slice is not a term in the sum. §3d is what ties the two constants
+      // to each other and to that cut.
       check(
-        t.split.referral === evmChain.referral,
-        `bonding_evm referral ${t.split.referral} == REFERRAL_FEE_BPS ${evmChain.referral}`
+        t.split.referral === evmChain.referral && t.referralInsideCreator === true,
+        `bonding_evm referral ${t.split.referral} == REFERRAL_FEE_BPS ${evmChain.referral}, ` +
+          `and marked as a slice of the creator's cut (${t.referralInsideCreator === true})`
       );
     }
 
@@ -475,11 +1126,27 @@ function main() {
     }
     const t = FEE_TIERS.dex_evm;
     check(onChain.total === t.totalBps, `dex_evm total ${t.totalBps} == SigmaPool SWAP_FEE_BPS ${onChain.total}`);
-    check(onChain.creator === t.split.creator, `  creator ${t.split.creator} == CREATOR_FEE_BPS ${onChain.creator}`);
+    // ⚠️ CREATOR_FEE_BPS IS STATED **NET** OF THE SLICE (60, "70 less the 10 it
+    // funds" in the contract's own comment), and the mirror states the GROSS
+    // 70. This read `onChain.creator === t.split.creator`, which forced
+    // dex_evm to publish the delegated figure — so an unreferred swap folded
+    // the slice into house and the popover quoted Sigma 0.50% against a
+    // HOUSE_FEE_BPS of 40. Pair the two contract constants against the one
+    // mirror number instead, which pins the gross without loosening anything.
+    check(
+      (onChain.creator ?? -1) + (onChain.referral ?? -1) === t.split.creator,
+      `  creator ${t.split.creator} == CREATOR_FEE_BPS ${onChain.creator} + REFERRAL_FEE_BPS ${onChain.referral} — the GROSS cut`
+    );
+    check(
+      (onChain.total ?? -1) - (onChain.house ?? -1) - (onChain.lp ?? -1) === t.split.creator,
+      `  and == SWAP_FEE_BPS − HOUSE_FEE_BPS − LP_FEE_BPS (${onChain.total} − ${onChain.house} − ${onChain.lp}) — what the fee leaves after Sigma and LP`
+    );
     check(onChain.lp === t.split.lp, `  lp ${t.split.lp} == LP_FEE_BPS ${onChain.lp}`);
     check(
       onChain.house === t.split.house,
-      `  house ${t.split.house} == HOUSE_FEE_BPS ${onChain.house} (net of the referral carve-out)`
+      // "net of the referral carve-out" said the opposite of the contract's own
+      // comment ("Sigma's leg, whole"). Nothing is carved out of house.
+      `  house ${t.split.house} == HOUSE_FEE_BPS ${onChain.house} (whole — the carve-out is out of the CREATOR)`
     );
     // ⚠️ INVERTED, like its sibling in 2b. This asserted the EVM pool had NO
     // referral leg. SigmaPool declares REFERRAL_FEE_BPS and credits the
@@ -548,7 +1215,7 @@ function main() {
   // ── 4b. bonding_evm must be reachable ONLY for a Robinhood input ──
   // The chain-aware seam is only worth having if it cannot leak. A Solana
   // bonding trade priced at the EVM split would pay the creator 0.70% out of a
-  // 1.30% fee the Solana program splits 50/10/20/50 — the legs would not sum to
+  // 1.30% fee the Solana program splits 50/20/60 — the legs would not sum to
   // what the chain actually charges.
   console.log("");
   check(
@@ -577,8 +1244,16 @@ function main() {
     resolveFeeTier({ graduated: true, chain: "robinhood", marketCapUsd: 50_000_000 }).id === "dex_evm",
     "resolveFeeTier: a $50M robinhood token still gets dex_evm, not the Solana cliff"
   );
+  // ⚠️ ROBINHOOD'S CREATOR LABEL IS 0.70%, NOT 0.60% (§0.1, §1.6, 2026-10-03).
+  // This pinned 0.60% — the contract's CREATOR_FEE_BPS, which is stated NET of
+  // the referral slice. Under the launch referral an undelegated creator is paid
+  // the whole 0.70% (`_routeFee` folds the slice back), and the label is read by
+  // chains/route.ts and LaunchCreateInline to tell a creator what THEY will earn
+  // on a launch they have not made yet. Quoting the delegated figure to every
+  // creator understates them by 10 bps — the same failure, one chain over, that
+  // this tier was added to prevent. §3d anchors both numbers to their chains.
   check(
-    creatorFeeLabelFor("robinhood") === "0.60%" && creatorFeeLabelFor("solana") === "0.50%",
+    creatorFeeLabelFor("robinhood") === "0.70%" && creatorFeeLabelFor("solana") === "0.50%",
     `creatorFeeLabelFor: solana ${creatorFeeLabelFor("solana")} / robinhood ${creatorFeeLabelFor("robinhood")}`
   );
   check(
@@ -669,13 +1344,37 @@ function main() {
     );
     // The creator leg must survive the toggle. Executed, not grepped: this is
     // the number the popover prints.
+    //
+    // ⚠️ AGAINST THE SAME BREAKDOWN WITH THE TOGGLE OFF, NOT AGAINST
+    // `split.creator` (§1.6, 2026-10-03). This compared the toggled creator leg
+    // to the tier's creator constant, which stopped being the same question the
+    // moment a referral could be delegated out of that leg: the default
+    // `hasReferrer: true` now reports the creator's NET 40, so the check failed
+    // on correct source and the only way to "fix" it by renumbering would have
+    // been to pin 40 — asserting the toggle does nothing while quietly also
+    // asserting every launch has a partner. The property is that CASHBACK moves
+    // nothing, so hold the referral world fixed and vary only the toggle. Both
+    // worlds, because the toggle must be inert in each.
+    for (const hasReferrer of [false, true]) {
+      const on = computeTradeFeesForTier(FEE_TIERS.bonding, { hasReferrer, cashbackEnabled: true });
+      const off = computeTradeFeesForTier(FEE_TIERS.bonding, { hasReferrer, cashbackEnabled: false });
+      check(
+        on.recipients.creator === off.recipients.creator &&
+          on.recipients.referral === off.recipients.referral &&
+          on.recipients.house === off.recipients.house &&
+          on.recipients.lp === off.recipients.lp,
+        `the cashback toggle moves NOTHING (partner ${hasReferrer ? "named" : "not named"}: creator ${on.recipients.creator} bps, unchanged)`,
+        `on=${JSON.stringify(on.recipients)} off=${JSON.stringify(off.recipients)}`
+      );
+    }
     const withToggle = computeTradeFeesForTier(FEE_TIERS.bonding, {
       hasReferrer: true,
       cashbackEnabled: true,
     });
     check(
-      withToggle.recipients.creator === FEE_TIERS.bonding.split.creator,
-      `the creator leg survives the cashback toggle (${withToggle.recipients.creator} bps)`
+      withToggle.recipients.creator + withToggle.recipients.referral ===
+        FEE_TIERS.bonding.split.creator,
+      `and the creator's whole leg survives it — ${withToggle.recipients.creator} to the creator + ${withToggle.recipients.referral} to their partner == ${FEE_TIERS.bonding.split.creator} bps`
     );
     check(
       withToggle.recipients.cashback === 0,

@@ -185,10 +185,23 @@ export const SIGMA_PREDICTIONS_PROGRAM_ID =
 
 /** Platform treasury — receives the 10% Sigma Presale graduation cut and
  *  the platform's share of the 1.30% bonding-curve trade fee. The split is
- *  0.50 creator / 0.10 referral / 0.20 LP / 0.50 treasury, and the referral
- *  leg is held in the treasury until the referral programme ships, so the
- *  treasury currently receives 0.60%. See src/lib/launchpad/fees.ts and
- *  programs/sigma-launchpad/src/constants.rs, which now enforce it.
+ *  0.50 creator / 0.20 LP / 0.60 treasury — THREE legs, summing to the total.
+ *
+ *  ⚠️ THIS STATED THE RETIRED FOUR-LEG MODEL AS CURRENT FACT, and it was the
+ *  last live copy of it: "0.50 creator / 0.10 referral / 0.20 LP / 0.50
+ *  treasury, and the referral leg is held in the treasury until the referral
+ *  programme ships, so the treasury currently receives 0.60%." That was Sigma
+ *  booking 60 under two names. §1.6 retired it: the 10 bps is the creator's
+ *  optional TEAM WALLET, carved out of the CREATOR's 0.50 and KEPT BY THE
+ *  CREATOR when none is named, so the treasury's leg is the honest 0.60 on its
+ *  own and is IDENTICAL whether or not a partner was named. Nothing is held
+ *  pending a programme that shipped.
+ *
+ *  See src/lib/launchpad/fees.ts (TREASURY_FEE_BPS = 60, and the referral
+ *  declared `referralInsideCreator`) and programs/sigma-launchpad/src/
+ *  constants.rs, which enforce it — `split_trade_fee` computes
+ *  `treasury = fee − creator − lp`, so the treasury leg cannot depend on the
+ *  referral at all.
  *
  *  ⚠️ NOTE ON THE MECHANISM, which this comment previously got wrong: the
  *  program does NOT compare this address against a Rust constant — no such
@@ -329,6 +342,23 @@ export function deriveBigRedVault(mint: PublicKey): [PublicKey, number] {
 export function deriveBigRedState(mint: PublicKey): [PublicKey, number] {
   return PublicKey.findProgramAddressSync(
     [Buffer.from("bigred_state"), mint.toBuffer()],
+    SIGMA_PROGRAM_ID
+  );
+}
+
+/** Derive the LaunchReferral PDA — the launch's referral partner.
+ *  Seeds = ["referral", mint] (REFERRAL_SEED in the launchpad's constants.rs,
+ *  docs/TOKEN_CONTRACTS_SPEC.md §1.6).
+ *
+ *  THE ACCOUNT'S EXISTENCE IS THE FLAG. There is no `referralWallet` field on
+ *  `Market` — its 190-byte layout is read by live markets and marketDecode.ts
+ *  — so "this launch has a partner" is exactly "this PDA exists", the same
+ *  shape BigRedState and QuoteConfig use. No account means the creator keeps
+ *  their whole leg, which is why a trade that omits these accounts is correct
+ *  rather than merely tolerated. */
+export function deriveLaunchReferral(mint: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("referral"), mint.toBuffer()],
     SIGMA_PROGRAM_ID
   );
 }
@@ -800,6 +830,12 @@ export function buildBuyInstruction(args: {
    *  ["bigred", mint] vault is passed; when false the optional slot is encoded
    *  as the program id (Anchor's "None"). Defaults to disabled. */
   bigRedEnabled?: boolean;
+  /** This launch's referral partner (spec §1.6), from `readLaunchReferral` —
+   *  never from user input, and never from a database row: the account the
+   *  program pays is the one the chain stores, so the client reads the chain.
+   *  Omitted/null sends no referral accounts, which is how the creator keeps
+   *  their whole leg. */
+  referralWallet?: PublicKey | null;
 }): TransactionInstruction {
   const [config] = deriveSigmaConfig();
   const [market] = deriveSigmaMarket(args.mint);
@@ -836,6 +872,13 @@ export function buildBuyInstruction(args: {
       // or not an account exists there, and omitting it is precisely the
       // bypass the gate exists to prevent.
       { pubkey: deriveSigmaQuoteConfig(args.mint)[0], isSigner: false, isWritable: false },
+      // ── THE LAUNCH REFERRAL, AS REMAINING ACCOUNTS (spec §1.6) ───────────
+      // Two entries or none; the program finds them by content, not position,
+      // so they sit after every named slot and before whatever a hooked mint
+      // appends at send time. `buy` is the lamport path by construction (a
+      // quote market is refused with QuoteMarketUseV2 by the probe above), so
+      // the destination is the partner's own system-owned address.
+      ...launchReferralKeys(args.mint, args.referralWallet),
     ],
     data: Buffer.from(
       concatBytes(
@@ -864,6 +907,8 @@ export function buildSellInstruction(args: {
   tokenProgram?: PublicKey;
   /** Big Red V2 fork only — see buildBuyInstruction. Defaults to disabled. */
   bigRedEnabled?: boolean;
+  /** This launch's referral partner (spec §1.6) — see buildBuyInstruction. */
+  referralWallet?: PublicKey | null;
 }): TransactionInstruction {
   const [config] = deriveSigmaConfig();
   const [market] = deriveSigmaMarket(args.mint);
@@ -892,6 +937,9 @@ export function buildSellInstruction(args: {
       // LAMPORTS against `real_sol_reserves`, which a quote market counts in
       // pair-asset base units. Required, existence-only, always emitted.
       { pubkey: deriveSigmaQuoteConfig(args.mint)[0], isSigner: false, isWritable: false },
+      // The launch referral — see buildBuyInstruction. Same two entries, same
+      // lamport destination: `sell` is the SOL path for the same reason.
+      ...launchReferralKeys(args.mint, args.referralWallet),
     ],
     data: Buffer.from(
       concatBytes(
@@ -938,6 +986,200 @@ export function buildClaimPresaleInstruction(args: {
     ],
     data: Buffer.from(IX_CLAIM_PRESALE_DISCRIMINATOR),
   });
+}
+
+/* ── The launch referral (spec §1.6) ──────────────────────────────────────────
+ *
+ * At creation the creator may delegate 10 bps of their OWN 50-bps leg to one
+ * partner wallet for the life of the bonding curve. Three pieces live here:
+ *
+ *   1. `buildSetLaunchReferralInstruction` — the creator-signed one-shot that
+ *      creates ["referral", mint]. The launch pipeline sends it right after
+ *      the create confirms, beside configure_big_red.
+ *   2. `readLaunchReferral` — one cached chain read per market, so a trade
+ *      path can know whether to pass the accounts.
+ *   3. `launchReferralKeys` — the two REMAINING accounts buy/sell append.
+ *
+ * ⚠️ REMAINING ACCOUNTS, NOT NAMED SLOTS, AND THAT IS NOT A STYLE CHOICE.
+ * All four trade instructions are live on devnet and the launchpad builds
+ * WITHOUT anchor's `allow-missing-optionals`, so a trailing Option<T> returns
+ * AccountNotEnoughKeys rather than Ok(None) on a short account slice — an
+ * appended Option slot would break every deployed caller on its next trade
+ * (spec §10a, the failure Gold hit). The program therefore finds both accounts
+ * BY CONTENT in `remaining_accounts` (find_launch_referral in lib.rs):
+ * owner + discriminator + the stored `mint` matching `market.mint`, then the
+ * destination by key (SOL) or by mint+authority (quote). Order among the
+ * remaining accounts is irrelevant, so these go last — after the Token-2022
+ * hook rows a hooked mint appends — and every existing builder's ordinals are
+ * untouched, which is what keeps the IDL-parity gate green.
+ *
+ * ⚠️ BOTH OR NEITHER. Passing the PDA without the destination fails the trade
+ * with ReferralWalletMismatch, deliberately: that is the shape a caller would
+ * use to hand over the config and quietly keep the partner's slice. Passing
+ * neither is a legitimate trade in which the creator takes the whole leg.
+ */
+
+// set_launch_referral — target/idl/sigma_launchpad.json, and equal to
+// sha256("global:set_launch_referral")[..8] like every discriminator above.
+const IX_SET_LAUNCH_REFERRAL_DISCRIMINATOR = Uint8Array.from([
+  130, 134, 27, 183, 140, 177, 241, 74,
+]);
+
+/** `account:LaunchReferral` — the 8 bytes the runtime stamps on the PDA.
+ *  Verbatim from the IDL's accounts[] entry; `accountDiscriminator` computes
+ *  the same value, and the decoder below compares against this constant so a
+ *  foreign account cannot be read as a referral. */
+const LAUNCH_REFERRAL_ACCOUNT_DISCRIMINATOR = Uint8Array.from([
+  121, 190, 190, 159, 32, 172, 203, 153,
+]);
+
+/** LaunchReferral's exact size: 8 discriminator + 32 mint + 32 wallet + 1 bump. */
+export const LAUNCH_REFERRAL_ACCOUNT_SIZE = 73;
+
+/** `sigma_launchpad::set_launch_referral(wallet: Pubkey)` — creator-signed,
+ *  ONE SHOT (the program uses `init`, so a second call fails in the runtime on
+ *  the account already existing; there is no setter and no close).
+ *
+ *  Refusals, before any of this matters to a user: `SelfReferral` when
+ *  `wallet` is the creator, `ReferralWalletMismatch` when it is the all-zero
+ *  pubkey. The BADGE rule — who may be named — is a product rule enforced by
+ *  GET /api/launchpad/referral/check and re-checked by the metadata route; a
+ *  program cannot read a Sigma profile, and this instruction is honest about
+ *  storing whatever wallet it is handed. */
+export function buildSetLaunchReferralInstruction(args: {
+  mint: PublicKey;
+  /** Must equal `Market.creator` — the program's `has_one = creator`, so a
+   *  wrong value fails the tx rather than delegating someone else's cut. */
+  creator: PublicKey;
+  /** The partner. On a SOL market the lamport destination itself; on a quote
+   *  market the AUTHORITY of the token account the slice is paid into (an ATA
+   *  is derivable from its owner, not the reverse). */
+  wallet: PublicKey;
+}): TransactionInstruction {
+  const [market] = deriveSigmaMarket(args.mint);
+  const [launchReferral] = deriveLaunchReferral(args.mint);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      { pubkey: market, isSigner: false, isWritable: false },
+      { pubkey: launchReferral, isSigner: false, isWritable: true },
+      { pubkey: args.creator, isSigner: true, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from(
+      concatBytes(IX_SET_LAUNCH_REFERRAL_DISCRIMINATOR, args.wallet.toBytes())
+    ),
+  });
+}
+
+/** A decoded LaunchReferral. `mint` is redundant with the seed and kept
+ *  because the program re-checks it against `market.mint` on the trade path —
+ *  so this decoder checks it too rather than trusting the address. */
+export interface LaunchReferralSnapshot {
+  mint: PublicKey;
+  wallet: PublicKey;
+  bump: number;
+}
+
+/** Decode a LaunchReferral account, or null when the bytes are not one
+ *  (wrong length, wrong discriminator). Null is never "no partner" — that is
+ *  the ABSENCE of the account; see readLaunchReferral. */
+export function decodeLaunchReferralAccount(
+  data: Uint8Array
+): LaunchReferralSnapshot | null {
+  if (data.length < LAUNCH_REFERRAL_ACCOUNT_SIZE) return null;
+  for (let i = 0; i < 8; i++) {
+    if (data[i] !== LAUNCH_REFERRAL_ACCOUNT_DISCRIMINATOR[i]) return null;
+  }
+  return {
+    mint: new PublicKey(data.slice(8, 40)),
+    wallet: new PublicKey(data.slice(40, 72)),
+    bump: data[72],
+  };
+}
+
+/* The per-market cache behind readLaunchReferral.
+ *
+ * ASYMMETRIC TTLs, AND THE ASYMMETRY IS THE POINT. A partner is one-shot and
+ * immutable once set — no instruction can change or clear it — so a POSITIVE
+ * answer is a permanent fact and is cached for the session. A NEGATIVE answer
+ * is only "not yet": the set transaction is a SECOND transaction sent moments
+ * after the launch, so a market read during that window has no partner and
+ * will have one shortly. Caching that forever would mean a trade built on a
+ * stale miss omits the accounts — the creator keeps the slice and the partner
+ * is silently never paid, with nothing failing to signal it. A short TTL keeps
+ * the miss cheap and self-correcting. */
+const LAUNCH_REFERRAL_MISS_TTL_MS = 30_000;
+const launchReferralCache = new Map<
+  string,
+  { wallet: PublicKey | null; fetchedAt: number }
+>();
+
+/** The launch's referral partner, or null when it has none. ONE chain read per
+ *  market (see the cache note above), so every trade path can ask.
+ *
+ *  ⚠️ AN RPC FAILURE ANSWERS `null` AND IS NOT CACHED. The honest answer is
+ *  "could not tell", and the two candidate behaviours are: send the trade
+ *  without the accounts (the partner misses that trade's 10 bps, which stays
+ *  with the creator the partner was delegated by) or refuse to trade at all.
+ *  Blocking every buy on a launch because one read failed is far worse for
+ *  everyone including the partner, and the trader pays the same 1.30% either
+ *  way. Not cached so the next trade asks again rather than inheriting it. */
+export async function readLaunchReferral(
+  connection: Connection,
+  mint: PublicKey
+): Promise<PublicKey | null> {
+  const key = mint.toBase58();
+  const hit = launchReferralCache.get(key);
+  if (hit && (hit.wallet !== null || Date.now() - hit.fetchedAt < LAUNCH_REFERRAL_MISS_TTL_MS)) {
+    return hit.wallet;
+  }
+  const [pda] = deriveLaunchReferral(mint);
+  let wallet: PublicKey | null = null;
+  try {
+    const account = await connection.getAccountInfo(pda, "confirmed");
+    if (account) {
+      const decoded = decodeLaunchReferralAccount(account.data);
+      // The stored mint must be this market's. A mismatch cannot happen for a
+      // correctly seeded PDA, and is exactly what the program refuses, so it
+      // reads as "no partner" here rather than as a wallet to pay.
+      if (decoded && decoded.mint.equals(mint)) wallet = decoded.wallet;
+    }
+  } catch {
+    return null;
+  }
+  launchReferralCache.set(key, { wallet, fetchedAt: Date.now() });
+  return wallet;
+}
+
+/** The two remaining accounts a referred trade appends: the config PDA and the
+ *  partner's destination. Empty when the launch has no partner — BOTH OR
+ *  NEITHER, never one (see the section note).
+ *
+ *  `quote` names the pair market's quote mint and token program; passing it
+ *  switches the destination from the partner's own address to their token
+ *  account of that mint. The launchpad checks that account by mint + authority
+ *  (not by re-deriving an ATA), matching its own `creator_quote` constraints,
+ *  so the canonical ATA is what this derives and a non-canonical one the
+ *  partner owns would also be accepted. */
+export function launchReferralKeys(
+  mint: PublicKey,
+  referralWallet: PublicKey | null | undefined,
+  quote?: { quoteMint: PublicKey; quoteTokenProgram: PublicKey }
+): AccountMeta[] {
+  if (!referralWallet) return [];
+  const [pda] = deriveLaunchReferral(mint);
+  // The destination MUST be writable — it is credited. The config is only
+  // read, so it stays readonly: a trade never writes it.
+  const destination = quote
+    ? getAssociatedTokenAddressSync(
+        quote.quoteMint,
+        referralWallet,
+        true,
+        quote.quoteTokenProgram
+      )
+    : referralWallet;
+  return [META(pda, false), META(destination, true)];
 }
 
 /* ── Big Red — the creator's buyback, wired to the chain ───────────────────

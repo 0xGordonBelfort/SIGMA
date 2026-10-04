@@ -240,9 +240,23 @@ async function withGoldHook(ix: TransactionInstruction, mint: PublicKey, source:
 /* ── fee math, mirrored from split_trade_fee / curve::fee_cut ── */
 const feeOf = (base: bigint) => (base * BigInt(TRADE_FEE_BPS)) / BigInt(BPS_DENOMINATOR);
 const creatorLegOf = (fee: bigint) => (fee * BigInt(CREATOR_FEE_BPS)) / BigInt(TRADE_FEE_BPS);
-/** The DEX's creator leg on a STANDARD pool with no referrer. */
-const dexCreatorLegOf = (solLeg: bigint) => (solLeg * BigInt(STD_CREATOR_FEE_BPS)) / BigInt(BPS_DENOMINATOR);
 const dexBps = (solLeg: bigint, bps: number) => (solLeg * BigInt(bps)) / BigInt(BPS_DENOMINATOR);
+/** The creator's OWN slice on a STANDARD pool — `split.creator`, net of the
+ *  team-wallet slice carved out of it. This is exactly what `gold_hour_waiver`
+ *  waives and nothing else (spec §3: "the creator leg is Tier-1's
+ *  `STD_CREATOR_FEE_BPS`; referral unchanged"), so it is the figure every
+ *  in-hour assertion nets from, in EVERY referrer state. */
+const dexCreatorLegOf = (solLeg: bigint) => dexBps(solLeg, STD_CREATOR_FEE_BPS);
+/** The WHOLE creator leg a Gold pool's vault is owed: the creator's own slice
+ *  PLUS the team-wallet slice, because `compute_fees` folds the referral leg
+ *  back into `creator` in every state but a payable referrer —
+ *  `if referrer != Referrer::Payable { creator += referral; referral = 0 }`.
+ *
+ *  ⚠️ TWO FLOORS, NOT `dexBps(leg, 40 + 10)`. The program calls `bps_of` once
+ *  per leg and adds the two floored results, so a single 50-bps floor is a
+ *  DIFFERENT number by up to a lamport whenever flooring bites. Mirroring the
+ *  two calls is what keeps this from rotting the next time a leg moves. */
+const dexCreatorFullLegOf = (solLeg: bigint) => dexBps(solLeg, STD_CREATOR_FEE_BPS) + dexBps(solLeg, STD_REFERRAL_FEE_BPS);
 
 /* ── the accumulator, mirrored from math.rs (what src/lib/gold/encode.ts quotes) ── */
 type Cfg = { accPerShare: bigint; eligibleSupply: bigint; accounted: bigint; totalReflected: bigint; holders: number; hourUtc: number };
@@ -939,9 +953,12 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
   /* ── graduation → migrate → AMM ─────────────────────────────────────────── */
 
   describe("graduation → migrate → the DEX routes the creator leg the same way", () => {
-    /** `referrer` is the DEX's per-trade referrer account (D8). The user's own
-     *  key is the `Referrer::SelfReferral` arm — the one whose 10 bps folds
-     *  into the creator leg before the hour rule runs. */
+    /** `referrer` is the DEX's per-trade referrer account (D8). `null` is the
+     *  `Referrer::None` arm and the user's own key is `Referrer::SelfReferral`
+     *  — and `compute_fees` treats them the SAME, folding the 10 bps into the
+     *  creator leg before the hour rule runs (`referrer != Referrer::Payable`).
+     *  So the unreferred and self-referred specs below are numerically
+     *  identical by construction, which is what makes self-referral worthless. */
     async function ammSwap(user: Keypair, amountIn: bigint, solToToken: boolean, o: { hook?: boolean; referrer?: PublicKey } = {}) {
       const pool = poolPda(mint);
       const poolToken = ata(mint, pool);
@@ -1103,7 +1120,12 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       await expectFail(ammSwap(rando, BigInt(AMM_BUY_LAMPORTS), true, { hook: false }), "GoldAccountsMissing");
     });
 
-    it("an AMM buy outside the hour routes the 0.40% creator leg to the Gold vault; the pool creator receives nothing", async () => {
+    // ⚠️ THE UNREFERRED LEG IS THE WHOLE 0.50%, AND IT USED TO BE 0.40%.
+    // `compute_fees` folded an absent referrer's 10 bps to HOUSE, which handed
+    // Sigma 70 bps where its constant is 60 and left a Gold pool's holders 40
+    // where the creator leg is 50. It folds to the creator leg now, and on a
+    // Gold pool that leg IS the vault — so the vault is owed both slices.
+    it("an AMM buy outside the hour routes the WHOLE 0.50% creator leg to the Gold vault; the pool creator receives nothing", async () => {
       assert.notEqual(hourOf(await chainNow()), (await fetchCfg(mint)).hourUtc, "the market's hour is far from the clock");
       const vault0 = await lamports(goldVaultPda(mint));
       const creator0 = await lamports(creator.publicKey);
@@ -1111,16 +1133,17 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       const { logs } = await ammSwap(rando, BigInt(AMM_BUY_LAMPORTS), true);
       const p1 = await dexAccount.pool.fetch(poolPda(mint));
       const amountIn = BigInt(AMM_BUY_LAMPORTS);
-      const leg = dexCreatorLegOf(amountIn);
-      assert.equal((await lamports(goldVaultPda(mint))) - vault0, leg, "the AMM's creator leg reached the vault");
+      const leg = dexCreatorFullLegOf(amountIn);
+      assert.equal((await lamports(goldVaultPda(mint))) - vault0, leg, "the AMM's whole creator leg reached the vault");
       assert.equal(await lamports(creator.publicKey), creator0);
       // Outside the hour nothing is waived, so the event reports the full
       // amount_in and the leg it routed — the baseline the in-hour specs net from.
       const ev = swapEventOf(logs);
       assert.equal(ev.amountIn, amountIn, "SwapEvent.amount_in is the whole amount_in outside the hour");
-      assert.equal(ev.creatorFee, leg, "SwapEvent.creator_fee is the leg that reached the vault");
-      // With no referrer the 10 bps folds to House: the pool keeps amount_in − 40 − (60 + 10) bps.
-      const toPool = amountIn - leg - dexBps(amountIn, STD_HOUSE_FEE_BPS) - dexBps(amountIn, STD_REFERRAL_FEE_BPS);
+      assert.equal(ev.creatorFee, leg, "SwapEvent.creator_fee is the whole leg that reached the vault");
+      // The fold left `referral` at zero, so the pool keeps amount_in less the
+      // creator leg (50) and House (60) — Sigma takes its constant, never more.
+      const toPool = amountIn - leg - dexBps(amountIn, STD_HOUSE_FEE_BPS);
       assert.equal(big(p1.solReserves) - big(p0.solReserves), toPool, "the reserves saw the same lamports as on any pool");
       assert.equal((await fetchCfg(mint)).accounted, available(await lamports(goldVaultPda(mint))), "the hook folded the AMM leg as it landed");
     });
@@ -1133,39 +1156,66 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
         await setGoldHour(mint, creator, FAR_HOUR);
       });
 
-      it("an AMM buy inside the hour: the vault is unchanged and the buyer kept the 0.40%", async () => {
+      // ⚠️ THE HOUR WAIVES 0.40%, AND THE VAULT IS NO LONGER UNCHANGED.
+      // The hour waives the creator's OWN slice — `gold_hour_waiver` is
+      // `split.creator` of the SOL leg, capped at what is charged — and the
+      // team-wallet slice the unreferred fold just added to the leg is NOT
+      // part of it (spec §3: "referral unchanged"). So the buyer keeps 40 bps
+      // and the remaining 10 reaches the holders, exactly where the same trade
+      // sends it outside the hour. This spec asserted a motionless vault while
+      // the absent referrer's 10 bps went to House; that slice is the
+      // creator leg's now, and on a Gold pool the creator leg is the vault.
+      //
+      // This makes the unreferred path NUMERICALLY IDENTICAL to the
+      // self-referral specs below — same debit, same vault credit, same
+      // event — which is the point of the fold: your own address buys nothing.
+      it("an AMM buy inside the hour: the buyer keeps the 0.40% and the undelegated 0.10% reaches the vault", async () => {
         const vault0 = await lamports(goldVaultPda(mint));
         const buyer0 = await lamports(rando.publicKey);
+        const p0 = await dexAccount.pool.fetch(poolPda(mint));
         const { fee: txFee, logs } = await ammSwap(rando, BigInt(AMM_BUY_LAMPORTS), true);
+        const p1 = await dexAccount.pool.fetch(poolPda(mint));
         const amountIn = BigInt(AMM_BUY_LAMPORTS);
-        assert.equal(await lamports(goldVaultPda(mint)), vault0);
-        assert.equal(buyer0 - (await lamports(rando.publicKey)), amountIn - dexCreatorLegOf(amountIn) + txFee, "debited amount_in minus the creator leg");
+        // What the hour did NOT waive: the whole leg less the creator's own slice.
+        const toVault = dexCreatorFullLegOf(amountIn) - dexCreatorLegOf(amountIn);
+        assert.equal((await lamports(goldVaultPda(mint))) - vault0, toVault, "the team-wallet slice the hour does not waive reached the holders");
+        assert.equal(buyer0 - (await lamports(rando.publicKey)), amountIn - dexCreatorLegOf(amountIn) + txFee, "debited amount_in minus the creator's own leg");
         // The event reports what the buyer MOVED, as the launchpad's
         // TradeEvent and both EVM venues do: the indexer sums this field into
         // volume and prices the fill from it, and the waived leg never
         // changed hands. The event's own books then balance — amount_in less
         // the four fee legs is the principal that priced the fill.
         const ev = swapEventOf(logs);
-        assert.equal(ev.amountIn, amountIn - dexCreatorLegOf(amountIn), "SwapEvent.amount_in is net of the waived creator leg");
-        assert.equal(ev.creatorFee, 0n, "SwapEvent.creator_fee: no creator leg was taken");
+        assert.equal(ev.amountIn, amountIn - dexCreatorLegOf(amountIn), "SwapEvent.amount_in is net of the waived 0.40%, not of the slice that was charged");
+        assert.equal(ev.creatorFee, toVault, "SwapEvent.creator_fee is the unwaived slice that reached the vault");
         assert.equal(
           ev.amountIn - ev.creatorFee - ev.referralFee - ev.houseFee - ev.lpFee,
           amountIn - dexBps(amountIn, DEFAULT_DEX_FEE_BPS),
           "amount_in − Σ fee fields is the principal the fill was priced on"
         );
+        // And the pool saw amount_in less the creator leg and House, whatever
+        // the hour did — a waived slice never leaves the buyer, so it was never
+        // the reserves' to begin with.
+        const toPool = amountIn - dexCreatorFullLegOf(amountIn) - dexBps(amountIn, STD_HOUSE_FEE_BPS);
+        assert.equal(big(p1.solReserves) - big(p0.solReserves), toPool, "the reserves saw the same lamports as any other referrer state");
       });
 
-      it("an AMM sell inside the hour: the seller receives trader_net PLUS the creator leg", async () => {
+      // The sell-side twin of the buy above, and it moved for the same reason:
+      // the hour waives the seller's own 0.40% out of the proceeds, and the
+      // 0.10% the unreferred fold added to the leg is paid to the holders
+      // rather than handed back.
+      it("an AMM sell inside the hour: the seller receives trader_net PLUS the 0.40%, the undelegated 0.10% to the vault", async () => {
         const tokens = (await bal(ata(mint, rando.publicKey))) / 2n;
         const p0 = await dexAccount.pool.fetch(poolPda(mint));
         const outGross = swapOut(big(p0.tokenReserves), big(p0.solReserves), tokens);
         const total = dexBps(outGross, DEFAULT_DEX_FEE_BPS);
         const leg = dexCreatorLegOf(outGross);
+        const toVault = dexCreatorFullLegOf(outGross) - leg;
         const vault0 = await lamports(goldVaultPda(mint));
         const seller0 = await lamports(rando.publicKey);
         const { fee: txFee } = await ammSwap(rando, tokens, false);
-        assert.equal(await lamports(goldVaultPda(mint)), vault0);
-        assert.equal((await lamports(rando.publicKey)) - seller0 + txFee, outGross - total + leg, "out_gross − total fee + the waived creator leg");
+        assert.equal((await lamports(goldVaultPda(mint))) - vault0, toVault, "the team-wallet slice the hour does not waive reached the holders");
+        assert.equal((await lamports(rando.publicKey)) - seller0 + txFee, outGross - total + leg, "out_gross − total fee + the waived creator slice, not the fold too");
       });
 
       // The hour rule composed with the DEX's self-referral fold. Outside the
@@ -1177,6 +1227,12 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       // what a trader with no referrer is, and the folded 10 bps still reaches
       // the holders. This used to waive all 50, making your own address the
       // cheapest referrer state by 10 bps taken from the vault.
+      //
+      // Since the unreferred fold was reversed these two specs assert the SAME
+      // NUMBERS as the two unreferred ones above, down to the lamport — `None`
+      // and `SelfReferral` are one arm of `compute_fees`. That redundancy is
+      // the property, not duplication to collapse: each spec reaches it by a
+      // different account list, so they fail independently if the arms diverge.
       it("an AMM buy inside the hour by a self-referrer: debited amount_in − 0.40% like anyone, the folded 0.10% to the vault", async () => {
         const vault0 = await lamports(goldVaultPda(mint));
         const buyer0 = await lamports(rando.publicKey);
@@ -1211,13 +1267,15 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       });
     });
 
-    it("an AMM sell outside the hour routes the creator leg to the vault", async () => {
+    it("an AMM sell outside the hour routes the WHOLE creator leg to the vault", async () => {
       const tokens = (await bal(ata(mint, rando.publicKey))) / 2n;
       const p0 = await dexAccount.pool.fetch(poolPda(mint));
       const outGross = swapOut(big(p0.tokenReserves), big(p0.solReserves), tokens);
       const vault0 = await lamports(goldVaultPda(mint));
       await ammSwap(rando, tokens, false);
-      assert.equal((await lamports(goldVaultPda(mint))) - vault0, dexCreatorLegOf(outGross));
+      // Both slices, as on the buy: nothing is waived outside the hour and the
+      // fold leaves no referral leg for anyone else to be paid.
+      assert.equal((await lamports(goldVaultPda(mint))) - vault0, dexCreatorFullLegOf(outGross));
     });
   });
 });

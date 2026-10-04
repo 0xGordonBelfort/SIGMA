@@ -3331,8 +3331,10 @@ model DexSwap {
 
   // Wallet the referral slice was actually paid to — pulled from the
   // swap instruction's optional `referrer` account (index 8) in the
-  // fetched tx. Null when referral_fee == 0 (no/self/invalid referrer:
-  // the program folds the slice to the House).
+  // fetched tx. Null when referral_fee == 0 — no, self, or invalid referrer,
+  // in which case the program folds the slice into the CREATOR's leg (it was
+  // carved out of that leg), NOT into the House. A null here therefore means
+  // "the creator kept their whole leg", not "Sigma took 10 bps".
   referrerAddress String?
 
   // Slot the tx landed in (from the onLogs context) — null on decode

@@ -51,17 +51,27 @@ pub const BPS_DENOMINATOR: u64 = 10_000;
 /// `src/lib/launchpad/fees.ts` — keep the two in lockstep. The fee tier
 /// depends on the token's market cap; the boundary is $15M.
 ///
-/// STANDARD tier — $69K–$15M market cap — total 1.30% (130 bps):
-///   ├─ Creator   0.50% ( 50 bps)
-///   ├─ Referral  0.10% ( 10 bps)
-///   ├─ House     0.50% ( 50 bps)
+/// STANDARD tier — $69K–$15M market cap — total 1.30% (130 bps). The 1.30% is
+/// the TOTAL the trader pays; nothing is charged "on top" of it:
+///   ├─ Creator   0.50% ( 50 bps)  ── of which up to 0.10% (10 bps) may be
+///   │                                delegated to the creator's TEAM WALLET,
+///   │                                leaving them 0.40%. Unset → they keep 50.
+///   ├─ House     0.60% ( 60 bps)  ── Sigma's leg, NEVER touched by delegation
 ///   └─ Liquidity 0.20% ( 20 bps)
+/// ⚠️ THIS LISTING READ 50/10/50/20 — creator 50, referral 10, HOUSE 50 — which
+/// is the pre-creator-pays model and does not match the constants below (40 +
+/// 10 + 60 + 20). Sigma's leg is 60 and the referral comes out of the
+/// creator's, not Sigma's.
 /// LARGE tier — $15M+ market cap — total 0.30% (30 bps):
 ///   ├─ Creator   0.05% (  5 bps)
 ///   ├─ Referral  0.00% (  0 bps)
 ///   ├─ House     0.05% (  5 bps)
 ///   └─ Liquidity 0.20% ( 20 bps)
-/// On an unreferred trade the referral share stays with the House. Market cap
+/// ⚠️ THIS BLOCK SAID "on an unreferred trade the referral share stays with the
+/// House" AND THE CODE DID THAT. Both were wrong. The 10 bps is carved out of
+/// the CREATOR's 50, so with no team wallet set it returns to the creator and
+/// Sigma takes exactly its own 60 — never 70. House keeps a folded share only
+/// on a Tier 2 pool, which has no creator to return it to. Market cap
 /// is a USD value the chain can't read directly; tier selection is driven by
 /// the client today (see resolveDexTier in fees.ts). The per-recipient split
 /// IS implemented, not future work: `swap` calls `fee_split(pool.large_cap)`

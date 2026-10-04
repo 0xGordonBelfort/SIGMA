@@ -1739,8 +1739,25 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
   const { price: liveSolUsd } = useSolUsd();
 
   // Resolve the correct tier from status + market cap, then its canonical
-  // split. hasReferrer:false folds the referral share into the House (the
-  // published Platform gross) so the recipient rows sum exactly to the total.
+  // split.
+  //
+  // ⚠️ hasReferrer:false NO LONGER FOLDS ANYTHING INTO THE HOUSE, and this
+  // comment used to say it did ("folds the referral share into the House (the
+  // published Platform gross)"). That was an accurate description of the old
+  // code and became a lie when the client caught up with the chain: on every
+  // venue with a creator, the 10 bps is the creator's optional TEAM WALLET,
+  // carved out of the CREATOR's leg and KEPT BY THE CREATOR when none is
+  // named. So hasReferrer:false is the undelegated default — the common case —
+  // and it renders the creator's FULL leg (0.50% on Solana, 0.70% on
+  // Robinhood) with Sigma's Platform row unchanged at 0.60% / 0.40%.
+  //
+  // The three rows below still sum to the total, but for the right reason now:
+  // creator + house + lp IS the total on a carve-out tier (the slice is inside
+  // the creator's leg, not a fourth term). They summed before too — which is
+  // why the 10 bps could sit on the wrong row with the arithmetic still green.
+  // There is deliberately NO team-wallet row here: this panel reports what was
+  // actually paid on 24h volume, and it does not know whether any given pool
+  // named one.
   const tier = resolveFeeTier({
     bucket: entry.bucket,
     marketCapUsd: launch.marketCapUsd,

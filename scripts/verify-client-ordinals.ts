@@ -243,6 +243,25 @@ const CASES: Case[] = [
     build: () => lp.buildSellInstruction({ mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR, tokensIn: 1n, minSolOut: 0n, bigRedEnabled: true }) },
   { ix: "claim_presale", idl: lpIdl, via: "buildClaimPresaleInstruction",
     build: () => lp.buildClaimPresaleInstruction({ mint: MINT, user: USER, userToken: TOKEN }) },
+  /* ── set_launch_referral (spec §1.6) ──────────────────────────────────────
+   * The launch referral's ONLY new instruction, and the only new wire format in
+   * the pass: buy/sell/buy_v2/sell_v2 gained no named slot, because the two
+   * referral accounts ride in REMAINING accounts exactly as Gold's do (§10a) —
+   * so there is nothing for this gate to measure on them, and that is the point
+   * of the choice.
+   *
+   * Four named accounts (market, launch_referral, creator, system_program) and
+   * 40 data bytes: the 8-byte discriminator plus one raw `pubkey` arg. Both are
+   * read from the IDL by sections 2 and 2c, not typed here — the wallet is a
+   * fixed-size arg, so 2c holds it to EXACT equality and an added arg cannot
+   * hide. No `remaining`: the instruction creates one PDA and reads nothing by
+   * key.
+   *
+   * It is a CREATOR-SIGNED one-shot sent right after the launch confirms, so a
+   * client that drifts here fails on the first referred launch and nowhere else
+   * — the same late, invisible failure shape as the Big Red slots above. */
+  { ix: "set_launch_referral", idl: lpIdl, via: "buildSetLaunchReferralInstruction",
+    build: () => lp.buildSetLaunchReferralInstruction({ mint: MINT, creator: CREATOR, wallet: K(26) }) },
 ];
 
 /* ── Big Red (spec §6.4) — the four creator/keeper instructions ──────────────
@@ -647,6 +666,43 @@ console.log("\n── 2d. Big Red's optional slots carry the RIGHT ACCOUNTS, bot
   const recTokOnly = lp.buildReclaimBigRedInstruction({ mint: MINT, creator: CREATOR, tokenProgram: BR_TOKEN_PROGRAM, residue: { tokens: true, lp: false } });
   check(recTokOnly.keys[idx("reclaim_big_red", "lp_mint")].pubkey.equals(LPID) && !recTokOnly.keys[idx("reclaim_big_red", "vault_token")].pubkey.equals(LPID),
     "  └ reclaim_big_red token-only residue passes the token slots and leaves lp_mint None");
+}
+
+console.log("\n── 2e. set_launch_referral carries the PARTNER's wallet, not some other key ──");
+{
+  // The 2b/2d lesson again: a count and a length cannot tell a correct builder
+  // from one that serialises the wrong 32 bytes. Four of this instruction's five
+  // keys are PDAs or fixed program ids, so the only thing a client can get
+  // wrong is WHICH pubkey goes in the arg — and the two most plausible wrong
+  // answers are the creator (the program refuses it, `SelfReferral`) and the
+  // mint (which refuses nothing: it would silently route 10 bps of every trade
+  // to an address nobody can spend from, for the life of the curve, with no
+  // setter to correct it). So assert the arg IS the wallet, positionally.
+  //
+  // Wrapped because a missing builder must FAIL here rather than throw and take
+  // the rest of the gate's output with it.
+  const WALLET = K(26);
+  try {
+    const ix: TransactionInstruction = lp.buildSetLaunchReferralInstruction({
+      mint: MINT, creator: CREATOR, wallet: WALLET,
+    });
+    const arg = Buffer.from(ix.data.subarray(8, 40));
+    check(arg.equals(WALLET.toBuffer()),
+      "the 32 bytes after the discriminator are the referral WALLET",
+      `got ${new PublicKey(arg).toBase58()}; wallet ${WALLET.toBase58()}, creator ${CREATOR.toBase58()}, mint ${MINT.toBase58()}`);
+    // The creator pays the PDA's rent and signs the one-shot; nothing else may.
+    const signers = ix.keys.filter((k) => k.isSigner).map((k) => k.pubkey.toBase58());
+    check(signers.length === 1 && signers[0] === CREATOR.toBase58(),
+      "and the creator is the one and only signer",
+      `signers: ${signers.join(", ") || "none"}`);
+    check(!ix.keys.some((k) => k.pubkey.equals(WALLET)),
+      "and the wallet travels as an ARG, not as an account (the program stores it; it is never touched here)");
+  } catch (e) {
+    check(false, "buildSetLaunchReferralInstruction is callable",
+      `${String((e as Error).message).slice(0, 200)}\n` +
+      `        src/lib/solana/programs.ts must export buildSetLaunchReferralInstruction ` +
+      `({ mint, creator, wallet }) — spec §1.6. The instruction is in the IDL.`);
+  }
 }
 
 /* ── 2c. ARGUMENT BYTES ────────────────────────────────────────────────────────

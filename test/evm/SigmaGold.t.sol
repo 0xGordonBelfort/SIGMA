@@ -26,22 +26,30 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// slice — nobody is paid" (§1.6), so the trader pays 0.60% (§1.2, D3). `_hourLeg`
 /// below is that figure, and every in-hour assertion reads it.
 ///
-/// ⚠️ OUTSIDE THE HOUR, THE NO-REFERRER FIGURES PIN THE PRE-§1.6 FOLD. With
-/// `referrer == address(0)` the curve today folds the undelegated 10 bps into the
-/// TREASURY remainder: the token holds the creator's 60 and treasury books 50 —
-/// "40 plus the folded 10" — the same fold FeeSplit.t.sol pins on a plain market.
-/// Spec §1.6 retires it: undelegated, the slice stays with the leg it was carved
-/// from (the token holds the whole 70, treasury its own 40), and the curve's
-/// per-trade `referrer` is ignored in favour of `Market.referralWallet`. So the
-/// referral workflow (§7) moves `_creatorLeg` → `_hourLeg` in the outside-hour
-/// no-referrer cases (test_OutsideHour_CreatorLegToToken_ToTheWei,
+/// ⚠️ OUTSIDE THE HOUR AND UNREFERRED, THE TOKEN HOLDS THE WHOLE 70 — the move
+/// the block above predicted, now made. This suite used to pin the pre-§1.6 fold:
+/// with `referrer == address(0)` the curve folded the undelegated 10 bps into the
+/// TREASURY remainder, so the token held the creator's 60 and treasury booked 50
+/// ("40 plus the folded 10"). §1.6 retires that: undelegated, the slice stays with
+/// the leg it was carved from — the token holds CREATOR_FEE_BPS + REFERRAL_FEE_BPS
+/// and treasury its own 40, identical with a partner or without one — and the
+/// curve's per-trade `referrer` argument is IGNORED in favour of
+/// `Market.referralWallet`, named once by the creator through `setLaunchReferral`.
+/// So the outside-hour unreferred cases read `_creatorLegGross`
+/// (test_OutsideHour_CreatorLegToToken_ToTheWei,
 /// test_OutsideHour_SellRoutesTheLegToToken, test_SetGoldHour_…, the plain-market
-/// control) and rewrites test_NamedReferrer_PaidOutsideTheHour onto
-/// `setLaunchReferral` — deliberately, alongside FeeSplit.t.sol — and a red here
-/// on that day is the expected shape, not a Gold regression. The in-hour figures
-/// do not move: `_hourLeg` is already the whole 70, which is exactly the creator
-/// leg §1.6 defines, so `_goldWaived` needs no second edit. The pool keeps its
-/// per-trade referral (§1.6, D8), so every `test_Pool_*` figure stands.
+/// control), and the three referral tests drive `setLaunchReferral` instead of a
+/// trade argument that cannot route anything. The in-hour figures did not move:
+/// `_hourLeg` was already the whole 70, which is exactly the creator leg §1.6
+/// defines, so `_goldWaived` needed no second edit. The pool keeps its per-trade
+/// referral (§1.6, D8), so every `test_Pool_*` figure stands.
+///
+/// ⚠️ NO FEE FIGURE HERE IS HAND-TYPED, AND THE GROSS LEG IS TWO FLOORS. _routeFee
+/// cuts creatorCut and referralCut from the fee separately and only then folds
+/// them, so the leg is `fee*60/130 + fee*10/130`, which is one wei below
+/// `fee*70/130` at some amounts. `_creatorLegGross` is that sum, from the
+/// contract's own constants: a leg that moves again fails here instead of being
+/// re-pinned to a fresh literal.
 ///
 /// ⚠️ USE vm.getBlockTimestamp(), NEVER block.timestamp, IN A TEST THAT WARPS.
 /// This repo builds with via_ir and the IR pipeline hoists `block.timestamp` out of
@@ -154,17 +162,50 @@ contract SigmaGoldTest is Test {
         return (fee * curve.REFERRAL_FEE_BPS()) / curve.TRADE_FEE_BPS();
     }
 
-    /// What the hour waives: the creator's 60 AND the 10 bps referral carved
-    /// from it — the whole 0.7 creator leg of spec §0.1. Two floors, as the
-    /// contract cuts them, so it equals creatorCut + referralCut to the wei.
-    function _hourLeg(uint256 fee) internal view returns (uint256) {
+    /// The WHOLE creator leg: the creator's 60 and the 10 bps referral carved
+    /// from it — the 0.7 of spec §0.1. Two floors, as _routeFee cuts them
+    /// before folding, so it equals creatorCut + referralCut to the wei where
+    /// `fee * 70 / 130` would be one wei high at some amounts.
+    ///
+    /// This is what an UNREFERRED market pays its creator (or the token, or the
+    /// vault): with `referralWallet == address(0)` the slice folds back into
+    /// the leg it was carved from (§1.6). With a partner named the same total
+    /// is split — `_creatorLeg` to the creator, `_referralLeg` to the partner —
+    /// and Sigma's 40 is untouched either way.
+    function _creatorLegGross(uint256 fee) internal view returns (uint256) {
         return _creatorLeg(fee) + _referralLeg(fee);
     }
 
-    /// The pool's twin of _hourLeg, from the pool's own constants.
-    function _poolHourLeg(SigmaPool pool, uint256 fee) internal view returns (uint256) {
+    /// What the hour waives: the whole creator leg, partner's slice included
+    /// (§1.6, "nobody is paid"). The same figure as `_creatorLegGross` by
+    /// construction — which is the point: the hour gives the trader back
+    /// exactly the leg it refused to charge, referred or not.
+    function _hourLeg(uint256 fee) internal view returns (uint256) {
+        return _creatorLegGross(fee);
+    }
+
+    /// The pool's twin of _creatorLegGross, from the POOL's own constants: the
+    /// creator's 60 and the 10 bps referral carved from it. Two floors, exactly
+    /// as SigmaPool._routeFee cuts them before folding, so this equals
+    /// `creatorCut + referralCut` to the wei where `fee * 70 / 130` would be one
+    /// wei high at some amounts.
+    ///
+    /// This is what an UNREFERRED pool swap credits the creator leg's recipient
+    /// — the creator, the Big Red vault, or on a Gold market the token. The
+    /// splitter folds the slice back into the leg it was carved from when
+    /// `referrer` is address(0) or the trader themselves; Sigma's 40 is
+    /// untouched either way.
+    function _poolCreatorLegGross(SigmaPool pool, uint256 fee) internal view returns (uint256) {
         return (fee * pool.CREATOR_FEE_BPS()) / pool.SWAP_FEE_BPS()
             + (fee * pool.REFERRAL_FEE_BPS()) / pool.SWAP_FEE_BPS();
+    }
+
+    /// The pool's twin of _hourLeg: the whole creator leg, slice included. The
+    /// same figure as _poolCreatorLegGross by construction, for the same reason
+    /// it is on the curve — the hour hands back exactly the leg it refused to
+    /// charge, referred or not.
+    function _poolHourLeg(SigmaPool pool, uint256 fee) internal view returns (uint256) {
+        return _poolCreatorLegGross(pool, fee);
     }
 
     function _lpLeg(uint256 fee) internal view returns (uint256) {
@@ -299,17 +340,21 @@ contract SigmaGoldTest is Test {
     /// OUTSIDE the hour the creator leg goes to the TOKEN, to the wei; the
     /// creator gets nothing; lp and treasury are exactly what any market
     /// accrues; the buyer paid the full 1.30%.
+    ///
+    /// Unreferred, so the leg is the whole 70 and treasury is its own 40 — the
+    /// same 40 it takes on the referred market two tests below, which is the
+    /// property §1.6 asks for: the referral never reaches Sigma's share.
     function test_OutsideHour_CreatorLegToToken_ToTheWei() public {
         address token = _gold(farHour);
         uint256 before = ALICE.balance;
         _buy(ALICE, token, SPEND, address(0));
 
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(token), _creatorLeg(fee), "the token holds the creator leg");
+        assertEq(curve.claimable(token), _creatorLegGross(fee), "the token holds the whole creator leg");
         assertEq(curve.claimable(CREATOR), 0, "the creator is not paid on a Gold market");
         (, , uint256 realQuote, , uint256 lpRes, uint256 protoRes,) = _market(token);
         assertEq(lpRes, _lpLeg(fee), "lp leg unchanged");
-        assertEq(protoRes, fee - _creatorLeg(fee) - _lpLeg(fee), "treasury takes 40 plus the folded 10");
+        assertEq(protoRes, fee - _creatorLegGross(fee) - _lpLeg(fee), "treasury takes its own 40, nothing folded");
         assertEq(realQuote, SPEND - fee, "the curve received the post-fee amount");
         assertEq(before - ALICE.balance, SPEND, "no refund outside the hour");
     }
@@ -350,8 +395,8 @@ contract SigmaGoldTest is Test {
         assertEq(protoRes, fee - waived - _lpLeg(fee), "treasury cut from the FULL fee");
         assertEq(
             protoRes,
-            fee - _creatorLeg(fee) - _lpLeg(fee) - _referralLeg(fee),
-            "treasury is its own 40 - what it takes outside the hour with a named referrer, to the wei"
+            fee - _creatorLegGross(fee) - _lpLeg(fee),
+            "treasury is its own 40 - what it takes outside the hour, partner or no partner, to the wei"
         );
         assertEq(realQuote, SPEND - fee, "the curve kept exactly what it keeps outside the hour");
         // 1.30% less the 0.70% creator leg is 0.60% of the spend, exactly, at
@@ -388,49 +433,77 @@ contract SigmaGoldTest is Test {
         uint256 before = ALICE.balance;
         _sell(ALICE, token, half, address(0));
         assertEq(ALICE.balance - before, qOut, "seller paid the quoted net");
-        assertEq(curve.claimable(token) - accruedOnBuy, _creatorLeg(qFee), "the sell's creator leg joined the pot");
+        assertEq(
+            curve.claimable(token) - accruedOnBuy,
+            _creatorLegGross(qFee),
+            "the sell's whole creator leg joined the pot"
+        );
     }
 
-    /// A named referrer is NOT paid inside the hour: the referral slice is
+    /// A named PARTNER is NOT paid inside the hour: the referral slice is
     /// carved from the creator leg, and the hour drops the whole leg including
     /// that slice — nobody is paid (spec §1.6). The buyer gets the whole 70
-    /// back, and treasury takes exactly what it takes with a referrer outside
-    /// the hour: its own 40, to the wei.
+    /// back, and treasury takes exactly what it takes with no partner at all:
+    /// its own 40, to the wei.
+    ///
+    /// The partner is named through `setLaunchReferral`, not handed to buy():
+    /// the per-trade `referrer` argument is ignored (§1.6), so a test that only
+    /// passed REFERRER to the trade would be green on an unreferred market and
+    /// prove nothing about a partner.
     function test_NamedReferrer_NotPaidInsideTheHour() public {
         address token = _gold(nowHour);
+        vm.prank(CREATOR);
+        curve.setLaunchReferral(token, REFERRER);
         uint256 before = ALICE.balance;
-        _buy(ALICE, token, SPEND, REFERRER);
+        _buy(ALICE, token, SPEND, address(0));
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(REFERRER), 0, "the referrer is not paid in the hour");
+        assertEq(curve.claimable(REFERRER), 0, "the partner is not paid in the hour");
         assertEq(before - ALICE.balance, SPEND - _hourLeg(fee), "the buyer got the whole 70 back");
         assertEq(curve.claimable(token), 0, "and neither were the holders");
         assertEq(curve.claimable(CREATOR), 0, "nor the creator");
         (, , , , uint256 lpRes, uint256 protoRes,) = _market(token);
         assertEq(lpRes, _lpLeg(fee));
-        assertEq(protoRes, fee - _creatorLeg(fee) - _lpLeg(fee) - _referralLeg(fee), "treasury: its own 40");
+        assertEq(protoRes, fee - _creatorLegGross(fee) - _lpLeg(fee), "treasury: its own 40");
     }
 
-    /// OUTSIDE the hour a named referrer on a Gold market is paid its 10 bps as
-    /// on any market, and the token gets the creator's 60 - the carve-out is
-    /// the referral's rule, not Gold's, so Gold leaves it alone there.
+    /// OUTSIDE the hour a named partner on a Gold market is paid its 10 bps,
+    /// and the token gets the creator's 60 — the slice is carved OUT OF the
+    /// leg, so the two together are the same 70 the unreferred market reflects
+    /// whole, and treasury's 40 is the same to the wei in both.
     function test_NamedReferrer_PaidOutsideTheHour() public {
         address token = _gold(farHour);
+        vm.prank(CREATOR);
+        curve.setLaunchReferral(token, REFERRER);
         uint256 before = ALICE.balance;
-        _buy(ALICE, token, SPEND, REFERRER);
+        _buy(ALICE, token, SPEND, address(0));
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(REFERRER), _referralLeg(fee), "referrer paid the 10 bps leg");
+        assertEq(curve.claimable(REFERRER), _referralLeg(fee), "partner paid the 10 bps slice");
         assertEq(curve.claimable(token), _creatorLeg(fee), "the holders get the creator's 60");
+        assertEq(
+            curve.claimable(token) + curve.claimable(REFERRER),
+            _creatorLegGross(fee),
+            "the two together are the same 70 an unreferred market reflects whole"
+        );
         assertEq(before - ALICE.balance, SPEND, "the buyer paid the full 1.30%");
         (, , , , , uint256 protoRes,) = _market(token);
-        assertEq(protoRes, fee - _creatorLeg(fee) - _lpLeg(fee) - _referralLeg(fee), "treasury: its own 40");
+        assertEq(protoRes, fee - _creatorLegGross(fee) - _lpLeg(fee), "treasury: its own 40, with a partner named");
     }
 
-    /// SELF-REFERRAL inside the hour: the folded 10 bps is part of the creator
-    /// leg the hour waives, so it comes back to the trader like everyone
-    /// else's - the same 70, no more. Nobody keeps anything: not the trader as
-    /// a rebate, not the holders, not the creator.
+    /// A CREATOR CANNOT NAME THEMSELVES. The retired per-trade referral let a
+    /// trader pass their own address and the curve returned the slice to the
+    /// creator; §1.6 replaced it with a one-shot partner the creator names, and
+    /// `SelfReferral` refuses the degenerate case outright rather than paying it
+    /// back through a second code path. Inside the hour the whole 70 is waived
+    /// either way, so nobody keeps anything — not the trader as a rebate, not
+    /// the holders, not the creator.
     function test_SelfReferralInsideHour_SameSeventyAsAnyone_NothingKept() public {
         address token = _gold(nowHour);
+        vm.prank(CREATOR);
+        vm.expectRevert(SigmaBondingCurve.SelfReferral.selector);
+        curve.setLaunchReferral(token, CREATOR);
+        // Still unset, so the slice stays folded into the leg the hour waives.
+        assertEq(curve.referralWallet(token), address(0), "the refusal left the partner unset");
+
         uint256 before = ALICE.balance;
         _buy(ALICE, token, SPEND, ALICE);
         uint256 fee = _fee(SPEND);
@@ -440,12 +513,17 @@ contract SigmaGoldTest is Test {
         assertEq(curve.claimable(CREATOR), 0);
     }
 
+    /// And outside the hour the unnamed slice reflects to the holders with the
+    /// leg it was carved from — never to the trader who passed their own
+    /// address to buy(), and never to the treasury (the fold §1.6 retired).
     function test_SelfReferralOutsideHour_WholeLegToHolders() public {
         address token = _gold(farHour);
         _buy(ALICE, token, SPEND, ALICE);
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(token), _creatorLeg(fee) + _referralLeg(fee), "60 plus the returned 10");
+        assertEq(curve.claimable(token), _creatorLegGross(fee), "60 plus the unnamed 10");
         assertEq(curve.claimable(ALICE), 0);
+        (, , , , , uint256 protoRes,) = _market(token);
+        assertEq(protoRes, fee - _creatorLegGross(fee) - _lpLeg(fee), "treasury took none of it");
     }
 
     /// A plain market is untouched by any of this: same fee, same legs, same
@@ -459,7 +537,9 @@ contract SigmaGoldTest is Test {
         uint256 before = ALICE.balance;
         _buy(ALICE, token, SPEND, address(0));
         assertEq(before - ALICE.balance, SPEND);
-        assertEq(curve.claimable(CREATOR), _creatorLeg(fee), "the creator is paid on a plain market");
+        // Unreferred, so the creator takes the whole 70 — the control for the
+        // Gold cases above, and the same figure FeeSplit.t.sol pins.
+        assertEq(curve.claimable(CREATOR), _creatorLegGross(fee), "the creator is paid on a plain market");
     }
 
     /* ── 3. the hour itself ───────────────────────────────────────────────── */
@@ -497,7 +577,7 @@ contract SigmaGoldTest is Test {
         // Outside the hour: the leg accrues.
         _buy(ALICE, token, SPEND, address(0));
         uint256 accrued = curve.claimable(token);
-        assertEq(accrued, _creatorLeg(_fee(SPEND)));
+        assertEq(accrued, _creatorLegGross(_fee(SPEND)), "the whole leg accrues outside the hour");
 
         // Move the hour onto now: the very next buy is waived.
         vm.prank(CREATOR);
@@ -566,12 +646,24 @@ contract SigmaGoldTest is Test {
     /// A buyer who arrives AFTER a distribution does not share in it; the
     /// checkpoint on transfer-in stamps them at the current index. The next
     /// distribution is then shared by the new balances.
+    ///
+    /// ⚠️ ALICE IS NEVER RE-STAMPED HERE, so her figure is ONE floor over the
+    /// whole index, not the sum of two. `pull()` moves the index; it
+    /// checkpoints nobody (only a transfer, a mint or a claim does), so Alice's
+    /// `accPaid` is still the zero it was minted at and `claimable` cuts
+    /// `mulDiv(balA, acc1 + inc, 2^64)` in one division. This asserted
+    /// `aliceAfterFirst + mulDiv(balA, inc, 2^64)` — two floors — which is the
+    /// same figure or one wei LOWER, and which of the two it was depended on
+    /// the size of the pots: it held while the leg was 60 bps and broke by a
+    /// single wei when §1.6 moved the unreferred leg to 70. The composed form
+    /// below is what the contract computes at any pot size.
     function test_LateBuyer_DoesNotShareEarlierDistribution() public {
         address token = _gold(farHour);
         SigmaGoldToken t = SigmaGoldToken(payable(token));
         _buy(ALICE, token, 1 ether, address(0));
         uint256 first = curve.claimable(token);
         t.pull();
+        uint256 acc1 = t.accPerShare();
         uint256 aliceAfterFirst = t.claimable(ALICE);
         assertEq(aliceAfterFirst, t.totalReflected(), "the sole holder gets the whole distribution");
 
@@ -585,13 +677,23 @@ contract SigmaGoldTest is Test {
         uint256 balA = IERC20(token).balanceOf(ALICE);
         uint256 balB = IERC20(token).balanceOf(BOB);
         (uint256 accPaidB,) = t.holderOf(BOB);
+        assertEq(accPaidB, acc1, "the late buyer was stamped at the index the first pot left behind");
         uint256 inc = t.accPerShare() - accPaidB;
         assertEq(t.claimable(BOB), Math.mulDiv(balB, inc, ACC_SCALE), "Bob shares the second pot by balance");
+        // Alice keeps the first pot and shares the second: her balance over the
+        // index from her own stamp (zero) to now, which is acc1 + inc.
+        (uint256 accPaidA, uint256 pendingA) = t.holderOf(ALICE);
+        assertEq(accPaidA, 0, "Alice was never re-stamped, so one floor covers both pots");
+        assertEq(pendingA, 0, "and nothing was folded into pending on her behalf");
         assertEq(
             t.claimable(ALICE),
-            aliceAfterFirst + Math.mulDiv(balA, inc, ACC_SCALE),
+            Math.mulDiv(balA, acc1 + inc, ACC_SCALE),
             "Alice keeps the first pot and shares the second"
         );
+        // Still at least the two-floor sum, and never more than a wei above it:
+        // the floor-composition gap, bounded rather than assumed away.
+        assertGe(t.claimable(ALICE), aliceAfterFirst + Math.mulDiv(balA, inc, ACC_SCALE));
+        assertLe(t.claimable(ALICE), aliceAfterFirst + Math.mulDiv(balA, inc, ACC_SCALE) + 1);
         assertEq(first + second, t.totalReflected() + t.undistributed());
     }
 
@@ -795,11 +897,23 @@ contract SigmaGoldTest is Test {
             "the parked tokens left eligibility with the introduction"
         );
         // Its accrual went back to the holders: re-spread at once since they
-        // are eligible, so totalReflected grew by what was reclaimed (less a
-        // rounding remainder that stays waiting).
+        // are eligible, so what was distributed plus what is still waiting grew
+        // by exactly the reclaimed amount.
+        //
+        // ⚠️ THE SUM, NOT TWO SEPARATE DELTAS. This read
+        // `(totalReflected - before) + (undistributed - before)`, which assumes
+        // `undistributed` can only grow. It cannot: _retire adds the reclaimed
+        // amount to `undistributed` and then _distribute(0) spreads the WHOLE
+        // waiting balance — the reclaimed amount plus whatever remainder was
+        // already waiting — so `undistributed` falls whenever the re-spread
+        // reaches further than what came in. It did once the unreferred leg
+        // moved to 70 bps (§1.6) and the pots got bigger, and the second
+        // subtraction underflowed. The sum is the invariant either way:
+        // distributed + waiting is conserved, and it grows by exactly what the
+        // retired address gave back.
         assertEq(
-            (t.totalReflected() - totalBefore) + (t.undistributed() - undistributedBefore),
-            poolAccrued,
+            t.totalReflected() + t.undistributed(),
+            totalBefore + undistributedBefore + poolAccrued,
             "the retired accrual returned to the pot in full"
         );
     }
@@ -853,6 +967,13 @@ contract SigmaGoldTest is Test {
 
     /// OUTSIDE the hour the pool credits the creator leg to the token, which
     /// pulls it; the swap fee is the full 1.30%.
+    ///
+    /// The swap below passes address(0), so the leg the token receives is the
+    /// GROSS 0.70% — the creator's 60 plus the 10 bps slice folded back into it
+    /// by `_routeFee`, because there is no team wallet to pay it to. This used
+    /// to assert the net 60 and leak the other 10 into house; that was the
+    /// defect, not the pin. Derived from the pool's own constants so a constant
+    /// change fails here rather than being re-stated.
     function test_Pool_OutsideHour_RoutesLegToToken() public {
         address token = _gold(farHour);
         SigmaGoldToken t = SigmaGoldToken(payable(token));
@@ -862,7 +983,7 @@ contract SigmaGoldTest is Test {
         assertEq(unpulledBefore, 0);
 
         uint256 fee = (SPEND * pool.SWAP_FEE_BPS()) / pool.BPS_DENOMINATOR();
-        uint256 leg = (fee * pool.CREATOR_FEE_BPS()) / pool.SWAP_FEE_BPS();
+        uint256 leg = _poolCreatorLegGross(pool, fee);
         (uint256 qOut, uint256 qFee) = pool.quoteSwapQuoteForToken(SPEND);
         assertEq(qFee, fee, "full fee quoted outside the hour");
 

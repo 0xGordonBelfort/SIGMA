@@ -196,11 +196,35 @@ system (§6.1) and the spec wording check is re-run.
   for client compatibility but is ignored on the curve, with a comment saying
   why; `SigmaPool` keeps its per-trade referral untouched. `FeeSplit.t.sol`
   is updated to the launch-referral semantics.
-- **Creation flow.** A "Referral partner (optional)" field under the
+- **The DEX exception, in ONE clause — do not read the CURVE's rule as the
+  AMM's and "fix" the AMM to match (D8).** The two venues deliberately disagree
+  about WHO may name the wallet and agree completely about WHOSE money it is.
+  The CURVE refuses a caller-supplied referrer: the destination comes only from
+  the creator's own one-shot install (`LaunchReferral` PDA on Solana,
+  the `referralWallet` mapping on Robinhood), and the per-trade `referrer`
+  argument survives in the ABI for selector compatibility alone, provably inert
+  (`test_retired_referrer_argument_is_inert`). The AMM — `programs/sigma-dex`
+  and `SigmaPool` — KEEPS its per-trade referrer, supplied by whoever builds
+  the swap, with no badge check anywhere in that path. That is D8, it is
+  intentional, and deleting it to match the curve would remove a live
+  mechanism, not tidy an inconsistency. What is NOT an exception, on either
+  venue or either chain: the 10 bps is carved from the CREATOR's leg only, an
+  unnamed slice stays WITH the creator, and Sigma's leg is byte-identical in
+  every referrer state. The AMMs did not always behave that way — that is §10b's
+  "The unreferred fold, reversed on both chains", the behaviour change that made
+  the previous sentence true on chain, and §10b's client-fee-table bullet, which
+  made it true in the UI. The residual the asymmetry leaves open — a creator's
+  badge-gated delegation does not survive graduation, because the pool never
+  reads `referralWallet` — is §10b's D8 bullet and is still a founder call.
+- **Creation flow.** A "Team wallet (optional)" field under the
   destination radio: paste a wallet → live check → shows the matched
   `@username` and badge, or the refusal in words; the launch cannot proceed
-  with a wallet that fails. Copy: "0.1% of your creator fee goes to this
-  partner on every curve trade. Leave empty to keep it." Never "on top".
+  with a wallet that fails. Copy: "0.10% of your creator fee goes to this team
+  wallet on every curve trade. Leave empty to keep it." Never "on top".
+  (This field was specified as "Referral partner (optional)" and renamed by the
+  founder on 2026-10-03; the label and copy above are the strings that SHIPPED —
+  see §10b's naming bullet, and note that every on-chain, API and DB identifier
+  deliberately keeps the `referral` spelling.)
 - **Client.** `buildSetLaunchReferralInstruction`, buy/sell builders pass the
   two optional accounts when the launch has a referral (read `LaunchReferral`
   once per market, cached); `useEvmLaunch` adds `setLaunchReferral`.
@@ -442,7 +466,8 @@ is gone — assert instead that `cashback` is the default destination).
   shared). Nothing else in the form moves.
 - **Pairing step** persists `quoteAssetKey` into the metadata/record body so
   the stock badge has data.
-- **Referral partner field** (§1.6): optional wallet input with the live
+- **Team wallet field** (§1.6; specified as "Referral partner", renamed
+  2026-10-03 — §10b): optional wallet input with the live
   verification check; the submit sends `referralWallet` and, on Solana, the
   pipeline sends `set_launch_referral` as a creator-signed transaction right
   after the launch confirms (alongside `configure_big_red` when both apply).
@@ -656,3 +681,1777 @@ all fixed across two runs), then the referral pass (§10b).
   `source.ts` carries `quoteAssetKey` so the STOCK chip can fire on the live
   board; the DEX row shim carries the joined flags; the resolver's header
   records why Marketing passes through unconditionally.
+
+## 10b. As built — the referral pass (2026-10-03)
+
+§1.6 and D8/D9, built on `claude/referral-pass` on top of §10a. The pass moves
+10 bps of the 130 bps trade fee from one pocket to another and gives it a real
+destination; the claim it has to earn is that **Sigma's leg did not move with
+it**. It grew a second half the brief did not contain: the two AMM surfaces
+still folded an UNDELEGATED slice to Sigma, and that is now reversed on both
+chains (see "The unreferred fold, reversed on both chains"). Then it grew a
+THIRD half, also outside the brief: the CLIENT fee table was still rendering
+that retired fold on both AMM tiers after the chains had stopped paying it, and
+that is now corrected too (see "The client fee table, corrected"). Then it grew
+a FOURTH half: a sweep of every PROSE and GATE surface that still taught the
+retired fold, which found 27 of them and built a gate meant to end the class
+(see "The sweep, stated as an inventory" and "The gate pattern"). Everything
+here is a measured result, not a restatement of intent.
+
+**Where the pass stands, stated before the detail. EVERY MECHANICAL TARGET IS
+GREEN AND THE PASS IS STILL RED, BECAUSE THE CLASS IS NOT CLOSED. DO NOT
+DESCRIBE THIS PASS AS GREEN.** Those two sentences are not in tension, and the
+distinction between them is the whole result of this round, so it is stated
+first.
+*Mechanically green, re-measured end to end.* **40 of 40 gates pass, each run
+individually with its own exit code, and `verify:all` itself exits 0** — the
+previous round's one red gate, `verify:referral` (old item 15), is FIXED and now
+has teeth proven by mutation. `tsc --noEmit` clean on both projects, `test:evm`
+125 / 0, the full firing suite 182 passing / 0 failing / 14 pending on a single
+clean run against post-fix bytecode, `anchor build` exit 0 with zero
+stack-frame diagnostics, `verify:rust-units` green, `prisma validate` clean, and
+`verify:deployed-idl-parity` failing on exactly the two deliberate `sigma_dex`
+rows and nothing else. Names and figures are in the "Verified" bullet below;
+every one of them comes from the final verification run of 2026-10-04.
+*And still RED, on two independent counts — neither of them a figure the chain
+pays.* **(1) The class-ending gate has two measured holes.** The new §8d in
+`verify-usd-surfaces`, built in this round specifically to stop "one more stale
+surface each round", was mutation-tested and **11 of 12 alternate phrasings of
+the identical retired-fold claim PASS it** (items 20 and 21). It is porous to
+ordinary active and passive voice, and its creatorless exemption blinds 34% of
+`fees.ts` by proximity, so the IDENTICAL sentence goes red in `referral.ts` and
+stays green in `fees.ts`. Both holes are LATENT — re-running §8d's own structure
+with the holes closed, over all 1,425 corpus files, found **0 live exploits**,
+so nothing in the tree is wrong today — but a gate that bets on which verb the
+next writer reaches for is the exact mechanism this round diagnosed as the cause
+of the recurrence, re-encoded in the gate built to end it. **(2) Two stale
+surfaces survived the sweep and were found only by the independent
+verification** (items 22 and 23) — one of them in `src/lib/launchpad/fees.ts`,
+the file this pass treated as correct and proven — and neither appears in any
+category of the sweep's own inventory. Beside those sits one narrowed
+carry-over: the operator deploy banner's arithmetic is fixed in content but
+**pinned by nothing, while the file's own comment claims §8d pins it** (item
+16). **Nothing here ships as "verified" until items 20, 21 and 16 are closed and
+§8d is re-proven by mutation.** What does NOT block it: no figure the chain pays
+is in question. All five tiers with a reachable venue were independently
+re-derived from program and contract source in the final round and reconcile to
+the chain in BOTH referrer states, with Sigma's leg identical either way on
+every one.
+
+**The fee model — stated once, firm, and never "on top".** The 1.3% is the
+TOTAL the trader pays; every leg comes out of it. The 10 bps is carved from the
+CREATOR's leg ONLY, on both chains, and Sigma's portion is never touched by the
+delegation in any state.
+
+| | creator leg | LP | Sigma | total | delegating creator nets | with NO team wallet |
+|---|---|---|---|---|---|---|
+| Solana | 50 | 20 | 60 | 130 | 40 + team wallet 10 | creator keeps **50** |
+| Robinhood EVM | 70 | 20 | 40 | 130 | 60 + team wallet 10 | creator keeps **70** |
+
+The last column is load-bearing and it is the half the code got wrong until
+this pass. The delegation is OPTIONAL; with none set the creator keeps their
+WHOLE leg and Sigma still takes exactly its own 60 (Solana) / 40 (EVM). There
+is no state in which an undelegated slice accrues to Sigma, and none in which
+Sigma's leg depends on whether a team wallet exists.
+
+**Four constants files spell the same model three ways and all are correct.**
+`programs/sigma-launchpad/src/constants.rs` declares
+`TRADE 130 = CREATOR 50 + LP 20 + TREASURY 60`, with `REFERRAL 10` documented
+as a slice OF `CREATOR_FEE_BPS` and deliberately absent from the sum assertion
+(adding it would double-count), plus a compile-time
+`REFERRAL_FEE_BPS < CREATOR_FEE_BPS` so `creator - referral` cannot underflow —
+the creator leg WHOLE, slice inside it. `SigmaBondingCurve.sol` declares
+`TRADE 130 = CREATOR 60 + REFERRAL 10 + LP 20 + TREASURY 40`, and
+`SigmaPool.sol` the same four with `HOUSE_FEE_BPS = 40` where the curve says
+`TREASURY` — the creator leg NET of the slice, `CREATOR + REFERRAL = 70`.
+`programs/sigma-dex/src/constants.rs` is the third spelling and the one most
+easily misread: `STD_CREATOR 40 + STD_REFERRAL 10 + STD_HOUSE 60 + STD_LP 20
+== 130`, net-of-slice like the EVM but on the Solana leg — so
+`STD_CREATOR_FEE_BPS` is **40** while the launchpad's `CREATOR_FEE_BPS` is
+**50** and the EVM's is **60**. Three different numbers for "the creator" in
+four files, none of them wrong. A reader comparing them side by side should
+stop here rather than "fix" any of them; what all four agree on is
+`creator leg + LP + Sigma == 130` and `referral ⊂ creator leg`. **A FIFTH file
+mirrors the same model and is not in this list: the client fee table,
+`src/lib/launchpad/fees.ts`, which states the creator leg GROSS on every tier
+that has one — see the client-fee-table bullet below for why it matches the
+launchpad's convention rather than either AMM's.**
+
+- **The constants moved; nobody's take did.** On Solana the referral used to be
+  a fourth LEG — 10 bps the program routed to the treasury alongside
+  `TREASURY_FEE_BPS = 50`, because nothing else could receive it yet. That was
+  Sigma collecting 60 under two names, with the prose and the money disagreeing
+  about which. This pass makes the name honest rather than changing a recipient:
+  `TREASURY_FEE_BPS 50 → 60`, `REFERRAL_FEE_BPS` restated as a SLICE of the
+  creator's 50, and the four-term sum assertion rewritten to the three-term
+  `CREATOR + LP + TREASURY == TRADE_FEE_BPS` — the old four-term assert only
+  balanced *because* some recipient was short by the referral, which is exactly
+  the state the file was in. A second compile-time assert
+  (`REFERRAL_FEE_BPS < CREATOR_FEE_BPS`) is what makes "a slice of the creator"
+  checkable rather than a comment. `HOUSE_FEE_BPS` stayed gone (§10a). On the
+  EVM **curve** no constant moved: `CREATOR 60 + REFERRAL 10` was already the
+  70 bps leg with Sigma at 40, and the constants deliberately hold still because
+  all four are pinned by absolute value in `SigmaGold.t.sol` and read as a
+  four-term sum by the constructor, `verify-curve-parity` and
+  `harness-fee-split` — what §1.6 changed there is WHO the 10 is paid to, not
+  the arithmetic of the legs. **Correction, do not read this as a blanket "the
+  EVM did not move":** it is a statement about the CURVE's four constants. No
+  constant moved on `SigmaPool.sol` or in `programs/sigma-dex` either, but the
+  REALISED split on both of those did — that is the fold-reversal item two
+  bullets down, and it is a behaviour change, not an arithmetic one.
+  **Sigma's leg is identical with and without a team wallet on both chains**, and
+  that is asserted rather than asserted-about: `verify:fees §3d` proves it from
+  both constant sets and from the source of both venues, and
+  `test_sigma_leg_identical_with_and_without` proves it on the EVM curve in wei.
+- **The EVM correction worth recording.** Before this pass the curve's
+  `_routeFee` folded an *unreferred* trade's slice into the TREASURY remainder —
+  Sigma 50 and the creator 60 on that trade — while the header three lines above
+  it documented 0.7 / 0.2 / 0.4. The code and the document disagreed, and the
+  code was the version in which Sigma's portion moved because a referral did or
+  did not fire, which is the one thing §0.1 says no contract does. It now folds
+  to the CREATOR: `if (partner == address(0)) { creatorCut += referralCut;
+  referralCut = 0; }`, so the unreferred creator takes the whole 70 and Sigma
+  takes its own 40 either way. **The EVM curve is undeployed (§1.6, "Robinhood
+  (undeployed, free to change)"), so no live money moved** — this is a
+  correction to a contract nobody has traded, not a restitution. Worth recording
+  because the `REFERRAL_FEE_BPS` docblock has now been wrong in BOTH directions
+  (first "treasury went 40 → 30 to fund it", then "the creator went 70 → 60 to
+  fund it" — the second true of the arithmetic but still describing a per-trade
+  referrer who could fold the slice back to Sigma), and the contract now carries
+  both corrections in its own comment so the next reader inherits the history
+  instead of rediscovering it.
+- **The unreferred fold, reversed on both chains — the SECOND and THIRD
+  deliberate behaviour changes of this pass, and the SECOND to a DEPLOYED
+  program.** §0.1 records `TREASURY_FEE_BPS 50 → 60` as "the one behaviour
+  change to a deployed program in this pass". Count them precisely, because the
+  two halves of this reversal do not carry the same risk. **First:** the
+  launchpad constant §0.1 names, which made a name honest without moving a
+  recipient. **Second:** `programs/sigma-dex`'s `compute_fees`, and this is the
+  one that matters — `sigma_dex` IS DEPLOYED AND LIVE ON DEVNET, and unlike the
+  launchpad constant this change moves money between two real pockets on it.
+  **Third:** `contracts/evm/SigmaPool.sol`'s `_routeFee`, which is the same
+  correction on the other chain but on an UNDEPLOYED contract (§1.6, "Robinhood
+  (undeployed, free to change)") — a correction to a pool nobody has traded, not
+  a restitution. So: three deliberate behaviour changes in the pass, two of them
+  to programs, one of them to a program with live state. Recorded here rather
+  than by editing §0.1, which is the brief.
+  *What they did before.* Both AMM surfaces treated an undelegated slice as
+  Sigma's. `SigmaPool._routeFee` had an `else if (referrer == address(0)) {
+  referralCut = 0; }` arm and house took the freed 10 through the remainder, so
+  **Sigma realised 50 of the 130 where its own constant says 40**, and the
+  creator took 60 where their leg is 70. `sigma-dex`'s `compute_fees` had
+  `if referrer == Referrer::None { house += referral; referral = 0; }`, so
+  **Sigma realised 70 where its constant is 60**, and the creator took 40 where
+  their leg is 50. Because the team wallet is optional and essentially nobody
+  sets one, `address(0)` / `Referrer::None` was not an edge case — it was THE
+  path every live trade took.
+  *What they do now.* `SigmaPool._routeFee`'s two unpayable arms merged into one
+  fold to the creator: `if (referrer == msg.sender || referrer == address(0)) {
+  creatorCut += referralCut; referralCut = 0; }`, with house still the remainder
+  (`fee - creatorCut - lpCut - referralCut`), which after the fold is exactly
+  `HOUSE_FEE_BPS` of the fee plus floor dust, so integer division still cannot
+  strand wei. `compute_fees` became
+  `if referrer != Referrer::Payable { creator += referral; referral = 0; }` and
+  the `Referrer::None -> house` block was deleted outright. On both chains
+  `None` and a self-referral now land identically — in the creator's leg.
+  *Measured, not asserted about.* EVM, on 1 ETH in (fee 1.3e16, which divides
+  exactly — asserted as a fixture guard): unreferred **creator
+  7000000000000000 / Sigma 4000000000000000 / LP 2000000000000000**; delegated
+  **creator 6000000000000000 / team wallet 1000000000000000 / Sigma
+  4000000000000000**. Solana, on a 1,000,000-lamport leg: unreferred **creator
+  5,000 / LP 2,000 / Sigma 6,000 / team wallet 0**, total 13,000; delegated
+  **creator 4,000 / team wallet 1,000 / Sigma 6,000 / LP 2,000**. Sigma's leg is
+  bit-identical across the two columns on both chains, and the creator's leg is
+  conserved: `40 + 10 == 50`, `60 + 10 == 70`.
+  *The IDL did not move on the wire.* No instruction, account, type, event or
+  error changed shape; §B is fully green on the DEX — **9/9 instructions
+  byte-identical with NOTHING appended**, accounts 3/3, types 7/7, events 4/4,
+  errors 24/24 (+2 at 6024–6025, from §1.6, not from this). The gate emits one
+  informational line it is built to emit: "instructions: docs/msg-only change on
+  `swap` — not wire, reported for the record", from the corrected docblock. The
+  IDL FILE hash did move for that reason alone, which is §C's second failing row
+  (lockfile item below).
+  *Tier 2 / creatorless pools still sweep to house, and that is not an
+  exception to the model — there is no creator to fold to.* `fee_split(_, false)`
+  is untouched; a permissionless pool has `creator = Pubkey::default()`, so
+  `has_creator` is false and the whole 0.70% sweeps to House for every referrer
+  state. Step ORDER is load-bearing and unchanged: fold to the creator first,
+  let the `!has_creator` sweep run last. Pinned by
+  `tier2_creatorless_pool_still_sweeps_the_slice_to_house` and by the existing
+  amount/tier/referrer rounding sweep. **There is no EVM equivalent to
+  preserve**, verified from source: the constructor rejects a zero `creator_`,
+  `seed()` reverts `ZeroAmount` on a zero `creatorLegRecipient_`, both swaps
+  gate on `if (!seeded) revert NotSeeded()`, and the factory/curve pass
+  `m.creator`, so `creatorLegRecipient` is non-zero wherever `_routeFee` runs.
+  *The Gold take-back had to move with the fold, and the coupling is the real
+  trap.* `_takeBackGoldLeg` debits the slice from whoever the splitter credited;
+  its `address(0)` arm debited `treasury`. It now reads
+  `(referrer == address(0) || referrer == msg.sender) ? creatorLegRecipient :
+  referrer` — the same party the fold credits (on a Gold pool `seed()` makes
+  `creatorLegRecipient` the token). **TWO different mutations have been run at
+  this coupling and they produce DIFFERENT failures. Both results are real; they
+  are not the same experiment, and conflating them is how the ⚠️ comment's one
+  wrong word has survived two rounds.**
+  *Mutation A — keep the new `_routeFee`, revert ONLY this arm to `treasury`.*
+  This is the counterfactual the ⚠️ comment actually describes, and it does NOT
+  revert. `_routeFee` credits `claimable[treasury]` its own 40 bps earlier in the
+  same call, the take-back then debits 10, and 40 > 10 at every amount, so the
+  subtraction cannot underflow — verified by reading the two bodies, which is
+  stronger than either mutation. The failure mode is a silent MIS-SPLIT: the
+  holders keep the 10 bps the hour exists to waive and Sigma funds the waiver out
+  of its own leg. Reproduced — `test_Pool_InsideHour_WaivesTheLeg_BothDirections`
+  fires with "nothing for the holders in the hour: 1000000000000000 != 0".
+  *Mutation B — keep this arm, revert `_routeFee` to the retired two-arm shape.*
+  This DOES revert, with `panic: arithmetic underflow or overflow (0x11)` in
+  `test_Pool_FollowsSetGoldHour` and
+  `test_Pool_InsideHour_WaivesTheLeg_BothDirections`, and it is one of the seven
+  forge failures the final round's mutation produced. The mechanism is the mirror
+  of the comment's: with the two-arm splitter, an unreferred Gold-hour swap
+  credits `creatorLegRecipient` only the net 60 bps, while this take-back still
+  debits the slice (10) and then `waived - referralCut` (60) from that same
+  party — 70 debited against 60 credited.
+  *What that settles.* The coupling is real, bidirectional and pinned from both
+  sides, which is the point worth recording. But the ⚠️ block above
+  `_takeBackGoldLeg` claims specifically that a stale `treasury` arm HERE would
+  underflow "reverting every unreferred swap in a Gold hour", and Mutation A is
+  that exact counterfactual: it mis-splits, it does not crash. Mutation B's
+  panics are evidence for a DIFFERENT sentence — that the splitter and the
+  take-back must move together — not for the one the comment makes. The final
+  verification report read B as closing this in the comment's favour; that is an
+  over-reading of its own mutation, and the open item below stays OPEN on the one
+  word, with both experiments recorded so the next reader does not re-run either.
+  *The Gold consequence on Solana, stated plainly.* A Gold pool redirects the
+  creator's leg to the holders' vault, so with no team wallet that leg is now 50
+  bps rather than 40: outside the hour the vault receives 50, and inside it
+  `gold_hour_waiver` still waives only the creator's OWN `split.creator` (40),
+  so the undelegated 10 now reaches the HOLDERS instead of Sigma. Both follow
+  from the model — Sigma takes exactly 60 in every referrer state, and the
+  trader's in-hour discount stays a uniform 40 bps across all three states,
+  which is the anti-gaming property the waiver cap exists for.
+  `gold_hour_waiver` was deliberately NOT touched: waiving the whole of
+  `fees.creator` would make the trader's in-hour cost depend on referrer state
+  (80 vs 90 bps) and make the unreferred and self-referral paths cheaper than a
+  genuinely delegated one. **Whether the hour should waive the creator's WHOLE
+  leg is a founder call, newly visible because of this change, and it is open.**
+  *Who bears a forged referrer changed hands.* A trader can still pass a second
+  wallet they control on `swap`; the chain cannot tell it from a creator's real
+  team wallet. Before the reversal that slice would otherwise have been Sigma's
+  fold windfall, so SIGMA bore the forgery; now it would otherwise have stayed
+  with the creator, so the CREATOR bears it (they net 60 on EVM / 40 on Solana
+  on that one trade). Sigma is unaffected either way. That is the right owner —
+  it is the creator's leg being delegated — and it is bounded to one trade's own
+  fee, but it is a real consequence and it interacts with the D8 residual below.
+  *Regression specs, one per chain, as required.* EVM:
+  `test/evm/PoolUnreferredSplit.t.sol` (5 tests, new) seeds a live pool as the
+  launchpad and measures BALANCES, with
+  `test_Unreferred_RealisedSplitIsTheDefaultModel` asserting creator 70 / LP 20 /
+  Sigma 40 of a 130 bps fee with every figure `one bps of the fee × a constant
+  the pool declares` and no literals; `FeeSplit.t.sol:220`'s
+  `HOUSE_FEE_BPS() == 40` gained a realised-split assertion beside it on a live
+  seeded pool, because that constant pin passed for the entire life of the
+  defect. Solana: 5 specs in `tests/big-red.ts` (NOT `tests/launch-referral.ts`,
+  which is the curve's half of the same 10 bps and has no DEX plumbing at all —
+  no `init_pool`, no `migrate`, no pool PDA, no `swap`), which already graduates
+  a mint into a real AMM pool with a real recorded creator and a real DEX
+  treasury; plus Rust units, where `fold_referral_into_house` ASSERTED THE
+  DEFECT (`house == 7_000`, `creator == 4_000`) and was rewritten. One
+  pre-existing `big-red.ts` assertion was corrected in the same place: it was
+  CEILING-only (`houseGain < house + referral + creator`) and called 70 bps "the
+  honest figure", so the diversion sailed through the test written to catch a
+  diversion; both legs are pinned by equality now.
+- **The client fee table, corrected — and the GREEN GATE that was pinning the
+  defect. This is the pass's FOURTH deliberate behaviour change and the only one
+  that is neither a program nor a contract; read it first, because the lesson is
+  not about fees.** This was open item 14:
+  `src/lib/launchpad/fees.ts` still rendered the retired fold on both AMM tiers,
+  so on every unreferred AMM trade — the default path for every creator who has
+  named nobody — the popover shorted the creator 10 bps and inflated Sigma
+  10 bps, and Sigma's rendered leg moved with whether a caller typed an address.
+  It survived FIVE rounds of verification, and the reason is recorded here
+  deliberately: **`verify:fees` did not merely tolerate it, it REQUIRED it.** The
+  §3b witness asserted, as an anti-vacuity device, "dex_standard DOES fold its
+  per-trade referral into the house (60 -> 70)", justified by a comment reading
+  "the AMM keeps its own PER-TRADE referral (spec D8, untouched by this pass)" —
+  a premise this pass falsified when it changed `compute_fees`, which is exactly
+  where `dex_standard`'s split lives. A second place, §1b, held
+  `LAUNCH_REFERRAL_TIERS = ["bonding", "bonding_evm"]` and asserted the flag is
+  FALSE on every other tier, with a comment saying "Nothing else may" — so the
+  gate would have failed anyone who fixed `fees.ts`, in two places rather than
+  one. **A green gate can be the thing holding a defect in place; "all gates
+  green" is a statement about the gates.**
+  *The fix was DATA, not code.* `fees.ts:842`'s expression
+  (`house = insideCreator ? s.house : hasReferrer ? s.house : s.house +
+  s.referral`) is UNCHANGED. `dex_evm` and `dex_standard` gained
+  `referralInsideCreator: true` and each `split.creator` was restated as the
+  GROSS leg (`dex_evm` 60 → 70, `dex_standard` 40 → 50). Special-casing :842 on
+  tier ids would have put the venue list into code in a fifth place, which is
+  the thing the `referralInsideCreator` docblock exists to prevent.
+  **The flag ALONE would NOT have worked, and that is a real gap in the fix item
+  14 itself prescribed:** the old rows stated the creator leg NET of the slice
+  (matching each AMM's own constant encoding), so flag-only renders `dex_evm`
+  unreferred as creator 60 / house 40 — **sum 120, the creator 10 short** — a
+  silently short breakdown that still looks plausible. The gross restatement is
+  what the flag's contract requires, and the two together make every tier that
+  has a creator ONE shape.
+  *So the client mirror is now the FIFTH file in that chain, and it deliberately
+  does not copy either AMM's encoding.* The four constants files spell the
+  creator leg three ways (see that paragraph above): the launchpad GROSS, both
+  AMMs NET. `fees.ts` now states it GROSS on every tier that has a creator — the
+  launchpad's convention, on all four such tiers — so that ONE row can describe
+  both referrer states. A reader comparing `fees.ts`'s `dex_standard` creator 50
+  against `STD_CREATOR_FEE_BPS` 40, or its `dex_evm` creator 70 against
+  `SigmaPool.CREATOR_FEE_BPS` 60, is looking at the same money written two ways
+  and should NOT "fix" either; the gate pins the relationship rather than the
+  equality — `STD_CREATOR + STD_REFERRAL == tier.creator`, plus the independent
+  `total − house − lp == tier.creator`, both tighter than the single equality
+  they replaced. What all five files agree on is unchanged:
+  `creator leg + LP + Sigma == total` and `referral ⊂ creator leg`.
+  *Rendered, before and after, every tier probed in both referrer states* (bps
+  as creator / slice / Sigma / LP, from a direct probe of
+  `computeTradeFeesForTier`):
+
+  | tier | flag | total | BEFORE unreferred | AFTER unreferred | referred (unchanged) | Sigma identical both ways? |
+  |---|---|---|---|---|---|---|
+  | `bonding` | true | 130 | 50/0/60/20 | 50/0/60/20 | 40/10/60/20 | yes, before and after |
+  | `bonding_evm` | true | 130 | 70/0/40/20 | 70/0/40/20 | 60/10/40/20 | yes, before and after |
+  | `dex_evm` | **now true** | 130 | **60/0/50/20** | **70/0/40/20** | 60/10/40/20 | **no → YES** |
+  | `dex_standard` | **now true** | 130 | **40/0/70/20** | **50/0/60/20** | 40/10/60/20 | **no → YES** |
+  | `dex_large` | no, on purpose | 30 | 5/0/5/20 | 5/0/5/20 | 5/0/5/20 | yes, before and after |
+  | `nonplatform_solana` | no | 70 | 0/0/70/0 | 0/0/70/0 | 0/20/50/0 | n/a — no creator leg |
+  | `nonplatform_evm` | no | 50 | 0/0/50/0 | 0/0/50/0 | 0/10/40/0 | n/a — no creator leg |
+  | `cross_chain` | no | 50 | 0/0/50/0 | 0/0/50/0 | 0/0/50/0 | yes (house-only) |
+
+  **EXACTLY TWO ROWS MOVED** and both landed on the figures the chain pays. Every
+  other tier is unchanged, both bonding tiers included — checked specifically,
+  since they share the code path. Independently re-derived in the final
+  verification from the program and contract source rather than from the fixer's
+  report, and all five tiers with a REACHABLE on-chain venue (`bonding`,
+  `bonding_evm`, `dex_evm`, `dex_standard`, `dex_large`) match the chain in BOTH
+  referrer states, each leg summing to the tier total, with Sigma's leg identical
+  with and without a team wallet on all five. The three that do not match a
+  chain state — `nonplatform_solana` (Tier 2, creatorless AND unreachable,
+  unproven-item 5), `nonplatform_evm` (no creatorless EVM pool exists: the
+  constructor rejects a zero `creator_`, `seed()` reverts `ZeroAmount` on a zero
+  `creatorLegRecipient_`, both swaps gate on `NotSeeded`) and `cross_chain`
+  (banded, house-only, no Sigma program prices it) — have no on-chain
+  counterpart to compare, which is a different statement from "they disagree".
+  *`dex_large` must NOT get the flag, and that is now written into the tier.*
+  Its `referral` is a real 0, so the flag would change no rendered figure while
+  tripping `verify:fees` §1, which requires `0 < referral < creator` on every
+  flagged tier. §1b's hardcoded tier list was replaced with the derived
+  predicate `referral > 0 && creator > 0` plus a non-vacuity check that it
+  actually discriminates 4 tiers from 4, so a new tier cannot land on the wrong
+  side of the rule by omission.
+  *The witness, inverted and given teeth in BOTH directions.* The old one-line
+  witness is now four checks that assert the opposite without being a tautology:
+  the slice is non-zero so something could have moved; `hasReferrer` is WIRED
+  (flipping it moves the creator's leg by exactly the slice, which a function
+  ignoring the flag fails); Sigma's leg does NOT move and equals the program's
+  own `STD_HOUSE_FEE_BPS`; and unreferred renders the creator's whole leg. A
+  separate witness keeps the fold branch LIVE on `nonplatform_solana`, without
+  which `insideCreator` is dead code and every "identical referred vs
+  unreferred" check above it is vacuous by construction. **Teeth proven from
+  both sides, by two different people mutating two different things.** (i)
+  Restoring the old DATA state put `verify:fees` red with 14 broken invariants,
+  including both load-bearing witness lines. (ii) The final verification mutated
+  the PROGRAM instead — `STD_CREATOR_FEE_BPS 40 → 30` and
+  `STD_HOUSE_FEE_BPS 60 → 70` in `programs/sigma-dex/src/constants.rs`, sum
+  preserved at 130 so the compile-time assert could not mask it — and
+  `verify:fees` went red with 6 broken invariants, including BOTH claimed
+  independent anchors ("dex program STD_CREATOR 30 + STD_REFERRAL 10 == fees.ts
+  dex_standard creator 50" and "dex program total 130 − house 70 − lp 20 == the
+  creator's 50 bps") plus the inverted witness itself. Restored bit-identical
+  (`sha256 469cb3a6…`) with `verify:fees` back to exit 0. So the gate is
+  anchored to the chain in both directions, which is the property the old
+  single-equality witness did not have.
+  *One obvious witness would have been a TAUTOLOGY, and this is worth keeping.*
+  "Unreferred renders the creator's whole leg" (`wUn.creator ===
+  w.split.creator`) PASSED under the OLD data during the teeth test, because it
+  compares the rendered value against the tier's own declared value. Only the
+  checks anchored to `STD_HOUSE_FEE_BPS` caught the regression. A witness for
+  this invariant has to reach outside `fees.ts`.
+  *The DEX-row label needed no code change, and the copy consequence item 14
+  flagged for the founder is now LIVE.*
+  `label: fee.tier.referralInsideCreator ? "Team wallet" : "Referral"` was
+  already reading the flag, so DEX rows flipped to "Team wallet" from the data
+  change alone, matching the create form's "Team wallet" field exactly. The
+  `"Referral"` branch stays live and correct for `nonplatform_*`, where
+  `creator: 0` means there is genuinely no creator leg to return a slice to. The
+  consequence the founder still owns: a graduated pool whose creator has named
+  nobody now shows a **"Team wallet" row for a wallet that does not exist**
+  where it used to say "Referral", because `TerminalTokenRow` and the DEX
+  screener pass `hasReferrer: true` — see open item 19, and see the naming bullet
+  below, whose reasoning this reverses.
+  *Prose that had diverged in BOTH directions at once.* `TokenTradingView.tsx:
+  1742` and `TerminalTokenRow.tsx:2105` accurately described the stale code and
+  stopped being true the moment the data moved; both were corrected in the same
+  change, the second into a block that records why the old justification is dead.
+  `TerminalTokenRow.tsx:457-462` had the opposite problem — it already said the
+  DEX slice "folds back into the CREATOR's leg … It used to fold to house",
+  false against the code directly below it and true now. The three live sites
+  that were item 18 are now fixed, inside the sweep below.
+- **The sweep, stated as an inventory — 27 stale surfaces across 20 files, and
+  the reason there was always "one more".** The three defects the previous round
+  left open were treated as a class rather than a list, and the surface was swept
+  before anything was fixed. The result is the figure to carry: **27 stale
+  surfaces were found and fixed in this round, 14 of them never previously
+  flagged by any round**, plus **2 confirmed stale and deliberately NOT fixed**
+  because they are in `.rs` / `.sol` files outside the sweep's edit scope (item
+  24), plus **2 more that the sweep itself missed** and that only the independent
+  verification found (items 22 and 23). Every one of the 27 is PROSE, a GATE
+  assertion or an operator banner; **no program, no contract and no fee
+  constant was touched by the sweep**, and `src/lib/launchpad/fees.ts` was used
+  three times as a mutation substrate and restored byte-identical each time
+  (`md5 ff0332828c9b8d3f1bb4e610132aee93`, re-confirmed independently).
+  *The counts in the sweep's own write-up disagree with each other and the
+  enumerated list is the one to trust.* Its header says 17, its narrative says
+  "14 beyond the 3 named" and then "11 more", and its numbered inventory runs to
+  27 entries. 27 is the figure with a file and a line behind each entry, so 27 is
+  what this section records; the discrepancy is noted rather than smoothed,
+  because a count nobody can re-derive is how the previous rounds' "cleared"
+  lists went wrong.
+  *The four worst, by what they would have cost a reader.* (1)
+  `src/lib/solana/programs.ts:187-191` carried the retired model COMPLETE and in
+  the PRESENT TENSE — "0.50 creator / 0.10 referral / 0.20 LP / 0.50 treasury,
+  the referral leg held in the treasury until the programme ships, so the
+  treasury currently receives 0.60%" — on the docblock of the exported
+  `PLATFORM_TREASURY` constant. That is Sigma booking 60 under two names, stated
+  as fact, in the module that names the recipient. (2)
+  `src/lib/referralProgram.ts:256-259` cited `computeTradeFeesForTier` as
+  AUTHORITY for the opposite of what that function does, and the same docblock
+  claimed the rule-sheet checker "asserts 15" and "is wired to no npm script"
+  when it asserts 10 and is gate 11 of 40 — three false claims in the rule-sheet
+  module the then-failing gate imports. (3) `scripts/devnet-smoke.ts:368-388`
+  reached the RIGHT total by TWO CANCELLING ERRORS: `legTreasury = fee − creator
+  − referral − lp` understated Sigma's leg by the slice, then `expectProtocol =
+  legTreasury + legReferral` added it back. Numerically green, structurally the
+  retired model, and wrong the instant either figure moved. Now derived from
+  `FEE_TIERS.bonding` as a three-term mirror of `split_trade_fee`. (4)
+  `scripts/evm/verify-curve-parity.mjs:522-531` was a GATE modelling the retired
+  fold and PASSING, because its only property was conservation (`sum === fee`),
+  which holds under both models. It now also asserts the property the retired
+  fold VIOLATES — Sigma's remainder identical named vs unnamed — and that
+  assertion was proven by re-introducing the fold, which makes the gate exit 1.
+  *Why five rounds each found exactly one more.* Every previous round searched a
+  PHRASING; this one searched the BEHAVIOUR — arithmetic transitions, constant
+  pairs, destination verbs, and the four-leg "referral + treasury" pair. Three of
+  the defects wrapped the offending clause across a comment line break, so no
+  single line held both the subject and its destination and a per-line scan saw
+  none of them; the sweep's own first detector, built from those very defects,
+  missed three of seven until the files were flattened. Others used verbs nobody
+  had grepped for: "accrues to the treasury", "carved out of the house cut", "the
+  treasury receives the referral slice" in reversed word order, and "referral +
+  treasury" as a bare pair. **The lesson that generalises: a stale-prose sweep
+  that greps sentences will always leave the next instance, because the defect is
+  a claim and a claim has unbounded spellings.** The three categories the sweep
+  deliberately LEFT are listed with it and must not be "fixed": ⚠️ notes
+  describing the retired model AS retired (33 of them, counted live by the new
+  gate each run with a floor of 15 as its non-vacuity proof); genuinely
+  creatorless venues (`nonplatform_*`, Tier 2 where `creator =
+  Pubkey::default()`); and `fold_sub_rent_fees`, a different mechanism that
+  really does divert to House. The ⚠️-note count is **27** as re-measured live by
+  the new gate, against a floor of 15 — the sweep's own write-up says 33, which
+  is one of the two small reporting discrepancies the verification found in it
+  (the other: a false positive it documented at `test/evm/FeeSplit.t.sol:369` is
+  in fact already excused, by the gate's negation rule, so that stated cost may
+  not exist). Neither changes any verdict, and both are recorded because this
+  section's figures are supposed to be re-derivable.
+- **The gate pattern — the finding worth keeping, and the one most likely to be
+  needed again.** This is recorded as a lesson about VERIFICATION, not about
+  fees, because the fee model was settled before this round opened and the
+  defects still survived five rounds of green gates.
+  *What was actually found.* Gates did not merely fail to catch the retired
+  behaviour. **Several gates asserted the retired behaviour as deliberate
+  anti-vacuity WITNESSES, and reported green for doing so.** `verify:fees` §3b
+  asserted "dex_standard DOES fold its per-trade referral into the house (60 ->
+  70)" as a witness, and §1b held a hardcoded tier list asserting the
+  `referralInsideCreator` flag is FALSE everywhere else with a comment reading
+  "Nothing else may" — so the gate would have FAILED anyone who fixed `fees.ts`,
+  in two places. `scripts/referral-program-check.ts:224-232` asserted `house ===
+  70` on an unreferred DEX trade, a value `computeTradeFeesForTier` cannot
+  produce in any state, which made it not a weak gate but a permanently failing
+  one once the client was corrected. `scripts/evm/verify-curve-parity.mjs`
+  modelled the retired fold inside its conservation sweep and passed, because
+  conservation holds either way. A Rust unit was literally named
+  `fold_referral_into_house` and asserted `house == 7_000`.
+  *And one gate claimed coverage it did not have.* `verify:usd-surfaces` §8b was
+  cited in two places — a component comment and this section's own item 14 — as
+  pinning the `TerminalTokenRow` fee bullets to the tier table. It was four
+  `rowRaw.includes()` presence checks over the WHOLE FILE. Two things made that
+  worthless, and both are worth naming because they recur: the legs REPEAT across
+  bullets (`bonding_evm` and `dex_evm` are both 70/20/40; `bonding` and
+  `dex_standard` both 50/20/60), so any one occurrence satisfied the check for
+  every bullet and **the sibling bullet was the cover**; and a presence check has
+  no opinion about a WRONG figure, only a missing one. Measured in the previous
+  round: changing the `dex_evm` bullet's "0.40 house" to "0.50 house" left the
+  gate GREEN. §8b is now rewritten to bind each bullet to its tier by venue
+  marker and to assert a CLOSED FIGURE SET per bullet — 37 checks — and the
+  rewrite immediately surfaced two stale bullets no round had flagged: the two
+  DEX bullets stated the creator leg NET with the slice as a fourth addend while
+  the two bonding bullets beside them stated it GROSS. Same model, two shapes,
+  both summing to 130, which is precisely why no arithmetic or sum check could
+  ever see it. The brief's exact mutation now fails on two independent checks.
+  *The lesson, stated plainly and without hedging.* **When a behaviour changes,
+  its witnesses must be inverted in the SAME pass as the behaviour** — a witness
+  is a copy of the old behaviour held somewhere a `grep` for the new one will not
+  look, and leaving it in place converts "all gates green" into a guarantee that
+  the defect stays. **And a gate's teeth must be PROVEN BY MUTATION, never
+  assumed from the fact that it runs and passes.** Both halves of that were
+  earned here the hard way: §8b was believed to pin the bullets by two separate
+  readers, and the belief was wrong; and the gate written in THIS round to end
+  the class was itself mutation-tested by the final verification and found
+  porous, with 11 of 12 phrasings passing (items 20, 21). The corollary is the
+  practical one: **a claim of coverage in a comment is not coverage, and this
+  document should not repeat one it has not seen fail.** The place that is still
+  true of is item 16, where a comment this round wrote asserts §8d pins an
+  arithmetic §8d never looks at.
+- **The naming: it is the TEAM WALLET in copy, and deliberately still
+  "referral" on the wire.** The founder renamed the feature. In every
+  user-visible string the 10 bps delegation is a creator's **team wallet** — a
+  creator's own internal allocation, like a dev wallet — it is OPTIONAL, and
+  with none set the creator keeps the whole leg. The field is
+  "Team wallet (optional)" in `LaunchCreateInline.tsx`, which **superseded
+  §1.6's and §6.3's quoted "Referral partner (optional)" label — and those two
+  quotes have now been corrected in place** (§1.6's creation-flow bullet and
+  §6.3's field bullet), each keeping a one-clause note of the original name so
+  the rename stays traceable rather than silently rewritten. The string
+  "Referral partner" now appears nowhere in the component. Renamed with it: the
+  explainer box ("0.10% of your creator fee goes to this team wallet on every
+  curve trade. Leave empty to keep it.", followed by the visible arithmetic),
+  both chain-mismatch refusals, the two fetch fallbacks, the EVM and Solana
+  wallet-step labels, the set-failure message, the post-launch warning, the
+  three server `message` strings in `/api/launchpad/referral/check`, and the
+  self-delegation and all-zero-address refusals in `useSigma.ts`. The wallet
+  must still correlate to a Sigma profile holding a gold check, an
+  organizational badge, a platform team Δ or Matrix — the D9 gate below,
+  already built and verified.
+  **The divergence from the wire is intentional and must not be "finished".**
+  Every on-chain and API identifier keeps the `referral` spelling:
+  `set_launch_referral` / `setLaunchReferral`, the `LaunchReferral` account,
+  `referralWallet` (contract getter, DB column and request body), the
+  `REFERRAL_FEE_BPS` family across all four fee files (the DEX spells its
+  `STD_` / `LARGE_` / `TIER2_` variants), the
+  `/api/launchpad/referral/check` route path, and the `NO_PROFILE` /
+  `SELF_REFERRAL` / `NO_VERIFICATION_BADGE` codes. Renaming any of them would
+  break deployed-IDL parity (§B), the hand-written ABI literal in
+  `useEvmLaunch.ts`, the client builders, a Postgres column and a live route
+  path — for a word. Verified by count after the rename:
+  `set_launch_referral` 19, `setLaunchReferral` 16, `referralWallet` 54, the
+  check route 12, `SELF_REFERRAL` 8, `NO_VERIFICATION_BADGE` 2, the
+  `setting-referral` step key 3, `BAD_REFERRAL_WALLET` 1. Internal component
+  and variable names (`ReferralPartnerField`, `referralInput`,
+  `referralVerdict`, `referralValid`) also stay, with a docblock on the
+  component recording why, so the next reader does not carry the rename into the
+  IDL. One surface is not a flat rename but a FLAG READ:
+  `TerminalTokenRow.tsx`'s fee-breakdown label is
+  `fee.tier.referralInsideCreator ? "Team wallet" : "Referral"`.
+  ⚠️ **CORRECTED — this bullet used to say that choice kept DEX rows reading
+  "Referral", and that is no longer what ships.** The old reasoning was that the
+  AMM's per-trade referrer is somebody else's attribution beside the creator's
+  leg rather than the creator's own allocation, so "team wallet" would be wrong
+  there. The first half of that premise described the retired CLIENT fold, not
+  the chain: `sigma-dex` and `SigmaPool` both carve the slice out of the
+  CREATOR's leg and return it to the creator when nobody is named, so whose
+  money it is was never actually in question — only the ATTRIBUTION is
+  per-trade (D8). Both DEX tiers now carry `referralInsideCreator`, so **DEX rows
+  read "Team wallet" today**, with no code change to the ternary, and a creator
+  reads one word for one slice of their own leg on every venue. The `"Referral"`
+  branch is still reachable and still correct for `nonplatform_*` external
+  pairs, which have `creator: 0` and so name no creator at all; the label block
+  in the component carries this same reversal in full. The live consequence —
+  a pool whose creator named nobody now showing a "Team wallet" row — is open
+  item 19. This section itself still says "partner" in places written before the
+  rename; where it does, it means the team wallet.
+- **Remaining accounts, not two appended `Option<>` slots — a deliberate
+  departure from §1.6's sketch.** §1.6 sketches `launch_referral` and
+  `referral_wallet` as two optional accounts on `buy` / `sell` / `buy_v2` /
+  `sell_v2`. They are not built that way. This crate dropped
+  `allow-missing-optionals` (Cargo.toml), so a trailing `Option<T>` is NOT
+  optional on the wire: an exhausted account slice is `AccountNotEnoughKeys`,
+  not `Ok(None)`. All four instructions are LIVE on devnet, so appending two
+  Option slots would break every deployed client, test and keeper on the very
+  next trade — the failure mode §10a records Gold hitting, and the exact thing
+  `scripts/verify-deployed-idl-parity.ts` exists to forbid. So the pair rides in
+  REMAINING accounts, the same pattern and for the same reason as Gold's
+  `gold_config` / `gold_vault`, and that buys a stronger property for free:
+  remaining accounts are not in the IDL at all, so all four trade instructions
+  stay byte-identical on the wire rather than merely compatible — which is what
+  §B below reports. One way it differs from Gold: "is Gold" is an immutable fact
+  of the mint, so omitting Gold's accounts is `GoldAccountsMissing`; "is
+  referred" is just this PDA's existence, so omission is simply not read. That
+  is §1.6's own semantics and it is safe in the direction that matters — the
+  trader pays 1.30% either way, Sigma's 60 and the LP's 20 come off the full fee
+  untouched, and the 10 bps cannot be stolen, only left with the creator who
+  chose to delegate it. HALF-present is refused: pass the PDA without the
+  destination and the trade fails `ReferralWalletMismatch`, so a caller cannot
+  hand over the config and quietly keep the slice. A forged config is refused
+  four ways — program owner, discriminator (`try_deserialize`), its stored
+  `mint` against `market.mint`, and re-deriving `["referral", mint]` from its own
+  stored bump — the same four checks `find_gold_route` makes.
+- **`set_launch_referral` — accounts, data, PDA.** Four named accounts, in this
+  order: `market` (seeds `[MARKET_SEED, market.mint]`, `has_one = creator`, so
+  the signer must be THIS market's creator), `launch_referral` (`init`, payer
+  `creator`, seeds `[REFERRAL_SEED = b"referral", market.mint]`, space
+  `8 + LaunchReferral::INIT_SPACE`), `creator` (`mut`, `Signer`), and
+  `system_program`. Data is 40 bytes: the 8-byte discriminator plus one raw
+  `Pubkey` argument. `init` — NOT `init_if_needed` — is what makes it one-shot:
+  a second call fails in the runtime before the handler runs, so there is no code
+  path that can change or clear a partner. The account is
+  `LaunchReferral { mint, wallet, bump }`; `mint` is redundant with the seed and
+  kept because the trade path re-checks it against `market.mint` before paying
+  anyone. On a SOL market `wallet` is the lamport destination itself; on a quote
+  market it is the AUTHORITY of the token account the leg is paid into, never
+  that token account's address — an ATA is derivable from the owner and the
+  reverse is not. The handler refuses `wallet == creator` (`SelfReferral`) and
+  `wallet == Pubkey::default()` (`ReferralWalletMismatch` — the default pubkey is
+  the system program's own address, so a partner set to it would route 10 bps per
+  trade somewhere unspendable, forever, with no setter), then emits
+  `LaunchReferralSet { mint, creator, wallet }`. No lifecycle gate, deliberately:
+  the client sends this right after the launch confirms and a second transaction
+  can fail for reasons that have nothing to do with the market, so a creator must
+  be able to retry; setting it late only shortens the window in which the partner
+  is paid. `verify-client-ordinals` grew a new §2e for it — 4 accounts / 40 bytes
+  read from the IDL rather than typed, the creator the one and only signer, and
+  the 32 bytes after the discriminator asserted to be the WALLET positionally,
+  because the two plausible wrong answers are the creator (which the program
+  refuses) and the mint (which it does not, and which would pay an unspendable
+  address for the life of the curve).
+  **On the EVM the partner is a `mapping(address => address) public
+  referralWallet`, not the `Market.referralWallet` field §1.6 names.**
+  `markets(address)` returns the struct as a tuple and two suites destructure it
+  at EXACT ARITY — `SigmaGold.t.sol`'s `_reserves` and `SigmaBigRed.t.sol`'s
+  vault read, 18 components each — so a nineteenth field does not fail their
+  assertions, it stops them COMPILING, and forge builds the whole test tree
+  before running any of it. `isGold` is the same decision for the same reason
+  (§10a). `referralWallet(token)` is the getter, so every off-chain reader still
+  gets the spec's field by name. `setLaunchReferral(token, wallet)` is a separate
+  creator-only one-shot rather than a `createLaunch` argument, because that
+  parameter list is encoded POSITIONALLY by both harnesses, every suite under
+  `test/evm`, `deploy-launchpad.ts` and the hand-written ABI literal in
+  `useEvmLaunch.ts` — the literal that has already shipped one silent break when
+  `delaySeconds` was appended (the reason `verify-curve-parity §7` exists).
+- **Verified — re-measured after the SWEEP. 40 OF 40 GATES GREEN AND
+  `verify:all` EXITS 0. The pass is nonetheless RED on the class-closure
+  question; see the teeth bullet below, which is the part that is not green.**
+  This is the honest state of the pass as this section is written, and it is the
+  first round whose figures come from a run taken after both the client fee table
+  and the prose/gate sweep. Three earlier readings — "37 of 40, three red",
+  "40 of 40, every gate green" and "39 of 40, one red blocker" — are all
+  SUPERSEDED. Every number below comes from the final verification run of
+  2026-10-04 and nothing in it is inherited; where a figure was NOT re-taken in
+  that run it says so.
+  *The previous round's blocker is CLEARED, and it was cleared the right way.*
+  `verify:referral` (gate 11 of 40) now passes. The defect was
+  `scripts/referral-program-check.ts:224-232` asserting `belowNoRef.recipients
+  .house === 70` under the label "under, UNREFERRED: 10 bps folds into house
+  (60→70)" — a value `computeTradeFeesForTier` **cannot produce in any state**
+  (probed live: `dex_standard` unreferred returns creator 50 / referral 0 / house
+  60 / LP 20), so it was a permanently failing gate rather than a weak one. It is
+  now inverted, with every figure read from `FEE_TIERS` instead of the four
+  literals it used to type (70/125/30/5, including a "125" that was never
+  `dex_standard`'s 130), and the load-bearing assertion is an **equality across
+  two breakdowns** — house must equal the tier constant AND be identical referred
+  vs unreferred — because either half alone is satisfiable by the retired model.
+  Its live output now reads "under, UNDELEGATED: the 10 bps stays with the
+  CREATOR — their whole 50, nothing to house" and "and HOUSE IS 60 IN BOTH
+  STATES". The gate's own banner was wrong too and is fixed: it printed
+  "[volume side · 0.15%]" directly above eight ticks proving 0.10%, and the label
+  is now interpolated from the constant. Old item 15 is closed.
+  *Green, measured.* `tsc --noEmit` clean on BOTH `tsconfig.json` and
+  `tsconfig.test.json` (exit 0, zero diagnostics each), re-confirmed on the
+  restored tree after the whole mutation battery. **40 of 40** gates pass, each
+  run as its own `npm run` with its own exit code — NOT through the `&&` chain —
+  and this time the 40-entry list was **enumerated programmatically out of
+  `package.json`'s `verify:all` chain rather than typed**, so it cannot drift
+  from what the chain actually runs (count re-confirmed: 40). **`npm run
+  verify:all` itself then ran end to end and exited 0**, 3,093 output lines with
+  no `FAIL` or `✗` line anywhere (the only two `grep` hits are section headers
+  containing the word FAILURE). Green by name:
+  `lock`, `secrets`, `stripper`, `rust-units`, `fees`, `test-constants`,
+  `token-decimals`, `square-branding`, `client-ordinals`, `dex-sdk`,
+  **`referral`**, `robinhood-nft`, `treasury-denomination`, `usd-surfaces`,
+  `usd-chain`, `bigred`, `curve-parity`, `price-cache`, `janitor`,
+  `sweep-desync`, `community-gate`, `wallet-selection`, `indexer`,
+  `attestation`, `harness:evm`, `harness:bigred`, `test:evm`, `cron-honesty`,
+  `quote-registry`, `transport-claims`, `bigred-custody`,
+  `launchpad-id-parity`, `localnet-freshness`, `keeper-quote-detection`,
+  `lp-valuation`, `caller-accounts`, `pump-pairs`, `marketing`, `badges`,
+  `gold` — so the round before last's three failures (`verify:attestation`,
+  `harness:evm`, `test:evm`) are still clear, and `referral`, the previous
+  round's sole red gate, is now in this list.
+  `test:evm` **125 passed / 0 failed / 0 skipped** over 8 suites, matching the
+  125/0 baseline, and that total includes both untracked files —
+  `LaunchReferral.t.sol` (**22**) and `PoolUnreferredSplit.t.sol` (**5**).
+  `verify:rust-units` green (`cargo test --lib` across `sigma-launchpad`,
+  `sigma-dex`, `sigma-marketing`, `sigma-paperhands`, `sigma-gold`) — the final
+  run records the PASS without per-crate counts, so **the 93/0 breakdown this
+  section used to carry is NOT re-measured and is dropped rather than
+  restated**; the 93 figure stands only as the previous round's reading. The full
+  firing suite (`LOCALNET_PORT=18899 BIGRED_FIRING=1 SKIP_BUILD=1 npm run
+  test:anchor:firing`) is **182 passing / 0 failing / 14 pending**, ~10 minutes,
+  on a SINGLE clean run, re-run in full in the final round and reporting
+  "✓ suite passed" — no `TransactionExpiredTimeoutError`, no flake, no
+  retry. It re-stamped `scripts/localnet-validated.json` itself against current
+  bytecode (unproven-item 8 below carries the new stamp). **No hung `mocha` and
+  no port contention: port 18899 was free before and after every suite, so
+  nothing had to be killed.** The DEX rows ran green by name: "THE FOUNDER'S
+  SPEC: an UNREFERRED swap pays creator 0.50%, LP 0.20%, Sigma 0.60% — to the
+  lamport", "SIGMA'S LEG IS BYTE-IDENTICAL WITH AND WITHOUT A TEAM WALLET", and
+  "a TIER 2 permissionless pool is CREATORLESS and UNREACHABLE".
+  `test:anchor:marketing-graduation` **49 passing / 0 failing / 2 pending**, 1
+  minute, correctly reporting "partial run — NOT stamping" and leaving the full-
+  run stamp alone. `./scripts/test-localnet.sh tests/launch-referral.ts` **25
+  passing / 0 failing**, 2 minutes, likewise not stamping, including "an UNSET
+  market pays the creator the whole 0.50% and no partner is paid", "SIGMA'S LEG
+  IS BYTE-IDENTICAL WITH AND WITHOUT A PARTNER", and the quote / Token-2022 /
+  Gold / Big Red variants. `anchor build` exit 0 with **ZERO** occurrences of
+  "Stack offset" and no frame-exceeded or overflow diagnostic of any kind, and
+  that build is the bytecode the localnet run above consumed, so the firing
+  evidence is against POST-FIX DEX bytecode. The final run reports its warnings
+  only as **one pre-existing benign warning (the unused import `Transfer as
+  SplTransfer`) plus a borsh 1.6.1 future-incompat note**, so the "164 warnings,
+  127 unexpected-cfg / 12 deprecated-method / 5 deprecated-macro / 7
+  future-incompat" breakdown this section used to carry is NOT re-measured and
+  stands only as the previous round's reading. (The "1,875-line log" figure is
+  likewise dropped.) `prisma validate` clean on `prisma/schema.prisma` ("the
+  schema at prisma/schema.prisma is valid"). On-disk artifacts, re-measured:
+  DEX `.so` **`6c47148c…`** / **552,624 B** and DEX IDL **`624e1aeb…`**. The
+  launchpad rows are reported only as "every launchpad row green", so its `.so`
+  `e321a453` / 1,060,976 B, IDL `ce9f97ff` / 172,066 B, the DEX IDL's
+  58,844 → 59,020 B sizes and the **39,808 B** / **206,720 B** programdata
+  headroom figures are READINGS CARRIED FROM EARLIER ROUNDS, not re-taken — what
+  the final run re-measured is that both `.so` files still fit devnet
+  programdata with headroom. Environment clean, checked after each suite and at
+  the end: `lsof -nP -iTCP:18899` empty, no `solana-test-validator`, no `anvil`,
+  no `mocha`, `git diff --cached` empty, HEAD unmoved at `6a42d675`, and
+  `node_modules`, `.env` and `.env.local` all still symlinks into
+  `/Users/maxgains/SIGMA`. No `git add`, no commit, no push, no `npm run build`,
+  no `.env` read, in either the sweep or the verification. The pid-27531
+  validator an earlier closer left as an outstanding item was already gone
+  before the final round opened; that item is closed.
+  *What the sweep and the verification WROTE, stated so the diff is
+  accountable.* The sweep's edits are 20 files, all prose, gate assertions or
+  operator banners (listed in the sweep bullet above). The verification wrote
+  only `scripts/localnet-validated.json`, and only because the instructed full
+  firing run re-stamps it. **`scripts/deployed-program-fingerprints.json` was
+  NOT written** — its mtime (Oct 4 00:38) predates the session, so the two
+  deliberate §C failures below are still unrecorded, as intended. **No `.rs` and
+  no `.sol` file was written by either agent**, which is why item 24's two
+  confirmed defects are still open.
+  *Teeth, proven by mutation in an earlier round rather than inherited.*
+  Reverting `_routeFee`'s merged fold to the retired TWO-ARM shape made
+  `harness:evm` exit 1 on the splitter pin and **7 of 125** forge tests fail
+  naming the retired figures — creator 6000000000000000 where 7000000000000000
+  is required, Sigma 5000000000000000 where 4000000000000000 is required,
+  sell-path creator 5923078001274233 where 6910257668153271 is required.
+  Restored and re-verified byte-identical by hash: `contracts/evm/SigmaPool.sol`
+  `afdea87df41d16fc3be705251ffada23cc05515fd0b168d5b5d3c5eb1f2ec022`, with
+  `harness:evm` back to exit 0 and `test:evm` back to 125 / 0.
+  *What was red and how it cleared — kept because the figures are the record of
+  what the stale pins asserted.* (a) `test:evm` was **124 / 1**, the failure
+  `test/evm/SigmaGold.t.sol:test_Pool_OutsideHour_RoutesLegToToken` ("the pool
+  holds the creator leg for the token: 7000000000000000 != 6000000000000000"),
+  which computed the creator leg as `(fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS` —
+  the retired net 60 — and swapped with `address(0)`, so it ASSERTED the defect;
+  the file already had the right helper, `_poolHourLeg(pool, fee)`, the gross 70
+  floored as two separate terms, which is exactly what the fold credits. Now
+  **125 / 0**. (b) `harness:evm` was exactly 1 check — the line-by-line pin of
+  `_routeFee`'s body in the retired two-arm shape (unproven-item 2). Now exit 0.
+  (c) `verify:attestation` was 4 checks, every one "harness-fee-split.mjs exits
+  0" / "attests against bytecode from that very run", i.e. pure knock-on of (b).
+  Now exit 0. (d) The firing suite was **178 / 14 / 4 FAILING**, all four in
+  `tests/gold.ts` under "graduation → migrate → the DEX routes the creator leg
+  the same way", and all four the creator's leg being 50 rather than 40: expected
+  2,500,000 got 2,000,000 (40 vs 50 bps of `amountIn`); expected 92,667,965 got
+  74,134,372 (the same ratio on `outGross`); expected 510,272,495 got
+  509,772,495 (**+500,000**, the undelegated 10 bps now reaching the holders'
+  vault in-hour); expected 517,122,936 got 510,272,495 (**+6,850,441**, the
+  sell-side equivalent). Now **182 / 14 / 0**. Every one of (a)–(d) was fixed
+  TEST-SIDE, by re-pinning the stale assertion to the model; no program and no
+  contract was changed to satisfy one.
+  *Baselines, reconciled.* forge moved 120 → **125** total (+5, all
+  `PoolUnreferredSplit.t.sol`) and is 125 PASSING, not 124. The firing suite
+  moved 177 → 178 passing while four Gold specs were red (177 + 5 new DEX specs
+  − 4 = 178) and then to **182** passing once those four were re-pinned
+  (178 + 4 = 182), with pending steady at 14 throughout — so the +5 DEX specs
+  and the 4 re-pinned Gold specs both reconcile exactly against the pass's
+  177 / 0 baseline. Rust units 89 → **93** (+4) as of the round that counted
+  them; the final run did not re-count. `launch-referral` **25** and
+  `marketing-graduation` **49** did not move at any point in the pass, including
+  across the client fix — which is the expected result, since the fix is
+  client-side and neither suite reads `fees.ts`. The
+  earlier round's forge 120 and firing 177 were themselves above the pass's
+  starting baseline of 117 and 171 by exactly the §1.6 specs (+3 EVM in
+  `SigmaBigRed.t.sol`, +6 localnet in `tests/launch-referral.ts`). No baseline
+  moved underneath anyone. One count is still NOT reconciled: §10a records
+  "41 gates" and `verify:all` holds 40 today with `package.json` untouched by
+  this pass — recorded as measured, cause unknown.
+  *TEETH, PROVEN BY MUTATION IN THIS ROUND — three gates gained real teeth and
+  THREE SURFACES WERE PROVEN TO HAVE NONE. This paragraph is the part of the
+  pass that is not green, and it is the reason the headline above says RED.*
+  Every result here is a measured mutation, applied and then restored; all 11
+  mutated files were confirmed `cmp`-identical to their pre-mutation backups
+  afterwards, `fees.ts` included (`md5 ff0332828c9b8d3f1bb4e610132aee93`), and no
+  probe string survives anywhere in the tree. Two mutation attempts were silent
+  no-ops (a `perl` run interpolating `${…}`, and a multi-line `-pe` pattern);
+  both were caught by grepping the mutated line and re-run properly, **so no
+  "green" result in this record rests on a mutation that never applied** — which
+  is itself a defect class worth knowing about, since an unapplied mutation looks
+  exactly like a gate with teeth.
+  **PASS — `verify:usd-surfaces` §8b, the gate that previously claimed to pin
+  the fee bullets and did not.** 6 of 6 mutations caught, **each on two
+  independent checks**. The brief's exact case — `TerminalTokenRow`'s Robinhood
+  DEX bullet, "0.40 house" → "0.50 house", which left the gate GREEN last round —
+  now fails with both "cites the house leg from `dex_evm` (0.40 house)" and
+  "every fee figure in it belongs to `dex_evm` (stray 0.50)". Also caught: the
+  sibling `bonding_evm` bullet's house, Solana `bonding` 0.60 → 0.70,
+  `dex_standard` creator 0.50 → 0.40 (the retired NET shape), `dex_large` house
+  0.05 → 0.15, `bonding_evm` creator 0.70 → 0.60. The per-bullet venue binding
+  plus the closed figure set is what removed the duplicate-figure cover.
+  **PASS — `verify:referral`.** Dropping `referralInsideCreator` from
+  `dex_standard` fires 3 assertions, including the equality-across-two-breakdowns
+  one by name: "house was 60 referred / 70 unreferred against a constant of 60".
+  Setting `dex_standard`'s creator to the retired NET 40 fires it too, and
+  `verify:fees` goes red alongside.
+  **PASS — `verify:curve-parity`'s conservation sweep.** Re-modelling the retired
+  fold (holding the creator at the NET 60/130 with `referral = 0n` and letting
+  the treasury pick the slice up) now makes the gate exit 1 with "FAIL and
+  Sigma's remainder is IDENTICAL named vs unnamed" — the property conservation
+  alone could never see.
+  **FAIL — §8d's verb coverage (item 20).** 11 of 12 alternate phrasings of the
+  identical retired-fold claim PASS. Missed: *sends, pays, transfers, assigns,
+  awards, allocates, books, attributes, becomes, ends up* — plus *accrues* in
+  verb-first order, the very verb the gate's own comment says it added after a
+  measured miss. Caught: only *folds* (and *goes* / *accrues* in slice-first
+  order). The cause is structural rather than a missing word, which is why this
+  is an item and not a one-line patch: `FOLD_RE[0]` requires the slice BEFORE the
+  verb, and `FOLD_RE[1]`, the verb-first path, carries only
+  `folds|routes|sweeps|diverts`. So plain active voice ("`compute_fees` credits
+  the referral slice to the house") and plain passive voice ("the referral slice
+  is sent to the house") both clear it, as do bare and plural forms ("those 10
+  bps **go** to the house" — the list has `goes|went`, not `go`).
+  **FAIL — §8d's creatorless exemption window (item 21).** Proven by a controlled
+  pair: the IDENTICAL sentence "An unreferred swap folds the referral slice to the
+  house leg." makes the gate **exit 1** in `src/lib/referral.ts` and **exit 0** in
+  `src/lib/launchpad/fees.ts`. `CREATORLESS_RE` is tested against a **±700-char
+  SYMMETRIC window**, so any `nonplatform` / Tier 2 / `Pubkey::default` mention
+  within 700 characters excuses a live fold claim about a creator-BEARING venue.
+  Measured blind coverage: **34% of `fees.ts`** (~18.4k of 54k flattened chars,
+  35 markers), 15% of `verify-fee-invariants.ts`, 9% each of
+  `TerminalTokenRow.tsx`, `dexPrograms.ts` and `referralProgram.ts` — i.e.
+  concentrated in exactly the fee-bearing files — and **39 corpus files have
+  blind regions**.
+  **FAIL — `scripts/evm/deploy-launchpad.ts`'s operator banner (item 16).**
+  Content fixed, pinned by NOTHING, and the file says otherwise. Re-introducing
+  the exact defect in its exact shipped shape — interpolated, not typed —
+  renders "creator 70 / lp 20 / referral 10 / treasury 40 bps = 130", four
+  addends summing to 140, and `verify:usd-surfaces`, `verify:fees`,
+  `verify:curve-parity`, `verify:referral`, `harness:evm` and
+  `verify:client-ordinals` **all exit 0**.
+  *§8d's own non-vacuity proofs do hold, which is worth separating from its two
+  holes.* Live figures: **1,426 files scanned** (floor 200), 27 historical notes
+  (floor 15), 7 creatorless, 4 sub-rent, 13 net-constant, 12
+  negated-or-creator-destination; **all 8 `MUST_CATCH` probes fire and all 4
+  legitimate shapes stay silent**, and the sweep's own 7-reintroduction battery
+  across 6 files plus one brand-new file was 7 for 7. So the gate is not
+  vacuous — it is porous, and only against phrasings nobody tested until the
+  final round.
+  **The mechanical blocker of the previous round is gone and NOTHING MECHANICAL
+  REPLACED IT.** (a)–(d) are green, `verify:referral` is green, `verify:all`
+  exits 0, the stamp in unproven-item 8 has been refreshed against post-fix
+  bytecode, and the judgement call previous rounds left open — the client fee
+  table and the `verify:fees` witness that required it — is FIXED, not deferred.
+  What is NOT closed is the class: items **20** and **21** (the class-ending
+  gate's two measured holes), item **16** (a false coverage claim about an
+  operator banner no gate pins), and items **22** and **23** (two stale surfaces
+  the sweep missed, found by the verification). Items 24 and 19 are a forbidden
+  file-type and a founder call. **None of these changes a figure the chain pays**,
+  and none of them is a reason to call the pass green.
+- **Deployed-wire parity (`verify:deployed-idl-parity`).** §A rebuilds the
+  baseline IDL from the deployed commit `8d86e23b`, resolved in full in the final
+  round as `8d86e23b65d9ae2907c00286da8bf4612a827a20` with both baseline IDLs
+  present. §B is fully green: the
+  launchpad's **17/17** pre-existing instructions and the DEX's **9/9** are
+  byte-identical on the wire, and every change is an APPEND — launchpad +3
+  instructions (`create_launch_gold`, `create_launch_marketing`,
+  `set_launch_referral`), +1 account (`LaunchReferral`), +3 events, +4 types,
+  +11 errors at codes 6043–6053, all above the baseline's last (6042); DEX +2
+  errors at 6024–6025. Re-run after the fold reversal AND again after the client
+  fix, and **still fully green on both programs** with the deployed ADDRESS
+  unchanged on each: launchpad accounts 5/5, types 15/15, events 8/8, errors
+  43/43 identical; DEX accounts 3/3, types 7/7, events 4/4, errors 24/24
+  identical and
+  **nothing appended to its instruction set at all**. The DEX fee-routing change
+  produced exactly one line of gate output, and it is informational by design:
+  "instructions: docs/msg-only change on `swap` — not wire, reported for the
+  record". That is what makes this shippable to a program already live on devnet,
+  and it is the property the remaining-accounts choice above was made to protect.
+  Re-run once more after the sweep, with the same result on both programs: §B
+  fully green, §A green, and §C failing on **exactly the two deliberate
+  `sigma_dex` rows and nothing else** — every other §C row green, including both
+  `.so` programdata fits and "record was taken against the same baseline".
+  **§B passing is what makes those two §C rows non-wire**, and they stay
+  unrecorded (see the next bullet).
+- **The fingerprint lockfile, recorded in part and ON PURPOSE.**
+  `scripts/deployed-program-fingerprints.json` now pins the launchpad's
+  reviewed state — `.so` 1,034,016 → **1,060,976 B** (of 1,100,784 programdata,
+  39,808 B headroom) and IDL `00fdba76` → **`ce9f97ff`**, both wire-safe per §B
+  above. It was HAND-EDITED, never `--record`ed, and both launchpad rows PASS §C
+  against the on-disk artifacts. The **`sigma_dex` rows were deliberately LEFT
+  STALE** on the founder's instruction.
+  **§C now reports TWO failures, not one, and they have different causes.**
+  (a) `.so`: recorded 552,392 B / `815f0612…` against **552,624 B /
+  `6c47148c…`** on disk. (b) IDL: recorded 58,844 B / `696707cc…` against
+  **59,020 B / `624e1aeb…`** on disk. The IDL row was GREEN before this round and
+  went red on a docs-only change — the corrected `swap` docblock, 7 lines in the
+  IDL's `docs` array and nothing else, with §B above proving the wire did not
+  move. Anyone checking the gate against an older reading of this section will
+  see two failures where it promised one; this is why.
+  **The `.so` row is a THREE-POINT CHAIN with two distinct causes, and only one
+  of them is explained.** Recorded 552,392 / `815f0612` (an older reviewed
+  state) → **552,728 / `70a19074`** on disk before this pass (cause 1: a
+  build-environment artifact — toolchain or cargo cache. When that was
+  investigated `programs/sigma-dex` was clean in git and `anchor build` from
+  that clean source reproduced 552,728 and could not reproduce 552,392, which
+  pins it to the environment rather than to code) → **552,624 / `6c47148c`**
+  now (cause 2: this pass's deliberate fee-routing change, reviewed, §B green,
+  byte-reproducible across two builds). The second hop is fully accounted for;
+  **the first is not, and must not be absorbed into this round's number.**
+  ⚠️ **The lockfile's own embedded `_note` argues from a premise that is now
+  DEAD.** It says "`programs/sigma-dex` is clean in git
+  (`git diff HEAD -- programs/sigma-dex` is empty)" and that a build from that
+  clean source reproduces the on-disk 552,728. Neither is true any more — the
+  DEX source now carries the routing change across `lib.rs` and `constants.rs`,
+  and the build reproduces 552,624. The decision to leave the row unrecorded
+  still stands, but it stands for a BETTER reason now (a reviewed deliberate
+  change stacked on top of older unexplained drift), and the note must be
+  rewritten to the three-point chain rather than left arguing from cleanliness.
+  **Why not just `--record`.** A blanket `--record` would bless the unexplained
+  pre-pass drift in the same stroke as this round's reviewed change, which is
+  precisely what a lockfile exists to prevent. Three things follow. (1)
+  `verify:deployed-idl-parity` is NOT one of the 40 gates in `verify:all`
+  (enumerated), so the three RED gates recorded above are unrelated to it and
+  the deliberate parity failure is suppressed nowhere. (2) The `_note` key is
+  non-schema: the gate reads only `recordedAt`, `deployedCommit` and
+  `programs[<name>].{so,idl,baselineIdl}` and iterates its own hardcoded program
+  list, so the key is inert — verified empirically by parsing the file with the
+  note present — but **`--record` WILL silently delete it**, because it rewrites
+  the whole file from `{recordedAt, deployedCommit, programs}`. Anything in that
+  note that must survive has to live HERE. (3) **To clear §C:** explain or accept
+  the pre-pass `.so` hop on its own terms (reproduce 552,392, or ratify 552,728
+  as reviewed), THEN re-record both DEX rows together — `.so` to the then-current
+  build and IDL to `624e1aeb` — and move the note's content permanently into this
+  section, because the re-record will drop it.
+- **The two gaps this pass closed.** Both were arithmetically implied and
+  neither had been executed.
+  *Big Red + a referral on one market* — the partner's slice and the Big Red
+  redirect are ONE code path, not two features that coexist: the trade handlers
+  carve `referral_cut` out of `creator_slice` and then choose a destination for
+  what is LEFT, so the order is load-bearing (slice first, redirect second) and
+  getting it backwards pays the vault the whole leg and the partner nothing.
+  On Solana, `tests/launch-referral.ts §5` adds three specs: a referred Big Red
+  SOL market pays **partner 10 / vault 40** with the creator's wallet at zero,
+  asserted against a second Big Red market with no partner at the same trade
+  size — so Sigma's 60 and the LP's 20 are COMPARED across the two markets and
+  then pinned, not inferred; the sell path, where both halves are `debit_market`
+  against the Market PDA rather than system transfers from the trader; and
+  `configure_big_red(true)` flipped ON *after* the partner is named, the
+  sequence a real creator is likeliest to produce, where only the destination of
+  the remaining 40 changes. On the EVM the accrual split was ALREADY pinned
+  before this pass by `test_BigRed_SliceToThePartner_RemainderToTheVault` in
+  `LaunchReferral.t.sol` (**partner 10 / vault 60**, the same rule on the chain
+  whose creator leg is 70), so the EVM half of the gap was narrower than framed;
+  what was newly proven is whether the two payees can actually TAKE the money,
+  in three specs added to `SigmaBigRed.t.sol` beside the unreferred twin —
+  `test_BigRedWithPartner_VaultTakesRemainder_PartnerTakesSlice` (the accrual
+  plus the end-to-end sweep: `pull()` moves the vault's 60, `claim()` pays the
+  partner's 10), `test_BigRedWithPartner_SigmaAndLpIdenticalToUnreferredVault`
+  (a wei-identical Sigma AND LP control against an unreferred vault market), and
+  `test_BigRedWithPartner_HoldsOnTheSellPath`. `LaunchReferral.t.sol` could not
+  reach the sweep: it builds its curve with `poolFactory_ = address(0)` and
+  imports no `SigmaBigRed`, so it holds no vault handle to call `pull()` on.
+  Note for whoever adds one later: **the EVM has no `configure_big_red`
+  analogue** — the vault is attached only by `createLaunch`, through the factory
+  call in `SigmaBondingCurve.sol`, with no post-hoc setter — so "a market with
+  both" can only mean one launched with a split and referred afterwards, which
+  is what these specs do. A post-hoc attach would have to decide the slice-first
+  ordering deliberately rather than inherit it.
+  *The quote-market Token-2022 path* — `init_quote_config` records
+  `quote_token_program` from an `Interface<TokenInterface>` with no allowlist,
+  so Token-2022 is a live configuration a creator can produce today, and
+  `find_launch_referral`'s pair-asset branch locates the partner's destination
+  by matching the account's OWNER against that stored program. The legacy specs
+  would all still pass with that comparison hardcoded to the legacy program;
+  these do not. `tests/launch-referral.ts §6` adds three: `buy_v2` + `sell_v2`
+  on a Token-2022 quote mint against a LEGACY launch mint (the asymmetric wiring
+  a tokenised-stock pair actually produces) paying partner 100,000 and creator
+  400,000 raw on a 100,000,000 quote-in, with the partner's lamport balance
+  asserted untouched so a SOL-branch regression cannot hide; an UNSET Token-2022
+  quote market where the creator takes the whole 500,000; and a right-mint,
+  right-program, wrong-owner account refused `ReferralWalletMismatch`. The
+  partner's destination is deliberately a NON-canonical token account, with an
+  explicit assertion that it is not the canonical ATA, because the program checks
+  mint + authority rather than re-deriving an ATA — a departure from §1.6's
+  "the wallet's ATA of the quote mint", and the stronger rule, since an ATA
+  derivation would forbid a partner whose quote account is not canonical. One
+  load-bearing helper fix came out of writing them: `tokenBal` now takes a
+  `programId`, because `getAccount` validates the account owner against the
+  program it is given and throws on a mismatch — read with the legacy default,
+  every §6 assertion would have compared two zeroes and passed vacuously. Every
+  §6 figure is additionally pinned to a literal raw amount, which a zero delta
+  cannot satisfy.
+- **`FeeSplit.t.sol` is derived, with exactly one anchor.** Every expectation in
+  the EVM fee suites now comes from the contract's own constants through
+  `_fee` / `_creatorNet` / `_slice` / `_lp` / `_wholeLeg` / `_sigmaLeg`, which
+  mirror `_routeFee`'s truncation (each leg floored separately from the same
+  fee, treasury taking the remainder — never one combined `fee * 70 / 130`
+  numerator, which differs by a wei at some amounts). The same six-literal
+  defect was cleaned out of `LaunchReferral.t.sol`, where
+  `fee - _wholeLeg(fee) - (fee * 20) / 130` pinned the LP share and the trade
+  total as bare literals inside an otherwise derived expression. The
+  re-derivation changed NO expected value, and that was proven empirically
+  rather than by eye: a temporary test asserted old-literal == new-derived at
+  both the round buy fee and the non-round sell fee (creator net 6000000000000000,
+  LP 2000000000000000, slice 1000000000000000, Sigma 4000000000000000, gross leg
+  7000000000000000; sell slice 987000000000000, creator net 5922000000000000),
+  passed, and was deleted. The bare literals 60/20/10/40/130 survive in
+  `test_assert_four_term` ALONE, and that is deliberate: it is the only thing in
+  the suite that knows what the numbers are supposed to BE. Derive it too and it
+  becomes `assertEq(CREATOR_FEE_BPS, CREATOR_FEE_BPS)` — a tautology green for
+  any split, including the 50/20/10/50 that would quietly move 10 bps from the
+  creator to Sigma. It also pins the helpers themselves at a unit fee of 130, so
+  a helper rewritten to take its share out of Sigma's 40 fails there rather than
+  moving every expectation in the file in lockstep. Zero bare-literal leg
+  arithmetic remains anywhere under `test/evm`.
+- **The gates deliberately updated, and why.** `verify:fees` gained §1b (which
+  tiers carry the launch referral and which do not) and §3d (the referral comes
+  out of the CREATOR on both chains — Sigma never touched), the latter proving
+  it twice: from the constants, and BY SOURCE that the launchpad no longer pays
+  the referral to the treasury and that the EVM curve's treasury is the
+  remainder either way. Its Solana sum check became three-leg, and it now pins
+  `REFERRAL_FEE_BPS < CREATOR_FEE_BPS` — the check that makes "a slice" falsifiable
+  rather than decorative; §4c's per-line prose-vs-number rule is why
+  `REFERRAL_FEE_BPS` keeps a trailing percentage comment even though it carries a
+  docblock. `verify:curve-parity` moved the same way (cross-chain comparison now
+  on the creator LEG — Solana's 50 with the slice inside it, the EVM's 60 + 10 —
+  and "leg + LP + Sigma == total" on both, which goes false the moment a chain
+  funds the referral from the treasury), and its source pins were rewritten from
+  the two branches §1.6 deleted (`referrer == msg.sender` and
+  `referrer == address(0)`) onto the shape that IS there: the partner read from
+  STORAGE, the no-partner fold landing in `creatorCut`, and `referralCut = 0` in
+  exactly TWO places — the creator fold and the Gold hour's whole-leg drop — so a
+  bare third zeroing is the retired treasury fold returning. `harness:evm`'s
+  assertions moved from a 50/130 protocol leg to Sigma's own 40/130, now stated
+  as an identity that holds whether a partner was named or not; its independent
+  40 is left NOT derived from the three constants on purpose, the bytecode-level
+  counterpart to `FeeSplit`'s anchor. `verify-client-ordinals` gained §2e (above).
+  `verify:gold` and `verify:usd-surfaces` took small follow-on edits.
+  `SigmaGold.t.sol` and `SigmaBigRed.t.sol` had specs that PINNED the retired
+  model — the outside-hour unreferred cases asserted "treasury takes 40 plus the
+  folded 10" — and were re-pinned on a new `_creatorLegGross` helper (the two
+  floors `fee*60/130 + fee*10/130`, from the contract's constants, so a leg that
+  moves again fails rather than being re-typed); the in-hour figures needed no
+  edit, because `_hourLeg` was already the whole 70, which is exactly the creator
+  leg §1.6 defines.
+  **Three of those EVM tests were VACUOUS and are now strictly stronger.**
+  `test_NamedReferrer_NotPaidInsideTheHour`,
+  `test_NamedReferrer_PaidOutsideTheHour` and
+  `test_SelfReferralInsideHour_SameSeventyAsAnyone_NothingKept` named their
+  "partner" by handing `REFERRER` to `buy()` — an argument the curve now IGNORES.
+  They were passing on what is, as far as the curve is concerned, an unreferred
+  market, and proved nothing about a partner at all. Rewritten onto
+  `setLaunchReferral`, they now assert a real delegation: the partner paid its 10
+  bps slice outside the hour with the holders taking the creator's 60 and the two
+  together equal to `_creatorLegGross`; nobody paid inside it, with the buyer
+  getting the whole 70 back; and `setLaunchReferral(token, CREATOR)` reverting
+  `SelfReferral` with `referralWallet(token)` asserted still `address(0)`
+  afterwards, so the degenerate case is refused outright instead of paid back
+  through a second code path. In all three, treasury is asserted at its own 40 —
+  the same 40 the referred and unreferred markets take, to the wei.
+- **Teeth proven by mutation, contracts restored byte-identical.** Three
+  mutations, each aimed at an assertion whose teeth were otherwise unproven. M1:
+  `CREATOR_FEE_BPS 60 → 50` and `TREASURY_FEE_BPS 40 → 50` in memory — the exact
+  half-reverted creator-pays regression, still summing to 130 so the
+  constructor's four-term assert passes. Only `test_assert_four_term` failed
+  ("curve creator, net of the slice: 50 != 60"); the five re-derived tests stayed
+  green, which is the intended architecture — a moved constant fails once, by
+  name, instead of six tests whose arithmetic has become a disagreeing second
+  implementation of `_routeFee`. M2: `_routeFee`'s Big Red branch made to swallow
+  the partner's slice (`vault += creatorCut + referralCut; referralCut = 0`),
+  leaving Sigma's 40 untouched so no treasury assertion could see it — all three
+  new `BigRedWithPartner` specs fired, including the 70-vs-60 inversion caught by
+  name. M3: `find_launch_referral`'s pair-branch owner comparison hardcoded to
+  the legacy token program, the precise regression §6 exists to catch — 24
+  passing / 1 failing, the Token-2022 `buy_v2`/`sell_v2` payout spec dying with
+  `ReferralWalletMismatch` while all three pre-existing legacy-SPL quote specs in
+  §3 stayed green, proving both halves of the claim at once. Everything restored
+  and verified by hash: `SigmaBondingCurve.sol` `00d20168…`, `lib.rs` `def14a77…`,
+  and a rebuild reproducing `sigma_launchpad.so` at `e321a453` — byte-identical
+  to the recorded fingerprint. Honest caveat: only ONE of the three §6 specs is
+  actually sensitive to M3. The refusal spec expects
+  `ReferralWalletMismatch` and the mutation produces that same error for the
+  wrong reason, and the unset-market spec never reaches the branch. If anyone
+  later trims §6, deleting the payout spec removes all Token-2022 teeth while
+  leaving two green tests behind.
+- **D9, as enforced.** `checkReferralWallet` in
+  `src/app/api/launchpad/referral/check/route.ts` is the ONE implementation:
+  the wallet must resolve to a Sigma profile (`User.embeddedWalletAddress`, the
+  legacy `User.walletAddress`, or the `Wallet` table — all three, since every
+  Robinhood address lives in the table) and that profile must hold a gold
+  check, an organizational badge, a platform team Δ (`_delta_*`) or Matrix
+  (`_matrix`), resolved by `src/lib/badges.ts` `getBadgesForUser` and never
+  re-derived locally. A paid org-member Δ does NOT qualify, and that exclusion
+  cannot be spoofed: `slugify` collapses every non-`[a-z0-9]` character, so a
+  real org slug can never contain an underscore and the `_delta_*` / `_matrix`
+  synthetic namespace is unreachable from user-chosen names. Three refusal codes
+  — `NO_PROFILE`, `NO_VERIFICATION_BADGE`, `SELF_REFERRAL` — checked in that
+  order, so a creator naming their own unbadged wallet reads `SELF_REFERRAL`
+  rather than something misleading; and self-referral is resolved by PROFILE
+  identity, which is strictly stronger than the chain's `wallet == creator`. The
+  create form calls it live (debounced, session-gated, a chain-shape pre-test
+  before the network call, a 401 surfaced as "Sign in to check" rather than as a
+  verdict) and cannot submit a wallet that failed. BOTH write routes re-run the
+  same exported function before persisting `TokenLaunch.referralWallet` —
+  `/api/launchpad/metadata` on Solana and `/api/launchpad/evm/record` on
+  Robinhood — each returning 400 with the check's own code and assigning the
+  local `referralWallet` only after it passes, so a hand-built POST hits the same
+  rule as the form and the form's green tick cannot diverge from the stored row.
+  **Two boundaries worth stating plainly.** First, the badge rule is server-side
+  only: a program cannot read a Sigma profile, so `set_launch_referral` stores
+  whatever wallet it is handed and a creator driving the program from a raw
+  client bypasses the check entirely, the chain enforcing only the narrower
+  `wallet == creator` → `SelfReferral`. Second, the ORDER: both pipelines send
+  the on-chain setter in step 3c, BEFORE the server-checked write in step 4
+  (`launchPipeline.ts` with the metadata write at step 4;
+  `LaunchCreateInline.tsx` with the record POST after), so a refusal withholds
+  the DB row from an install that already happened on chain — the "two writers
+  disagreeing about who gets 10 bps for the life of the curve" state the metadata
+  route's own comment warns about. Both are accepted design, not oversights, but
+  together they mean the badge requirement is a PRODUCT guarantee and never a
+  chain guarantee, and it must not be described as the latter. Scope note that
+  ties D9 to D8: the gate covers the CURVE's launch referral only. The pool's
+  per-trade referrer has no badge check of any kind, so the same wallet refused
+  `NO_VERIFICATION_BADGE` at creation can collect 10 bps per swap on the
+  graduated pool.
+- **Open for the founder — the SigmaPool asymmetry (D8).** The curve retired
+  its per-trade `referrer` argument precisely because a caller-supplied
+  referrer can redirect the CREATOR's leg to a wallet the creator never chose;
+  the argument survives in the ABI for selector compatibility and is provably
+  inert (`test_retired_referrer_argument_is_inert`). `SigmaPool` KEEPS its
+  per-swap referrer, and the audit of that asymmetry came back **not the simple
+  confirm it was posed as.** What it cleared: no trader can divert the creator's
+  leg or Sigma's own constant leg. `creatorCut` is a pure function of the fee and
+  a constant and the only branch touching it ADDS (the self-referral arm), on
+  both chains; with any named third-party referrer the house lands on exactly its
+  own 40 bps (EVM) / 60 bps (Solana). On that reading the asymmetry is
+  defensible: the curve's refusal closes a materially different and real hole,
+  since on a curve the creator's leg is the WHOLE 70 / 50 and a per-trade field
+  genuinely let any trader re-point it.
+  The audit raised two consequences that did not sit with rules stated as
+  absolute elsewhere in this document. **The first is now RESOLVED in this pass;
+  the second is still live.**
+  **(1) RESOLVED — the unreferred fold.** `_routeFee` used to zero the slice on
+  `referrer == address(0)` and let house take it through the remainder, so
+  Sigma's leg was 40 bps with a referrer and 50 without, i.e. it moved with a
+  caller's argument — the one thing §0.1 says no contract does.
+  `programs/sigma-dex`'s `compute_fees` had the same shape upward (70 instead of
+  60). The founder chose the reversal this bullet asked for and **both branches
+  are reversed**: see "The unreferred fold, reversed on both chains" above for
+  the code, the Gold coupling, the Tier 2 carve-out and the regression specs.
+  The figures this bullet originally carried are SUPERSEDED — it measured
+  unreferred house 5000000000000000 / creator 6000000000000000 on a live seeded
+  pool at 1 ETH in; the measured values now are **house 4000000000000000 /
+  creator 7000000000000000**, pinned to the wei by
+  `test_Unreferred_RealisedSplitIsTheDefaultModel`. The creator's leg is 70 on
+  the curve AND 70 on the pool for the same token. Two sentences this bullet used
+  to end with are now false and are retired with it: "no `.sol` or
+  `programs/sigma-dex` file was touched in this pass" (both were: `SigmaPool.sol`
+  plus `SigmaGold.t.sol`/`FeeSplit.t.sol`/`PoolUnreferredSplit.t.sol`, and
+  `programs/sigma-dex/src/{lib,constants}.rs` plus `tests/big-red.ts`), and "the
+  sentence 'Sigma's portion is never touched on any contract' is false on
+  SigmaPool and sigma-dex today" — **it is true on every contract now**, and
+  that is measured on both chains rather than argued. It is also true on every
+  CLIENT surface now, which it was not when this bullet was first written: the
+  fee table kept rendering the retired fold for a round after the chains stopped
+  paying it (see the client-fee-table bullet above).
+  **(2) STILL LIVE, and the reversal sharpens it rather than closing it.** The
+  pool never reads `referralWallet`, so a creator's badge-gated delegation **does
+  not survive graduation** — the team wallet stops being paid the moment the
+  token moves to the AMM, and any swapper supplies the referrer word themselves,
+  with no badge check anywhere in that path. `FeeSplit.t.sol` already asserts the
+  curve and pool TOTALS match so a trader sees no rate change at graduation; the
+  DESTINATIONS do change, silently. What changed with the fold is WHO bears a
+  forged referrer: it used to come out of Sigma's windfall, and now it comes out
+  of the creator's leg (they net 60 EVM / 40 Solana on that one trade). Sigma is
+  unaffected either way, so the model holds, but the bearer changed hands.
+  Unchanged by this pass and still a founder call; closing it needs the
+  server-signed attestation already deferred as a product decision, since the
+  launchpad's badge gate on SETTING a team wallet cannot reach a trader-supplied
+  account on `swap`.
+- **Still unproven after this pass — honestly.**
+  1. **RESOLVED, was "SigmaPool's REALIZED split is pinned by no test".** It was
+     true and it was the gap that let the defect live: `FeeSplit.t.sol` asserted
+     `pool.HOUSE_FEE_BPS() == 40`, a constant the default `address(0)` path did
+     not honor, so pool coverage stayed green through the whole life of the
+     mis-split. Now pinned on both chains — 5 EVM specs in
+     `PoolUnreferredSplit.t.sol` measuring balances on a live seeded pool, a
+     realised-split assertion added beside that constant pin in
+     `FeeSplit.t.sol`, 5 localnet specs in `tests/big-red.ts`, and 4 new Rust
+     units. Teeth proven by mutation on each chain: folding back to house fires
+     the EVM spec on the creator figure, the house figure and the sell path (in
+     opposite directions by exactly the slice), and the Rust/localnet side
+     catches the same inversion by name.
+  2. **RESOLVED, was "`scripts/evm/harness-fee-split.mjs` contradicts itself and
+     the fold reversal has made it a FAILING gate".** Both halves are fixed and
+     both gates re-run green in the final verification: `harness:evm` exit 0 and
+     `verify:attestation` exit 0. Recorded for the history, because the file was
+     the single point that turned two gates red. *The prose was* a header
+     (~:56–71) stating that `address(0)` folds the slice into the TREASURY leg
+     and that the file measures "creator 60/130, lp 20/130, treasury 50/130",
+     with a success banner (~:996–998) printing the same retired model, while
+     the file's own assertions ~300 lines below said the opposite in capitals
+     ("40/130, NOT 50/130"); `git blame` put the header at `c49fd04d2`
+     (2026-09-19), outside this pass's diff, and the assertions INSIDE it. *The
+     pin was* ~:683–693, `_routeFee`'s body line by line in the OLD two-arm
+     shape ending `} else if (referrer == address(0)) {` / `referralCut = 0;` /
+     `}`. It now pins the merged body — `if (referrer == msg.sender || referrer
+     == address(0)) {`, `creatorCut += referralCut;`, `referralCut = 0;`, `}` —
+     and the ⚠️ comment above it, which used to argue FOR two destinations,
+     moved with it. The pin has TEETH and that is measured, not assumed:
+     reverting `_routeFee` to the two-arm shape puts `harness:evm` back to exit
+     1 on this very check (see the mutation evidence in the Verified bullet).
+     The literal leg expectations were correct throughout and were left alone.
+  3. **`BuyV2` / `SellV2` do not pin `quote_token_program`** to
+     `quote_config.quote_token_program` (declared as a bare
+     `Interface<TokenInterface>` with no `address =` constraint), while
+     `init_quote_config`'s own docblock states the opposite rule — a CPI's
+     dispatch target must be pinned by the market, never by whoever builds the
+     transaction — and the graduation helper `pay_treasury_leg` does enforce it.
+     Not exploitable as far as could be established: the caller-chosen program is
+     also the owner-program `find_launch_referral` scans for, but the destination
+     must still be a real token account of the market's quote mint owned by the
+     stored partner, and the first `transfer_checked` dispatches to the chosen
+     program against accounts it does not own, so the transaction fails before
+     any value moves. Hardening that would make the docblock true at the type
+     level; its own sequenced round, not a mid-review change.
+  4. **The PRE-PASS half of the `sigma_dex.so` drift is unexplained on its own
+     terms.** Narrowed to a build-environment artifact, not identified. It is now
+     one of TWO causes stacked on that row — see the lockfile item, which carries
+     the three-point chain.
+  5. **TIER 2 is unreachable in FULL — upgraded from "the referral constant is
+     unreachable", and now proven rather than inherited.** The audit's
+     `TIER2_REFERRAL_FEE_BPS = 20` finding was correct and understated it. The
+     only writers that give a pool non-zero reserves are `add_liquidity`, which
+     `require!(pool.graduated)` (lib.rs:335), and `seed_pool`, which SETS
+     `graduated` true and records a real creator (lib.rs:987/997). So a
+     permissionless pool keeps zero reserves forever and `swap` refuses it with
+     `EmptyPool` (lib.rs:575): Tier 2's entire 0.70% split — and with it the
+     whole `!has_creator` branch — cannot be reached by any transaction.
+     Re-derived independently this round and demonstrated on localnet
+     (`NotGraduated` on `add_liquidity`, `EmptyPool` on `swap`), which is why the
+     creatorless spec asserts the UNREACHABILITY and the fold itself is pinned by
+     a Rust unit rather than by a swap the program cannot accept. Safe in
+     direction, but the constants describe revenue sharing that cannot happen.
+     **Founder call, not acted on:** delete the Tier 2 split, or give a
+     permissionless pool a seeding path — which would then need the creatorless
+     House sweep covered by an on-chain spec rather than a unit test. The
+     localnet spec deliberately pins the two facts that make the unreachability
+     true, so if either moves the test says so. Re-derived again in the final
+     round, and with one consequence newly stated: the mirror of this tier,
+     `nonplatform_solana`, is the one client row with no reachable chain
+     counterpart, and the DEX screener renders it with `hasReferrer: true`
+     (`DexScreener.tsx:1705`), so an external Solana pair's popover today shows
+     "Referral 0.20% / Sigma 0.50%" for a split no transaction can execute. That
+     is not a chain mismatch — it is a client row describing a dead venue — but
+     it is the one place where making the venue LIVE would make the render wrong,
+     and it is half of item 19.
+  6. **`/api/launchpad/evm/record` stores `body.referralWallet` un-normalized**,
+     while `contractAddress` and `creatorAddress` are lowercased on the two lines
+     below it precisely because the wallet registry canonicalizes EVM addresses
+     lowercase and Postgres unique indexes are case-sensitive. A checksummed
+     referral wallet will persist mixed-case and miss a lowercase lookup. One
+     line, guarded to EVM so a case-significant base58 value is never folded.
+     Re-confirmed in the final round with line numbers, and flagged there as
+     "this is the branch that ships the feature it concerns": assigned at :283,
+     written at :389, with `contractAddress`/`creatorAddress` lowercased at
+     :289-290 and the comment three lines above explaining exactly why that
+     matters. Better than the one-line guard: route it through the same
+     `canonicalAddress()` the registry uses, so there is one rule rather than two.
+  7. **The D9 ordering residual** (step 3c before step 4, above) is recorded, not
+     resolved: binding or advisory is a founder call, and binding means the check
+     must precede the chain call or become a server-signed attestation the
+     program verifies.
+  8. **RESOLVED, was "`scripts/localnet-validated.json` IS NOW STALE and its
+     gate cannot see that".** The stale stamp was **177 passing / 14 pending at
+     `2026-10-04T02:03:00Z`**, taken against PRE-FIX DEX bytecode and before
+     `tests/gold.ts` started failing; every partial run since correctly reported
+     "partial run — NOT stamping" and left it alone, and a failing firing suite
+     cannot stamp at all. Each green full run re-stamps it itself; the stamp on
+     disk now is the one the FINAL round's run wrote:
+     **`validatedAt` 2026-10-04T07:49:52Z** (from 06:17:36Z, which was from
+     05:31:18Z, itself from 05:14:01Z — each hop a green full run re-stamping
+     itself), `fullSuite` true, `firingSuites` true, **passingSpecs 182
+     / pendingSpecs 14**, all 7 program ids unchanged (`sigma_launchpad`
+     `NLLtPSqZ…`, `sigma_dex` `dwxaow2g…`, `bounty_escrow` `j52Cv4TV…`,
+     `prediction_escrow` `j5SSaPBr…`, `sigma_marketing` `Aj6URzsS…`,
+     `sigma_paperhands` `NJYbRMya…`, `sigma_gold` `9evqbGZ8…`) — and it was
+     taken against the `anchor build` of that same
+     session, i.e. post-fix DEX bytecode, which is precisely what the staleness
+     concern was about. `verify:localnet-freshness` re-run after the stamp moved:
+     exit 0. The file is MODIFIED in the worktree and was written by the harness,
+     not by hand. **The gate's underlying weakness is NOT resolved and must not
+     be read as fixed by this:** it compares PROGRAM IDS only and says so in its
+     own output ("A green run means a full localnet suite certified THESE IDS. It
+     says nothing about source changed since"), so it would have passed over the
+     stale stamp indefinitely. Only the stamp was refreshed; the gate still
+     cannot detect the next staleness.
+  9. **Nothing was committed or staged.** **52 modified + 5 untracked** after the
+     sweep (up from the 37 + 5, 36 + 5, 32 + 5 and 28 + 4 the previous rounds
+     recorded, as the re-pinned test files, the client fix, the 20-file prose and
+     gate sweep and the doc work landed), HEAD unmoved
+     at `6a42d675`, `git diff --cached` empty, `node_modules` a symlink unknown
+     to git — the blanket-add hazard is live, so the commit must use explicit
+     paths — no `.env*` touched, no validator left running and port 18899 free.
+  10. **Prose surfaces that teach the retired fold — the two previously-open
+     ones are CLOSED, and this item's own "cleared" list contained one FALSE
+     entry.** *Cleared and verified:* `scripts/evm/harness-fee-split.mjs`'s
+     header and success banner (item 2, gate green),
+     `scripts/evm/deploy-pool.ts:109`'s operator-facing "no referrer → folds to
+     house (0.50%) · self-referral → back to creator (0.70%)",
+     `scripts/verify-fee-invariants.ts:205`'s prose,
+     `contracts/evm/SigmaGoldToken.sol:29`, and now `tests/gold.ts:1122`, whose
+     comment reads "`compute_fees` folded an absent referrer's 10 bps to HOUSE …
+     It folds to the creator leg now" — the retired behaviour recorded as
+     history rather than taught as current. The client surfaces backed by
+     `src/lib/launchpad/fees.ts` were never merely prose and were BEHAVIOUR;
+     they are fixed, see item 14.
+     ⚠️ **`scripts/evm/deploy-launchpad.ts:166` WAS LISTED HERE AS CLEARED AND
+     IT IS NOT.** It was cleared of the fold PROSE only; the arithmetic on that
+     very line, and on :163, is wrong today and is worse than the prose was.
+     Do not read this list as covering it — item 16. The lesson is specific:
+     "cleared" was recorded by reading the sentence, and the defect is in the
+     interpolated expressions beside it, which only show up when executed.
+     Three further live sites teaching the fold were found outside this item's
+     sweep (item 18, now fixed) — **and then 24 more beyond those**, by the
+     behaviour-led sweep, which is the final word on this item's method: a
+     "cleared" list built by reading sentences will always be an undercount. 27
+     surfaces were fixed in total; two more were missed even by that sweep and
+     are items 22 and 23.
+  11. **STILL OPEN on one word. ADJUDICATED A SECOND TIME AND RULED THE SAME
+     WAY: the item does NOT close in the comment's favour.** The ruling and its
+     ground, stated before the history. *The ruling:* the comment's claim of an
+     UNDERFLOW is false on the counterfactual the comment itself describes, so
+     the one word stands uncorrected and the item stays open. *The ground, read
+     this round from the two bodies rather than from either report:*
+     `buy`/`sell` call `_routeFee(fee, referrer)` and THEN
+     `_takeBackGoldLeg(fee, referrer)` (`SigmaPool.sol:474` then `:479`, and the
+     same pairing on the sell path). `_goldWaived` waives only
+     `CREATOR_FEE_BPS + REFERRAL_FEE_BPS` — the hour never touches the house
+     leg — so `_routeFee` credits `claimable[treasury]` its own 40 bps of that
+     same fee a few lines earlier, and `claimable` is a running balance that
+     only accumulates. A stale `treasury` arm would then debit 10 bps against a
+     balance just credited 40 bps of the same fee: **40 > 10 at every amount,
+     and it cannot underflow.** *Why no new evidence moved it:* neither report
+     in this round re-ran either mutation at this coupling, or mentioned it at
+     all — the client fix touched no `.sol` file — so there is no new experiment
+     to weigh, and the only new input is the direct reading above, which agrees
+     with the previous adjudication. *What WOULD settle it the other way:* a
+     Mutation-A run (new splitter, this arm alone reverted to `treasury`) that
+     actually produces `panic: 0x11`. Two rounds have now offered Mutation-B
+     panics in its place; a third should not be spent re-running B. The ⚠️ block
+     above
+     `_takeBackGoldLeg` says a stale `treasury` arm "would underflow a house
+     balance that was never credited the slice, reverting every unreferred swap
+     in a Gold hour". The coupling is real and worth the warning, but on that
+     exact counterfactual — the new splitter, this arm alone reverted — house is
+     credited its own 40 bps before the 10 bps debit and 40 > 10 at every amount,
+     so it cannot underflow; the failure is a silent mis-split. The final
+     verification report proposed closing this item IN THE COMMENT'S FAVOUR on
+     the strength of two `panic: arithmetic underflow or overflow (0x11)`
+     failures (`test_Pool_FollowsSetGoldHour`,
+     `test_Pool_InsideHour_WaivesTheLeg_BothDirections`). Those panics are real,
+     but they came from mutating `_routeFee`, not this arm — the opposite
+     experiment, with the opposite credit/debit asymmetry. See "TWO different
+     mutations" in the fold item, which records both in full. The fix is still
+     one word in a comment whose whole purpose is to stop someone reverting the
+     arm; what the comment should say is that the splitter and the take-back must
+     move TOGETHER, which both mutations prove and neither contradicts.
+  12. **A blind spot in `scripts/verify-test-constants.ts`, found while
+     satisfying it.** It matches
+     `/^const ([A-Z][A-Z0-9_]*)\s*=\s*([0-9_]+)\s*;(.*)$/` — anchored at column
+     zero with a decimal-only literal — so any ALL-CAPS mirror that is indented
+     (inside a `describe`) or written as a BigInt (`40n`) is invisible to it and
+     escapes the "nothing is unclassified" rule the gate exists to enforce. The
+     new DEX test constants are both. They carry `// mirrors sigma-dex::NAME`
+     annotations anyway so they are correct if the regex is ever widened, and
+     `CREATOR_LEG_BPS` is derived from the two constants it is made of rather
+     than typed as a third 50. Reported, not fixed: widening that regex is its
+     own round and would likely surface other files.
+  13. **Open founder call made newly visible by the fold reversal — should the
+     Gold hour waive the creator's WHOLE leg?** Today it waives only
+     `split.creator` (40 bps), so with no team wallet the undelegated 10 reaches
+     the holders' vault instead of the trader. Waiving all of `fees.creator`
+     would make the unreferred and self-referral paths cheaper for the trader
+     than a genuinely delegated one (80 vs 90 bps), which is the exact gaming the
+     waiver cap was added to prevent — so it was deliberately left alone. The
+     question simply did not exist before the fold moved, which is why it is
+     recorded here rather than in §9.
+  14. **FIXED, was "⚠️ THE CLIENT FEE TABLE STILL IMPLEMENTS THE RETIRED FOLD,
+     ON BOTH CHAINS … behind a GREEN gate".** Both DEX tiers now carry
+     `referralInsideCreator` with their creator legs restated GROSS, the
+     `verify:fees` witness that REQUIRED the defect is inverted and anchored to
+     the program's own constants, and §1b's hardcoded tier list — which actively
+     FORBADE the correct state — is a derived predicate. `dex_evm` unreferred
+     renders **70/0/40/20** and `dex_standard` unreferred **50/0/60/20**, both
+     matching what the contract and the program pay; the full before/after
+     probe of all eight tiers in both referrer states, the data-not-code
+     reasoning, the gross-restatement trap and the two-directional teeth are in
+     "The client fee table, corrected — and the GREEN GATE that was pinning the
+     defect" above. The figures this item used to carry (`dex_evm` 60/0/50/20,
+     `dex_standard` 40/0/70/20) are the BEFORE column there.
+     **Two things this item got wrong are worth keeping, because both are about
+     how a defect hides.** (i) Its prescribed fix — item 14(a), "give
+     `dex_evm` and `dex_standard` `referralInsideCreator: true`" — was NOT
+     sufficient: the old rows stated the creator leg net, so the flag alone
+     renders `dex_evm` unreferred at creator 60 / house 40, **sum 120**. A
+     plausible-looking short breakdown would have shipped. (ii) Its closing
+     advice said to re-run `verify:usd-surfaces` because "§8b pins literal
+     substrings in the `TerminalTokenRow` block" — that gate was re-run and
+     stayed green, and §8b was then shown by mutation NOT to pin those bullets
+     positionally. §8b has since been rewritten and NOW pins them — 6 of 6
+     mutations caught — and the rewrite found two further stale bullets this item
+     never saw; see item 17, where the overstatement is also corrected.
+     What this item got right and should not be forgotten: it named the green
+     gate as the reason five rounds missed the defect, and that is exactly what
+     happened a second time with `verify:referral` (item 15).
+     The three dependent parts this item prescribed all landed in the same
+     change — the tier data, the `verify:fees` witness, and the two comments at
+     `TokenTradingView.tsx:1742` and `TerminalTokenRow.tsx:2105` that accurately
+     described the stale code and stopped being true the moment the data moved.
+     The copy consequence it flagged for the founder is now LIVE rather than
+     hypothetical and is item 19; the naming bullet above, whose reasoning it
+     said could not co-exist with the fix, has been corrected rather than left
+     to contradict it.
+  15. **RESOLVED, was "⚠️ BLOCKER FOR `verify:all` —
+     `scripts/referral-program-check.ts` IS A SECOND GATE ASSERTING THE RETIRED
+     FOLD, AND IT IS RED".** Gate 11 of 40 is green and `verify:all` exits 0.
+     Kept in full because the diagnosis changed on contact and the corrected one
+     is the reusable part. *What it actually was:* lines 224-232 asserted
+     `belowNoRef.recipients.house === 70`, and a live probe of the module shows
+     `dex_standard` unreferred returns `{creator: 50, referral: 0, house: 60, lp:
+     20}` — so **70 was UNREACHABLE in every state, making this a permanently
+     failing gate rather than a weak one.** Also learned in the measuring: piping
+     the gate to `tail` masks its exit code, so it reads as 0; it must be run
+     unpiped.
+     *How it was fixed, which is more than the one line this item predicted.*
+     The assertion was inverted and **every figure is now read from `FEE_TIERS`**
+     rather than typed — the old block typed 70 / 125 / 30 / 5 as literals,
+     including a "125" that was never `dex_standard`'s 130. The load-bearing
+     assertion is deliberately an **equality across two breakdowns**: house must
+     equal the tier constant AND be identical referred vs unreferred, because
+     each half ALONE is satisfiable by the retired model. Three further stale
+     surfaces in the same file went with it: the §4 heading that printed
+     "[volume side · 0.15%]" directly above eight ticks proving 0.10% (now
+     interpolated from the constant), the table row labelled "NO referrer
+     (folds→house)", and the "total drops 125→30" line with its typed 30 / 5.
+     Teeth proven by mutation: dropping `referralInsideCreator` from
+     `dex_standard` fires 3 assertions including "house was 60 referred / 70
+     unreferred against a constant of 60".
+  16. **⚠️ STILL OPEN, NARROWED AND NOW WORSE IN ONE SPECIFIC WAY: the
+     `scripts/evm/deploy-launchpad.ts` banner's ARITHMETIC IS FIXED, it is PINNED
+     BY NOTHING, AND THE FILE NOW CLAIMS IT IS PINNED.** *The content half is
+     closed.* The two lines did print false arithmetic to an operator at the
+     irreversible deploy step — :163 rendered "fee split creator 70 / lp 20 /
+     referral 10 / treasury 40 bps = 130", **four addends summing to 140 against
+     its own "= 130"**, the slice counted twice; :166 rendered "the creator keeps
+     their full **80**" (`SPLIT.creator + SPLIT.referral`), a leg no contract
+     pays in any referrer state. Both were rebuilt into `deploy-pool.ts`'s
+     repaired three-leg form and the rendered output was verified to sum to 130.
+     *The coverage half is open, and it is the part that matters.* The final
+     verification re-introduced the exact defect in its exact shipped shape —
+     interpolated from the tier, not typed — and **`verify:usd-surfaces`,
+     `verify:fees`, `verify:curve-parity`, `verify:referral`, `harness:evm` and
+     `verify:client-ordinals` all exited 0.** Meanwhile the comment written above
+     the fix, at `:175-177`, asserts: "§8c proves the figures are INTERPOLATED
+     rather than typed; it cannot check that the sentence built from them is
+     true, so the shape is fixed here and §8d (verify-usd-surfaces) now pins the
+     arithmetic." **The first clause is right and the last is false** — §8d looks
+     for fold claims and never for a sum. This is a false coverage claim about
+     the one surface an operator reads while holding the private key, and it is
+     exactly how this defect returns: the next reader trusts the comment. It is
+     also the live instance of the lesson in "The gate pattern" above.
+     *The fix: delete the false clause, or make it true, and making it true is
+     cheap.* It belongs in §8c, which already globs every `deploy-*.ts` (floor
+     3): for each rendered fee-split line, parse the bps integers out of the
+     emitted string and assert they sum to the stated total. A few lines, it
+     covers `deploy-pool.ts` and every future deploy script by the glob §8c
+     already has, and it catches the whole family — a wrong addend, a
+     double-counted slice, a stale total — rather than this one sentence. Add the
+     140-summing line as its known-bad self-test input, the way §8a and §8c
+     already prove themselves. Note why this gap is structural: §8c checks the
+     SHAPE (derived vs typed) and so PASSES a false sentence built out of correct
+     constants.
+  17. **RESOLVED, was "A GATE TWO PLACES CITE AS COVERING THE
+     `TerminalTokenRow` FEE BULLETS DOES NOT COVER THEM — PROVEN BY MUTATION".**
+     §8b is rewritten and now has teeth proven from the other side: **6 of 6
+     mutations caught, each on two independent checks**, including the exact case
+     that was green last round (0.40 house → 0.50 house, which now fails both
+     "cites the house leg from `dex_evm` (0.40 house)" and "every fee figure in it
+     belongs to `dex_evm` (stray 0.50)"). 37 checks, each bullet bound to its
+     tier by venue marker, asserting BOTH directions plus a **closed figure set**
+     per bullet — the closed set is what a presence check can never have, because
+     a presence check has no opinion about a figure that is merely WRONG.
+     *And the rewrite immediately found two stale bullets no round had flagged.*
+     The two DEX bullets stated the creator leg NET with the slice as a FOURTH
+     addend (0.60 / 0.40) while the two bonding bullets beside them stated the
+     same model's creator leg GROSS (0.70 / 0.50) with the slice declared inside.
+     All four tiers carry `referralInsideCreator`; **both shapes sum to 130**,
+     which is exactly why no arithmetic or sum check could ever have seen it.
+     Both are now GROSS. The original diagnosis is kept below because the cause
+     generalises — and because the same two sentences of false coverage have now
+     recurred verbatim in item 16.
+     *The original finding, for the record.* The comment at
+     `src/components/launchpad/TerminalTokenRow.tsx:443-445` says
+     "verify-usd-surfaces §8b now reads this block RAW and pins it to the tier
+     table, because §7/§7b strip comments and cannot see it", and item 14 above
+     repeated it. §8b (`scripts/verify-usd-surfaces.mjs:1229-1262`) in fact pins
+     only three substrings, through `rowRaw.includes()`: "0.70 creator",
+     "0.40 house" and "0.60 house". **"0.40 house" occurs at BOTH line 439 and
+     line 441, and "0.60 house" at both 436 and 443** — so a wrong figure in one
+     bullet passes as long as the right figure survives in another. Measured:
+     changing line 441's `dex_evm` bullet from "0.40 house" to "0.50 house" left
+     `verify:usd-surfaces` GREEN (exit 0); changing the single-occurrence
+     "0.70 creator" at 438 to "0.75 creator" DID fire ("FAIL the ROBINHOOD
+     bullets cite fees.ts's creator leg (0.70)"), which isolates the weakness
+     precisely. **The two DEX bullets' creator figures are pinned by nothing at
+     all.** Both mutations were restored bit-identical
+     (`sha256 3769c25a6302bc44147f0cdbd14de2cd364e02999f4bbc013c6e6e4db7ebd348`)
+     and both gates reconfirmed green.
+     *The fix, as prescribed and as carried out.* §8b now parses the bullets
+     positionally and compares each bullet's own figures against the tier it
+     names, extended to the two DEX bullets' creator legs, and the component
+     comment's overstatement is corrected. The reason the overstatement mattered
+     is the durable part: **as written, those two sentences invited the next
+     reader to trust coverage that was not there, which is how the original fold
+     survived behind a green gate in the first place** — and item 16 is the same
+     sentence, written in this round, still open.
+  18. **RESOLVED, was "Three live sites still teach the retired fold, one of
+     them in the file that BUILDS the swap instruction, and no gate reads any of
+     them".** All three are fixed, inside the 27-surface sweep above — which also
+     establishes that **this item's own closing claim was wrong**: it said "a
+     sweep outside `programs/` and `contracts/` found only these three live", and
+     the behaviour-led sweep found 24 more in exactly that territory. The
+     original text is kept because the three sites are a good sample of the class
+     and because the undercount is the point of "The gate pattern".
+     (a) `src/lib/solana/useSigmaDex.ts:208` — the JSDoc on the `referrer`
+     option itself: "Omit → folds to House on-chain." False; omitting the account
+     yields `Referrer::None` and `compute_fees` step 1 folds it to the CREATOR on
+     every reachable pool (house is a fold destination only under
+     `!has_creator`, i.e. the unreachable Tier 2). (b) the same file at :340-341
+     — "Self-referral folds to House on-chain … but don't rely on that — pass
+     null explicitly": the BEHAVIOUR is right (null is equivalent) but
+     `Referrer::SelfReferral` folds to the creator, so the stated reason is the
+     retired model. (c) `src/lib/referralProgram.ts:256-259` — "Contrast the
+     *unreferred* case BELOW the ceiling, where the 10 bps does fold to House
+     (`computeTradeFeesForTier` in fees.ts)": false of `fees.ts` now and false of
+     the chain before. These are the same class as the two comments the client
+     fix corrected, in files that were outside the fix's list and that item 14
+     did not name. *The fix:* (a) → the slice stays with the CREATOR
+     (`Referrer::None` folds into the creator's leg, never into Sigma's); (b)
+     keep passing null and say WHY — a self-referral folds back to the creator,
+     so the trader gains nothing; (c) delete the contrast or invert it (below the
+     ceiling the slice stays with the creator, Sigma is 60 either way, and the
+     ceiling case differs because the whole schedule drops to 30 bps). A sweep
+     outside `programs/` and `contracts/` found only these three live:
+     `scripts/launchpad-e2e.ts:435-460` is the genuinely-still-correct sub-rent
+     fold (`fold_sub_rent_fees`), explicitly distinguished from the three-state
+     enum, and `tests/gold.ts:1122` is now corrected (item 10).
+  19. **FOUNDER CALL, NOW LIVE: two surfaces quote the same graduated token
+     differently, and the one most people see quotes a payment that usually is
+     not happening.** `TokenTradingView` passes `hasReferrer: false` — correct,
+     it reports what was actually paid on 24h volume — and renders Creator
+     0.50% / Sigma 0.60%. `TerminalTokenRow:477` and `DexScreener:1705` pass
+     `hasReferrer: true` and render Creator 0.40% / Team wallet 0.10% / Sigma
+     0.60% for the SAME token. Both are internally consistent, both sum to
+     1.30%, and Sigma's leg no longer moves either way — the original defect
+     really is gone. But because the label ternary reads the flag
+     (`TerminalTokenRow:2125`), a graduated pool whose creator has named nobody
+     now shows a **"Team wallet 0.10%" row for a wallet that does not exist**,
+     where it used to say "Referral". The same `hasReferrer: true` makes an
+     external Solana pair's popover render `nonplatform_solana` as "Referral
+     0.20% / Sigma 0.50%" — a split that cannot execute at all (unproven-item 5).
+     *The call:* either the quick-trade and screener popovers use
+     `hasReferrer: false` like the trading view, so an undelegated pool shows the
+     creator's whole leg and no phantom row; or the "Team wallet" row is
+     suppressed when the pool has no partner; or the wording distinguishes a
+     per-trade AMM attribution from the launch-time delegation the create form
+     sells (`LaunchCreateInline:3289`, with `useSigma.ts:1886` warning it "cannot
+     be changed later"). *Separately, and smaller:* `DEX_CREATOR_FEE_LABEL` (now
+     "0.50%", derived from `dex_standard`) is a Solana-only constant, and
+     `DashboardPanels.tsx:1433/1507` prints it as the creator's own DEX earnings
+     on EVERY chain — a Robinhood creator earns 0.70% there. Pre-existing, the
+     same chain-blindness that justified creating the `dex_evm` tier; there is no
+     `dexTierFor(chain)` sibling to `bondingTierFor`, and adding one with the
+     token's chain threaded through closes the last place a flat Solana fee
+     constant describes a Robinhood creator's own money.
+  20. **⚠️ OPEN — THE CLASS-ENDING GATE BETS ON WHICH VERB THE NEXT WRITER
+     REACHES FOR, WHICH IS THE FAILURE MODE IT WAS BUILT TO END.** §8d
+     (`scripts/verify-usd-surfaces.mjs:2027`) flattens 1,426 files and flags any
+     sentence routing the slice to house or treasury unless it is marked
+     historical, names a creatorless venue, is the sub-rent fold, is a
+     net-constant sum, or names the creator as destination. The final
+     verification mutated **12 alternate phrasings of the identical retired-fold
+     claim** into `src/lib/referral.ts`; **11 passed.** Missed: *sends, pays,
+     transfers, assigns, awards, allocates, books, attributes, becomes, ends
+     up* — plus *accrues* in verb-first order, the very verb the gate's own
+     comment says it added after a measured miss. Caught: only *folds* (and
+     *goes* / *accrues* in slice-first order).
+     *The cause is structural, not a missing word.* `FOLD_RE[0]` requires the
+     slice to appear BEFORE the verb, and `FOLD_RE[1]`, the verb-first path,
+     carries only `folds|routes|sweeps|diverts`. So plain active voice
+     ("`compute_fees` credits the referral slice to the house") and plain passive
+     voice ("the referral slice is sent to the house") both clear it, as do bare
+     and plural forms ("those 10 bps **go** to the house" — the list has
+     `goes|went`, not `go`).
+     *Currently LATENT, which matters for triage:* re-running §8d's own structure
+     with the hole closed over all 1,425 corpus files found **0 live exploits**,
+     so nothing in the tree is wrong today. But this gate is the only thing
+     standing between the repo and a sixth round of this defect, and it is porous
+     to the most natural way to write the sentence.
+     *The fix.* Give `FOLD_RE[1]` the same verb list as `FOLD_RE[0]` instead of
+     four verbs, and widen both to bare, plural and passive forms
+     (`send|sent`, `pay|paid`, `transfer|transferred`, `assign`, `allocate`,
+     `award`, `book`, `attribute`, `become`, `end up`, `go`, `credit`, `keep`,
+     `collect`). **Better: stop enumerating verbs at all** — match
+     slice-token … (any ≤6 words) … Sigma-token in EITHER order within one
+     clause, and let the five existing exemptions carry the false-positive load.
+     That inverts the polarity the same way §8a's own comment records having had
+     to learn, and §8a's allowlist shows the cost is one line per legitimate
+     case. Then re-run the 12-probe battery as a `MUST_CATCH` block so the next
+     round cannot silently re-narrow it.
+  21. **⚠️ OPEN — §8d's CREATORLESS EXEMPTION LAUNDERS LIVE FOLD CLAIMS BY
+     PROXIMITY, AND IT BLINDS THE GATE WORST IN EXACTLY THE FILES THAT MATTER
+     MOST.** Proven by a controlled pair: the identical sentence "An unreferred
+     swap folds the referral slice to the house leg." makes `verify:usd-surfaces`
+     **exit 1** when inserted into `src/lib/referral.ts` and **exit 0** when
+     inserted into `src/lib/launchpad/fees.ts` at line 889. `CREATORLESS_RE` is
+     tested against a **±700-char SYMMETRIC window**, so any mention of
+     `nonplatform` / Tier 2 / `Pubkey::default` within 700 characters excuses a
+     claim about a creator-BEARING venue. Measured blind coverage: **34% of
+     `fees.ts`** (~18.4k of 54k flattened chars, 35 markers), 15% of
+     `verify-fee-invariants.ts`, 9% each of `TerminalTokenRow.tsx`,
+     `dexPrograms.ts` and `referralProgram.ts`; **39 corpus files have blind
+     regions**, concentrated in the fee-bearing set.
+     *Why this one is galling rather than merely open:* it is the same
+     laundering-by-proximity failure the gate narrowed its HISTORICAL window from
+     ±420 chars to SAME-SENTENCE to defeat, after three separate reintroductions
+     were laundered by unrelated ⚠️ notes elsewhere in the same docblock. **The
+     lesson was learned for one exemption in this very file and left unapplied to
+     the one sitting beside it.**
+     *The fix.* Scope `CREATORLESS_RE` the way `HISTORICAL_RE` is scoped — to the
+     matched clause, or at most the same sentence — so a creatorless venue
+     excuses only a sentence that actually names one. The stated reason for the
+     wide window (`fees.ts`'s `referralInsideCreator` docblock explains the
+     absent-flag case several sentences before naming its tiers) is worth
+     re-measuring rather than assuming; if narrowing produces false positives,
+     fix them the way this pass already fixed two, by moving the venue name into
+     the sentence that depends on it. Then add the controlled pair above as a
+     `MUST_CATCH` entry: identical sentence, two files, **both must fire**.
+  22. **⚠️ OPEN — MISSED BY THE SWEEP: `src/lib/launchpad/fees.ts:889`, in the
+     file this pass treated as "CORRECT and proven".** The exported interface
+     `TradeFeeBreakdown` documents its `hasReferrer` field as "*Whether a
+     referral share was carved out (vs. folded into the House).*" On all four
+     creator-bearing tiers — `bonding`, `bonding_evm`, `dex_standard`,
+     `dex_evm`, i.e. every venue with a creator — `hasReferrer: false` means the
+     slice **STAYS WITH THE CREATOR**, not that it folds to the House; the fold
+     is true only for `nonplatform_*`. **The file contradicts itself twice within
+     fifty lines:** the `ComputeTradeFeesOptions` docstring twelve lines below at
+     :897-905 states it correctly ("a team wallet is named, so the slice comes out
+     of the creator's leg instead of staying with them. The House is the same
+     either…"), and the implementation at :939-949 branches on
+     `referralInsideCreator` exactly as the settled model requires. This surface
+     appears in **none** of the sweep's four categories.
+     *It is also the surface that demonstrates both §8d holes at once*, verified
+     separately: the abbreviation period in "vs." terminates `FOLD_RE`'s `[^.;]`
+     clause scan, and even with that removed the ±700-char creatorless window
+     excuses it (`nonplatform_*` appears at :863 and :903).
+     *The fix:* rewrite the parenthetical to the settled model — e.g. "Whether a
+     referral share was carved out of the creator's leg (vs. kept by the
+     creator — or, on a creatorless `nonplatform_*` tier, folded to the House)."
+     It is a docstring on an exported type: no behaviour changes and no gate
+     figure moves. Worth doing in the same edit as items 20 and 21.
+  23. **⚠️ OPEN — MISSED BY THE SWEEP, AND A DIFFERENT CLASS: a stale RATE rather
+     than a stale DESTINATION. `scripts/launchpad-e2e.ts:128`** states "the
+     STANDARD referral on a 0.5 SOL buy (**15 bps = 750k lamports**) is below the
+     ~890k rent-min". The standard referral is **10 bps**: on 0.5 SOL that is
+     **500,000** lamports, not 750,000. The same file contradicts itself four
+     lines later — its own ⚠️ note at :134-139 reads "creator 50 -> 40 funds the
+     10 bps referral" with `STD = { total: 130, creator: 40, referral: 10, house:
+     60, lp: 20 }`. **The conclusion survives** (500k is still under the ~890k
+     rent floor, so the pre-funding rationale holds), which is exactly why five
+     rounds missed it: the sentence is still persuasive and only the number is
+     dead. Nothing can catch it today — §8d looks only for fold claims and has no
+     opinion about a stale rate, and `launchpad-e2e.ts` is not in `verify:all`
+     because it needs a live validator. The sweep's inventory lists this file
+     twice (:140 `STD` as correct, :437-460 §8b as legitimate) and never :128.
+     *The fix:* interpolate rather than retype — `(${STD.referral} bps =
+     ${feeOf(sol(0.5), STD.referral)} lamports)`; both helpers are defined two
+     lines below, so the figure then cannot disagree with the tier the rest of
+     the file asserts against. **The general point is the item:** a stale RATE is
+     a whole class §8d does not address at all, and the cheapest coverage is a
+     gate that reconciles every referral bps/percentage figure in prose against
+     `FEE_TIERS` — which is how this one was found.
+  24. **⚠️ OPEN AND DELIBERATELY UNTOUCHED — two stale comments in file types the
+     sweep was forbidden to edit (`.rs`, `.sol`). Both confirmed independently,
+     both prose-only, NO behaviour wrong.**
+     (a) `contracts/evm/SigmaBigRed.sol:356-364` is stale **and INVERTED**: "the
+     0.10% leg folds to house, exactly as it does on Solana … Passing
+     `address(0)` is what actually sends it to house; the alternative would
+     quietly pay the vault 10 bps more." `SigmaPool._routeFee:884` is
+     `if (referrer == msg.sender || referrer == address(0)) { creatorCut +=
+     referralCut; referralCut = 0; }` — **both arms credit the creator**, which
+     on a vault market is Big Red itself via `creatorLegRecipient`. So
+     `address(0)` and Big Red's own address land in the SAME place and the stated
+     rationale is void; the same comment block already half-contradicts itself by
+     noting `_routeFee` "now returns that leg to the CREATOR", and
+     `test/evm/SigmaBigRed.t.sol:225` already contradicts it outright by
+     asserting the vault takes the WHOLE 70 on an `address(0)` buy. *Lowest-risk
+     fix:* say both arms fold to the creator, and that `address(0)` is chosen for
+     clarity, not for destination.
+     (b) `programs/sigma-launchpad/src/state.rs:115` documents
+     `protocol_fee_reserve` as "The referral + treasury legs, accrued across
+     bonding and NOT paid out". It holds the **treasury leg ALONE**:
+     `split_trade_fee:147-150` computes `treasury = fee − creator − lp` (three
+     terms) and the handlers accrue `treasury_cut` (`lib.rs:1348, 2936, 3127`).
+     Reading the field as referral+treasury overstates Sigma's held revenue by
+     the partner's slice. **This is the same defect that was repaired in
+     `src/lib/solana/marketDecode.ts:76` — which reads this very account by
+     offset — one layer down**, so the two must be read together.
+     *And the reason these two are an item rather than a footnote:* **§8d's
+     corpus is `src/` + `scripts/` + `prisma/schema.prisma`, with `contracts/`,
+     `programs/` and `test*/` deliberately EXCLUDED**, and the gate says so in
+     its own comment, because including them makes it **red on arrival** on
+     exactly these two surfaces — and a gate that is red on arrival gets
+     disabled. So fixing (a) and (b) is the precondition for widening the gate's
+     corpus, which is where it should end up: the classifier was run over those
+     trees separately and reported only these two plus one false positive. That
+     false positive is worth knowing before widening —
+     `test/evm/FeeSplit.t.sol:369` is a proper ⚠️ note whose marker sits in the
+     PREVIOUS sentence, so §8d's same-sentence historical reach would flag it;
+     fix it when widening by moving the marker into the sentence. (The final
+     verification notes that this one may in fact already be excused by the
+     gate's negation rule, since the sentence contains "never" — so re-measure
+     rather than assuming the cost.)
+  25. **Two fee mirrors are correct by reading and exercised by NO gate, and one
+     of them has a history of being wrong in a way reading does not catch.**
+     `scripts/devnet-smoke.ts` and `scripts/launchpad-e2e.ts` are not in
+     `verify:all` (they need devnet / a live validator). `devnet-smoke.ts`'s fee
+     mirror was repaired this round and is now derived from `FEE_TIERS.bonding`
+     with a three-term `legTreasury = fee − legCreator − legLp` matching
+     `split_trade_fee:147-150` — verified line by line — **but its predecessor
+     reached the right total by two cancelling errors, which is precisely the
+     shape that reads fine and fails on contact.** It has not been run against a
+     chain since the repair. Worth one devnet pass before relying on it, and
+     worth a line in each file saying it is gate-less so the next reader knows
+     the comment is the only proof. The same applies to `launchpad-e2e.ts`, whose
+     §8b sub-rent assertions are the only live check of `fold_sub_rent_fees`.

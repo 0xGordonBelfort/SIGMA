@@ -66,8 +66,10 @@ export type TreasuryLeg = {
    * The protocol leg still HELD in live markets, in micro-USD.
    *
    * ⚠️ THIS EXISTS BECAUSE THE REPORT WENT BLIND. The LP-reserve rule moved
-   * referral+treasury out of the treasury's claimable balance and into each
-   * market's protocol_fee_reserve, released only at graduation. The reader was
+   * the held protocol leg — then still booked as referral+treasury, under the
+   * retired four-leg model; it is the treasury leg alone now — out of the
+   * treasury's claimable balance and into each market's protocol_fee_reserve,
+   * released only at graduation. The reader was
    * not updated, so every fee earned during bonding — the majority of a
    * launch's life — vanished from the total while the number still looked
    * plausible. Earned-but-held is a real, separate state and is reported as
@@ -161,8 +163,12 @@ const CLAIMABLE_ABI = [
  *
  * ⚠️ THIS IS WHERE ROBINHOOD REVENUE GOES AFTER GRADUATION, AND IT WAS INVISIBLE.
  * SigmaPool._routeFee credits `claimable[treasury] += houseCut` on every swap —
- * 0.30% of a 1.30% fee, or 0.40% when an unreferred trade folds the referral
- * leg back into house — and the reader looked only at the curve. A comment
+ * 0.40% of the 1.30% fee, in EVERY referrer state, because the team-wallet
+ * slice is carved out of the CREATOR's leg and folds back to the creator when
+ * nobody is named (this said "0.30%, or 0.40% when an unreferred trade folds
+ * the referral leg back into house" — both halves of the retired model: house
+ * was never 30, and it never absorbs the slice) — and the reader looked only
+ * at the curve. A comment
  * there acknowledged the omission in as many words, while the report still
  * returned degraded:false and presented the total as complete. Documenting a
  * hole is not closing it, and verify-indexer §4c is strict enough that even

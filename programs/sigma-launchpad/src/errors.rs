@@ -155,4 +155,9 @@ pub enum LaunchpadError {
     GoldAccountsMissing,
     #[msg("a Gold market is SOL-denominated in this release: a non-SOL quote asset is not supported on it")]
     GoldQuoteMarketUnsupported,
+    // ── Launch referral (docs/TOKEN_CONTRACTS_SPEC.md §1.6) — APPENDED ──
+    #[msg("the referral wallet cannot be the creator: delegating your own 0.1% to yourself is a no-op that reads on chain as a partnership")]
+    SelfReferral,
+    #[msg("this launch has a referral partner: pass its ['referral', mint] account AND the partner's destination (the wallet on a SOL market, its quote ATA on a pair market) in the remaining accounts")]
+    ReferralWalletMismatch,
 }

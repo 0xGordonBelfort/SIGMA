@@ -192,15 +192,20 @@ export const STOCK_GLYPH: BadgeGlyph = {
 
 /**
  * Sigma's bonding-stage take in bps for a chain — the rule platformFeeLabelFor
- * (fees.ts) prints, in numbers: Solana's referral leg is DORMANT (routed to the
- * treasury by split_trade_fee until a curve-side payout exists) so it counts as
- * Sigma's today; Robinhood's rides inside the creator's 70 and does not.
+ * (fees.ts) prints, in numbers. It is the HOUSE leg alone, on both chains.
+ *
+ * ⚠️ THIS USED TO ADD SOLANA'S REFERRAL LEG, and that premise is repealed. It
+ * was true while the curve had nowhere to send the 10 bps and split_trade_fee
+ * parked it in the treasury: Sigma took 60 under two names. The launch referral
+ * (docs/TOKEN_CONTRACTS_SPEC.md §1.6) gives those 10 bps a real destination and
+ * carves them OUT OF THE CREATOR, so the house leg is now the honest 60 on its
+ * own — adding the referral double-counts it, reads Sigma as 0.70%, and prices
+ * Gold's hour at 0.90% in the create form instead of §1.2's 0.80%.
  * scripts/verify-badges.ts pins `feeLabel(sigmaBpsFor(c)) === platformFeeLabelFor(c)`
  * so this cannot drift from the label the create form prints.
  */
 function sigmaBpsFor(chain: BadgeChain): number {
-  const t = bondingTierFor(chain);
-  return t.split.house + (chain === "robinhood" ? 0 : t.split.referral);
+  return bondingTierFor(chain).split.house;
 }
 
 /**

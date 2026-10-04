@@ -44,13 +44,25 @@ const encAddr = (a) => pad32(a.replace(/^0x/, "").toLowerCase());
 const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
 
 // Every trade below names NO referrer. The referral leg is CARVED OUT of the
-// house cut rather than added on top, and a zero-address referrer folds it back
-// into that cut — so these calls still move the same 130 bps total, with
-// treasury collecting the whole house leg. Nothing below actually depends on
-// that split: this file is about Big Red's latch, and the claimable assertions
-// here are either snapshot-relative or run before the first swap. The note is
-// here so the zero word reads as deliberate rather than as a referrer somebody
-// forgot to pass. Big Red's own _swap passes address(0) for the same reason.
+// CREATOR's leg, not added on top, and a zero-address referrer folds it back
+// into THE CREATOR'S leg — so these calls still move the same 130 bps total,
+// with treasury collecting its own whole 40 bps and the creator their whole 70.
+//
+// ⚠️ THIS SAID THE SLICE IS CARVED OUT OF "the house cut" AND THAT address(0)
+// "folds it back into that cut". That is the retired four-leg model, in which
+// Sigma's realised leg depended on whether a caller typed an address.
+// SigmaBondingCurve._routeFee does `creatorCut += referralCut; referralCut = 0`
+// on `partner == address(0)` and only then takes the treasury remainder, so the
+// treasury is 40 bps in EVERY referrer state and the creator — here, Big Red's
+// vault via creatorLegRecipient — is the party the fold credits. Getting this
+// backwards matters in exactly this file: a reader would expect the ZERO
+// ADDRESS to enrich the treasury and under-read the vault's claimable by 10 bps.
+//
+// Nothing below actually depends on that split: this file is about Big Red's
+// latch, and the claimable assertions here are either snapshot-relative or run
+// before the first swap. The note is here so the zero word reads as deliberate
+// rather than as a referrer somebody forgot to pass. Big Red's own _swap passes
+// address(0) for the same reason.
 const NO_REFERRER = encAddr("0x0000000000000000000000000000000000000000");
 
 const SEL = {
