@@ -1,29 +1,15 @@
 {
-  "recordedAt": "2026-10-04T10:28:17.580Z",
+  "recordedAt": "2026-10-05T19:04:25.276Z",
   "deployedCommit": "8d86e23b65d9ae2907c00286da8bf4612a827a20",
-  "_note": {
-    "writtenBy": "`--record`, then this note re-added by hand — the gate rewrites the whole file from {recordedAt, deployedCommit, programs} and drops everything else, so any context has to be restored after.",
-    "supersedes": "the 2026-10-04T08:53:59.141Z record. That one was written in the WRONG ORDER and its two sigma_dex rows were stale on arrival: it was taken at 08:53Z, BEFORE the §1.6 D8 change (the AMM honouring only the team wallet recorded at creation) finished landing in programs/sigma-dex/src/lib.rs. It pinned 552,624 B / 6c47148c while the tree built 557,288 B / 24210b0e, so §C failed on exactly `sigma_dex.so unchanged` and `sigma_dex IDL unchanged`. Its own embedded warning named that handoff and said WHOEVER LANDS THE D8 PASS OWNS THE RE-RECORD. That instruction is now DISCHARGED: D8 is green, the four stale comments it left behind are fixed, and all four rows below are re-recorded from the final tree. The launchpad rows were never affected and are byte-for-byte what the 08:53Z record held.",
-    "⚠️ RECORD LAST — A COMMENT EDIT IN RUST MOVES THE .so, AND THIS PASS MEASURED IT AGAIN": "The ordering is not bookkeeping, it is the defect the previous record fell into, and it bites COMMENT-ONLY edits because Anchor's generated panic/error sites embed `file!()`/`line!()`. Measured on this pass, as a round trip rather than an assumption: the tree with the STALE `resolve_referral` docblock built 557,288 B / 24210b0e...; fixing that docblock (net +10 lines, NO logic touched — `cargo test -p sigma-dex --lib` stayed 44 passed) built 557,288 B / 7e07120f...; restoring the fixed docblock after reverting returned EXACTLY to 7e07120f.... `cmp -l` between the two shows 47 differing bytes and nothing else: 46 embedded line-number constants each advanced by exactly +10 — 45 of them single-byte, plus one that carried across a byte boundary (1,014 -> 1,024, offsets 130397/130398). Byte SIZE is unchanged, which is why size alone cannot be used to tell a comment edit from a no-op. So: fix the prose FIRST, build, and only then --record. Recording before the last comment lands re-pins a hash that the comment fix immediately invalidates. Same mechanism as the launchpad state.rs edit documented in the 08:53Z record (8 bytes, 4 constants, all +10).",
-    "reproducibilityProof": "The founder's authorisation to record was CONDITIONAL on `anchor build` being byte-reproducible, so it was re-proven on THIS tree, not inherited from an earlier one. Two full `anchor build` runs with programs/sigma-dex/src/lib.rs and programs/sigma-launchpad/src/state.rs touched first, so cargo genuinely recompiled and relinked rather than skipping the work (the .so mtime advanced 06:25:29 -> 06:26:11 local): all four artifacts came out byte-identical across both runs — sigma_dex.so 7e07120f..., sigma_launchpad.so 515116f2..., and both IDLs. The round trip described above is the stronger half of the same proof: a build that returns to a known hash when a change is reverted and back again is reproducible in the only sense that matters here. `anchor build` was also grepped for frame/stack overflow on every run — clean.",
-    "whyRecordingIsSafeNow": "§B is the safety condition and it is FULLY GREEN on both programs: sigma_launchpad 17/17 pre-existing instructions, 5/5 accounts, 15/15 types, 8/8 events, 43/43 errors identical with every change an append; sigma_dex 9/9 instructions, 3/3 accounts, 7/7 types, 4/4 events identical and 24/24 errors identical plus the 2 appended (GoldAccountsMissing, GoldQuotePoolUnsupported) at 6024, 6025. NOTHING PRE-EXISTING MOVED, and specifically the D8 change moved no wire: the team-wallet PDA rides in `swap`'s REMAINING accounts, which are not in the IDL at all, so `swap` stays byte-identical on the wire rather than merely compatible (find_launch_team_wallet's docblock carries the two independent reasons it had to be done that way). The gate's two `····` lines are docs/msg-only drift — `swap`'s docblock on the DEX, `Market`'s on the launchpad — i.e. prose, not interface, and the DEX one is this pass's own comment repair.",
-    "whyTheDexIdlMovedWithoutTheWire": "sigma_dex.json went 59,020 B / 624e1aeb... -> 60,253 B / 993fbe51.... Anchor embeds doc comments in the IDL, so a docblock edit shows up there by design; that is exactly what §B reports as `instructions: docs/msg-only change on swap`. The instruction's accounts, args and discriminator are unchanged, which is what §B compares and what a deployed client actually depends on.",
-    "whyTheLaunchpadRowsDidNotMove": "Unchanged from the 08:53Z record (.so 515116f2..., IDL 51618446...). This pass touched no launchpad source; state.rs was touched only to force a relink for the reproducibility runs above, and the artifacts came back identical, which is itself part of the proof.",
-    "feeModel": "1.3% total, never on top. The 10 bps is the creator's optional TEAM WALLET, carved from the CREATOR's leg alone; Sigma is identical with and without one. Solana curve/AMM: creator 50 · LP 20 · Sigma 60 (the curve declares creator GROSS 50; the AMM declares NET STD_CREATOR 40 + STD_REFERRAL 10). EVM curve/pool: creator 70 · LP 20 · Sigma 40 (both declare NET CREATOR 60 + REFERRAL 10). No team wallet => the creator keeps the FULL leg on every venue WITH a creator. Creatorless venues are the legitimate exception (nonplatform_* tiers, Solana Tier 2 permissionless pools with creator = Pubkey::default()): they fold the slice to house because there is nobody to return it to. Never 'fix' those.",
-    "staleProseFixedInThisPass": "Four comments, all of the class §8d of scripts/verify-usd-surfaces.mjs now polices by ARITHMETIC rather than by wording. (1,2) scripts/evm/harness-fee-split.mjs claimed the referral leg 'was carved out of house on both sides of graduation' and that house went '40 -> 30'; SigmaPool's HOUSE_FEE_BPS is 40 and never moved — CREATOR_FEE_BPS went 70 -> 60. (3) scripts/verify-bigred.mjs claimed address(0) folds the slice into house; _routeFee does `creatorCut += referralCut`, so it folds to the CREATOR. (4) programs/sigma-dex/src/lib.rs's resolve_referral docblock said TWICE that on a Sigma-launched market the caller's `referrer` slot is 'NOT READ AT ALL'. It IS read on that arm — as one of the two places the RECORDED wallet's AccountInfo may ride, key-pinned by `.filter(|ai| *ai.key == team)` — so it can SUPPLY the account but never CHOOSE it. The slot genuinely is unread only on the creator-with-no-LaunchReferral arm, which returns early. §8d went from exit 1 to exit 0 on the first three, and the gate was not weakened to get there: its reconciled-split count ROSE 17 -> 18 (the harness now states a full four-leg split that engine 1 checks against SigmaPool's own constants), with every exemption tally unchanged.",
-    "deployState": "These hashes are the BUILT artifacts at this tree, not what devnet is currently running. `deployedCommit` still pins the §A baseline 8d86e23b. The D8 behaviour change is inert on devnet until the §2.5-order redeploy lands; re-run `--record` after it if the toolchain moves again.",
-    "schemaNote": "This key is not part of the gate's schema. verify-deployed-idl-parity.ts reads only recordedAt, deployedCommit and programs[<name>].{so,idl,baselineIdl}.{bytes,sha256}, and iterates its own hardcoded PROGRAMS list rather than this object's keys, so an extra top-level key is inert. Confirmed again on this pass: the gate ran fully green with this note present.",
-    "trackedIn": "docs/TOKEN_CONTRACTS_SPEC.md §10b"
-  },
   "programs": {
     "sigma_launchpad": {
       "so": {
-        "bytes": 1060976,
-        "sha256": "515116f2e49a98a7473d9939536110c835a9a7e39e15aeb57ad4e212081251d0"
+        "bytes": 1173272,
+        "sha256": "f2f3b8600ec217ab5b2022cd5ad4bf3a91fb30f07d10515ad86021f47a55cb2b"
       },
       "idl": {
-        "bytes": 172860,
-        "sha256": "516184468dc9bc246cb29e294e9282ec4c2139c1c6ae7281737902541f807d64"
+        "bytes": 197450,
+        "sha256": "12cef792b85a63e5365ab0f22cb77897957153c9750a954b4b58e936e4dd544b"
       },
       "baselineIdl": {
         "bytes": 137553,
@@ -32,8 +18,8 @@
     },
     "sigma_dex": {
       "so": {
-        "bytes": 557288,
-        "sha256": "7e07120f091d9a4dbe659b03fa82ca7ec615bf0681dd60c7ef3a670e6acfbac4"
+        "bytes": 561072,
+        "sha256": "7a3980f5d006b026067493aa1a9db0470bb66b4c68a3d28980b416eddafa866a"
       },
       "idl": {
         "bytes": 60253,
