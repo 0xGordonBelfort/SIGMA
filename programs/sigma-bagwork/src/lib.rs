@@ -135,6 +135,7 @@ pub mod sigma_bagwork {
         c.eligible_supply = 0;
         c.total_tax_collected = 0;
         c.undistributed_tax = 0;
+        c.retained_float = 0;
         c.bump = ctx.bumps.config;
 
         // ── The validation account: what Token-2022 appends to every transfer ──
@@ -278,7 +279,7 @@ pub mod sigma_bagwork {
         let src_owner = ctx.accounts.source_token.owner;
         let dst_owner = ctx.accounts.destination_token.owner;
         let fee = withheld_fee(&ctx.accounts.mint.to_account_info(), amount)?;
-        let net = amount.checked_sub(fee).ok_or(BagworkError::MathOverflow)?;
+        let net = amount.checked_sub(fee.total).ok_or(BagworkError::MathOverflow)?;
         let src_cp = is_counterparty(c, &src_owner);
         let dst_cp = is_counterparty(c, &dst_owner);
         let now = Clock::get()?.unix_timestamp;
@@ -292,13 +293,13 @@ pub mod sigma_bagwork {
                 let mut h = load_holder(&ctx.accounts.holder_source, &src_owner, &mint_key)?
                     .ok_or(BagworkError::NotEnrolled)?;
                 checkpoint(c, &mut h);
-                let dec = fee.min(h.tracked_balance);
+                let dec = fee.total.min(h.tracked_balance);
                 h.tracked_balance -= dec;
                 if !h.disqualified {
                     c.eligible_supply = c.eligible_supply.saturating_sub(dec);
                 }
                 store_holder(&ctx.accounts.holder_source, &h)?;
-                take_income(c, fee)?;
+                take_income(c, &fee)?;
             }
             return Ok(());
         }
@@ -381,7 +382,7 @@ pub mod sigma_bagwork {
         //    payout (its withheld fee comes back to the vault it left).
         let is_claim_payout = src_owner == c.accumulator_authority;
         if !(src_cp && dst_cp) && !is_claim_payout {
-            take_income(c, fee)?;
+            take_income(c, &fee)?;
         }
         Ok(())
     }
@@ -551,18 +552,98 @@ fn throttle_core(
     Ok(())
 }
 
-/// Grow the index by this tax over the eligible supply; with nobody eligible
-/// the tax waits for the next distribution that has a recipient.
-fn take_income(c: &mut BagworkConfig, fee: u64) -> Result<()> {
-    if fee == 0 {
+/// One transfer's withheld fee, split into the part that becomes reflections
+/// and the part the vault KEEPS so that claims can be grossed up.
+///
+/// ⚠️ WHY A SPLIT EXISTS AT ALL — THE DEFECT IT REMOVES.
+/// The accumulator vault pays claims in the taxed mint, so the mint taxes its
+/// own payouts: `claim_reflections` (sigma-launchpad) withdraws
+/// `grossup(owed)` — the smallest gross whose net is `owed` — to land `owed`
+/// in the claimant's account. This function used to credit the WHOLE withheld
+/// fee to `acc_per_share`, which made the vault hold EXACTLY the sum of what
+/// it owed and not one unit more: `grossup(owed)` is strictly larger than
+/// `owed` at any non-zero rate, so the withdrawal OVERDREW whenever one
+/// wallet's share of the pot exceeded `1 − rate`. Reproduced on a validator at
+/// 300 bps: a claim of 97.4032% of the pot fails, 96.6696% succeeds, and the
+/// sole holder — share 100% — fails every single time. Token-2022 refuses at
+/// its own debit check, BEFORE it computes the fee and BEFORE it resolves this
+/// hook, so the failure presents as a bare `InsufficientFunds` (0x1) with no
+/// hook involvement at all. That is why the hook was the wrong suspect.
+///
+/// ⚠️ THE FIX IS HERE AND NOWHERE ELSE, DELIBERATELY. Crediting
+/// `total − fee_on_fee` makes `vault >= grossup(credited)` an INVARIANT OF THE
+/// ACCOUNTING rather than a hope about holder concentration, and it does so
+/// without touching `claim_reflections`' arithmetic and without moving one
+/// instruction, account, type, event or error — the reason the founder chose it
+/// (2026-10-05). Verified: with `retained_float` held out, this change alone
+/// rebuilds `target/idl/sigma_bagwork.json` BYTE-IDENTICAL to the deployed one.
+/// `retained_float` is the single deliberate IDL delta, and `BagworkConfig`
+/// carries the argument for it.
+/// The proof: `total − fee_on_fee` is a net that a transfer of `total` itself
+/// achieves, so `grossup(total − fee_on_fee) <= total`; `F` is subadditive
+/// (`ceil(a) + ceil(b) >= ceil(a+b)`, and `min(·, maximum_fee)` preserves
+/// that), so the sum over many fees inherits it. Exhaustively checked in
+/// `the_grossup_always_fits_for_every_share_and_every_rate`.
+///
+/// ⚠️ AND THE COST IS REAL AND INTENDED: holders receive 97% of each tax
+/// instead of 100% at a 300 bps rate. The retained 3% is permanent working
+/// float, not a leak — it is what makes every claim payable — and
+/// `BagworkConfig.retained_float` names it on chain.
+struct WithheldFee {
+    /// Everything Token-2022 withheld on the transfer. The amount that reaches
+    /// the vault on the next harvest, and the figure `total_tax_collected`
+    /// counts.
+    total: u64,
+    /// What the mint will withhold AGAIN when `total` is paid out: the
+    /// tax-on-the-tax. Held back from the index, never distributed.
+    fee_on_fee: u64,
+}
+
+impl WithheldFee {
+    /// The part that becomes reflections: the largest net a transfer of
+    /// `total` can deliver, so the vault can always pay it back out.
+    ///
+    /// `saturating_sub` cannot bind — `fee_on_fee` is the fee on `total` and a
+    /// fee never exceeds its own base — and if it somehow did (a 100% rate,
+    /// which `initialize` refuses and a burned config authority cannot
+    /// introduce) it would retain EVERYTHING rather than credit a wrapped
+    /// number. Saturating here can only over-retain, which keeps the
+    /// invariant; a wrap would break it.
+    fn distributable(&self) -> u64 {
+        self.total.saturating_sub(self.fee_on_fee)
+    }
+}
+
+/// Grow the index by this tax over the eligible supply, LESS the tax-on-the-tax
+/// the vault keeps back; with nobody eligible the distributable part waits for
+/// the next distribution that has a recipient.
+///
+/// The three figures it maintains add up, and that is the auditable identity:
+/// `total_tax_collected − retained_float − undistributed_tax` is everything
+/// ever credited to `acc_per_share` (bar the per-share flooring dust, which
+/// only ever leaves MORE in the vault). See `WithheldFee` for why the hold-back
+/// exists.
+fn take_income(c: &mut BagworkConfig, fee: &WithheldFee) -> Result<()> {
+    if fee.total == 0 {
         return Ok(());
     }
-    c.total_tax_collected = c.total_tax_collected.checked_add(fee).ok_or(BagworkError::MathOverflow)?;
+    c.total_tax_collected =
+        c.total_tax_collected.checked_add(fee.total).ok_or(BagworkError::MathOverflow)?;
+    // The gross-up float. Taken off the top, before anything is distributed,
+    // so no path through this function can credit it by accident.
+    let distributable = fee.distributable();
+    let held = fee.total - distributable;
+    c.retained_float = c.retained_float.checked_add(held).ok_or(BagworkError::MathOverflow)?;
     if c.eligible_supply == 0 {
-        c.undistributed_tax = c.undistributed_tax.checked_add(fee).ok_or(BagworkError::MathOverflow)?;
+        c.undistributed_tax =
+            c.undistributed_tax.checked_add(distributable).ok_or(BagworkError::MathOverflow)?;
         return Ok(());
     }
-    let amount = (fee as u128) + (c.undistributed_tax as u128);
+    // ⚠️ NO EARLY RETURN ON A ZERO `distributable`. A fee small enough that the
+    // whole of it is tax-on-tax (1 unit at 300 bps) still has to let any
+    // waiting `undistributed_tax` through to the eligible supply it has just
+    // found — bailing out here would strand it.
+    let amount = (distributable as u128) + (c.undistributed_tax as u128);
     c.undistributed_tax = 0;
     c.acc_per_share = c
         .acc_per_share
@@ -995,14 +1076,31 @@ fn require_transferring(token_account: &AccountInfo) -> Result<()> {
 /// the current epoch, applied to the gross amount (ceiling division, the
 /// extension's arithmetic — see docs/bagwork-architecture.md for the one-unit
 /// difference from the EVM floor).
-fn withheld_fee(mint: &AccountInfo, amount: u64) -> Result<u64> {
+///
+/// Returns BOTH legs the accounting needs, from ONE unpack of ONE schedule at
+/// ONE epoch — see `WithheldFee` for why the second leg exists.
+fn withheld_fee(mint: &AccountInfo, amount: u64) -> Result<WithheldFee> {
     let data = mint.try_borrow_data()?;
     let st = StateWithExtensions::<Token2022Mint>::unpack(&data)?;
     let cfg = st
         .get_extension::<TransferFeeConfig>()
         .map_err(|_| BagworkError::MintFeeConfigMismatch)?;
     let epoch = Clock::get()?.epoch;
-    cfg.calculate_epoch_fee(epoch, amount).ok_or_else(|| BagworkError::MathOverflow.into())
+    let total = cfg
+        .calculate_epoch_fee(epoch, amount)
+        .ok_or(BagworkError::MathOverflow)?;
+    // ⚠️ THE SAME SCHEDULE, THE SAME EPOCH, THE EXTENSION'S OWN FUNCTION.
+    // `fee_on_fee` is not re-derived from `tax_bps` and not hand-rolled from
+    // bps arithmetic: it is what Token-2022 WILL charge when `total` is paid
+    // out, asked of the extension that will charge it. A stored bps can drift
+    // from the live schedule, and a hand-rolled `ceil(x·bps/10_000)` can drift
+    // from `TransferFee::calculate_fee`'s own rounding and cap by a unit —
+    // and a unit is the whole margin at the boundary (see
+    // `the_grossup_always_fits_...` below).
+    let fee_on_fee = cfg
+        .calculate_epoch_fee(epoch, total)
+        .ok_or(BagworkError::MathOverflow)?;
+    Ok(WithheldFee { total, fee_on_fee })
 }
 
 /* ── Events ───────────────────────────────────────────────────────────────── */
@@ -1229,6 +1327,7 @@ pub struct RestoreVenueTransfer<'info> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anchor_spl::token_interface::spl_token_2022::extension::transfer_fee::TransferFee;
 
     const H: i64 = 60 * 60;
     /// A real clock never reads 0 — 0 is the row's "no window has ever
@@ -1251,6 +1350,7 @@ mod tests {
             total_tax_collected: 0,
             undistributed_tax: 0,
             bump: 255,
+            retained_float: 0,
         }
     }
 
@@ -1303,6 +1403,78 @@ mod tests {
 
     fn pct(base: u64, bps: u64) -> u64 {
         base * bps / BPS
+    }
+
+    /* ── The fee schedule, and the two functions that read it ────────────────
+       EVERY fee number below comes out of `spl_token_2022`'s OWN
+       `TransferFee::calculate_fee` — the function Token-2022 will actually
+       charge with — rather than a hand-rolled `ceil(x·bps/10_000)`. There is
+       therefore nothing in this file that can drift from the extension's
+       rounding or its `maximum_fee` cap, and a one-unit drift is the entire
+       margin at the boundary these tests exist to pin. */
+
+    /// The schedule `initialize` admits and nothing else: the creator's rate on
+    /// both epochs with `maximum_fee` UNBOUNDED (A10 (c), checked by
+    /// `initialize`'s `rate_ok` with the fee-config authority burned).
+    ///
+    /// ⚠️ THE UNBOUNDED CAP IS LOAD-BEARING FOR EVERYTHING BELOW.
+    /// `claim_reflections` seeds its gross-up from the uncapped closed form and
+    /// then corrects by counting UP only; under a CAPPED schedule that seed can
+    /// start above the vault's whole balance and the correction never comes
+    /// back down. The proofs here are stated for the uncapped schedule because
+    /// that is the only schedule that can reach `take_income` — a capped one is
+    /// refused at `initialize`, before a launch exists.
+    fn schedule(bps: u16) -> TransferFee {
+        TransferFee {
+            epoch: 0u64.into(),
+            maximum_fee: u64::MAX.into(),
+            transfer_fee_basis_points: bps.into(),
+        }
+    }
+
+    /// `withheld_fee`'s two legs, without a mint account: one schedule, one
+    /// epoch, `calculate_fee` twice — which is exactly what
+    /// `calculate_epoch_fee` resolves to on a mint whose two epochs agree.
+    fn withheld(f: &TransferFee, amount: u64) -> WithheldFee {
+        let total = f.calculate_fee(amount).expect("fee fits u64");
+        WithheldFee { total, fee_on_fee: f.calculate_fee(total).expect("fee-on-fee fits u64") }
+    }
+
+    /// A withheld fee of `fee` base units on the fixture's own 300 bps mint —
+    /// for the tests that start from the fee rather than from the transfer.
+    fn fee_of(fee: u64) -> WithheldFee {
+        let f = schedule(MAX_TAX_BPS);
+        WithheldFee { total: fee, fee_on_fee: f.calculate_fee(fee).expect("fee-on-fee fits u64") }
+    }
+
+    /// sigma-launchpad's `claim_reflections` gross-up, MIRRORED EXACTLY
+    /// (lib.rs 1305–1347): the closed form, then corrected one unit at a time
+    /// against the extension's own `calculate_fee` until the net reaches `due`.
+    ///
+    /// Mirrored rather than imported because the launchpad depends on THIS
+    /// crate — a cycle is not expressible, the same reason `MarketPrefix`
+    /// exists. The point of every assertion below is that this function's
+    /// answer FITS IN THE VAULT, so it has to be the launchpad's arithmetic and
+    /// not a tidier one.
+    fn grossup(f: &TransferFee, due: u64) -> u64 {
+        let bps = u16::from(f.transfer_fee_basis_points) as u128;
+        assert!(bps < BPS as u128, "a 100% rate has no finite gross-up; claim_reflections refuses it");
+        let denom = BPS as u128 - bps;
+        let seed = ((due as u128) * BPS as u128 + denom - 1) / denom;
+        let mut g = u64::try_from(seed).expect("gross fits u64");
+        let mut fee = f.calculate_fee(g).expect("fee fits u64");
+        while g.saturating_sub(fee) < due {
+            g += 1;
+            fee = f.calculate_fee(g).expect("fee fits u64");
+        }
+        g
+    }
+
+    /// What one holder is owed at the current index, given its balance.
+    fn owed(c: &BagworkConfig, balance: u64) -> u64 {
+        let mut h = holder(c, balance);
+        checkpoint(c, &mut h);
+        h.pending
     }
 
     // I8 / I9
@@ -1460,23 +1632,32 @@ mod tests {
         c.eligible_supply = 2 * BASE;
         let mut a = holder(&c, BASE);
         let mut b = holder(&c, BASE);
-        take_income(&mut c, 3_000_000).unwrap(); // a tax of 3 tokens over 2,000
+        // A tax of 3 tokens over 2,000. 90,000 units of it — the tax-on-the-tax
+        // at 300 bps — stay in the vault as gross-up float (`WithheldFee`), so
+        // 2,910,000 reaches the index.
+        take_income(&mut c, &fee_of(3_000_000)).unwrap();
         checkpoint(&c, &mut a);
         checkpoint(&c, &mut b);
         // The index floors at 2^-64 of a unit: a checkpoint is exact to one unit.
-        assert!((1_499_999..=1_500_000).contains(&a.pending), "{}", a.pending);
-        assert!((1_499_999..=1_500_000).contains(&b.pending), "{}", b.pending);
+        assert!((1_454_999..=1_455_000).contains(&a.pending), "{}", a.pending);
+        assert!((1_454_999..=1_455_000).contains(&b.pending), "{}", b.pending);
         // a breaches the line; its bag leaves the index; b takes the next tax whole.
         assert!(out(&mut c, &mut a, pct(BASE, 1_000), 0));
         assert!(a.disqualified);
         assert_eq!(c.eligible_supply, BASE);
         let a_frozen = a.pending;
-        take_income(&mut c, 1_000_000).unwrap();
+        take_income(&mut c, &fee_of(1_000_000)).unwrap();
         checkpoint(&c, &mut a);
         checkpoint(&c, &mut b);
         assert_eq!(a.pending, a_frozen, "nothing accrues after the breach; what was folded stays claimable");
-        assert!((2_499_998..=2_500_000).contains(&b.pending), "the remaining holder took the whole tax: {}", b.pending);
+        assert!((2_424_998..=2_425_000).contains(&b.pending), "the remaining holder took the whole tax: {}", b.pending);
         assert_eq!(c.total_tax_collected, 4_000_000, "the intake is monotone and exact");
+        assert_eq!(c.retained_float, 120_000, "3% of each fee was held back: 90,000 + 30,000");
+        assert_eq!(
+            c.total_tax_collected - c.retained_float - c.undistributed_tax,
+            3_880_000,
+            "and the identity holds: collected − float − waiting is what the index was given"
+        );
     }
 
     /* ═══════════════════════════════════════════════════════════════════════
@@ -2384,14 +2565,231 @@ mod tests {
     fn income_with_nobody_eligible_waits_for_the_next_holder() {
         let mut c = config();
         c.eligible_supply = 0;
-        take_income(&mut c, 500).unwrap();
-        assert_eq!(c.undistributed_tax, 500, "a tax with no eligible recipient waits");
+        take_income(&mut c, &fee_of(500)).unwrap();
+        // 485 of the 500 waits: the other 15 is the hold-back, and ONLY the
+        // distributable part is ever parked here.
+        assert_eq!(c.undistributed_tax, 485, "a tax with no eligible recipient waits");
+        assert_eq!(c.retained_float, 15, "the tax-on-the-tax never waits — it stays");
         assert_eq!(c.acc_per_share, 0);
         let mut b = holder(&c, BASE);
         c.eligible_supply = BASE;
-        take_income(&mut c, 500).unwrap();
+        take_income(&mut c, &fee_of(500)).unwrap();
         checkpoint(&c, &mut b);
-        assert!((999..=1_000).contains(&b.pending), "the waiting tax reached the next eligible holder: {}", b.pending);
+        assert!((969..=970).contains(&b.pending), "the waiting tax reached the next eligible holder: {}", b.pending);
         assert_eq!(c.undistributed_tax, 0);
+        assert_eq!(c.retained_float, 30);
+    }
+
+    /* ═══════════════════════════════════════════════════════════════════════
+       THE GROSS-UP FLOAT — why the vault now holds more than it owes
+       ═══════════════════════════════════════════════════════════════════════
+       The accumulator vault pays reflections IN THE TAXED MINT, so the mint
+       taxes its own payouts and `claim_reflections` must withdraw
+       `grossup(owed)` to land `owed`. Crediting the WHOLE withheld fee to the
+       index made the vault hold exactly what it owed and not one unit more, so
+       `grossup` overdrew for any wallet whose share exceeded `1 − rate`.
+       Token-2022 refuses at its own debit check — BEFORE it computes the fee
+       and BEFORE it resolves this hook — so it presented as a bare 0x1.
+
+       `take_income` now credits `fee − fee_on_fee` and leaves `fee_on_fee`
+       behind. These specs prove that makes the gross-up fit, in units, for
+       EVERY holder share and EVERY admissible rate — not by assertion in a
+       comment. They are stated for the UNCAPPED schedule because that is the
+       only schedule `initialize` admits; see `schedule`. */
+
+    #[test]
+    fn the_sole_holder_claim_that_fails_today_now_fits_and_the_old_credit_is_why() {
+        let f = schedule(MAX_TAX_BPS);
+        let mut c = config();
+        // One taxed transfer of the fixture's whole supply, harvested.
+        let w = withheld(&f, BASE);
+        let vault = w.total;
+        assert_eq!((w.total, w.fee_on_fee, w.distributable()), (30_000_000, 900_000, 29_100_000));
+
+        // THE DEFECT, in units. Under the old rule the sole holder was owed the
+        // vault's entire balance, and the smallest gross that nets that is
+        // strictly larger — so the withdrawal could not be funded, ever.
+        assert!(
+            grossup(&f, w.total) > vault,
+            "crediting the whole fee owes {} but only {} is there to pay it",
+            grossup(&f, w.total),
+            vault
+        );
+
+        // THE FIX. Credit the distributable part and the gross-up fits exactly.
+        take_income(&mut c, &w).unwrap();
+        let due = owed(&c, BASE);
+        // The sole holder is owed the whole distributable part, less the index's
+        // own 2^-64 flooring — one unit here, and always in the VAULT'S favour,
+        // which is the direction that keeps the invariant.
+        assert_eq!(due, w.distributable() - 1, "the sole holder is owed the distributable part bar the dust");
+        assert!(due <= w.distributable(), "flooring can only ever leave more behind");
+        assert_eq!(grossup(&f, due), 29_999_999, "and the gross-up fits the vault, with a unit to spare");
+        assert!(grossup(&f, due) <= vault);
+        assert_eq!(c.retained_float, w.fee_on_fee, "the held-back sliver is named on chain");
+        assert_eq!(c.total_tax_collected, w.total, "the whole fee is still counted as collected");
+    }
+
+    #[test]
+    fn the_measured_validator_boundary_was_the_old_accountings_boundary_at_one_minus_the_rate() {
+        let f = schedule(MAX_TAX_BPS);
+        let vault = withheld(&f, BASE).total;
+        // Under the old rule a wallet's owed share WAS its share of the vault.
+        let old_owed = |ppm: u128| (vault as u128 * ppm / 1_000_000) as u64;
+        assert!(grossup(&f, old_owed(974_032)) > vault, "97.4032% of the pot failed on the validator");
+        assert!(grossup(&f, old_owed(966_696)) <= vault, "96.6696% succeeded on the validator");
+        // And the crossing is exactly `1 − rate`, which is what makes the
+        // measurement a consequence of the accounting rather than a coincidence.
+        assert!(grossup(&f, old_owed(970_000)) <= vault, "97% is the last share that fits");
+        assert!(grossup(&f, old_owed(970_001)) > vault, "and one part-per-million past it does not");
+    }
+
+    /// EXHAUSTIVE: every rate `initialize` admits × every holder share, to the
+    /// basis point. 301 × 10,001 = 3,011,301 cases, including share 0 and the
+    /// sole-holder case at 100% — which fails on every one of the 301 rates
+    /// under the old rule.
+    #[test]
+    fn the_grossup_always_fits_for_every_share_and_every_rate() {
+        // ⚠️ THE COVERAGE IS ASSERTED, NOT CLAIMED. A loop bound that silently
+        // collapsed (an `as` narrowing, a changed constant) would leave this
+        // spec passing on nothing at all, which is the worst kind of green.
+        let mut cases = 0u64;
+        let mut sole_holder_cases = 0u64;
+        for bps in 0..=MAX_TAX_BPS {
+            let f = schedule(bps);
+            let mut c = config();
+            c.tax_bps = bps;
+            let w = withheld(&f, BASE);
+            let vault = w.total;
+            take_income(&mut c, &w).unwrap();
+            // `holder` is built once per rate and reset per share: the three
+            // fields `checkpoint` reads are all that distinguish the cases.
+            let mut h = holder(&c, 0);
+            for share_bps in 0..=BPS {
+                h.tracked_balance = (BASE as u128 * share_bps as u128 / BPS as u128) as u64;
+                h.pending = 0;
+                h.acc_paid = 0;
+                checkpoint(&c, &mut h);
+                let g = grossup(&f, h.pending);
+                assert!(
+                    g <= vault,
+                    "bps {bps}, share {share_bps}: owed {} needs a gross of {g} but the vault holds {vault}",
+                    h.pending
+                );
+                cases += 1;
+                if share_bps == BPS {
+                    assert_eq!(h.tracked_balance, c.eligible_supply, "share 10,000 bps IS the sole holder");
+                    sole_holder_cases += 1;
+                }
+            }
+            assert_eq!(
+                c.retained_float,
+                w.fee_on_fee,
+                "bps {bps}: the float is the tax-on-the-tax and nothing else"
+            );
+        }
+        assert_eq!(cases, 301 * 10_001, "every rate 0..=300 bps × every share 0..=10,000 bps");
+        assert_eq!(sole_holder_cases, 301, "the sole holder — the case that fails today — on every rate");
+    }
+
+    /// The invariant is not a property of ONE fee: it survives an arbitrary
+    /// run of them, because `ceil` is superadditive (so the extension's fee is
+    /// subadditive) and the gross-up inherits that. Checked after EVERY event
+    /// at the worst share there is — the sole holder.
+    #[test]
+    fn the_grossup_fits_across_a_long_run_of_fees_not_only_one() {
+        for bps in [1u16, 2, 7, 33, 50, 100, 199, 250, 299, MAX_TAX_BPS] {
+            let f = schedule(bps);
+            let mut c = config();
+            c.tax_bps = bps;
+            let mut vault = 0u64;
+            let mut collected = 0u64;
+            let mut distributable = 0u64;
+            for amount in [1u64, 2, 3, 33, 34, 35, 99, 100, 101, 333, 1_000, 999_999, 1_000_000, BASE] {
+                let w = withheld(&f, amount);
+                vault += w.total;
+                collected += w.total;
+                distributable += w.distributable();
+                take_income(&mut c, &w).unwrap();
+                let due = owed(&c, BASE);
+                assert!(
+                    grossup(&f, due) <= vault,
+                    "bps {bps} after a fee on {amount}: owed {due} needs {} of {vault}",
+                    grossup(&f, due)
+                );
+            }
+            assert_eq!(c.total_tax_collected, collected, "bps {bps}: the whole fee is counted");
+            // THE AUDITABLE IDENTITY: the three stored figures add up, so an
+            // auditor holding only this account can separate designed float
+            // from anything else the vault might be carrying.
+            assert_eq!(
+                c.total_tax_collected - c.retained_float,
+                distributable,
+                "bps {bps}: collected − float is exactly what was distributable"
+            );
+            assert_eq!(c.undistributed_tax, 0, "bps {bps}: a holder was eligible throughout");
+        }
+    }
+
+    #[test]
+    fn a_fee_entirely_eaten_by_the_hold_back_still_releases_what_was_waiting() {
+        let f = schedule(MAX_TAX_BPS);
+        // A one-unit fee is wholly tax-on-the-tax: `ceil(1 × 300 / 10_000)` = 1.
+        assert_eq!(withheld(&f, 34).total, 2, "34 units move, 2 are withheld");
+        assert_eq!(fee_of(1).distributable(), 0, "a 1-unit fee distributes nothing");
+
+        let mut c = config();
+        c.eligible_supply = 0;
+        take_income(&mut c, &fee_of(500)).unwrap();
+        assert_eq!(c.undistributed_tax, 485);
+        c.eligible_supply = BASE;
+        take_income(&mut c, &fee_of(1)).unwrap();
+        assert_eq!(c.undistributed_tax, 0, "a zero-distributable fee must not strand what waited");
+        assert!(c.acc_per_share > 0, "the waiting 485 reached the index");
+        assert_eq!(c.retained_float, 16, "15 from the first fee, the whole of the second");
+    }
+
+    /// ⚠️ THE ONE BOUND THE FLOAT DOES NOT COVER, STATED RATHER THAN IMPLIED.
+    /// A claim's own payout fee is funded by the float and comes BACK to the
+    /// vault on the next harvest (`withdraw_withheld_to_vault`, permissionless).
+    /// Between harvests each claim costs `grossup(due)` rather than `due`, so
+    /// enough DUST claims in a row — where `ceil` rounding makes the payout fee
+    /// a large fraction of the claim — can outrun the float until someone
+    /// harvests. It is a liveness bound on unharvested dust claims, never a
+    /// shortfall in what is owed.
+    #[test]
+    fn the_float_funds_claims_between_harvests_and_the_dust_bound_is_named() {
+        let f = schedule(MAX_TAX_BPS);
+        let mut c = config();
+        let w = withheld(&f, 3_333);
+        assert_eq!((w.total, w.fee_on_fee, w.distributable()), (100, 3, 97));
+        let vault = w.total;
+        c.eligible_supply = 97;
+        take_income(&mut c, &w).unwrap();
+
+        // 97 wallets of one base unit each: every one of them is owed exactly 1.
+        let due = owed(&c, 1);
+        assert_eq!(due, 1);
+        let g = grossup(&f, due);
+        assert_eq!(g, 2, "a 1-unit claim costs 2 of vault and returns 1 on the next harvest");
+
+        // WITH a harvest after each claim the float is untouched: all 97 pay,
+        // and the vault ends holding exactly the float it started with.
+        let mut v = vault;
+        for _ in 0..97 {
+            v -= g;
+            v += f.calculate_fee(g).unwrap(); // the payout's own withheld fee, harvested back
+        }
+        assert_eq!(v, vault - 97, "97 claims drain exactly the 97 units owed");
+        assert_eq!(v, w.fee_on_fee, "and what is left is the float, to the unit");
+
+        // WITHOUT one, each claim costs the full gross and the 51st must wait.
+        let mut v = vault;
+        let mut paid = 0;
+        while v >= g {
+            v -= g;
+            paid += 1;
+        }
+        assert_eq!(paid, 50, "the 51st unharvested dust claim waits for a harvest, it is not lost");
     }
 }

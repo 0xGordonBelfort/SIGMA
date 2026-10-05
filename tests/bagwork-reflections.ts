@@ -65,6 +65,15 @@
  * 10. And a 10% outflow never consults the floor at all — the floor is the
  *     escape hatch, not a precondition for trading. That is why a claim (an
  *     inflow) needs no price at all, and why this file needs no venue pool.
+ * 11. THE HOLD-BACK — the last describe, and the one case every spec above
+ *     structurally could not reach. A SOLE HOLDER owning 100% of the eligible
+ *     supply claims for the FIRST time, which failed 100% of the time before
+ *     the founder's hold-back decision (2026-10-05); the harvest lag now
+ *     refuses BY NAME rather than as a bare Token-2022 0x1; and the threshold
+ *     walk the reproduction measured is driven again in its INVERTED form —
+ *     the gross-up fits at every share, with the band that used to fail
+ *     required to have been visited. See that describe's own header for what
+ *     was measured, what changed, and what it costs.
  *
  * Run: LOCALNET_PORT=18899 SKIP_BUILD=1 ./scripts/test-localnet.sh tests/bagwork-reflections.ts
  */
@@ -229,6 +238,10 @@ const FLOOR_SOL = 10_000_000_000; // mirrors sigma-bagwork::FLOOR_SOL
  */
 const FLOOR_SOL_IN_WHOLE_SOL = FLOOR_SOL / LAMPORTS_PER_SOL;
 
+/** Past SNIPE_FEE_WINDOW_SECONDS (3). See `deployFresh`. */
+const SNIPE_WINDOW_WAIT_MS = 4_200; // local — wall-clock, not a program constant
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 const keeper = Keypair.generate();
 /**
  * ⚠️ FOLLOW WHOEVER OWNS THE CONFIG, DO NOT ASSUME IT IS US.
@@ -244,7 +257,15 @@ const CREATOR = Keypair.generate();
 const ALICE = Keypair.generate();
 const BOB = Keypair.generate();
 const DAVE = Keypair.generate(); // enrolls, never buys
-const ACTORS = [CREATOR, ALICE, BOB, DAVE];
+/**
+ * THE SOLE HOLDER, AND THE WALLETS THAT WALK ITS SHARE BACK DOWN — the last
+ * describe's cast, on a launch of its own. See `THE HOLD-BACK` below for why a
+ * second launch is unavoidable: this file's main fixture funds TWO holders, and
+ * two holders is precisely the condition that hid the defect.
+ */
+const SOLO = Keypair.generate();
+const DILUTERS = [Keypair.generate(), Keypair.generate(), Keypair.generate()];
+const ACTORS = [CREATOR, ALICE, BOB, DAVE, SOLO, ...DILUTERS];
 
 const seed = (s: string) => Buffer.from(s);
 const pda = (seeds: (Buffer | Uint8Array)[], programId: PublicKey) =>
@@ -318,6 +339,23 @@ async function grossUpFor(m: PublicKey, due: bigint): Promise<bigint> {
     g += 1n;
   }
   throw new Error("binding: the gross-up correction did not converge");
+}
+
+/** The mint's LIVE transfer-fee rate in bps — read off chain, never TAX_BPS. */
+async function liveFeeBps(m: PublicKey): Promise<bigint> {
+  const info = await getMint(connection, m, "confirmed", TOKEN_2022_PROGRAM_ID);
+  const cfg = getTransferFeeConfig(info);
+  assert.isNotNull(cfg, "the launch mint must carry a TransferFeeConfig");
+  const { epoch } = await connection.getEpochInfo();
+  // `calculateEpochFee` picks the schedule for `epoch`; the rate has to be read
+  // off the SAME leg or a two-schedule mint would be measured against the wrong
+  // one. Both legs are the creator's rate on a mint this venue created.
+  const fee = cfg!;
+  const older = BigInt(fee.olderTransferFee.epoch);
+  const newer = BigInt(fee.newerTransferFee.epoch);
+  const leg = BigInt(epoch) >= newer ? fee.newerTransferFee : fee.olderTransferFee;
+  assert.isTrue(newer >= older, "binding: the newer schedule cannot predate the older one");
+  return BigInt(leg.transferFeeBasisPoints);
 }
 
 let mint: PublicKey;
@@ -482,6 +520,28 @@ async function fixture() {
   // and the floor is read only on an OUTFLOW past the 20% wall, so nothing here
   // touches sigma-dex at all — and with the registry deleted there is no longer
   // an authority-written account anywhere on the floor's path to set up.
+  await deployFresh(TAX_BPS);
+
+  // Two taxed buys, both well under the 20% wall on the outflow side (they are
+  // inflows to the buyers; the curve vault is a counterparty and never throttled).
+  await buy(ALICE, QUOTE_IN);
+  await buy(BOB, QUOTE_IN);
+}
+
+/**
+ * Create a fresh SOL-quoted Bagwork launch at `taxBps` and POINT THIS FILE'S
+ * MODULE-LEVEL `mint` AT IT. Returns the new mint.
+ *
+ * ⚠️ REASSIGNING `mint` IS DELIBERATE AND IS THIS REPO'S OWN PATTERN —
+ * tests/bagwork.ts's `deploy` does exactly this, so every helper keeps working
+ * on "the live launch" with no threading of a mint through twenty signatures.
+ * It is only sound because mocha runs describes in declaration order: the
+ * caller below is the `before` of the LAST describe in the file, so nothing
+ * that reads the earlier launch runs after it. Add a describe after that one
+ * and it inherits this launch, not the fixture's — which is why this note is
+ * here rather than in a commit message.
+ */
+async function deployFresh(taxBps: number): Promise<PublicKey> {
   const mintKp = Keypair.generate();
   const m = mintKp.publicKey;
   const mintLen = getMintLen([ExtensionType.TransferFeeConfig, ExtensionType.TransferHook]);
@@ -489,7 +549,7 @@ async function fixture() {
   const create = (launchpad.methods as any)
     // Four arguments: `stable_decimals` is GONE (the oracle fix dropped the
     // creator-supplied u8 — decimals are read off the quote mint on chain).
-    .createLaunchBagwork({ fairLaunch: {} }, Array(32).fill(0), 0, TAX_BPS)
+    .createLaunchBagwork({ fairLaunch: {} }, Array(32).fill(0), 0, taxBps)
     .accountsPartial({
       config: lpConfig(),
       market: marketPda(m),
@@ -519,7 +579,7 @@ async function fixture() {
         programId: TOKEN_2022_PROGRAM_ID,
       }),
       createInitializeTransferFeeConfigInstruction(
-        m, null, bagworkConfigPda(m), TAX_BPS, BigInt("18446744073709551615"), TOKEN_2022_PROGRAM_ID
+        m, null, bagworkConfigPda(m), taxBps, BigInt("18446744073709551615"), TOKEN_2022_PROGRAM_ID
       ),
       createInitializeTransferHookInstruction(m, PublicKey.default, bagwork.programId, TOKEN_2022_PROGRAM_ID),
       createInitializeMintInstruction(m, DECIMALS, marketPda(m), null, TOKEN_2022_PROGRAM_ID),
@@ -528,11 +588,50 @@ async function fixture() {
     [CREATOR, mintKp]
   );
   mint = m;
+  return m;
+}
 
-  // Two taxed buys, both well under the 20% wall on the outflow side (they are
-  // inflows to the buyers; the curve vault is a counterparty and never throttled).
-  await buy(ALICE, QUOTE_IN);
-  await buy(BOB, QUOTE_IN);
+/* ── the hold-back's three figures, read off chain ─────────────────────────── */
+/**
+ * What the accumulator vault can actually SPEND — the base `amount`, never the
+ * withheld slice.
+ *
+ * ⚠️ `withheld_amount` IS NOT SPENDABLE AND THAT DISTINCTION IS THE WHOLE OF
+ * MODE 1. Until the harvest crank runs, the tax sits inside the
+ * `TransferFeeAmount` extension of whichever accounts received the taxed
+ * transfers; `transfer_checked` reads only `amount`, so a vault that "holds"
+ * the whole tax by one reading holds nothing by the one that matters.
+ */
+async function vaultSpendable(): Promise<bigint> {
+  try {
+    const acct = await getAccount(connection, ata(mint, accumAuthPda(mint)), "confirmed", TOKEN_2022_PROGRAM_ID);
+    return acct.amount;
+  } catch {
+    return 0n;
+  }
+}
+/**
+ * The three stored figures and the one derived from them.
+ *
+ * `credited` is what `acc_per_share` was ever given:
+ * `total_tax_collected − retained_float − undistributed_tax`. That identity is
+ * the auditable one `take_income`'s docblock states, and the Rust unit tests
+ * assert it directly; here it is the quantity every assertion below is stated
+ * against, so a regression in the hold-back shows up as an arithmetic failure
+ * rather than as a mysterious `0x1`.
+ */
+async function accounting(): Promise<{ collected: bigint; float: bigint; waiting: bigint; credited: bigint }> {
+  const c = await bwAccount.bagworkConfig.fetch(bagworkConfigPda(mint));
+  const collected = big(c.totalTaxCollected);
+  const float = big(c.retainedFloat);
+  const waiting = big(c.undistributedTax);
+  return { collected, float, waiting, credited: collected - float - waiting };
+}
+/** Everything every actor is collectively owed right now. */
+async function totalOwed(): Promise<bigint> {
+  let t = 0n;
+  for (const a of ACTORS) t += await claimable(a);
+  return t;
 }
 
 /* ⚠️ THE FIXTURE IS SCOPED, NOT ROOT-LEVEL. A root `before` that throws aborts
@@ -606,10 +705,51 @@ describe("claim_reflections — the core Bagwork mechanic, on chain", () => {
     gross = await grossUpFor(mint, due);
     const fee = await liveFee(mint, gross);
     assert.equal(gross - fee, due, "the minimal gross-up nets EXACTLY the amount due, never more");
-    assert.isTrue(vaultBefore >= gross, "binding: the accumulator vault must hold the gross");
     // And it really is a gross-up, not a no-op: a nonzero tax withholds.
     assert.isTrue(fee > 0n, "binding: at 250 bps the payout is taxed, so the gross exceeds the net");
     assert.isTrue(gross > due, "the gross strictly exceeds the net at a nonzero rate");
+
+    // ⚠️ "THE VAULT HOLDS THE GROSS" IS AN OUTCOME OF THE HOLD-BACK, NOT A
+    //    PRECONDITION OF THIS SPEC — AND IT USED TO BE WRITTEN THE OTHER WAY.
+    // The line here was `assert.isTrue(vaultBefore >= gross, "binding: …")`,
+    // which is a `binding:` marking: "if this fails the FIXTURE is wrong".
+    // It was not the fixture. A vault credited the WHOLE withheld fee held
+    // EXACTLY what it owed, so `grossup(owed)` overdrew it for any wallet whose
+    // share of the pot exceeded `1 − rate`; ALICE is at ~75% here only because
+    // this fixture funds TWO holders equally, and the marking turned the
+    // concentration that hid the defect into an assumption of the spec. The
+    // hold-back makes it a CONSEQUENCE: `take_income` credits the index
+    // `fee − fee_on_fee`, so what holders are COLLECTIVELY owed is by
+    // construction a net a transfer of the vault's balance can deliver. Stated
+    // collectively below, which is strictly stronger than stating it for ALICE.
+    const owedAll = await totalOwed();
+    const acct = await accounting();
+    assert.isTrue(owedAll >= due, "binding: the collective owed must include ALICE's own");
+    assert.isTrue(
+      vaultBefore >= (await grossUpFor(mint, owedAll)),
+      `the hold-back's invariant, collectively: a harvested vault funds the gross-up of EVERYTHING owed ` +
+        `(vault ${vaultBefore}, owed ${owedAll}, retained_float ${acct.float})`
+    );
+    assert.isTrue(acct.float > 0n, "and the reason is named on chain: the tax-on-the-tax was held back");
+    assert.isTrue(
+      owedAll <= acct.credited,
+      `nobody can be owed more than was credited (owed ${owedAll}, credited ${acct.credited})`
+    );
+    assert.equal(acct.waiting, 0n, "an eligible holder existed from the first buy: nothing is parked");
+    // ⚠️ AND THE SURPLUS IS MEASURED, NOT INFERRED — THIS IS THE INVERTED FORM
+    //    OF THE REPRODUCTION'S OWN INVARIANT. The scratch reproduction asserted
+    //    `pot − totalOwed < 10` on a fully harvested vault: the only slack was
+    //    the index's 2^-64 flooring dust, which is exactly why `grossup` had
+    //    nothing to draw on. The same difference is now AT LEAST the hold-back.
+    assert.equal(
+      vaultBefore, acct.collected,
+      "a fully harvested vault, before any claim, holds every fee ever withheld"
+    );
+    assert.isTrue(
+      vaultBefore - owedAll >= acct.float,
+      `the surplus over what is owed IS the hold-back, not dust ` +
+        `(vault ${vaultBefore}, owed ${owedAll}, retained_float ${acct.float})`
+    );
 
     const cfgBefore = await bwAccount.bagworkConfig.fetch(bagworkConfigPda(mint));
     taxBefore = big(cfgBefore.totalTaxCollected);
@@ -851,6 +991,348 @@ describe("the floor on a SOL-quoted launch — priced against the program's own 
       c.floorStatus,
       floorStatusCode("Priced"),
       "FloorStatus::Priced — the floor was consulted and the reading was usable"
+    );
+  });
+});
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   THE HOLD-BACK — THE SOLE HOLDER'S FIRST CLAIM, AND THE THRESHOLD WALK
+   ═══════════════════════════════════════════════════════════════════════════
+   ⚠️ THESE SPECS WERE A SCRATCH FILE, AND THAT IS WHY THEY ARE HERE.
+   The founder asked for the near-100% holder failure to be REPRODUCED before
+   anything was fixed. It was — in `.anchor/repro-claim-99pct.ts`, which is
+   gitignored, ran once, and would have taken the only evidence of the defect
+   with it. This describe is that reproduction promoted into the committed
+   suite, with every assertion turned the right way round for the fixed
+   program: what the scratch file asserted MUST FAIL, these assert MUST PASS,
+   and the figures the old accounting failed at are reconstructed from chain
+   data so the band is still visibly covered.
+
+   ── WHAT WAS MEASURED, AND WHAT IT MEANT ──
+   The accumulator vault pays reflections IN THE TAXED MINT, so the mint taxes
+   its own payouts and `claim_reflections` withdraws `grossup(owed)` to land
+   `owed`. `take_income` used to credit the WHOLE withheld fee to
+   `acc_per_share`, which made a fully-harvested vault hold EXACTLY the sum of
+   what it owed and not one unit more — the scratch file measured
+   `pot − totalOwed < 10`, all of it 2^-64 flooring dust. So the withdrawal
+   overdrew for any wallet whose share of the pot exceeded `1 − rate`, and
+   Token-2022 refused at its own debit check, BEFORE computing the fee and
+   BEFORE resolving the hook: a bare `0x1` with no hook frame in the logs,
+   which is why the hook was the wrong suspect for as long as it was. At
+   300 bps the measured crossing was 97.4032% failing / 96.6696% succeeding,
+   and the SOLE HOLDER — share 100% — failed every single time, on the first
+   claim, with no second holder to fund the tax on its own tax.
+
+   ── WHAT CHANGED, AND WHAT IT COSTS ──
+   `take_income` now credits `fee − fee_on_fee` and leaves `fee_on_fee` in the
+   vault as `BagworkConfig.retained_float`. That makes `vault >= grossup(owed)`
+   an invariant of the ACCOUNTING rather than a fact about holder
+   concentration. The cost is real and chosen: holders receive the tax LESS the
+   tax-on-the-tax, which is permanent working float rather than a leak —
+   it is what makes every claim payable. ⚠️ NO PERCENTAGE IS TYPED ANYWHERE
+   BELOW. The rate is read off the mint's live schedule (`liveFeeBps`) and the
+   float is read off the config, because the figure is a CONSEQUENCE of the fee
+   schedule and freezing "97%" into a spec would outlive the schedule it
+   describes.
+
+   ── WHY A LAUNCH OF ITS OWN ──
+   This file's main fixture funds TWO HOLDERS EQUALLY, which puts ALICE at
+   ~75% of the pot — comfortably under `1 − rate`, which is exactly why every
+   spec above passed against the broken program. Two holders is the condition
+   that HID the defect, so reproducing it needs one holder and therefore a
+   second launch. `deployFresh` repoints the module-level `mint`; this is the
+   LAST describe in the file for that reason. */
+describe("the hold-back — a sole holder's first claim, and the gross-up at every share", () => {
+  /** sigma-bagwork's ceiling: the worst case for the gross-up, and the rate the scratch reproduction ran at. */
+  const WORST_TAX_BPS = 300; // mirrors sigma-bagwork::MAX_TAX_BPS
+  /** The sole holder's one buy. A fixture size, not a product number. */
+  const SOLO_IN = BigInt(LAMPORTS_PER_SOL); // local — one SOL, a fixture size
+  /**
+   * The diluters' buys, as FRACTIONS of `SOLO_IN` — chosen so the walk steps
+   * across `1 − rate` rather than jumping over it: the first is small enough
+   * to leave SOLO above the old crossing, the last large enough to put it well
+   * below. Divisors, not lamport figures, so one literal sets the scale.
+   */
+  const DILUTION_DIVISORS = [50n, 8n, 1n]; // local — fixture sizes, see above
+
+  /** The live rate, and the share above which the OLD accounting could not pay. */
+  let rateBps = 0n;
+  let thresholdBps = 0n;
+  /** The shares the walk actually visited, in bps of total owed. */
+  const sharesSeen: bigint[] = [];
+
+  before(async () => {
+    await deployFresh(WORST_TAX_BPS);
+    // ⚠️ PAST THE SNIPE WINDOW BEFORE THE ONLY BUY. S1 charges a decaying fee
+    // on the first SNIPE_FEE_WINDOW_SECONDS of a market — 9,900 bps at the
+    // open — cut from the gross BEFORE the curve sees it. A 99% cut buys
+    // almost no tokens, so almost no tax, and the specs below would be
+    // measuring rounding rather than the hold-back. The fixture above does not
+    // wait because nothing in it compares one launch's tax to another's; these
+    // specs state the sole holder's share to the basis point, so they do.
+    await sleep(SNIPE_WINDOW_WAIT_MS);
+    await buy(SOLO, SOLO_IN);
+    rateBps = await liveFeeBps(mint);
+    assert.equal(rateBps, BigInt(WORST_TAX_BPS), "binding: the launch must carry the rate it was created with");
+    // `1 − rate`, in bps. THE OLD CROSSING, DERIVED FROM THE LIVE SCHEDULE —
+    // not 97%, not 9_700, and not this file's TAX_BPS.
+    thresholdBps = BPS - rateBps;
+  });
+
+  /**
+   * What SOLO WOULD have been owed under the old whole-fee credit, at the same
+   * proportions — a RECONSTRUCTION from chain data, labelled as one.
+   *
+   * The index is linear in what it is given, so crediting the whole fee instead
+   * of `fee − fee_on_fee` scales every holder's entitlement by
+   * `collected / credited`. The vault's balance is unaffected by the choice
+   * (every fee reaches it either way), so this is the one counterfactual the
+   * fixed program's own accounts are enough to compute.
+   */
+  async function owedUnderTheOldCredit(owed: bigint): Promise<bigint> {
+    const { collected, credited } = await accounting();
+    assert.isTrue(credited > 0n, "binding: nothing credited, so there is nothing to rescale");
+    return (owed * collected) / credited;
+  }
+
+  it("MODE 1 — a claim before the harvest crank runs is refused BY NAME, not as a bare Token-2022 0x1", async () => {
+    // ⚠️ THE LAG IS MEASURED FIRST, SO THE REFUSAL IS ABOUT SOMETHING.
+    // Every unit of tax from SOLO's buy is sitting as `withheld_amount` inside
+    // SOLO's own token account; the vault's SPENDABLE balance is zero. Withheld
+    // is not spendable — `transfer_checked` reads only the base `amount` — so a
+    // vault that "holds" the whole tax by one reading holds nothing by the one
+    // that matters.
+    const owed = await claimable(SOLO);
+    assert.isTrue(owed > 0n, "binding: SOLO's own buy must have accrued to SOLO");
+    assert.equal(await vaultSpendable(), 0n, "nothing has been harvested yet: the vault can spend nothing");
+    assert.isTrue(
+      (await withheld(mint, SOLO.publicKey)) > 0n,
+      "and the tax is real, it is just un-harvested: it sits inside the buyer's own account"
+    );
+    const balBefore = await bal(mint, SOLO.publicKey);
+
+    let err = "";
+    try {
+      await send([await claimIx(SOLO)], [SOLO]);
+      assert.fail("a claim against an un-harvested vault must be refused");
+    } catch (e: any) {
+      err = JSON.stringify(e?.logs ?? []) + String(e?.message ?? e);
+    }
+    // THE WHOLE POINT OF THE NEW VARIANT: the failure NAMES the crank. Before
+    // it, this was Token-2022's own `insufficient funds` raised one CPI deeper,
+    // which told a holder neither which account was short nor what to run.
+    assert.match(err, /BagworkAccumulatorShort/, `expected BagworkAccumulatorShort, got: ${err.slice(0, 900)}`);
+    // And the refusal is atomic: `settle_claim` zeroes the row BEFORE the pot
+    // is checked, so a non-atomic refusal would destroy the entitlement it
+    // declined to pay.
+    assert.equal(await claimable(SOLO), owed, "the row is untouched: the entitlement survives the refusal");
+    assert.equal(await bal(mint, SOLO.publicKey), balBefore, "and nothing moved");
+    assert.equal(await vaultSpendable(), 0n, "the vault is still empty: no partial payout was attempted");
+  });
+
+  it("the SOLE HOLDER, owning 100% of the eligible supply, claims on the FIRST attempt — the case that failed every time", async () => {
+    // ── THE FIXTURE IS THE DEFECT'S OWN CONDITION, ASSERTED NOT ASSUMED ──
+    const row = await bwAccount.holderState.fetch(holderPda(mint, SOLO.publicKey));
+    assert.equal(
+      big(row.trackedBalance),
+      big((await bwAccount.bagworkConfig.fetch(bagworkConfigPda(mint))).eligibleSupply),
+      "SOLO IS the eligible supply: one holder, share exactly 100%"
+    );
+    assert.isFalse(row.disqualified, "SOLO made no outflow: still eligible");
+    for (const other of [ALICE, BOB, DAVE, ...DILUTERS]) {
+      assert.equal(await claimable(other), 0n, "binding: nobody else holds a bag on this launch");
+    }
+
+    await sweepToVault();
+    const vault = await vaultSpendable();
+    const acct = await accounting();
+    const owed = await claimable(SOLO);
+    const all = await totalOwed();
+    assert.equal(owed, all, "the sole holder is owed everything there is to be owed");
+    assert.isTrue(owed > 0n, "binding: nothing to claim");
+
+    // THE SHARE IS IN THE BAND THE OLD ACCOUNTING COULD NOT PAY. 100% is above
+    // `1 − rate` for every non-zero rate, which is why this case failed on all
+    // 300 of them and why it is the one the founder asked to see first.
+    const share = (owed * BPS) / all;
+    assert.equal(share, BPS, "share is exactly 100% of what is owed");
+    assert.isTrue(
+      share > thresholdBps,
+      `binding: 100% must exceed the old crossing 1 − rate (${thresholdBps} bps at ${rateBps} bps of tax)`
+    );
+    sharesSeen.push(share);
+
+    // ── THE DEFECT, RECONSTRUCTED IN UNITS FROM THIS LAUNCH'S OWN ACCOUNTS ──
+    // Under the whole-fee credit SOLO would have been owed the vault's entire
+    // balance, and the smallest gross that nets that is strictly larger. This
+    // is the arithmetic the scratch reproduction watched fail on chain.
+    const oldOwed = await owedUnderTheOldCredit(owed);
+    // Every unit collected, bar the index's flooring dust rescaled — this is a
+    // RECONSTRUCTION of a credit the deployed program no longer makes, so it is
+    // bounded rather than asserted to the unit. The dust is `credited − owed`
+    // (units, checked below), and rescaling it by `collected/credited` cannot
+    // turn it into a slice.
+    assert.isTrue(oldOwed <= acct.collected, "the reconstruction cannot exceed what was collected");
+    assert.isTrue(
+      acct.collected - oldOwed < 10n,
+      `under the old rule the sole holder was owed every unit collected bar dust ` +
+        `(reconstructed ${oldOwed}, collected ${acct.collected})`
+    );
+    assert.isTrue(
+      (await grossUpFor(mint, oldOwed)) > vault,
+      `the old credit owes ${oldOwed}, needs a gross of ${await grossUpFor(mint, oldOwed)}, and the vault holds ${vault}`
+    );
+
+    // ── AND THE FIX, IN THE SAME UNITS ──
+    const gross = await grossUpFor(mint, owed);
+    assert.isTrue(
+      gross <= vault,
+      `the gross-up must FIT: owed ${owed} needs ${gross}, vault holds ${vault}, retained_float ${acct.float}`
+    );
+    assert.isTrue(acct.float > 0n, "and the reason is on chain, in a field, not in a comment");
+    // The auditable identity, against a MEASURED vault rather than against
+    // itself: a fully-harvested vault with nothing yet claimed holds every unit
+    // the hook ever counted, and `collected − float − waiting` is the part of
+    // it the index was given. Both halves are read off chain.
+    assert.equal(vault, acct.collected, "a harvested, unclaimed vault holds every unit ever withheld");
+    assert.equal(acct.waiting, 0n, "SOLO was eligible from its own buy: nothing was ever parked");
+    // ⚠️ AND THIS IS THE SCRATCH FILE'S `pot − totalOwed < 10` MOVED TO WHERE IT
+    // IS ACTUALLY TRUE. The old rule made that difference the VAULT's entire
+    // slack, which is why there was nothing to gross up with. It is a property
+    // of the INDEX's 2^-64 flooring, and nothing else — so it belongs between
+    // `credited` and `owed`, where it is units, and always in the vault's favour.
+    assert.isTrue(acct.credited >= owed, "the index only ever floors: credited is never less than owed");
+    assert.isTrue(
+      acct.credited - owed < 10n,
+      `the flooring dust is units, not a slice (credited ${acct.credited}, owed ${owed})`
+    );
+    assert.equal(
+      vault - owed,
+      acct.float + (acct.credited - owed),
+      "so the vault's whole surplus over the sole holder is the hold-back plus that dust"
+    );
+
+    const balBefore = await bal(mint, SOLO.publicKey);
+    await send([await claimIx(SOLO)], [SOLO]);
+    const netted = (await bal(mint, SOLO.publicKey)) - balBefore;
+    assert.equal(netted, owed, "the sole holder nets EXACTLY what was due, on the first attempt");
+    assert.equal(await claimable(SOLO), 0n, "and the row is drained");
+    assert.equal(
+      vault - (await vaultSpendable()),
+      gross,
+      "the vault parted with exactly the gross — the hold-back is what funded the difference"
+    );
+    // The hold-back is NOT spent by paying a claim: it is working float, so it
+    // is still there afterwards, and `total_tax_collected` did not move either
+    // (a claim's own withheld fee is not income).
+    const after = await accounting();
+    assert.equal(after.float, acct.float, "the float is not consumed by a claim: it is permanent working float");
+    assert.equal(after.collected, acct.collected, "and a payout is the tax's destination, not a taxed movement");
+  });
+
+  it("THE THRESHOLD WALK, INVERTED — the gross-up fits at EVERY share, the formerly-failing band included", async () => {
+    // ⚠️ WHAT THE SCRATCH FILE ASSERTED, AND WHY THE SIGN FLIPS.
+    // It pinned two equalities per round:
+    //     assert.equal(threw, gross > pot)
+    //     assert.equal(gross > pot, share > 1 − rate)
+    // i.e. the claim failed exactly while the gross-up overdrew the pot, and
+    // that was exactly while the holder's share of the pot exceeded `1 − rate`
+    // (measured at 300 bps: 97.4032% failed, 96.6696% succeeded). Both are
+    // statements about a defect, so neither can survive the fix. The inverted
+    // form is the one assertion that remains true and is worth having: the
+    // gross-up fits at EVERY share, and the walk is required to VISIT the band
+    // that used to fail — otherwise it would be green on nothing.
+    let failures = 0;
+    const log: string[] = [];
+    for (const [i, divisor] of DILUTION_DIVISORS.entries()) {
+      const d = DILUTERS[i];
+      await buy(d, SOLO_IN / divisor);
+      await sweepToVault();
+
+      const vault = await vaultSpendable();
+      const acct = await accounting();
+      const owed = await claimable(SOLO);
+      const all = await totalOwed();
+      assert.isTrue(owed > 0n, `binding: SOLO must accrue from the 1/${divisor} diluter's tax`);
+      const share = (owed * BPS) / all;
+      sharesSeen.push(share);
+
+      // THE INVARIANT, ROUND BY ROUND. The surplus over everything owed is at
+      // least the hold-back — the inversion of the scratch file's
+      // `pot − totalOwed < 10`.
+      assert.isTrue(
+        vault - all >= acct.float,
+        `1/${divisor}: the vault's surplus over all owed must be at least the float ` +
+          `(vault ${vault}, owed ${all}, float ${acct.float})`
+      );
+      const gross = await grossUpFor(mint, owed);
+      const fits = gross <= vault;
+      assert.isTrue(fits, `1/${divisor}: owed ${owed} at share ${share} bps needs ${gross}, vault holds ${vault}`);
+
+      // THE OLD RULE'S COUNTERFACTUAL, LOGGED RATHER THAN ASSERTED — AND THE
+      // REASON IT IS ONLY LOGGED IS WORTH STATING, BECAUSE THE LOG WILL OFTEN
+      // SAY "fitted" HERE AND THAT IS NOT THE FIX FAILING TO MATTER.
+      // After a claim the vault keeps the float from EVERY earlier round while
+      // the pot of outstanding entitlement has been drained, so a later round's
+      // small accrual is easy to gross up even at a high share. The decisive
+      // counterfactual is the FIRST claim against an undrained pot, which is
+      // the sole-holder spec above and is asserted there. What this walk is for
+      // is the invariant and the band — that the gross-up fits at every share
+      // the walk visits, the formerly-failing ones included.
+      const oldOwed = await owedUnderTheOldCredit(owed);
+      const oldOverdrew = (await grossUpFor(mint, oldOwed)) > vault;
+      const balBefore = await bal(mint, SOLO.publicKey);
+      let threw = false;
+      try {
+        await send([await claimIx(SOLO)], [SOLO]);
+      } catch {
+        threw = true;
+        failures += 1;
+      }
+      assert.isFalse(threw, `1/${divisor}: the claim must land at share ${share} bps`);
+      assert.equal((await bal(mint, SOLO.publicKey)) - balBefore, owed, `1/${divisor}: netted exactly what was due`);
+      log.push(
+        `      1/${divisor}: share ${share} bps (1−rate = ${thresholdBps})  gross ${gross}  vault ${vault}  ` +
+          `FITS, and the old credit would have ${oldOverdrew ? "OVERDRAWN" : "fitted"}`
+      );
+    }
+    console.log(`\n      the walk, inverted — every share pays:\n${log.join("\n")}`);
+    assert.equal(failures, 0, "no share fails: that is the whole of the inversion");
+
+    // ── THE TEETH: THE WALK IS REQUIRED TO HAVE CROSSED THE OLD BOUNDARY ──
+    // Without these two, a walk that only ever visited safe shares would pass
+    // while covering nothing — the green-on-nothing failure the sole-holder
+    // spec above exists to rule out and this one has to rule out too.
+    const above = sharesSeen.filter((s) => s > thresholdBps);
+    const below = sharesSeen.filter((s) => s <= thresholdBps);
+    assert.isTrue(
+      above.length > 0,
+      `binding: the walk visited no share above 1 − rate (${thresholdBps} bps), so it covered none of the defect: ${sharesSeen.join(", ")}`
+    );
+    assert.isTrue(
+      below.length > 0,
+      `binding: the walk never came back below 1 − rate (${thresholdBps} bps), so it is a point and not a walk: ${sharesSeen.join(", ")}`
+    );
+    assert.isTrue(
+      sharesSeen.includes(BPS),
+      "binding: and 100% — the sole holder, the worst share there is — must be one of the visited points"
+    );
+
+    // THE SMALL HOLDER SUCCEEDED EVEN BEFORE THE FIX (the scratch file's spec
+    // E), and still does. Asserted so the fix is seen to have changed the
+    // failing case WITHOUT changing the one that worked.
+    const small = DILUTERS[0];
+    const smallOwed = await claimable(small);
+    assert.isTrue(
+      smallOwed > 0n,
+      "binding: the 1/50 diluter held a bag through two later taxed buys and must be owed something"
+    );
+    const smallBefore = await bal(mint, small.publicKey);
+    await send([await claimIx(small)], [small]);
+    assert.equal(
+      (await bal(mint, small.publicKey)) - smallBefore,
+      smallOwed,
+      "the smallest holder nets exactly what was due, exactly as it always did"
     );
   });
 });

@@ -35,13 +35,50 @@ pub struct BagworkConfig {
     // ── The accumulator ──
     pub acc_per_share: u128,
     pub eligible_supply: u64,
-    /// Cumulative tax ever counted as the accumulator's income, in base units.
-    /// Monotone; unchanged by claims.
+    /// Cumulative tax ever WITHHELD and counted here, in base units — the whole
+    /// fee of every taxed movement, including the slice held back as gross-up
+    /// float. Monotone; unchanged by claims.
+    ///
+    /// ⚠️ NOT THE SAME AS WHAT HOLDERS WERE CREDITED. The hold-back
+    /// (`retained_float`) is counted here and never distributed, so the figure
+    /// credited to `acc_per_share` is
+    /// `total_tax_collected − retained_float − undistributed_tax`.
     pub total_tax_collected: u64,
     /// Tax counted while no wallet was eligible; folded in at the next
-    /// distribution with a recipient rather than stranded.
+    /// distribution with a recipient rather than stranded. Net of the
+    /// hold-back: only distributable tax ever waits here.
     pub undistributed_tax: u64,
     pub bump: u8,
+    // ── The gross-up float (appended 2026-10-05) ──
+    /// Cumulative tax-on-the-tax HELD BACK from `acc_per_share`, in base units.
+    /// Monotone, never spent, and the reason the accumulator vault holds MORE
+    /// than the sum of pending entitlements.
+    ///
+    /// ⚠️ WHY A FIELD AND NOT A COMMENT. The vault pays claims in the taxed
+    /// mint, so a claim must be GROSSED UP (`claim_reflections`) to land what
+    /// is owed — and a vault holding exactly what it owes cannot fund the
+    /// gross-up. `take_income` therefore credits only `fee − fee_on_fee` and
+    /// leaves `fee_on_fee` behind, which makes `vault >= grossup(owed)` an
+    /// invariant instead of a hope (see `WithheldFee` in lib.rs). The surplus
+    /// that creates is DESIGNED, and without this field it would not be
+    /// DERIVABLE: no event records per-transfer income, so an auditor holding
+    /// only the vault balance and this account could not tell designed float
+    /// from an unharvested fee, a stray donation, or a leak. Those readings
+    /// have opposite consequences, so the number is stored rather than
+    /// reconstructed.
+    ///
+    /// The identity to audit a fully-harvested vault against:
+    ///   `vault == retained_float + undistributed_tax + Σ pending entitlements
+    ///             + per-share flooring dust`
+    /// and the dust is always in the vault's favour.
+    ///
+    /// ⚠️ APPENDED AT THE END, AFTER `bump`, ON PURPOSE. Borsh reads fields in
+    /// declaration order, so an append is the only layout change that is safe
+    /// even for an account that already exists. No `BagworkConfig` exists today
+    /// (no Bagwork mint has been created), so the position costs nothing — and
+    /// this program is OUTSIDE the §B parity gate, so nothing but discipline
+    /// would have caught a mid-struct insert. Taking the safe form was free.
+    pub retained_float: u64,
 }
 
 /// Why the floor could — or could not — value a bag, recorded on the config and

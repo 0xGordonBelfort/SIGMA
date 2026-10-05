@@ -93,6 +93,20 @@
  *     8-decimal mint (an equity pair's) are REFUSED AT CREATION by
  *     `init_quote_config`'s `QuoteScaleUnsupported`, so neither can even reach
  *     the hook — and the launch stays SOL-quoted, governed by the one floor.
+ *
+ * ── AND THE CREATION-TIME REFUSAL THAT CLOSES THAT FIRST HALF (2026-10-05) ──
+ * The first bullet above is a measured TRAP, not a feature: a Bagwork launch
+ * quoted in a 9-decimal mint is creatable today and is walled at every size for
+ * the life of the launch, and nothing said so at creation. The founder's
+ * decision was to refuse it where a launch is DENOMINATED — scoped to Bagwork,
+ * never a blanket refusal on `init_quote_config`, because §4.6's floor only
+ * matters where there is a wall to lift and a plain quote market has none. The
+ * four `test_creation_…` specs below drive all of it: the refusal by name, the
+ * scale gate still winning where it has a narrower answer, a PLAIN quote market
+ * still being created (the point of the scoping, driven here rather than
+ * inferred from other files staying green), the other ordering being
+ * unreachable, and — labelled as a LIMIT rather than as behaviour — the guard
+ * being omittable, which today every caller is.
  * Both halves are pinned against `floor_decide` itself in
  * programs/sigma-bagwork/src/lib.rs `mod tests` as well
  * (`a_non_sol_quote_asset_can_never_lift_the_wall_at_any_size`,
@@ -126,6 +140,7 @@ import {
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
   addExtraAccountMetasForExecute,
+  calculateEpochFee,
   createAssociatedTokenAccountIdempotent,
   createAssociatedTokenAccountIdempotentInstruction,
   createInitializeMintInstruction,
@@ -136,7 +151,9 @@ import {
   createTransferCheckedWithTransferHookInstruction,
   getAccount,
   getAssociatedTokenAddressSync,
+  getMint,
   getMintLen,
+  getTransferFeeConfig,
   harvestWithheldTokensToMint,
 } from "@solana/spl-token";
 import { assert } from "chai";
@@ -563,20 +580,107 @@ async function tryDeploy(taxBps: number) {
  * switching denomination mid-curve would reinterpret 30_000_000_000 lamports
  * as 30_000_000_000 quote base units: a 100,000x revaluation of a live market.
  */
-async function initQuoteConfigError(quoteMint: PublicKey): Promise<Attempt> {
+/**
+ * ⚠️ `opts.nameLaunchMint` PUTS THE LAUNCH MINT IN THE REMAINING ACCOUNTS, AND
+ * THAT IS THE ONLY WAY THE BAGWORK REFUSAL CAN BE REACHED.
+ * `InitQuoteConfig` does NOT name the launch mint and cannot be made to: that
+ * instruction is live at the deployed commit, so verify-deployed-idl-parity §B
+ * freezes its account list and an appended slot would break every deployed
+ * caller. "Is this a Bagwork launch" is a fact of the MINT's TransferHook
+ * extension, so `refuse_unfloored_bagwork_quote` reads the mint out of the
+ * REMAINING accounts — the same route `refuse_gold_mint_if_passed` already
+ * takes in this very instruction, and the one tests/gold.ts uses to drive
+ * `GoldQuoteMarketUnsupported`. Default `false`, because that is what every
+ * caller in this repo does today; see the spec that measures the consequence.
+ */
+async function initQuoteConfigError(
+  quoteMint: PublicKey,
+  opts: { launchMint?: PublicKey; creator?: Keypair; nameLaunchMint?: boolean } = {}
+): Promise<Attempt> {
+  const m = opts.launchMint ?? mint;
+  const creator = opts.creator ?? CREATOR;
   try {
     await (launchpad.methods as any)
       .initQuoteConfig()
       .accountsPartial({
-        market: marketPda(mint),
+        market: marketPda(m),
         quoteMint,
-        quoteConfig: quoteConfigPda(mint),
-        quoteVault: quoteVaultPda(mint),
-        bigRedQuoteVault: bigRedQuoteVaultPda(mint),
-        bigRedVault: bigRedVaultPda(mint),
-        creator: CREATOR.publicKey,
+        quoteConfig: quoteConfigPda(m),
+        quoteVault: quoteVaultPda(m),
+        bigRedQuoteVault: bigRedQuoteVaultPda(m),
+        bigRedVault: bigRedVaultPda(m),
+        creator: creator.publicKey,
         quoteTokenProgram: TOKEN_PROGRAM_ID,
         systemProgram: SystemProgram.programId,
+      })
+      .remainingAccounts(
+        opts.nameLaunchMint ? [{ pubkey: m, isSigner: false, isWritable: false }] : []
+      )
+      .signers([creator])
+      .rpc();
+    return { ok: true, err: "" };
+  } catch (e: any) {
+    return { ok: false, err: errText(e) };
+  }
+}
+
+/**
+ * A PLAIN, NON-BAGWORK launch — a legacy-SPL mint with no transfer hook and no
+ * transfer fee, created through `create_launch`.
+ *
+ * ⚠️ IT EXISTS FOR ONE SPEC AND THAT SPEC IS THE POINT OF THE WHOLE DESIGN.
+ * The founder's decision was to refuse a BAGWORK launch on an unfloored quote,
+ * NOT to blanket-refuse `init_quote_config`: §4.6's floor only matters where
+ * there is a 20% hard wall to lift, and a plain quote market has no wall at
+ * all. A blanket refusal would have deleted the quote-market feature and taken
+ * seventeen passing specs in tests/big-red.ts, tests/gold.ts and
+ * tests/launch-referral.ts with it. This helper lets the companion spec prove
+ * the scoping ON CHAIN, in this file, rather than relying on those files still
+ * being green somewhere else.
+ */
+async function createPlainLaunch(creator: Keypair): Promise<PublicKey> {
+  const mintKp = Keypair.generate();
+  await (launchpad.methods as any)
+    .createLaunch({ fairLaunch: {} }, Array(32).fill(0), 0)
+    .accountsPartial({
+      config: lpConfig(),
+      market: marketPda(mintKp.publicKey),
+      mint: mintKp.publicKey,
+      vaultToken: vaultTokenPda(mintKp.publicKey),
+      vault: vaultAuthPda(mintKp.publicKey),
+      creator: creator.publicKey,
+      bigRedState: bigRedStatePda(mintKp.publicKey),
+      tokenProgram: TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+      rent: SYSVAR_RENT_PUBKEY,
+    })
+    .signers([creator, mintKp])
+    .rpc();
+  return mintKp.publicKey;
+}
+
+/** `create_launch_bagwork` on an EXISTING market — the attempt, so a spec can name the refusal. */
+async function createLaunchBagworkOnExistingMarket(m: PublicKey, taxBps: number): Promise<Attempt> {
+  try {
+    await (launchpad.methods as any)
+      .createLaunchBagwork({ fairLaunch: {} }, Array(32).fill(0), 0, taxBps)
+      .accountsPartial({
+        config: lpConfig(),
+        market: marketPda(m),
+        mint: m,
+        vaultToken: vaultTokenPda(m),
+        vault: vaultAuthPda(m),
+        creator: CREATOR.publicKey,
+        bigRedState: bigRedStatePda(m),
+        bagworkConfig: bagworkConfigPda(m),
+        extraAccountMetaList: extraMetasPda(m),
+        accumulatorAuthority: accumAuthPda(m),
+        accumulatorVault: ata(m, accumAuthPda(m)),
+        bagworkProgram: bagwork.programId,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        rent: SYSVAR_RENT_PUBKEY,
       })
       .signers([CREATOR])
       .rpc();
@@ -1067,13 +1171,21 @@ async function crashTokenPrice(bps: bigint) {
   assert.isTrue(now <= (start * (BPS - bps)) / BPS, "binding: the whale's one window could not move the price far enough");
 }
 
-/** Harvest every withheld fee into the accumulator vault, then pay the wallet. Returns what it netted. */
-async function claim(wallet: Keypair): Promise<bigint> {
-  const pool = poolPda(mint);
+/**
+ * THE PERMISSIONLESS HARVEST CRANK, in its two legs: Token-2022's own harvest
+ * into the mint, then the program's withdraw into the accumulator vault (it is
+ * the mint's withdraw authority and the vault is its only destination).
+ *
+ * ⚠️ EXTRACTED FROM `claim` SO A SPEC CAN LOOK AT THE VAULT BETWEEN THE CRANK
+ * AND THE CLAIM. Calling it twice is harmless — `withdraw_withheld_tokens_from_mint`
+ * with nothing withheld is a no-op, not an error — which is what lets a spec
+ * sweep, read the pot, and then call `claim` (which sweeps again) unchanged.
+ */
+async function sweepToVault() {
   const candidates = [
     ...ACTORS.map((a) => ata(mint, a.publicKey)),
     vaultTokenPda(mint),
-    ata(mint, pool),
+    ata(mint, poolPda(mint)),
     ata(mint, accumAuthPda(mint)),
   ];
   const sources: PublicKey[] = [];
@@ -1088,6 +1200,58 @@ async function claim(wallet: Keypair): Promise<bigint> {
       tokenProgram: TOKEN_2022_PROGRAM_ID,
     })
     .rpc();
+}
+
+/**
+ * What the accumulator vault can actually SPEND — the base `amount`, never the
+ * withheld slice, which `transfer_checked` cannot touch. Distinct from
+ * `accumulator()` above, which reads the config's `total_tax_collected`
+ * COUNTER: the two are equal only on a fully-harvested vault that has paid no
+ * claims, and the difference between them is the whole of the harvest lag.
+ */
+async function accumulatorVaultSpendable(): Promise<bigint> {
+  return bal(mint, accumAuthPda(mint));
+}
+/**
+ * The hold-back's three stored figures, and what the index was actually given.
+ *
+ * `credited = total_tax_collected − retained_float − undistributed_tax` is the
+ * auditable identity `take_income`'s docblock states: the whole fee is counted
+ * as collected, the tax-on-the-tax is held back as permanent gross-up float,
+ * and only the remainder ever reaches `acc_per_share`.
+ */
+async function bagworkAccounting(): Promise<{ collected: bigint; float: bigint; waiting: bigint; credited: bigint }> {
+  const c = await bwAccount.bagworkConfig.fetch(bagworkConfigPda(mint));
+  const collected = big(c.totalTaxCollected);
+  const float = big(c.retainedFloat);
+  const waiting = big(c.undistributedTax);
+  return { collected, float, waiting, credited: collected - float - waiting };
+}
+/**
+ * The smallest gross whose net is at least `due`, on the mint's LIVE schedule —
+ * `claim_reflections`' closed form plus its bounded correction, mirrored. The
+ * correction is not decoration: the closed form can land a unit short through
+ * the extension's own ceiling rounding.
+ */
+async function grossUpFor(due: bigint): Promise<bigint> {
+  const info = await getMint(connection, mint, "confirmed", TOKEN_2022_PROGRAM_ID);
+  const cfg = getTransferFeeConfig(info);
+  assert.isNotNull(cfg, "the launch mint must carry a TransferFeeConfig");
+  const { epoch } = await connection.getEpochInfo();
+  const bps = BigInt(cfg!.newerTransferFee.transferFeeBasisPoints);
+  assert.isTrue(bps < BPS, "a 100% rate has no finite gross-up");
+  const denom = BPS - bps;
+  let g = (due * BPS + denom - 1n) / denom;
+  for (let i = 0; i < 64; i++) {
+    if (g - calculateEpochFee(cfg!, BigInt(epoch), g) >= due) return g;
+    g += 1n;
+  }
+  throw new Error("binding: the gross-up correction did not converge");
+}
+
+/** Harvest every withheld fee into the accumulator vault, then pay the wallet. Returns what it netted. */
+async function claim(wallet: Keypair): Promise<bigint> {
+  await sweepToVault();
 
   const before = await bal(mint, wallet.publicKey);
   const ix = await (launchpad.methods as any)
@@ -2034,36 +2198,287 @@ describe("Bagwork on Solana — BAGWORK_CONTRACT_SPEC.md, mirrored by name", () 
     assert.equal(big(q.floor), floorLamports, "and the floor that applies is the native-SOL one, unchanged by the refusals");
   });
 
+  /* ═══════════════════════════════════════════════════════════════════════════
+     THE CREATION-TIME REFUSAL — AN UNFLOORED QUOTE ON A BAGWORK LAUNCH
+     ═══════════════════════════════════════════════════════════════════════════
+     ⚠️ THE DEFECT THESE SPECS CLOSE, AND IT IS THE SPEC DIRECTLY ABOVE'S OWN
+     FINDING TURNED INTO A REFUSAL. `test_floor_nonNativeQuote_…` drives a
+     Bagwork launch quoted in a plain 9-decimal mint and measures the wall
+     standing at 25%, 50% and 100% of the bag, forever, with no bag size able to
+     lift it. That launch is CREATABLE TODAY: `InitQuoteConfig.quote_mint` has no
+     `address =` constraint and no allowlist, and `reject_hazardous_quote_mint`
+     inspects EXTENSIONS only. Nothing said so at creation; holders found out on
+     their first attempted exit.
+
+     ── WHAT THE FOUNDER DECIDED, AND WHAT WAS REJECTED ──
+     A blanket allowlist on `init_quote_config` was specified first and PROVEN
+     VACUOUS: native SOL is `Pubkey::default()` — the ABSENCE of a quote
+     descriptor, not a mint anybody can pass — and every registered stable is 6
+     or 8 decimals, which the existing scale gate already refuses. So the
+     allowlist admitted the EMPTY SET, and a blanket REFUSAL would instead have
+     deleted the quote-market feature and taken seventeen passing specs with it.
+     The §4.6 floor only matters where there is a 20% hard wall to lift, and a
+     plain quote market has no wall at all — so the refusal is scoped to BAGWORK
+     launches and plain quote markets are left working. That scoping is not
+     argued for below, it is driven on chain in both directions.
+
+     ── AND WHICH ORDERING IS REACHABLE ──
+     Only one. A Bagwork launch created ON a market that already has a
+     QuoteConfig is impossible (`CreateLaunchBagwork.market` is `init`, a
+     QuoteConfig implies a Market, and no account in the program is ever
+     closed), so the program carries no check there and this file proves the
+     impossibility rather than taking it on trust. */
+
+  it("test_creation_bagworkOnAnUnflooredQuote_isRefusedAtCreation_byName", async () => {
+    await deploy(MAX_TAX_BPS);
+    // The quote asset the launchpad genuinely ADMITS — the same 9-decimal mint
+    // the wall-standing spec above uses. Nothing is wrong with it except that
+    // sigma-bagwork has no §4.6 floor for it, which is the whole point.
+    const quoteMint = await createMint(
+      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null,
+      QUOTE_DECIMALS_SUPPORTED, undefined, { commitment: "confirmed" }, TOKEN_PROGRAM_ID
+    );
+    const refusal = await initQuoteConfigError(quoteMint, { nameLaunchMint: true });
+    assert.isFalse(refusal.ok, "a Bagwork launch must not be denominated in an asset with no floor");
+    assert.match(
+      refusal.err, /BagworkQuoteHasNoFloor/,
+      `expected BagworkQuoteHasNoFloor, got: ${refusal.err.slice(0, 900)}`
+    );
+    // THE ERROR MAP, NOT JUST "IT THREW". Each of these would be a different
+    // and misleading diagnosis of the same attempt.
+    assert.notMatch(refusal.err, /QuoteScaleUnsupported/,
+      "the scale is the admitted one: the missing fact is the FLOOR, not the decimals");
+    assert.notMatch(refusal.err, /GoldQuoteMarketUnsupported/,
+      "this is a Bagwork mint, not a Gold one: the other remaining-accounts guard must not claim it");
+    assert.notMatch(refusal.err, /HazardousQuoteMint|QuoteMintHazard/,
+      "a plain SPL mint carries no hazardous extension: this is not the hazard gate");
+    assert.isFalse(await exists(quoteConfigPda(mint)), "and no QuoteConfig exists afterwards");
+
+    // THE LAUNCH IS UNHARMED BY THE REFUSAL: it was never given a QuoteConfig,
+    // so it is still SOL-quoted and still priced against the one floor there is.
+    await buy(ALICE, FLOOR_BUY);
+    const q = await floorReading(ALICE);
+    assert.equal(variantOf(q.status), "priced", "the refused launch is still priceable");
+    assert.equal(variantOf(q.unit), "nativeSol", "no QuoteConfig means SOL, the launchpad's own convention");
+    assert.equal(big(q.floor), floorLamports, "and the floor that applies is the native-SOL one");
+  });
+
+  it("test_creation_theScaleGateStillRunsFirst_soAWrongScaleQuoteKeepsItsOwnError", async () => {
+    // ⚠️ THE NEW REFUSAL IS DELIBERATELY *AFTER* `QuoteScaleUnsupported`, AND
+    //    THE ORDER IS THE ERROR MAP RATHER THAN AN ACCIDENT OF PLACEMENT.
+    // A 6-decimal (every dollar stable) or 8-decimal (tokenised equity) quote
+    // has no §4.6 floor either, so the new clause would refuse it too — but the
+    // scale gate names a NARROWER and more actionable fact about those assets,
+    // and the spec two above
+    // (`test_floor_aNon9DecimalQuoteCannotBeCreatedAtAll_…`) pins that mapping.
+    // Running after it means the new variant is raised for exactly the case
+    // nothing refused before, and every PRE-EXISTING refusal on this
+    // instruction keeps the error it had — asserted here WITH the launch mint
+    // named, which is the only configuration in which the two gates can
+    // compete at all.
+    await deploy(MAX_TAX_BPS);
+    for (const decimals of [DOLLAR_STABLE_DECIMALS, EQUITY_QUOTE_DECIMALS]) {
+      assert.notEqual(
+        decimals, QUOTE_DECIMALS_SUPPORTED,
+        `binding: ${decimals} decimals must differ from the admitted scale, or this is not a refusal case`
+      );
+      const quoteMint = await createMint(
+        connection, (provider.wallet as any).payer, provider.wallet.publicKey, null,
+        decimals, undefined, { commitment: "confirmed" }, TOKEN_PROGRAM_ID
+      );
+      const refusal = await initQuoteConfigError(quoteMint, { nameLaunchMint: true });
+      assert.isFalse(refusal.ok, `a ${decimals}-decimal quote must still be refused`);
+      assert.match(refusal.err, /QuoteScaleUnsupported/,
+        `the scale gate must win at ${decimals} decimals, got: ${refusal.err.slice(0, 900)}`);
+      assert.notMatch(refusal.err, /BagworkQuoteHasNoFloor/,
+        `the new variant must not take over a refusal that already had a narrower name (${decimals} dp)`);
+      assert.isFalse(await exists(quoteConfigPda(mint)), "and no QuoteConfig exists afterwards");
+    }
+  });
+
+  it("test_creation_theRefusalIsScopedToBagwork_aPlainQuoteMarketStillWorks", async () => {
+    // ⚠️ THIS IS THE SPEC THE WHOLE DESIGN EXISTS FOR. The alternative on the
+    // table was a blanket refusal on `init_quote_config`, which would have made
+    // this attempt fail — deleting the quote-market feature and breaking the
+    // seventeen specs across tests/big-red.ts, tests/gold.ts and
+    // tests/launch-referral.ts that drive it. A plain launch has no 20% wall, so
+    // no floor to miss, so nothing to refuse.
+    //
+    // AND IT PASSES THE LAUNCH MINT IN THE REMAINING ACCOUNTS, WHICH IS THE
+    // STRONGER STATEMENT. The guard is therefore shown to be scoped on the
+    // MINT'S HOOK — `mint_hooked_by(mint, BAGWORK_PROGRAM_ID)` — and not merely
+    // on whether a mint happens to be present. A legacy-SPL mint is not even
+    // owned by Token-2022, so the guard returns on its first line.
+    const creator = Keypair.generate();
+    await airdrop(creator.publicKey, 20);
+    const plainMint = await createPlainLaunch(creator);
+    const quoteMint = await createMint(
+      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null,
+      QUOTE_DECIMALS_SUPPORTED, undefined, { commitment: "confirmed" }, TOKEN_PROGRAM_ID
+    );
+    await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, creator.publicKey,
+      { commitment: "confirmed" }, TOKEN_PROGRAM_ID
+    );
+    const attempt = await initQuoteConfigError(quoteMint, {
+      launchMint: plainMint,
+      creator,
+      nameLaunchMint: true,
+    });
+    assert.isTrue(
+      attempt.ok,
+      `a plain launch's quote market must still be created, even with its own mint named: ${attempt.err.slice(0, 900)}`
+    );
+    assert.isTrue(await exists(quoteConfigPda(plainMint)), "the QuoteConfig exists: the feature is intact");
+    const qc = await (launchpad.account as any).quoteConfig.fetch(quoteConfigPda(plainMint));
+    assert.isTrue(new PublicKey(qc.quoteMint).equals(quoteMint), "and it names the quote asset it was given");
+
+    // ── AND THE OTHER ORDERING IS UNREACHABLE, MEASURED RATHER THAN ASSERTED
+    //    IN A COMMENT. This market now HAS a QuoteConfig, which is the state the
+    //    program would have had to guard against at `create_launch_bagwork`. It
+    //    cannot: `CreateLaunchBagwork.market` is `init` on ["market", mint], so a
+    //    Market that already exists refuses outright — and a QuoteConfig cannot
+    //    exist without a Market, because `InitQuoteConfig.market` deserializes
+    //    one. Add that no account in the program carries a `close =` constraint
+    //    and both existences are monotone: QuoteConfig ⟹ Market ⟹ this refuses.
+    //    So `create_launch_bagwork` always runs FIRST, a check there would be
+    //    dead code, and the program correctly has none.
+    //    The identical instruction on a FRESH mint is what every other spec in
+    //    this file runs through `deploy`, so the only difference here is that
+    //    the Market exists — which is what makes this a measurement of the
+    //    ordering rather than of some unrelated account mismatch. Driven on
+    //    BOTH markets: the plain one that now carries a QuoteConfig, and the
+    //    live Bagwork launch, whose accounts otherwise line up exactly.
+    for (const [label, m] of [["the quote-configured plain market", plainMint], ["the live Bagwork market", mint]] as const) {
+      const reorder = await createLaunchBagworkOnExistingMarket(m, MAX_TAX_BPS);
+      assert.isFalse(
+        reorder.ok,
+        `${label}: a Bagwork launch cannot be created on a market that already exists`
+      );
+    }
+    assert.isFalse(
+      await exists(bagworkConfigPda(plainMint)),
+      "and no BagworkConfig was created for the plain launch: it stays plain"
+    );
+  });
+
+  it("test_creation_theGuardIsOmittable_andThatLIMITisRecorded_notHidden", async () => {
+    // ⚠️ READ THIS BEFORE READING IT AS INTENDED BEHAVIOUR. IT IS NOT. THIS
+    //    SPEC RECORDS A KNOWN GAP SO THAT IT CANNOT BE FORGOTTEN, AND SO THAT
+    //    CLOSING IT BREAKS A TEST THAT SAYS WHY.
+    //
+    // `InitQuoteConfig` does not name the launch mint and CANNOT be made to: it
+    // is live at the deployed commit, so verify-deployed-idl-parity §B freezes
+    // its account list, and `Market` cannot carry the fact either (its layout is
+    // read by offset in src/lib/solana/marketDecode.ts and §B compares account
+    // types). So `refuse_unfloored_bagwork_quote` reads the mint out of the
+    // REMAINING accounts — the same route `refuse_gold_mint_if_passed` already
+    // takes here — and a caller who omits it is simply not read.
+    //
+    // MEASURED, NOT ASSUMED: nothing under src/ builds an `init_quote_config`
+    // transaction at all, and no caller in this repo passes remaining accounts
+    // to it, so as it stands the guard refuses NOBODY. It is placed where the
+    // fact can be read AT ALL, ahead of the client that will need it. Requiring
+    // the mint would keep §B green — a remaining account is not in the IDL —
+    // while breaking every existing caller at runtime, which is the one wire
+    // break that gate cannot see.
+    //
+    // THE RESIDUAL GAP IS A PRODUCT DECISION, NOT A WIRE ONE. `buy_v2` and
+    // `sell_v2` DO name the launch mint and already refuse a GOLD mint on a
+    // quote market by exactly that route (`GoldQuoteMarketUnsupported`,
+    // non-omittable there). Two lines of the same shape would shut this
+    // completely with no IDL change — and would also brick the configuration
+    // `test_floor_nonNativeQuote_hasNoFloorAtAll_…` drives ON CHAIN two specs
+    // above. That is a capability deletion and must be decided, not slipped in.
+    await deploy(MAX_TAX_BPS);
+    const quoteMint = await createMint(
+      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null,
+      QUOTE_DECIMALS_SUPPORTED, undefined, { commitment: "confirmed" }, TOKEN_PROGRAM_ID
+    );
+    await createAssociatedTokenAccountIdempotent(
+      connection, (provider.wallet as any).payer, quoteMint, CREATOR.publicKey,
+      { commitment: "confirmed" }, TOKEN_PROGRAM_ID
+    );
+    const omitted = await initQuoteConfigError(quoteMint, { nameLaunchMint: false });
+    assert.isTrue(
+      omitted.ok,
+      `THE LIMIT: with the launch mint omitted the guard cannot read it, so the unfloored quote is still ` +
+        `admitted. If this now FAILS, the gap has been closed — update this spec to assert the refusal and ` +
+        `check what it cost: ${omitted.err.slice(0, 900)}`
+    );
+    assert.isTrue(await exists(quoteConfigPda(mint)), "the QuoteConfig was created: the trap is still open to an omitting caller");
+    // And the launch this created IS the trapped one — the same configuration
+    // the wall-standing spec drives, reached without the refusal firing.
+    const q = await floorReadingFor(1_000_000n);
+    assert.equal(
+      variantOf(q.status), "quoteHasNoFloor",
+      "and it is the trap exactly: FloorStatus::QuoteHasNoFloor, so the wall stands at every bag size"
+    );
+  });
+
   /* §3 The reward asset is the launch token */
 
   it("test_claim_paysLaunchTokens_untaxed", async () => {
     await aliceFunded(MAX_TAX_BPS);
-    // ⚠️ A FLOOR-SIZED SECOND BUYER, AND IT IS A PRECONDITION OF THE CLAIM
-    // RATHER THAN OF THE WALL — WHICH IS WHY IT IS ASSERTED BELOW.
-    // `claim_reflections` pays the SMALLEST GROSS whose net is at least what is
-    // owed (A10 (d)): the payout is itself a taxed transfer, so it withdraws
-    // owed/(1 − rate) from the accumulator and Token-2022 withholds the
-    // difference in the claimant's own account. The vault therefore has to hold
-    // MORE than the claimant's own entitlement, which means it has to hold tax
-    // the claimant is not entitled to — tax that accrued while somebody else
-    // owned part of the eligible supply.
+    // ⚠️ THIS DOCBLOCK RECORDED A DEFECT. IT NOW RECORDS THE FIX, AND THE
+    //    ASSERTION IT USED TO JUSTIFY IS GONE.
     //
-    // ALICE owns ~95% of the eligible supply after a floor-sized buy, so a
-    // 1 SOL second buyer leaves her owed ~99% of a pot that must fund 103% of
-    // her claim, and the payout fails `insufficient funds` inside Token-2022 —
-    // measured, not reasoned about. A floor-sized BOB puts ALICE at ~64% of the
-    // supply and the gross-up clears with room. The eventual return of the
-    // withheld fee closes this in production (harvest → withdraw_withheld
-    // brings it back to the vault), but it closes AFTER the claim, not before.
+    // WHAT IT SAID. `claim_reflections` pays the SMALLEST GROSS whose net is at
+    // least what is owed (A10 (d)) — the payout is itself a taxed transfer, so
+    // it withdraws `owed/(1 − rate)` and Token-2022 withholds the difference in
+    // the claimant's own account. `take_income` used to credit the WHOLE
+    // withheld fee to `acc_per_share`, so a harvested vault held EXACTLY the
+    // sum of what it owed: the gross-up could only be funded out of tax the
+    // claimant was NOT entitled to. That made holder concentration a
+    // precondition of the claim path, and this spec said so in a line that
+    // began `precondition:` —
+    //     assert.isTrue(pot > owed, "the accumulator must hold more than
+    //                                ALICE is owed … the fixture needs a
+    //                                second holder large enough …")
+    // — which DOCUMENTED the defect and then depended on it. A floor-sized BOB
+    // put ALICE at ~64% of the eligible supply, safely under `1 − rate`, so the
+    // spec passed and the trap stayed invisible. A sole holder failed every
+    // time, on the first claim, with nobody else's accrual to borrow from.
+    //
+    // WHAT IS TRUE NOW. The founder's hold-back (2026-10-05): `take_income`
+    // credits `fee − fee_on_fee` and leaves `fee_on_fee` in the vault as
+    // `BagworkConfig.retained_float` — permanent working float, named on chain.
+    // So `vault >= grossup(everything owed)` is an invariant of the ACCOUNTING,
+    // not a fact about who holds what, and BOB IS NO LONGER LOAD-BEARING FOR
+    // THIS CLAIM. He stays because a two-holder claim is the ordinary case
+    // worth driving here — but his irrelevance is ASSERTED rather than claimed:
+    // the sole-holder worst case is checked below against this launch's own
+    // live numbers, and driven end to end on a launch with exactly one holder
+    // in tests/bagwork-reflections.ts ("the hold-back" describe).
     await buy(BOB, FLOOR_BUY);
     const owed = await claimable(ALICE);
     assert.isTrue(owed > 0n, "precondition: ALICE accrued reflections");
-    const pot = await accumulator();
+
+    // ── THE HOLD-BACK, MEASURED ON THIS LAUNCH BEFORE THE CLAIM IS SENT ──
+    await sweepToVault();
+    const vault = await accumulatorVaultSpendable();
+    const acct = await bagworkAccounting();
+    assert.isTrue(acct.float > 0n, "the tax-on-the-tax was held back, and the config says how much");
+    assert.equal(vault, acct.collected, "a harvested vault that has paid nothing holds every unit ever withheld");
+    // AND THE WORST CASE THERE IS, ON THIS LAUNCH'S OWN FIGURES: if ONE wallet
+    // were owed everything the index was ever given, the gross-up would still
+    // fit. That is what makes BOB's size irrelevant, and it is the assertion
+    // that would have failed before the hold-back.
     assert.isTrue(
-      pot > owed,
-      `precondition: the accumulator must hold more than ALICE is owed, or the gross-up cannot be funded ` +
-        `(pot ${pot}, owed ${owed}) — the fixture needs a second holder large enough to accrue tax ALICE has no claim on`
+      (await grossUpFor(acct.credited)) <= vault,
+      `the sole-holder worst case must fit: a claim of the whole credited pot ${acct.credited} needs ` +
+        `${await grossUpFor(acct.credited)} and the vault holds ${vault} (retained_float ${acct.float})`
     );
+    // And the old credit would NOT have fitted — reconstructed from this
+    // launch's own accounts, so the spec is seen to cover the defect rather
+    // than merely to pass. Under the whole-fee credit the index would have been
+    // given `collected` instead of `credited`.
+    assert.isTrue(
+      (await grossUpFor(acct.collected)) > vault,
+      `the old whole-fee credit owed ${acct.collected}, which needs ${await grossUpFor(acct.collected)} of ${vault}`
+    );
+    assert.isTrue(owed <= acct.credited, `nobody is owed more than was credited (owed ${owed}, credited ${acct.credited})`);
+
     const bal0 = await bal(mint, ALICE.publicKey);
     const acc0 = await accumulator();
     const paid = await claim(ALICE);
@@ -2072,5 +2487,7 @@ describe("Bagwork on Solana — BAGWORK_CONTRACT_SPEC.md, mirrored by name", () 
     assert.equal(await accumulator(), acc0, "a payout is the tax's destination, not a taxed movement");
     assert.equal(await claimable(ALICE), 0n, "and drains the balance");
     assert.isFalse(await disqualified(ALICE), "claiming is not a sell");
+    // The float is working float: paying a claim does not spend it.
+    assert.equal((await bagworkAccounting()).float, acct.float, "the hold-back survives the claim it funded");
   });
 });

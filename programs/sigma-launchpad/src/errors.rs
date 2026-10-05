@@ -178,4 +178,12 @@ pub enum LaunchpadError {
     BagworkAccountsMissing,
     #[msg("a fixed-raise presale cannot be a Bagwork launch: claim_presale pays each contributor through a taxed transfer and does not gross it up, so every allocation would be short by the tax rate")]
     BagworkPresaleFixedUnsupported,
+    // ── Bagwork open items — APPENDED AFTER `BagworkPresaleFixedUnsupported`. ──
+    // The two below are ordinals 60 and 61, i.e. codes 6060 and 6061. Read off
+    // the enum, not asserted: the variant above this comment is index 59 /
+    // code 6059 in target/idl/sigma_launchpad.json, which has 60 entries.
+    #[msg("a Bagwork launch cannot be quoted in an asset sigma-bagwork has no §4.6 floor for: the floor reads FloorStatus::QuoteHasNoFloor, so the 20% hard wall stands at EVERY bag size for EVERY holder for the life of the launch and no exit can ever lift it. Only a native-SOL-quoted Bagwork launch has a floor (sigma_bagwork::floor_for_quote has exactly one arm, NATIVE_QUOTE), which on this venue means a Bagwork market with no QuoteConfig at all")]
+    BagworkQuoteHasNoFloor,
+    #[msg("the accumulator vault holds less than this claim's grossed-up payout, so the harvest crank has not run: the tax is still withheld inside the accounts that received the taxed transfers, where no claim can reach it. Run harvest_withheld_tokens_to_mint over the holding accounts, then sigma_bagwork::withdraw_withheld_to_vault, then claim again — this is a LAG, not a shortfall, and nothing on the claim path can clear it because withdraw_withheld_to_vault needs the mint writable and ClaimReflections cannot carry it")]
+    BagworkAccumulatorShort,
 }

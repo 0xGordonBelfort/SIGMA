@@ -715,12 +715,34 @@ console.log("\n── 8. Registry keys reconcile with the catalogue by ASSET IDE
   {
     // ⚠️ THIS IS A CROSS-CRATE TIME BOMB, AND THE TWO HALVES SHIP SEPARATELY.
     // sigma-bagwork's `floor_for_quote` now floors NATIVE SOL AND NOTHING ELSE:
-    // one arm, `Some((FLOOR_SOL, FloorUnit::NativeSol, SOL_DECIMALS))`, and
-    // `None` for every other quote asset. That is safe today only because of a
-    // require! in a DIFFERENT CRATE — programs/sigma-launchpad/src/lib.rs's
-    // `init_quote_config` demands `quote_mint.decimals == QUOTE_DECIMALS_SUPPORTED`,
-    // and programs/sigma-launchpad/src/constants.rs sets that to 9. USDC is 6 and
-    // equity is 8, so no non-native quote can be launched at all.
+    // one arm, guarded by `*quote_mint == NATIVE_QUOTE` and yielding
+    // `Some((FLOOR_SOL, FloorUnit::NativeSol, SOL_DECIMALS))`, and `None` for
+    // every other quote asset. TWO INDEPENDENT FACTS HAVE TO HOLD for that to
+    // be safe, because the arm has a GUARD as well as a payload:
+    //   • THE SCALE AXIS — the launchpad must not admit a quote SCALE bagwork
+    //     has no arm for. `init_quote_config` demands `quote_mint.decimals ==
+    //     QUOTE_DECIMALS_SUPPORTED`, programs/sigma-launchpad/src/constants.rs
+    //     sets that to 9, and bagwork's one arm expects 9. Asserted below as
+    //     THE SCALE COUPLING.
+    //   • THE MINT AXIS — and it must not admit a quote IDENTITY bagwork has no
+    //     arm for, because `floor_for_quote(quote_mint: &Pubkey)` keys on the
+    //     MINT, not on its decimals. Asserted below as THE IDENTITY COUPLING.
+    //
+    // ⚠️ AN EARLIER REVISION OF THIS COMMENT CLAIMED THE MINT AXIS WAS ALREADY
+    //    CLOSED, THE CLAIM WAS FALSE, AND THE FALSE REASSURANCE IS WHAT LET THE
+    //    TRAP SURVIVE DESIGN REVIEW.
+    // It read: "USDC is 6 and equity is 8, so no non-native quote can be
+    // launched at all." The premise is true of the REGISTERED non-native quotes
+    // and says NOTHING about the rest. `InitQuoteConfig` HAS NO ALLOWLIST —
+    // section 10's own failure text above records it in terms ("a creator picks
+    // any mint … reject_hazardous_quote_mint reads mint EXTENSIONS only") — so
+    // ANY nine-decimal SPL mint a creator names passes the scale gate, is not
+    // `NATIVE_QUOTE`, and gets `None` out of `floor_for_quote`. Anyone reading
+    // that sentence while designing the floor concluded the hole was already
+    // shut; it was not, and this section was the only thing that could have
+    // caught it, on the one axis it was not looking at. The scale coupling no
+    // longer stands in for the identity coupling, and this comment no longer
+    // promises a refusal the launchpad does not perform.
     //
     // Nothing inside sigma-bagwork asserts that. The two crates are SEPARATELY
     // UPGRADEABLE, so a future SCALE round that widens QUOTE_DECIMALS_SUPPORTED
@@ -750,6 +772,14 @@ console.log("\n── 8. Registry keys reconcile with the catalogue by ASSET IDE
       path.join(__dirname, "..", "programs/sigma-bagwork/src/constants.rs"),
       "utf8"
     );
+    // The launchpad's instruction bodies, for the IDENTITY coupling's side B.
+    // Read here, independently of sections 10 and 12, for the same reason
+    // constants.rs is: a parse failure in another section must not silently
+    // skip this one.
+    const lpLib11 = fs.readFileSync(
+      path.join(__dirname, "..", "programs/sigma-launchpad/src/lib.rs"),
+      "utf8"
+    );
 
     // SIDE A — the scale the launchpad admits.
     const admitted = (() => {
@@ -764,21 +794,30 @@ console.log("\n── 8. Registry keys reconcile with the catalogue by ASSET IDE
     // stop at the first `}` and a later arm would fall outside it, shrinking the
     // coverage set silently — which would make this gate fail CLOSED, but for a
     // parsing reason it could not explain.
-    const floorBody = (() => {
-      const at = bwLib.indexOf("fn floor_for_quote");
-      if (at < 0) return null;
-      const open = bwLib.indexOf("{", at);
+    //
+    // ⚠️ THE LOCATOR IS A REGEX ANCHORED ON THE OPENING PAREN, NOT AN
+    //    `indexOf("fn floor_for_quote")`, AND THAT IS NOT COSMETIC. It used to
+    // be the `indexOf`, which matches on the PREFIX: renaming the function to
+    // `fn floor_for_quote_v2` still located a body, so the non-vacuity checks
+    // below passed while the section evaluated something it had not been asked
+    // about. Section 12 hit the identical bug on `fn floor_reading` and records
+    // the mutation run that found it; this is the same fix, applied here.
+    const bodyAfter = (src: string, locator: RegExp): string | null => {
+      const m = locator.exec(src);
+      if (!m) return null;
+      const open = src.indexOf("{", m.index);
       if (open < 0) return null;
       let depth = 0;
-      for (let i = open; i < bwLib.length; i++) {
-        if (bwLib[i] === "{") depth++;
-        else if (bwLib[i] === "}") {
+      for (let i = open; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}") {
           depth--;
-          if (depth === 0) return bwLib.slice(open + 1, i);
+          if (depth === 0) return src.slice(open + 1, i);
         }
       }
       return null;
-    })();
+    };
+    const floorBody = bodyAfter(bwLib, /\bfn floor_for_quote\s*\(/);
 
     const bwU8 = (name: string): number | null => {
       const m = new RegExp(`pub const ${name}: u8 = (\\d+);`).exec(bwConstants);
@@ -794,6 +833,109 @@ console.log("\n── 8. Registry keys reconcile with the catalogue by ASSET IDE
     }
     const armValues = new Map<string, number | null>();
     for (const a of armExprs) armValues.set(a, /^\d+$/.test(a) ? Number(a) : bwU8(a));
+
+    // ── THE SAME ARMS, READ FOR THEIR GUARDS INSTEAD OF THEIR PAYLOADS ──
+    // ⚠️ COMMENTS ARE STRIPPED FIRST, AND ONLY FOR THIS PASS. The floor path's
+    // prose says `*quote_mint == NATIVE_QUOTE`, `if` and `None` in docblocks
+    // repeatedly — `floor_for_quote`'s own body carries one — and a gate that
+    // reads a docblock as a guard convinces itself of a coupling the code does
+    // not have. That is this section's historical failure mode one axis over,
+    // so it is not repeated here. The decimals pass above deliberately keeps
+    // reading the RAW body: the two parses stay independent, for the same
+    // reason this section re-reads constants.rs instead of borrowing section
+    // 10's locals, and they are reconciled by a count check below.
+    const stripRust = (s: string) =>
+      s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
+    const floorSrc = stripRust(floorBody ?? "").replace(/\s+/g, " ");
+    // Comment-stripped but NEWLINES KEPT: the Pubkey lookup below is anchored
+    // on end-of-line, for the reason its own comment gives.
+    const bwConstantsSrc = stripRust(bwConstants);
+
+    /** Every `Some((..))` in `floor_for_quote`, PAIRED WITH THE GUARD THAT
+     *  REACHES IT. The payload is the scale axis; the guard is the mint axis,
+     *  and `floor_for_quote(quote_mint: &Pubkey)` keys on the guard.
+     *
+     *  Two shapes are read: today's `if *quote_mint == X { Some((..)) }`, and
+     *  the `X => Some((..))` a `match` would arrive in — which is the shape a
+     *  SECOND arm is most likely to be written as, so it is read NOW rather
+     *  than after it has silently matched nothing for a release. Anything else
+     *  leaves its `Some((` UNATTRIBUTED, and the attribution check below fails
+     *  on it rather than this gate vouching for an arm it cannot see. */
+    const arms: { guard: string; at: number }[] = [];
+    const ARM_SHAPES = [
+      /\bif\s+([^{}]+?)\s*\{\s*Some\(\(([^)]*(?:\)[^)]*)*?)\)\)/g,
+      /(?:^|[{,;]|=>)\s*([A-Za-z_][\w:]*(?:\s*\|\s*[A-Za-z_][\w:]*)*)\s*=>\s*\{?\s*Some\(\(([^)]*(?:\)[^)]*)*?)\)\)/g,
+    ];
+    for (const re of ARM_SHAPES) {
+      for (const m of floorSrc.matchAll(re)) {
+        // Anchor on the PAYLOAD's position, so one `Some((` cannot be counted
+        // twice when both shapes happen to match around it.
+        const at = m.index + m[0].lastIndexOf("Some((");
+        if (arms.some((a) => a.at === at)) continue;
+        arms.push({ guard: m[1].trim(), at });
+      }
+    }
+    arms.sort((a, b) => a.at - b.at);
+    /** Every `Some((` in the body, guarded or not — the denominator the
+     *  attribution check needs. An arm whose guard this gate cannot parse is
+     *  present here and absent from `arms`, which is what makes it loud. */
+    const payloadSites = [...floorSrc.matchAll(/Some\(\(/g)].length;
+    const rawPayloadSites = [...(floorBody ?? "").matchAll(/Some\(\(/g)].length;
+
+    /** The quote IDENTITY a guard admits, or null when the guard is not of a
+     *  shape this gate can reduce to one. */
+    const guardIdentity = (guard: string): string | null => {
+      const g = guard.trim();
+      const eq =
+        /^(?:[*&\s]*quote_mint\s*==\s*[*&\s]*([A-Za-z_][\w:]*)|[*&\s]*([A-Za-z_][\w:]*)\s*==\s*[*&\s]*quote_mint)$/.exec(
+          g
+        );
+      if (eq) return eq[1] ?? eq[2] ?? null;
+      // A bare `match` pattern naming one constant.
+      if (/^[A-Za-z_][\w:]*$/.test(g)) return g;
+      return null;
+    };
+    const unreadableGuards = arms.map((a) => a.guard).filter((g) => guardIdentity(g) === null);
+
+    /** A guard's constant, resolved in BAGWORK'S OWN constants.rs and
+     *  classified BY VALUE, not by name. A consistent rename of `NATIVE_QUOTE`
+     *  is not a defect — this coupling is about the thirty-two zero bytes, not
+     *  the spelling — so the sentinel test reads the definition. A ONE-SIDED
+     *  rename, which is the drift that actually happens, leaves the guard
+     *  unresolvable and fails below.
+     *
+     *  ⚠️ ANCHORED ON END-OF-LINE, NOT ON THE FIRST `;`. The value it has to
+     *  read IS `Pubkey::new_from_array([0u8; 32])` — there is a semicolon
+     *  INSIDE the array literal, so a `[^;]+` capture stops at
+     *  `Pubkey::new_from_array([0u8` and the sentinel test then fails on the one
+     *  definition it exists to recognise. That was this helper's first revision
+     *  and the mutation run caught it; the terminator is the `;` ENDING THE
+     *  LINE, in a comment-stripped copy so a trailing `//` cannot move it. */
+    const bwPubkeyExpr = (name: string): string | null => {
+      const m = new RegExp(`pub const ${name}: Pubkey = ([^\\n]+?);[ \\t]*(?:\\n|$)`).exec(
+        bwConstantsSrc
+      );
+      return m ? m[1].replace(/\s+/g, "") : null;
+    };
+    // `Pubkey::default()` and 32 zero bytes are the same value, and this repo's
+    // registry calls that spelling native SOL (src/lib/launchpad/quoteAssets.ts:
+    // "Null is the registry's `Pubkey::default()` / `address(0)`"). Either is
+    // the sentinel; a named mainnet address is not.
+    const NATIVE_SENTINEL = /^Pubkey::(?:new_from_array\(\[0u8;32\]\)|default\(\))$/;
+    const flooredIdentities = new Map<string, string | null>();
+    for (const a of arms) {
+      const id = guardIdentity(a.guard);
+      if (id !== null) flooredIdentities.set(id, bwPubkeyExpr(id));
+    }
+    const unresolvedIdentities = [...flooredIdentities.entries()]
+      .filter(([, v]) => v === null)
+      .map(([k]) => k);
+    const flooredNative = [...flooredIdentities.entries()]
+      .filter(([, v]) => v !== null && NATIVE_SENTINEL.test(v))
+      .map(([k]) => k);
+    const flooredNonNative = [...flooredIdentities.entries()]
+      .filter(([, v]) => v !== null && !NATIVE_SENTINEL.test(v))
+      .map(([k, v]) => `${k} = ${v}`);
 
     // ⚠️ NON-VACUITY BEFORE THE COUPLING, THREE WAYS. Every one of these is a
     // way the parse could yield an empty coverage set for a reason that has
@@ -845,7 +987,77 @@ console.log("\n── 8. Registry keys reconcile with the catalogue by ASSET IDE
         "cannot fail and therefore asserts nothing."
     );
 
-    // ── THE COUPLING ──
+    // ⚠️ MINT-AXIS NON-VACUITY, THE EXACT MIRROR OF THE FOUR CHECKS ABOVE.
+    // Every one of these is a way the GUARD parse could yield an empty identity
+    // set for a reason that has nothing to do with the code — and an empty
+    // identity set would make the identity coupling below pass by having
+    // nothing to disagree with, which is precisely how the old section passed
+    // on an axis it never read.
+    check(
+      payloadSites > 0 && arms.length === payloadSites,
+      `and every one of floor_for_quote's ${payloadSites} Some(( payload(s) is attributed to a GUARD — ` +
+        `${arms.map((a) => a.guard).join("  |  ") || "<none>"}`,
+      `${arms.length} of ${payloadSites} payload(s) carry a guard this gate could locate. An ` +
+        "arm whose guard it cannot see is an arm whose quote IDENTITY it cannot vouch for, and " +
+        "the identity coupling below would then be asserted over a short set. Two shapes are " +
+        "recognised — `if *quote_mint == X { Some((..)) }` and `X => Some((..))`. If " +
+        "floor_for_quote now binds its arm some other way (a `let` before the `Some`, a helper " +
+        "predicate, a nested match), TEACH THIS PARSER THE NEW SHAPE. Do not relax the count."
+    );
+    check(
+      payloadSites === rawPayloadSites,
+      `and the guard pass and the decimals pass see the same ${payloadSites} arm(s) — neither is reading prose`,
+      `comment-stripped source has ${payloadSites} Some(( site(s), the raw body has ` +
+        `${rawPayloadSites}. The decimals pass above reads the RAW body, so the larger count is ` +
+        "the one counting a COMMENTED-OUT or merely DOCUMENTED arm as real coverage. Whichever " +
+        "way the two disagree, one of this section's two axes is now measuring a docblock."
+    );
+    // ⚠️ BOTH OF THE NEXT TWO ARE WRITTEN `size > 0 && …`, NOT JUST `… === 0`.
+    // "Every guard is readable" and "every identity resolves" are both TRUE OF
+    // THE EMPTY SET, so on a failed parse they printed OK for a fact nobody
+    // verified — a green line underneath a red one, which is the dead-check
+    // shape sections 3 and 8 were rewritten to remove. The mutation run that
+    // renamed `fn floor_for_quote` produced exactly that pair of lines.
+    check(
+      arms.length > 0 && unreadableGuards.length === 0,
+      `and every one of the ${arms.length} guard(s) reduces to ONE quote identity this gate can name`,
+      `unreadable: ${unreadableGuards.join("  |  ") || "<no guard parsed at all>"} — not of the form ` +
+        "`*quote_mint == <CONST>` nor a bare `match` pattern naming one constant. A compound " +
+        "guard (`||`, a range, a helper call) means the floor admits a SET this gate cannot " +
+        "enumerate, and it must not pretend otherwise: widen this parser deliberately, or " +
+        "keep the guard reducible."
+    );
+    check(
+      flooredIdentities.size > 0 && unresolvedIdentities.length === 0,
+      "and every floored identity resolves to a `pub const … : Pubkey` in bagwork's own constants.rs",
+      `unresolved: ${unresolvedIdentities.join(", ") || "<no identity parsed at all>"} — no matching ` +
+        "`pub const <NAME>: Pubkey = …;` in programs/sigma-bagwork/src/constants.rs. This is " +
+        "what a ONE-SIDED RENAME looks like: the guard in lib.rs and the constant in " +
+        "constants.rs no longer agree, or one of them moved out of this crate. The identity " +
+        "below is classified by its VALUE, so a rename applied to BOTH files is legitimate and " +
+        "stays green; a rename applied to one is this failure."
+    );
+    // ⚠️ AND THE GATE MUST DISCRIMINATE ON THIS AXIS TOO. The decimals mirror is
+    // the PLAUSIBLE list above: if the coverage set held every plausible scale
+    // the coupling could not fail. The identity mirror is reachability of
+    // `None` — if `floor_for_quote` floored EVERY mint (an `else { Some(..) }`,
+    // a `_ =>` arm with a payload, no unfloored result at all) then "bagwork
+    // floors native SOL and nothing else" would be unfalsifiable and the
+    // identity coupling would be decoration.
+    const unflooredReachable =
+      /\belse\s*\{\s*None\b/.test(floorSrc) || /(?:^|[{,;])\s*_\s*=>\s*None\b/.test(floorSrc);
+    check(
+      unflooredReachable,
+      `and the floored identity set is NARROWER than every mint — ` +
+        `{${[...flooredIdentities.keys()].join(", ")}} floored, every other mint reaches an unfloored \`None\``,
+      "floor_for_quote has no reachable `else { None }` / `_ => None`, so this gate cannot " +
+        "show that ANY mint is unfloored. Either every quote asset now has a floor — a product " +
+        "change far larger than this section, and one that makes §4.6's wall universal rather " +
+        "than SOL-only — or the fall-through moved and this parser must be taught where. While " +
+        "this check is red the identity coupling below asserts nothing."
+    );
+
+    // ── THE SCALE COUPLING ──
     if (admitted !== null) {
       check(
         covered.has(admitted),
@@ -876,6 +1088,194 @@ console.log("\n── 8. Registry keys reconcile with the catalogue by ASSET IDE
           `sees a choice rather than an oversight.\n` +
           `        DO NOT delete this check to go green. The silent outcome it describes is the ` +
           `one it exists to make loud.`
+      );
+    }
+
+    // ── THE IDENTITY COUPLING ──
+    // ⚠️ THE AXIS `floor_for_quote` ACTUALLY KEYS ON, AND THE ONE THE SCALE
+    //    COUPLING ABOVE CANNOT STAND IN FOR.
+    // The scale coupling asks "is 9 in {9}?" and the answer is yes forever. It
+    // cannot see that `*quote_mint == NATIVE_QUOTE` admits ONE mint out of all
+    // of them, because decimals are not identity: a nine-decimal SPL mint a
+    // creator names is admitted by the launchpad's scale gate, is not
+    // `NATIVE_QUOTE`, and falls straight through to `None`.
+    //
+    // SIDE A is bagwork's floored identity set, parsed from the GUARDS above.
+    // SIDE B is what the launchpad's BAGWORK creation path admits — and that is
+    // read out of the launchpad, not assumed, for the same reason the scale is.
+    const clbBody = bodyAfter(lpLib11, /\bpub fn create_launch_bagwork\s*\(/);
+    const iqcBody = bodyAfter(lpLib11, /\bpub fn init_quote_config\s*\(/);
+    const clbSrc = stripRust(clbBody ?? "").replace(/\s+/g, " ");
+    const iqcSrc = stripRust(iqcBody ?? "").replace(/\s+/g, " ");
+    check(
+      clbBody !== null && iqcBody !== null,
+      "the launchpad's two quote doors were located — create_launch_bagwork and init_quote_config",
+      `unlocated: ${[
+        clbBody === null && "create_launch_bagwork",
+        iqcBody === null && "init_quote_config",
+      ]
+        .filter(Boolean)
+        .join(", ")} in programs/sigma-launchpad/src/lib.rs. Side B of the identity coupling ` +
+        "cannot be evaluated at all — fix this gate's parser before trusting its verdict."
+    );
+    /** The refusals a door can actually RETURN, by error-variant name, read
+     *  from comment-stripped bodies — a docblock promising a refusal is the
+     *  thing that got us here. Matched by NAME rather than by mechanism so
+     *  programs/ picks its own shape without this gate dictating one.
+     *
+     *  ⚠️ IT FOLLOWS ONE HOP THROUGH A `refuse_*` HELPER, AND THE FIRST
+     *  REVISION DID NOT. This instruction's own precedent,
+     *  `refuse_gold_mint_if_passed`, keeps the error at the CALL SITE (it takes
+     *  `err: LaunchpadError`), while a helper written the other way keeps it in
+     *  its own body — so a parse reading only the instruction body sees nothing.
+     *  It saw nothing on this check's first run, against a refusal that had
+     *  already landed in the very same file: `refuse_unfloored_bagwork_quote`
+     *  returns `LaunchpadError::BagworkQuoteHasNoFloor` from inside itself. A
+     *  gate that reports an open hole over a shut door is as misleading as one
+     *  that reports a shut hole over an open door, so BOTH spellings are read. */
+    /** Helpers that read the launch mint out of REMAINING accounts, so a caller
+     *  that omits it is not refused at all. Reported, not asserted: the slot
+     *  cannot be made mandatory without breaking every deployed caller at
+     *  runtime, and §B parity could not see that break. Surfaced so this
+     *  section does not become the next piece of false reassurance. */
+    const omittableRefusals = new Set<string>();
+    const refusalsIn = (body: string, want: RegExp): string[] => {
+      const found = new Set<string>();
+      for (const m of body.matchAll(/LaunchpadError::(\w+)/g)) if (want.test(m[1])) found.add(m[1]);
+      for (const call of body.matchAll(/\b(refuse_\w+)\s*\(/g)) {
+        const helper = stripRust(
+          bodyAfter(lpLib11, new RegExp(`\\bfn ${call[1]}\\s*\\(`)) ?? ""
+        ).replace(/\s+/g, " ");
+        for (const m of helper.matchAll(/LaunchpadError::(\w+)/g))
+          if (want.test(m[1])) found.add(`${call[1]} → ${m[1]}`);
+        // A helper that takes its error as an argument carries the fact at the
+        // call site instead, which the first loop above already covered.
+        if (/\bremaining\b/.test(helper)) omittableRefusals.add(call[1]);
+      }
+      return [...found];
+    };
+    const createRefusals = refusalsIn(clbSrc, /Quote/);
+    const initQuoteRefusals = refusalsIn(iqcSrc, /Bagwork/);
+    const createDoorShut = createRefusals.length > 0;
+    const initQuoteDoorShut = initQuoteRefusals.length > 0;
+    // ⚠️ AND THE ORDER OF THE TWO DOORS DECIDES WHICH ONE BINDS — PARSED, NOT
+    // ASSUMED. init_quote_config require!s only `status == Active && !finalized`
+    // plus an untouched curve (`QuoteConfigTooLate`), and create_launch_bagwork
+    // is what PRODUCES an Active, untouched market. So init_quote_config can
+    // run AFTER a Bagwork launch already exists, and a refusal living only on
+    // the create door cannot see a QuoteConfig that does not exist yet.
+    const iqcRunsAfterCreate =
+      /MarketStatus::Active/.test(iqcSrc) && /QuoteConfigTooLate/.test(iqcSrc);
+    // ⚠️ `console.log`, NOT `check` — this line REPORTS the doors; the
+    // assertions are the ones below it. A `check(true, ...)` here would print
+    // OK for a fact nobody verified.
+    console.log(
+      `        ·  bagwork floors {${[...flooredIdentities.keys()].join(", ")}}; launchpad quote doors — ` +
+        `create_launch_bagwork ${createDoorShut ? `REFUSES (${createRefusals.join(", ")})` : "open"}, ` +
+        `init_quote_config ${
+          initQuoteDoorShut ? `REFUSES (${initQuoteRefusals.join(", ")})` : "open"
+        }` +
+        (iqcRunsAfterCreate
+          ? " — init_quote_config can run AFTER a launch exists, so it is the door that binds"
+          : " — init_quote_config no longer runs on a live market, so the create door is enough")
+    );
+    // ⚠️ AND THE LIMIT OF THE REFUSAL, REPORTED RATHER THAN IMPLIED. A refusal
+    // that reads the launch mint out of REMAINING accounts does not fire for a
+    // caller who omits it, so "the door is shut" is narrower than it sounds.
+    // The slot cannot be made mandatory — a remaining account is not in the
+    // IDL, so §B parity would stay green while every deployed caller broke at
+    // runtime — which makes this a limit to state, not a defect to fail on.
+    // This section's whole history is a true-sounding sentence that was not
+    // true, so the qualifier is printed next to the OK rather than left to the
+    // instruction's docblock.
+    if (omittableRefusals.size > 0) {
+      console.log(
+        `        ·  OMITTABLE: ${[...omittableRefusals].join(", ")} read(s) the launch mint from ` +
+          `REMAINING accounts, so a caller that omits it is NOT refused. The hook-on-the-mint ` +
+          `fact is not nameable in InitQuoteConfig (appending a slot breaks §B parity), so this ` +
+          `is the limit of a creation-time guard, not a gap in it. buy_v2/sell_v2 name the mint ` +
+          `and could close it completely — at the cost of a configuration tests/bagwork.ts ` +
+          `drives on chain. A product decision, recorded here so it stays visible.`
+      );
+    }
+    check(
+      flooredNative.length === 1 && flooredNonNative.length === 0 && flooredIdentities.size === 1,
+      `and BAGWORK FLOORS NATIVE SOL AND NOTHING ELSE — the one floored identity is ` +
+        `${flooredNative.join(", ") || "<none>"}, defined as the 32-zero-byte sentinel`,
+      `BAGWORK'S FLOORED IDENTITY SET IS NO LONGER "NATIVE SOL ONLY".\n` +
+        `        floored: {${[...flooredIdentities.entries()]
+          .map(([k, v]) => `${k} = ${v ?? "<unresolved>"}`)
+          .join(", ")}}\n` +
+        `        native sentinel arms: ${flooredNative.length}; non-native arms: ` +
+        `${flooredNonNative.join(", ") || "none"}\n` +
+        `        "No floor" is SAFE — FloorReading::walled() is true for every non-Priced ` +
+        `status — so a second arm is the direction that can LOSE money: it grants §4.6 relief ` +
+        `to a quote asset whose reserves are counted in units FLOOR_SOL was never written in.\n` +
+        `        IF BAGWORK GAINED A SECOND ARM ON PURPOSE, THREE THINGS MOVE TOGETHER:\n` +
+        `          (1) the arm's floor must be a POLICY number in that asset's OWN base units, ` +
+        `never a frozen price reading — that was FLOOR_QUOTE's mistake, and a dollar floor is ` +
+        `UNAVAILABLE on this path, not merely declined (the hook's accounts come from an ` +
+        `ExtraAccountMetaList written once at initialize, so no caller can deliver an oracle ` +
+        `update);\n` +
+        `          (2) the launchpad's creation path must ADMIT exactly that identity and no ` +
+        `other — the two checks below move in the SAME change, not a release later;\n` +
+        `          (3) and bagwork's SOL_DECIMALS cross-check in floor_decide must gain the new ` +
+        `arm's scale, because that check is what keeps one leg from degrading into an assumed 9 ` +
+        `(programs/sigma-bagwork/src/constants.rs says so in terms).\n` +
+        `        THEN widen this check to the new set. Do not widen it first.`
+    );
+    check(
+      createDoorShut || initQuoteDoorShut,
+      `and the LAUNCHPAD NAMES A REFUSAL for pairing a BAGWORK launch with a quote asset ` +
+        `bagwork cannot floor — ${[...createRefusals, ...initQuoteRefusals].join(", ") || "<none>"}`,
+      `THE MINT-AXIS HOLE IS OPEN, AND IT IS THE ONE THE SCALE COUPLING ABOVE CANNOT SEE.\n` +
+        `        Neither programs/sigma-launchpad/src/lib.rs's create_launch_bagwork nor its ` +
+        `init_quote_config names a refusal for this pairing, so a creator can take a BAGWORK ` +
+        `launch and give it ANY NINE-DECIMAL SPL MINT as its quote asset. That mint passes ` +
+        `QUOTE_DECIMALS_SUPPORTED=${admitted} (InitQuoteConfig HAS NO ALLOWLIST — ` +
+        `reject_hazardous_quote_mint reads mint EXTENSIONS only), it is not NATIVE_QUOTE, and ` +
+        `floor_for_quote returns None for it.\n` +
+        `        THE OUTCOME IS THE SAME SAFE-BUT-SILENT REGRESSION THE SCALE HALF DESCRIBES: ` +
+        `FloorStatus::QuoteHasNoFloor, walled() true, §4.6 sub-floor relief permanently off for ` +
+        `every holder on that launch. No test fails and no runtime error is raised. THE SCALE ` +
+        `COUPLING ABOVE STAYS GREEN THROUGHOUT — 9 is in {9} — which is exactly how this ` +
+        `survived review.\n` +
+        `        DO NOT close it with a blanket quote-mint allowlist on init_quote_config. One ` +
+        `was specified and PROVEN TO ADMIT THE EMPTY SET: native SOL is Pubkey::default(), the ` +
+        `ABSENCE of a descriptor rather than a mint, and every registered stable is 6 or 8 dp, ` +
+        `so the existing 9-dp gate already refuses them. A blanket refusal deletes the ` +
+        `quote-market feature for plain launches, which have no §4.6 wall and never needed a ` +
+        `floor.\n` +
+        `        REFUSE THE BAGWORK PAIRING INSTEAD, and leave plain quote markets working: ` +
+        `a LaunchpadError::…Quote… in create_launch_bagwork, or a refuse_bagwork_mint_if_passed ` +
+        `at init_quote_config in the shape refuse_gold_mint_if_passed already uses for Gold ` +
+        `(which is SOL-only for this same reason). Then this check reads it back by error name.`
+    );
+    // ⚠️ CONDITIONAL ON SOMETHING HAVING BEEN DONE, SO ONE HOLE REPORTS AS ONE
+    // RED. While both doors stand open the check above says so once; this
+    // second, narrower check fires only once a refusal EXISTS, and then says
+    // whether it landed on the door that binds. A gate that prints two failures
+    // for one defect gets read as noise, and this suite's recorded failure mode
+    // is checks nobody reads.
+    if (createDoorShut || initQuoteDoorShut) {
+      check(
+        initQuoteDoorShut || !iqcRunsAfterCreate,
+        "and on the door that BINDS — init_quote_config, which can still run after a Bagwork launch exists",
+        `THE REFUSAL LANDED ON THE DOOR THAT CANNOT SEE THE PAIRING.\n` +
+          `        create_launch_bagwork ${createDoorShut ? "refuses" : "does not refuse"} a quote ` +
+          `pairing, but init_quote_config still require!s only ` +
+          `\`status == MarketStatus::Active && !finalized\` plus an untouched curve ` +
+          `(QuoteConfigTooLate) — and create_launch_bagwork is what PRODUCES an Active, ` +
+          `untouched market. So the order is: create the Bagwork launch, THEN name its quote ` +
+          `asset. At create time there is no QuoteConfig to refuse; it is created afterwards, by ` +
+          `a separate instruction, on a market that is already a Bagwork market.\n` +
+          `        FIX IT AT init_quote_config, where the mint is knowable: refuse a mint hooked ` +
+          `by sigma_bagwork, exactly as refuse_gold_mint_if_passed refuses a Gold mint there and ` +
+          `for the same reason (Gold is SOL-only in this release). Keeping the create-door check ` +
+          `as well is fine — belt and braces — but it is not the half that binds.\n` +
+          `        THE ALTERNATIVE IS TO MAKE THIS GATE'S PREMISE FALSE: if init_quote_config is ` +
+          `changed so it can no longer run on a live market, this check goes green on its own ` +
+          `and the create door really is enough. Either is a decision; neither is a deletion.`
       );
     }
   }

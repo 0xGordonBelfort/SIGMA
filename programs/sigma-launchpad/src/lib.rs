@@ -539,6 +539,132 @@ fn find_bagwork_route<'a, 'info>(
     Ok(Some((program, config)))
 }
 
+/// Does sigma-bagwork have a §4.6 FLOOR for a launch quoted in `quote_mint`?
+///
+/// ⚠️ BY CONSTRUCTION FROM BAGWORK'S OWN ONE ARM, NOT A LIST COPIED OVER HERE.
+/// `sigma_bagwork::floor_for_quote` is the single arbiter of whether a quote
+/// asset has a floor at all, and it is one `if`:
+///
+/// ```text
+///     if *quote_mint == NATIVE_QUOTE { Some((FLOOR_SOL, NativeSol, SOL_DECIMALS)) }
+///     else { None }
+/// ```
+///
+/// It is a private `fn`, so this cannot CALL it — but its arm's key is
+/// `sigma_bagwork::constants::NATIVE_QUOTE`, which is `pub`. So the comparison
+/// below is bagwork's OWN constant against the descriptor bagwork itself would
+/// read, never a restated set of mints. Repoint or rename that constant and this
+/// stops compiling; there is no copy here to drift.
+///
+/// ⚠️ WHAT MUST CHANGE HERE IF BAGWORK EVER GAINS A SECOND ARM.
+/// This function, and ONLY this function: add the new arm's key beside
+/// NATIVE_QUOTE (or, better, make `floor_for_quote` `pub` in that crate and
+/// delegate to it outright, which is the version that cannot drift at all).
+/// Leaving it alone makes this venue REFUSE a launch bagwork would happily
+/// floor — safe, but a silently deleted product capability. The gate that
+/// notices is scripts/verify-quote-registry.ts §11, which brace-matches
+/// `floor_for_quote`'s body and parses out its `Some((_, _, decimals))` arms;
+/// note its coupling is on DECIMALS only, so it will not notice a second arm at
+/// the same 9-decimal scale. That case is this comment's job.
+///
+/// ⚠️ AND NOTE WHICH DIRECTION "NATIVE SOL" IS EXPRESSED IN ON THIS SIDE.
+/// `NATIVE_QUOTE` is the all-zero pubkey — the ABSENCE of a quote descriptor,
+/// not a mint anybody can pass. `InitQuoteConfig.quote_mint` is a real
+/// `InterfaceAccount<Mint>`, and the all-zero address is the System Program:
+/// owned by the native loader, never a token account, so it can never
+/// deserialize there. A QuoteConfig that EXISTS therefore always names a quote
+/// with no floor, and "has a floor" on this venue means "has no QuoteConfig at
+/// all" — which is exactly the convention QuoteConfig's own docblock states
+/// ("ABSENT MEANS SOL") and that verify-quote-registry.ts §12 pins.
+fn quote_has_bagwork_floor(quote_mint: &Pubkey) -> bool {
+    *quote_mint == sigma_bagwork::constants::NATIVE_QUOTE
+}
+
+/// Refuse naming `quote_mint` as the quote asset of a BAGWORK launch when
+/// bagwork has no §4.6 floor for it.
+///
+/// ── THE DEFECT ──
+/// A creator can ship a Bagwork launch and then quote it in any 9-decimal mint:
+/// `InitQuoteConfig.quote_mint` has no `address =` constraint and no allowlist,
+/// and `reject_hazardous_quote_mint` inspects EXTENSIONS only. Such a launch
+/// answers `FloorStatus::QuoteHasNoFloor` on every floor reading, so §4.6's
+/// sub-floor relief is shut and the 20% hard wall stands at every bag size for
+/// the life of the launch. Nothing said so at creation; holders discovered it on
+/// their first attempted exit. This is that refusal, at the only boundary that
+/// can carry it.
+///
+/// ── WHY HERE AND NOT AT `create_launch_bagwork`, WHICH IS WHERE THE DECISION
+///    READS LIKE IT BELONGS ──
+/// The other ordering — a Bagwork launch created ON a market that already has a
+/// QuoteConfig — IS UNREACHABLE, so a check for it there would be dead code:
+///   · `CreateLaunchBagwork.market` is `init` on ["market", mint], so it refuses
+///     outright if a Market for that mint already exists.
+///   · `["quote", mint]` is created by `init_quote_config` and by nothing else
+///     (one `init`, program-wide), and `InitQuoteConfig.market` is a deserialized
+///     `Account<'info, Market>` — so a QuoteConfig cannot exist unless the Market
+///     already does.
+///   · No account in this program carries a `close =` constraint, so neither
+///     existence is ever undone. The same monotonicity verify-quote-registry.ts
+///     §12 rests on.
+/// A QuoteConfig therefore implies a Market, which implies `create_launch_bagwork`
+/// refuses. `create_launch_bagwork` always runs FIRST; the QuoteConfig is never
+/// part of launch creation; and a QuoteConfig added to a live Bagwork market is
+/// the one reachable path. It is this one.
+///
+/// ── WHY THE LAUNCH MINT COMES OUT OF THE REMAINING ACCOUNTS ──
+/// "Is this a Bagwork launch" is a fact of the MINT — the TransferHook pointing
+/// at sigma_bagwork with its authority burned — and `InitQuoteConfig` does not
+/// name the launch mint. It cannot be made to: that instruction is LIVE at the
+/// deployed commit, and verify-deployed-idl-parity §B compares its account list
+/// against the deployed IDL, so an appended slot breaks parity and every
+/// deployed caller with it. `Market` cannot carry the fact either — its layout
+/// is frozen (src/lib/solana/marketDecode.ts reads it by offset) and §B compares
+/// account types too. So this follows `refuse_gold_mint_if_passed`, the
+/// precedent already standing in this very instruction.
+///
+/// ⚠️ OMISSION IS THEREFORE POSSIBLE, AND TODAY *EVERY* CALLER OMITS — SAID
+/// PLAINLY, BECAUSE IT IS THE LIMIT OF THIS GUARD AND NOT A DETAIL.
+/// A caller who leaves the launch mint out of the remaining accounts is not
+/// read, and the trap is open to them exactly as it was before. Unlike
+/// `find_launch_referral`, where omission only costs the omitting party, the
+/// cost here lands on HOLDERS. And measured rather than assumed: NOTHING under
+/// src/ builds an `init_quote_config` transaction at all — the only callers in
+/// this repo are the TypeScript specs, none of which passes remaining accounts.
+/// So as it stands this clause refuses nobody. It is a guard placed where the
+/// fact can be read AT ALL, ahead of the client that will need it, not a
+/// behaviour change on any path that exists today — and deliberately so: the
+/// mint CANNOT be made mandatory here. Requiring it would keep §B green (a
+/// remaining account is not in the IDL) while breaking every existing caller at
+/// runtime, which is the one wire break that gate cannot see.
+///
+/// ⚠️ SO THE RESIDUAL GAP IS REAL AND IS A PRODUCT DECISION, NOT A WIRE ONE.
+/// `buy_v2` and `sell_v2` DO name the launch mint, and already refuse a GOLD
+/// mint on a quote market by exactly that route (`GoldQuoteMarketUnsupported`,
+/// non-omittable because the mint is a named slot there). Two lines of the same
+/// shape would shut this completely, with no IDL change. They would also brick a
+/// configuration that trades today and that tests/bagwork.ts drives ON CHAIN to
+/// prove bagwork's own `QuoteHasNoFloor` branch — so it deletes a tested
+/// capability and must be decided, not slipped in beside a creation-time
+/// refusal. Not taken here.
+fn refuse_unfloored_bagwork_quote(
+    market_mint: &Pubkey,
+    quote_mint: &Pubkey,
+    remaining: &[AccountInfo],
+) -> Result<()> {
+    // A floored quote is fine for every launch kind, Bagwork included, and is
+    // the overwhelmingly common case — so this costs a pubkey compare and no
+    // account scan at all on a SOL launch.
+    if quote_has_bagwork_floor(quote_mint) {
+        return Ok(());
+    }
+    if let Some(mint) = remaining.iter().find(|ai| *ai.key == *market_mint) {
+        if mint_hooked_by(mint, &BAGWORK_PROGRAM_ID)? {
+            return Err(LaunchpadError::BagworkQuoteHasNoFloor.into());
+        }
+    }
+    Ok(())
+}
+
 /// Everything a launch writes into its Market and BigRedState. ONE writer,
 /// shared by `create_launch` and `create_launch_marketing`, so the two launch
 /// kinds cannot drift — the same rule as `split_trade_fee`.
@@ -1345,6 +1471,46 @@ pub mod sigma_launchpad {
                 Err(_) => (due, due),
             }
         };
+        // ⚠️ THE POT IS CHECKED BEFORE IT IS SPENT, BECAUSE THE BARE TOKEN-2022
+        //    FAILURE IS UNDIAGNOSABLE AND THE FIX IS A CRANK NOBODY CAN GUESS AT.
+        // Until the permissionless harvest crank has run, the accumulator vault's
+        // SPENDABLE balance is 0 while the entire tax sits as `withheld_amount`
+        // inside the TransferFeeAmount extension of whichever accounts received
+        // the taxed transfers. Withheld is not spendable: `transfer_checked` reads
+        // only the base `amount`, which is why `.amount` below is the right — and
+        // the only correct — quantity to compare. So EVERY claim, of any size,
+        // fails with a bare Token-2022 `0x1` (insufficient funds) that names
+        // neither the vault nor the crank.
+        //
+        // ⚠️ AND NOTHING ON THIS PATH CAN RUN THAT CRANK. The settlement is
+        // two-legged by construction — `withdraw_withheld_to_vault` needs `mint`
+        // WRITABLE, `ClaimReflections` carries `mint` read-only, and flipping that
+        // flag on an instruction already in the deployed IDL is precisely what
+        // verify-deployed-idl-parity §B forbids. A harvest CPI from here is
+        // therefore not merely absent, it is unavailable. The honest move is to
+        // name the lag and point at the two instructions that clear it.
+        //
+        // ⚠️ "SHORT" NOW MEANS EXACTLY ONE THING, AND THE MESSAGE SAYS SO.
+        // There used to be a second way to get here: the gross-up could ask the
+        // vault for more than it held even AFTER a harvest, because the payout is
+        // itself taxed and the tax-on-the-tax has to be funded from somebody
+        // else's accrual. The founder's hold-back decision closes that mode in
+        // sigma-bagwork, and closes it BY CONSTRUCTION rather than by margin:
+        // `take_income` credits the index only `WithheldFee::distributable()` —
+        // the tax LESS the fee the mint will withhold again when that tax is paid
+        // back out — and books the difference as `BagworkConfig.retained_float`.
+        // So what every holder is collectively owed is, by that subtraction, never
+        // more than a grossed-up payout can deliver. The retained slice is
+        // permanent working float, not a leak: holders receive 97% of each tax
+        // rather than 100% at a 300 bps rate, which is the documented economics.
+        // With mode 2 gone, a short pot IS an un-run crank, and this error says
+        // that and nothing else. If it ever fires on a launch whose crank
+        // demonstrably ran, the hold-back has regressed — do not widen this
+        // check, go read `take_income`.
+        require!(
+            ctx.accounts.accumulator_vault.amount >= gross,
+            LaunchpadError::BagworkAccumulatorShort
+        );
         let mint_key = ctx.accounts.mint.key();
         let seeds: &[&[u8]] =
             &[BAGWORK_VAULT_SEED, mint_key.as_ref(), &[ctx.bumps.accumulator_authority]];
@@ -3750,6 +3916,32 @@ pub mod sigma_launchpad {
             LaunchpadError::QuoteScaleUnsupported
         );
         reject_hazardous_quote_mint(&ctx.accounts.quote_mint.to_account_info())?;
+        // ⚠️ A BAGWORK LAUNCH MAY NOT BE DENOMINATED IN AN ASSET THAT HAS NO
+        //    §4.6 FLOOR — see `refuse_unfloored_bagwork_quote` for the defect,
+        //    for why this is the ONE reachable ordering, and for the limit of
+        //    the remaining-accounts route it is forced to take.
+        //
+        // ⚠️ DELIBERATELY *AFTER* THE SCALE GATE, AND THE ORDER IS THE ERROR MAP.
+        // A 6-decimal (every dollar stable) or 8-decimal (tokenised equity)
+        // quote has no floor either, so this clause would refuse it too — but
+        // `QuoteScaleUnsupported` one line above already names a NARROWER and
+        // more actionable fact about those assets, and tests/bagwork.ts
+        // (`test_floor_aNon9DecimalQuoteCannotBeCreatedAtAll_…`) pins that
+        // mapping on a Bagwork market. Running after it means this variant is
+        // raised for exactly the case nothing refused before: a 9-decimal,
+        // non-hazardous, NON-SOL quote on a Bagwork launch. Every pre-existing
+        // refusal on this instruction keeps the error it had.
+        //
+        // NOT a blanket allowlist on this instruction, deliberately. The §4.6
+        // floor only exists for Bagwork launches — a plain quote market has no
+        // hard wall to lift, so no floor to miss — and a blanket refusal would
+        // delete the quote-market feature outright. Scoped to Bagwork; plain
+        // quote markets are untouched by this line.
+        refuse_unfloored_bagwork_quote(
+            &m.mint,
+            &ctx.accounts.quote_mint.key(),
+            ctx.remaining_accounts,
+        )?;
 
         let qc = &mut ctx.accounts.quote_config;
         qc.mint = m.mint;
