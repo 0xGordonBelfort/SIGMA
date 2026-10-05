@@ -2,22 +2,20 @@
 pragma solidity 0.8.26;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// The venue that created this token — SigmaBondingCurve. Read for the
-/// pre-graduation spot price and for the venue's own dollar-stable pool.
+/// pre-graduation spot price, and for nothing else: the floor is a constant in
+/// this contract, so the venue holds no figure the floor depends on.
 interface IBagworkVenue {
     function curveSpot(address token) external view returns (uint256 virtualQuote, uint256 virtualToken);
-    function quoteUsdPool() external view returns (address);
 }
 
-/// A SigmaPool: this token's AMM after graduation, and the venue's own
-/// quote/dollar-stable pool. Reserves only — no swap path is ever called.
+/// A SigmaPool: this token's AMM after graduation. Reserves only — no swap
+/// path is ever called.
 interface IBagworkPool {
     function reserveQuote() external view returns (uint256);
     function reserveToken() external view returns (uint256);
-    function token() external view returns (address);
 }
 
 /// @title SigmaBagworkToken
@@ -49,8 +47,8 @@ interface IBagworkPool {
 ///               (A6). No other exemption exists, and no setter exists.
 ///   WALL  (§4.2) Cumulative outflows in a window may not exceed 20% of the
 ///               window's base. Over it: REVERT. Lifted — the wall only — while
-///               the wallet's current holdings are worth under $1,000, valued
-///               live from the venue's own pools (§4.6).
+///               the wallet's current holdings are worth under FLOOR_ETH (half
+///               an ETH), valued live from the token's own pool (§4.6).
 ///   LINE  (§4.3) Cumulative outflows over 5% of the base permanently end the
 ///               wallet's future reflections. The movement itself goes through.
 ///               Prospective: everything accrued before the breach stays
@@ -76,9 +74,12 @@ interface IBagworkPool {
 /// IMMUTABLE. NO ADMIN. NO UPGRADE.
 /// ============================================================================
 /// `taxBps` is a constructor immutable bounded at 300. The 20%, the 5%, the
-/// 24 h and the $1,000 are constants. The only writes anyone but a holder can
-/// perform are the venue's two one-shot introductions: the pool at graduation
-/// and the Big Red vault at creation. Neither changes a rule.
+/// 24 h and the half-ETH floor are constants — and the floor being a COMPILED
+/// CONSTANT rather than a venue lookup is what makes this sentence true of the
+/// floor too: there is no address anyone can re-point to move it. The only
+/// writes anyone but a holder can perform are the venue's two one-shot
+/// introductions: the pool at graduation and the Big Red vault at creation.
+/// Neither changes a rule.
 contract SigmaBagworkToken is ERC20 {
     // ── Errors ──────────────────────────────────────────────────────────────
     error TaxTooHigh(uint16 taxBps);
@@ -94,8 +95,30 @@ contract SigmaBagworkToken is ERC20 {
     uint256 public constant HARD_WALL_BPS = 2_000;
     uint256 public constant SOFT_LINE_BPS = 500;
     uint256 public constant WINDOW = 24 hours;
-    /// @notice $1,000.00 in micro-dollars — the repo's USD basis (1e6 = $1.00).
-    uint256 public constant FLOOR_USD_E6 = 1_000_000_000;
+    /// @notice THE FLOOR, AND THE ONLY ONE: half an ETH, in wei (§4.6, decided
+    ///         2026-10-05). The EVM counterpart of Solana's `FLOOR_SOL` — the
+    ///         product rule is a NATIVE-ASSET CONSTANT, not a dollar peg.
+    ///
+    /// Every Sigma pool on this chain is ETH-quoted: `SigmaPool.buy` and
+    /// `swapQuoteForToken` are payable and credit `reserveQuote` from
+    /// `msg.value`, and the curve's entry points are payable the same way.
+    /// There is no quote-asset choice to make, so a pool's reserve ratio is
+    /// already a price in wei and a bag's value compares against this constant
+    /// with no conversion of any kind. The wall therefore applies to EVERY EVM
+    /// Bagwork launch, exactly as it does on Solana.
+    ///
+    /// ⚠️ THE DRIFT IS THE DECISION, NOT AN OVERSIGHT. At $4,000/ETH this
+    /// floor is $2,000 of protection; at $1,500/ETH it is $750 and the wall
+    /// loosens. That is accepted, and it is the same drift 10 SOL carries on
+    /// Solana. The alternative is worse, not better: a dollar figure baked into
+    /// a deployed contract is a reading of a market taken on one day and then
+    /// frozen, so the same bag is walled on one launch and clips out of
+    /// another and nothing on chain notices or can correct it. The retired
+    /// design read a venue-level dollar-stable pool to avoid that — and bought
+    /// a worse problem, documented in SigmaBondingCurve's history: a single
+    /// authority-repointable address that moved EVERY live launch's wall at
+    /// once. A constant has no such surface.
+    uint256 public constant FLOOR_ETH = 0.5 ether;
     /// @dev Index scale. With balances at 1e18 decimals and Math.mulDiv on
     ///      every product, nothing here can overflow at any realistic size.
     uint256 private constant ACC_PRECISION = 1e18;
@@ -244,15 +267,14 @@ contract SigmaBagworkToken is ERC20 {
         expiresAt = lastOutflowAt == 0 ? 0 : lastOutflowAt + uint64(WINDOW);
     }
 
-    /// @notice This contract's OWN valuation of `wallet`'s current holdings in
-    ///         micro-dollars, read LIVE from the venue's own pools: the token's
-    ///         price from its pool (the curve before graduation, the AMM after)
-    ///         times the quote's dollar price from the venue's dollar-stable
-    ///         pool. No external oracle, no fixed rate (§4.6). Returns 0 when
-    ///         the venue has no priced pool to read — see `_valuation` for what
-    ///         the wall does then.
-    function holdingsUsd(address wallet) external view returns (uint256 usdE6) {
-        (usdE6,) = _valuation(balanceOf(wallet));
+    /// @notice This contract's OWN valuation of `wallet`'s current holdings, in
+    ///         WEI, read LIVE from the token's own pool: the curve before
+    ///         graduation, the AMM after. No external oracle, no fixed rate, no
+    ///         conversion (§4.6) — the pool is ETH-quoted, so its reserve ratio
+    ///         is the price. Returns 0 when that pool has nothing to read — see
+    ///         `_valuation` for what the wall does then.
+    function holdingsWei(address wallet) external view returns (uint256 valueWei) {
+        (valueWei,) = _valuation(balanceOf(wallet));
     }
 
     /// @notice The venue's own accounts: they never earn and are never measured.
@@ -350,10 +372,14 @@ contract SigmaBagworkToken is ERC20 {
         // The valuation is only read when the wall would bind: an outflow
         // inside the 20% never pays for a price read.
         if (outflow > (base * HARD_WALL_BPS) / BPS) {
-            (uint256 usdE6, bool priced) = _valuation(balanceBefore);
+            (uint256 valueWei, bool priced) = _valuation(balanceBefore);
             // Unpriceable is walled: a venue with no pool to read is a venue
             // where nothing has been sold yet, and the wall is the default.
-            if (!priced || usdE6 >= FLOOR_USD_E6) revert HardWall(wallet, outflow, base);
+            // ⚠️ `>=` IS THE FLOOR BEING INCLUSIVE, AND IT IS PINNED BY A SPEC
+            // (test_floor_isInclusiveAtExactlyTheFloor): a bag worth exactly
+            // FLOOR_ETH is walled, one wei below it is not. Weakening this to
+            // `>` goes red there. Mirrors Solana's `FloorReading::walled()`.
+            if (!priced || valueWei >= FLOOR_ETH) revert HardWall(wallet, outflow, base);
         }
 
         // Gate 2 — the soft line. The movement goes through; eligibility does not.
@@ -400,25 +426,25 @@ contract SigmaBagworkToken is ERC20 {
         return false;
     }
 
-    /// @dev holdings × (token price in quote, from the live pool) × (quote's
-    ///      dollar price, from the venue's dollar-stable pool). `priced` is
-    ///      false when any of those has nothing to read.
-    function _valuation(uint256 balance) private view returns (uint256 usdE6, bool priced) {
+    /// @dev holdings × (token price in wei, from the live pool). ONE read, and
+    ///      the whole valuation: the pool is ETH-quoted, so the reserve ratio
+    ///      is the price and `balance × quoteReserve / tokenReserve` is already
+    ///      wei — directly comparable to FLOOR_ETH with no conversion.
+    ///      `priced` is false when that pool has nothing to read.
+    ///
+    ///      An EMPTY bag is `(0, true)`, not `(0, false)`: zero is a known
+    ///      valuation, not a missing one, and it is below the floor. Nothing
+    ///      can leave a wallet holding nothing, so no outflow reaches this —
+    ///      but a view caller asking what an empty bag is worth gets the
+    ///      honest answer rather than the walled one.
+    function _valuation(uint256 balance) private view returns (uint256 valueWei, bool priced) {
         if (balance == 0) return (0, true);
         (uint256 quoteReserve, uint256 tokenReserve) = _spot();
+        // A pool with nothing on either side prices nothing — and an
+        // unpriceable bag is WALLED at the caller above, which is the strictest
+        // outcome, not a gap. A floor can only ever LIFT the wall.
         if (quoteReserve == 0 || tokenReserve == 0) return (0, false);
-        uint256 quoteWei = Math.mulDiv(balance, quoteReserve, tokenReserve);
-
-        address stablePool = IBagworkVenue(launchpad).quoteUsdPool();
-        if (stablePool == address(0)) return (0, false);
-        uint256 stableQuote = IBagworkPool(stablePool).reserveQuote();
-        uint256 stableUsd = IBagworkPool(stablePool).reserveToken();
-        if (stableQuote == 0 || stableUsd == 0) return (0, false);
-        uint8 stableDecimals = IERC20Metadata(IBagworkPool(stablePool).token()).decimals();
-        uint256 stableUsdE6 = stableDecimals >= 6
-            ? stableUsd / (10 ** (stableDecimals - 6))
-            : stableUsd * (10 ** (6 - stableDecimals));
-        usdE6 = Math.mulDiv(quoteWei, stableUsdE6, stableQuote);
+        valueWei = Math.mulDiv(balance, quoteReserve, tokenReserve);
         priced = true;
     }
 

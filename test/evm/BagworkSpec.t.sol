@@ -26,7 +26,7 @@ import {Test} from "forge-std/Test.sol";
 /// sole source of the accumulator, never the creator's, charged on EVERY
 /// movement of the token (sell, buy, transfer) with no exemption; a HARD WALL
 /// at 20% of the window base that REVERTS for a wallet whose current holdings
-/// are worth $1,000 or more and is lifted below that — the wall ONLY: a sub-floor
+/// are worth FLOOR_WEI or more and is lifted below that — the wall ONLY: a sub-floor
 /// outflow is still taxed and still measured; a SOFT LINE at 5% that
 /// permanently DISQUALIFIES while the outflow goes through — PROSPECTIVELY
 /// (the pre-breach balance stays claimable and is paid in full) and PER WALLET
@@ -45,10 +45,13 @@ import {Test} from "forge-std/Test.sol";
 /// and the throttle stays ON, both gates, both routes — it is a separate
 /// anti-dump mechanism, not part of the tax system (decided 2026-09-29, the
 /// founder's last word on it, superseding the same day's "switches the
-/// throttle off too"); and holdings are valued LIVE from the venue's own
-/// pools, so the floor follows the price (decided 2026-09-29) — the floor
-/// specs judge by the contract's OWN valuation (_holdingsUsd) and I31 pins
-/// that it moves with the pool. Not pinned: the venue mechanics, the
+/// throttle off too"); and holdings are valued LIVE from the token's own
+/// pool, so the floor follows the price (decided 2026-09-29) — the floor
+/// specs judge by the contract's OWN valuation (_holdingsWei) and I31 pins
+/// that it moves with the pool, while the floor that valuation is compared
+/// against is a NATIVE-ASSET CONSTANT — half an ETH, the EVM counterpart of
+/// Solana's 10 SOL (decided 2026-10-05, replacing a $1,000 figure read from a
+/// venue-level dollar-stable pool). Not pinned: the venue mechanics, the
 /// accumulator's pro-rata arithmetic, and the pool-reading arithmetic itself —
 /// the hooks are written so any of those bind.
 ///
@@ -93,9 +96,21 @@ abstract contract BagworkSpec is Test {
     uint256 internal constant HARD_WALL_BPS = 2_000; // spec §4.2 — reverts above
     uint256 internal constant SOFT_LINE_BPS = 500; // spec §4.3 — disqualifies above
     uint256 internal constant WINDOW = 24 hours; // spec §4.1
-    /// spec §4.6 — $1,000.00 in micro-dollars (1e6 = $1.00), the repo's USD basis.
-    /// Raised from five hundred dollars on 2026-09-30; every figure below moved with it.
-    uint256 internal constant FLOOR_USD = 1_000_000_000;
+    /// spec §4.6 — THE FLOOR: half an ETH, in wei. A NATIVE-ASSET CONSTANT on
+    /// the same rule as Solana's 10 SOL (decided 2026-10-05), replacing the
+    /// $1,000 micro-dollar figure this suite measured until then. No USD, no
+    /// oracle, no venue registry: a Sigma pool is ETH-quoted, so the reserve
+    /// ratio is a price in wei already and a bag's worth compares against this
+    /// directly. The suite's own history: $500 → $1,000 (2026-09-30) → 0.5 ETH.
+    uint256 internal constant FLOOR_WEI = 0.5 ether;
+
+    /// The three worths the floor specs fund to, as ratios of the floor rather
+    /// than literals — which is what let them survive the move off dollars
+    /// unchanged in meaning. 4× is "well above", 1.2× is "just above, and 20%
+    /// off it lands below", 0.6× is "below".
+    uint256 internal constant WORTH_WELL_ABOVE = FLOOR_WEI * 4; // was $4,000
+    uint256 internal constant WORTH_JUST_ABOVE = (FLOOR_WEI * 12) / 10; // was $1,200
+    uint256 internal constant WORTH_BELOW = (FLOOR_WEI * 6) / 10; // was $600
 
     address internal constant CREATOR = address(0xC0FFEE);
     address internal constant ALICE = address(0xA11CE);
@@ -104,8 +119,8 @@ abstract contract BagworkSpec is Test {
 
     /// A buy big enough that percentages of the resulting balance are whole
     /// tokens and never round to zero, AND that lands the wallet well above the
-    /// $1,000 floor (spec §4.6) — the binding must make it worth several times
-    /// FLOOR_USD, and _aliceFunded checks, or every wall spec would pass
+    /// floor (spec §4.6) — the binding must make it worth several times
+    /// FLOOR_WEI, and _aliceFunded checks, or every wall spec would pass
     /// vacuously through the sub-floor exemption. Units are the venue's quote.
     uint256 internal constant QUOTE_IN = 1 ether;
 
@@ -123,26 +138,26 @@ abstract contract BagworkSpec is Test {
     function _buy(address wallet, uint256 quoteIn) internal virtual;
 
     /// `wallet` acquires tokens through a venue buy sized so that the
-    /// CONTRACT'S OWN valuation of its holdings afterwards (_holdingsUsd)
-    /// lands close to `usdE6` — within the binding's tolerance, which the floor
-    /// specs make explicit with a precondition on each side of $1,000. Taxed
-    /// like `_buy`.
-    function _buyWorth(address wallet, uint256 usdE6) internal virtual;
+    /// CONTRACT'S OWN valuation of its holdings afterwards (_holdingsWei)
+    /// lands close to `targetWei` — within the binding's tolerance, which the
+    /// floor specs make explicit with a precondition on each side of the floor.
+    /// Taxed like `_buy`.
+    function _buyWorth(address wallet, uint256 targetWei) internal virtual;
 
-    /// The contract's own valuation of `wallet`'s current holdings, in
-    /// micro-dollars — the figure the floor is judged on. Decided 2026-09-29
-    /// (spec §4.6, was A4): LIVE, from the venue's own pools — the token's
-    /// price from its pool, the quote's dollar price from the venue's own
-    /// dollar-stable pool, multiplied; no external oracle, no fixed rate. The
-    /// pool-reading arithmetic is the binding's; I31 pins that the figure
-    /// follows the pool.
-    function _holdingsUsd(address wallet) internal view virtual returns (uint256);
+    /// The contract's own valuation of `wallet`'s current holdings, IN WEI —
+    /// the figure the floor is judged on. Decided 2026-09-29 (spec §4.6, was
+    /// A4): LIVE, from the token's own pool. Denominated in the native asset
+    /// since 2026-10-05: the pool is ETH-quoted, so its reserve ratio is the
+    /// price and ONE read is the whole valuation — no dollar conversion, no
+    /// second pool, no oracle, no fixed rate. The pool-reading arithmetic is
+    /// the binding's; I31 pins that the figure follows the pool.
+    function _holdingsWei(address wallet) internal view virtual returns (uint256);
 
     /// Move the token's spot price in ITS OWN pool down by at least `bps` of
     /// the current price, by whatever the venue allows — a third party's dump,
     /// a liquidity move — without touching any wallet the spec is watching.
     /// The specs never read the price; they read the valuation that follows
-    /// from it (_holdingsUsd). Spec §4.6, decided 2026-09-29.
+    /// from it (_holdingsWei). Spec §4.6, decided 2026-09-29.
     function _crashTokenPrice(uint256 bps) internal virtual;
 
     /// `wallet` sells exactly `tokens` through a venue swap. MUST revert when
@@ -267,9 +282,9 @@ abstract contract BagworkSpec is Test {
         base = _balance(ALICE);
         assertGt(base, BPS, "binding: ALICE's balance must be > 10_000 units so bps fractions are exact");
         assertGe(
-            _holdingsUsd(ALICE),
-            FLOOR_USD,
-            "binding: QUOTE_IN must land ALICE at or above the $1,000 floor, or every wall spec passes vacuously"
+            _holdingsWei(ALICE),
+            FLOOR_WEI,
+            "binding: QUOTE_IN must land ALICE at or above the half-ETH floor, or every wall spec passes vacuously"
         );
     }
 
@@ -519,7 +534,7 @@ abstract contract BagworkSpec is Test {
         _deploy(MAX_TAX_BPS);
         _graduate();
         assertTrue(_graduated(), "precondition: the market is on the AMM");
-        _fundBelow(BOB, 600_000_000); // bought on the AMM
+        _fundBelow(BOB, WORTH_BELOW); // bought on the AMM
         uint256 bag = _balance(BOB);
         uint256 acc0 = _accumulator();
         uint256 fee0 = _platformFeeCollected();
@@ -618,7 +633,7 @@ abstract contract BagworkSpec is Test {
         assertTrue(_disqualified(ALICE), "15% must disqualify (over the line)");
 
         _buy(BOB, QUOTE_IN);
-        assertGe(_holdingsUsd(BOB), FLOOR_USD, "binding: BOB must be at or above the floor for the wall to apply");
+        assertGe(_holdingsWei(BOB), FLOOR_WEI, "binding: BOB must be at or above the floor for the wall to apply");
         uint256 bobBase = _balance(BOB);
         assertFalse(_trySell(BOB, _pct(bobBase, 2_500)), "25% must revert (over the wall)");
         assertFalse(_disqualified(BOB), "a reverted sell must not disqualify");
@@ -662,57 +677,57 @@ abstract contract BagworkSpec is Test {
         assertEq(_claimable(ALICE), 0, "a disqualified wallet earned on subsequent taxed transfers");
     }
 
-    /* ── §4.6 The floor: $1,000 of current holdings ────────────────────────── */
+    /* ── §4.6 The floor: half an ETH of current holdings ─────────────────── */
 
     /// Fund `wallet` to a target worth and assert which side of the floor the
     /// CONTRACT puts it on. The binding lands within its own tolerance; the
-    /// targets used below sit far enough from $1,000 that any sane tolerance
-    /// holds, and the precondition is what makes a miss loud rather than a
-    /// vacuous pass.
-    function _fundAbove(address wallet, uint256 usdE6) internal {
-        _buyWorth(wallet, usdE6);
-        assertGe(_holdingsUsd(wallet), FLOOR_USD, "binding: expected holdings at or above the $1,000 floor");
+    /// three WORTH_* targets sit far enough from the floor that any sane
+    /// tolerance holds, and the precondition is what makes a miss loud rather
+    /// than a vacuous pass.
+    function _fundAbove(address wallet, uint256 targetWei) internal {
+        _buyWorth(wallet, targetWei);
+        assertGe(_holdingsWei(wallet), FLOOR_WEI, "binding: expected holdings at or above the half-ETH floor");
     }
 
-    function _fundBelow(address wallet, uint256 usdE6) internal {
-        _buyWorth(wallet, usdE6);
-        assertLt(_holdingsUsd(wallet), FLOOR_USD, "binding: expected holdings below the $1,000 floor");
+    function _fundBelow(address wallet, uint256 targetWei) internal {
+        _buyWorth(wallet, targetWei);
+        assertLt(_holdingsWei(wallet), FLOOR_WEI, "binding: expected holdings below the half-ETH floor");
     }
 
     /// Sell 20% per window until the contract values the bag below the floor.
     /// The first sell may already have done it; a binding whose valuation
     /// carries price impact may need one more window.
     function _wallDownBelowTheFloor(address wallet) internal {
-        while (_holdingsUsd(wallet) >= FLOOR_USD) {
+        while (_holdingsWei(wallet) >= FLOOR_WEI) {
             vm.warp(vm.getBlockTimestamp() + WINDOW);
             _sell(wallet, _pct(_balance(wallet), HARD_WALL_BPS));
         }
     }
 
-    /// I19 — at or above $1,000 the wall holds.
-    function test_floor_wallHoldsAtOrAbove1000Usd_25pctReverts() public {
+    /// I19 — at or above the floor (half an ETH) the wall holds.
+    function test_floor_wallHoldsAtOrAboveTheFloor_25pctReverts() public {
         _deploy(MAX_TAX_BPS);
-        _fundAbove(ALICE, 4_000_000_000);
+        _fundAbove(ALICE, WORTH_WELL_ABOVE);
         uint256 bag = _balance(ALICE);
         assertFalse(_trySell(ALICE, _pct(bag, 2_500)), "25% must revert at or above the floor");
         assertEq(_balance(ALICE), bag, "a reverted sell must move nothing");
     }
 
-    /// I20 — below $1,000 the whole bag clips out in ONE sell: no wall.
-    function test_floor_below1000Usd_clipsOutInOneSell() public {
+    /// I20 — below the floor the whole bag clips out in ONE sell: no wall.
+    function test_floor_belowTheFloor_clipsOutInOneSell() public {
         _deploy(MAX_TAX_BPS);
-        _fundBelow(BOB, 600_000_000);
+        _fundBelow(BOB, WORTH_BELOW);
         uint256 bag = _balance(BOB);
         assertTrue(_trySell(BOB, bag), "100% of a sub-floor bag must be allowed, in one sell");
         assertEq(_balance(BOB), 0, "the whole bag must leave");
     }
 
-    /// I21 — below $1,000 the floor lifts the WALL ONLY: the sell still pays the
+    /// I21 — below the floor the floor lifts the WALL ONLY: the sell still pays the
     /// Bagwork tax, and the venue's own fee still accrues (spec §1: two
     /// streams, neither exempts the other).
-    function test_floor_below1000Usd_sellIsTaxed_platformFeeToo() public {
+    function test_floor_belowTheFloor_sellIsTaxed_platformFeeToo() public {
         _deploy(MAX_TAX_BPS);
-        _fundBelow(BOB, 600_000_000);
+        _fundBelow(BOB, WORTH_BELOW);
         uint256 accBefore = _accumulator();
         uint256 feeBefore = _platformFeeCollected();
         _sell(BOB, _balance(BOB));
@@ -720,15 +735,15 @@ abstract contract BagworkSpec is Test {
         assertGt(_platformFeeCollected(), feeBefore, "and the platform fee is the venue's, unaffected by the floor");
     }
 
-    /// I22 — below $1,000 the line still measures. A 100% exit is far over 5%:
+    /// I22 — below the floor the line still measures. A 100% exit is far over 5%:
     /// it disqualifies. The wall stays lifted for a rebought sub-floor bag, and
     /// the status stays (spec §3).
-    function test_floor_below1000Usd_lineStillMeasures_100pctExitDisqualifies() public {
+    function test_floor_belowTheFloor_lineStillMeasures_100pctExitDisqualifies() public {
         _deploy(MAX_TAX_BPS);
-        _fundBelow(BOB, 600_000_000);
+        _fundBelow(BOB, WORTH_BELOW);
         assertTrue(_trySell(BOB, _balance(BOB)), "100% of a sub-floor bag: no wall");
         assertTrue(_disqualified(BOB), "but 100% is over the 5% line: a sub-floor exit disqualifies");
-        _fundBelow(BOB, 600_000_000); // same second: inside the window the exit opened
+        _fundBelow(BOB, WORTH_BELOW); // same second: inside the window the exit opened
         assertTrue(_trySell(BOB, _balance(BOB)), "a second sub-floor exit in the same 24 h: still no wall");
         assertTrue(_disqualified(BOB), "and still disqualified");
     }
@@ -738,11 +753,11 @@ abstract contract BagworkSpec is Test {
     /// whose wall the crossing sell exhausted.
     function test_floor_theWallLandsBelowIt_thenTheRemainderClipsOut() public {
         _deploy(MAX_TAX_BPS);
-        _fundAbove(ALICE, 1_200_000_000);
+        _fundAbove(ALICE, WORTH_JUST_ABOVE);
         uint256 bag = _balance(ALICE);
-        assertTrue(_trySell(ALICE, _pct(bag, HARD_WALL_BPS)), "20% at $1,200 is inside the wall");
+        assertTrue(_trySell(ALICE, _pct(bag, HARD_WALL_BPS)), "20% at 1.2x the floor is inside the wall");
         assertTrue(_disqualified(ALICE), "and over the line: a measured sell");
-        _wallDownBelowTheFloor(ALICE); // usually a no-op: 20% off $1,200 is $960
+        _wallDownBelowTheFloor(ALICE); // usually a no-op: 20% off 1.2x the floor is 0.96x it
         uint256 accBefore = _accumulator();
         uint256 remainder = _balance(ALICE);
         assertTrue(_trySell(ALICE, remainder), "below the floor the remainder must clip out in one sell");
@@ -756,7 +771,7 @@ abstract contract BagworkSpec is Test {
     /// disqualified: the new bag inherits the status. No path back.
     function test_disqualification_isPerWallet_aRebuyInheritsIt() public {
         _deploy(MAX_TAX_BPS);
-        _fundAbove(ALICE, 1_200_000_000);
+        _fundAbove(ALICE, WORTH_JUST_ABOVE);
         _sell(ALICE, _pct(_balance(ALICE), 1_000)); // 10%: over the line
         assertTrue(_disqualified(ALICE), "precondition: 10% disqualifies");
         _wallDownBelowTheFloor(ALICE);
@@ -764,7 +779,7 @@ abstract contract BagworkSpec is Test {
         assertEq(_balance(ALICE), 0, "precondition: sold to zero");
 
         vm.warp(vm.getBlockTimestamp() + 30 days);
-        _fundAbove(ALICE, 4_000_000_000); // a fresh, larger bag, a month later
+        _fundAbove(ALICE, WORTH_WELL_ABOVE); // a fresh, larger bag, a month later
         assertTrue(_disqualified(ALICE), "the new bag inherited the old status");
         uint256 frozen = _claimable(ALICE);
         _buy(BOB, QUOTE_IN);
@@ -831,7 +846,7 @@ abstract contract BagworkSpec is Test {
     /// 100% out is over the line, transfer or sale.
     function test_transfer_belowTheFloor_stillPaysTheTax() public {
         _deploy(MAX_TAX_BPS);
-        _fundBelow(BOB, 600_000_000);
+        _fundBelow(BOB, WORTH_BELOW);
         uint256 bag = _balance(BOB);
         uint256 acc0 = _accumulator();
         uint256 tax = _transferTaxPaid(BOB, CAROL, bag);
@@ -849,7 +864,7 @@ abstract contract BagworkSpec is Test {
     /// same base (spec §4.1, reading A7). Receiving is not an outflow.
     function test_transfer_isAnOutflow_walledAndMeasuredLikeASell() public {
         _deploy(MAX_TAX_BPS);
-        _fundAbove(ALICE, 4_000_000_000);
+        _fundAbove(ALICE, WORTH_WELL_ABOVE);
         uint256 bag = _balance(ALICE);
         assertFalse(_tryTransfer(ALICE, BOB, _pct(bag, 2_500)), "25% out by transfer must revert: the wall asks no venue");
         assertEq(_balance(ALICE), bag, "a reverted transfer must move nothing");
@@ -877,15 +892,15 @@ abstract contract BagworkSpec is Test {
     /// dumping costs and buys nothing.
     function test_launder_viaFreshWallet_isTaxedTwice_andTheWhaleStaysWalled() public {
         _deploy(MAX_TAX_BPS);
-        _fundAbove(ALICE, 4_000_000_000); // the whale
-        uint256 slice = _pct(_balance(ALICE), 1_000); // ~$400 of a $4,000 bag
+        _fundAbove(ALICE, WORTH_WELL_ABOVE); // the whale
+        uint256 slice = _pct(_balance(ALICE), 1_000); // 10% of a 4x-the-floor bag: lands the fresh wallet well below it
 
         uint256 acc0 = _accumulator();
         uint256 transferTax = _transferTaxPaid(ALICE, CAROL, slice);
         assertEq(transferTax, _pct(slice, MAX_TAX_BPS), "the transfer to the fresh wallet is taxed");
         uint256 acc1 = _accumulator();
         assertEq(acc1 - acc0, transferTax, "and the accumulator grew by exactly it, in launch tokens");
-        assertLt(_holdingsUsd(CAROL), FLOOR_USD, "precondition: the fresh wallet is below the floor");
+        assertLt(_holdingsWei(CAROL), FLOOR_WEI, "precondition: the fresh wallet is below the floor");
 
         uint256 carolBag = _balance(CAROL);
         assertTrue(_trySell(CAROL, carolBag), "the fresh wallet clips out in one sell: no wall");
@@ -907,21 +922,21 @@ abstract contract BagworkSpec is Test {
 
     /// I31 — decided 2026-09-29 (was assumption A4): the floor reads the bag's
     /// worth LIVE from the venue's own pools, not a rate fixed at creation. The
-    /// same bag, untouched, is walled at $1,200 and clips out after the pool
+    /// same bag, untouched, is walled at 1.2x the floor and clips out after the pool
     /// price falls 30%: the wall followed the price down, and only the price
     /// moved. (The rising direction follows from the same read: a bag pushed
-    /// to $1,000 or more by the price is walled from its next outflow.)
+    /// to the floor or above by the price is walled from its next outflow.)
     function test_floor_readsLivePoolPrices_aPriceDropLiftsTheWall() public {
         _deploy(MAX_TAX_BPS);
-        _fundAbove(ALICE, 1_200_000_000);
+        _fundAbove(ALICE, WORTH_JUST_ABOVE);
         uint256 bag = _balance(ALICE);
-        assertFalse(_trySell(ALICE, _pct(bag, 2_500)), "precondition: at $1,200 the wall holds");
-        uint256 worthBefore = _holdingsUsd(ALICE);
+        assertFalse(_trySell(ALICE, _pct(bag, 2_500)), "precondition: at 1.2x the floor the wall holds");
+        uint256 worthBefore = _holdingsWei(ALICE);
 
         _crashTokenPrice(3_000); // the pool moves; ALICE does nothing
         assertEq(_balance(ALICE), bag, "precondition: the bag is untouched");
-        assertLt(_holdingsUsd(ALICE), worthBefore, "the contract's valuation must follow the pool down: it is read live");
-        assertLt(_holdingsUsd(ALICE), FLOOR_USD, "binding: a 30% drop from $1,200 must land below the $1,000 floor");
+        assertLt(_holdingsWei(ALICE), worthBefore, "the contract's valuation must follow the pool down: it is read live");
+        assertLt(_holdingsWei(ALICE), FLOOR_WEI, "binding: a 30% drop from 1.2x the floor must land below it");
         assertTrue(_trySell(ALICE, bag), "below the floor, read live, the whole bag clips out in one sell");
         assertEq(_balance(ALICE), 0);
     }

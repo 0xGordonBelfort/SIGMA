@@ -15,7 +15,7 @@
 //!   withdraw-withheld authority and nobody else is. Rate fixed at creation,
 //!   config authority burned, maximum fee unbounded (A10 (a), (b), (c)).
 //!   The HOOK enforces and accounts: the 20% wall (revert), the 5% line
-//!   (disqualify, the transfer goes through), the $1,000 floor (lifts the
+//!   (disqualify, the transfer goes through), the 10 SOL floor (lifts the
 //!   wall only), the rolling 24 h window, and the O(1) accumulator index.
 //!
 //! ── WHAT A HOOK CANNOT DO, AND HOW THAT SHAPES THE BUILD ──
@@ -76,7 +76,7 @@ pub mod sigma_bagwork {
     /// counterparties, and writes the hook's validation account.
     /// ⚠️ TAKES NO FLOOR INPUT, DELIBERATELY. It used to take `stable_decimals`
     /// and a `quote_usd_pool` account, both of them the creator's to choose and
-    /// neither of them checked against anything — see `valuation_usd_e6` for
+    /// neither of them checked against anything — see `floor_reading` for
     /// what that bought an attacker. The floor now reads this launch's OWN pool
     /// and PDAs derived from this launch's OWN mint, so there is nothing left
     /// here for a creator to supply.
@@ -202,15 +202,11 @@ pub mod sigma_bagwork {
                 false,
                 false,
             )?,
-            // 14: the venue's dollar-stable set — THIS program's single global
-            // PDA, written only by the launchpad authority. Literal seeds, so
-            // it resolves identically for every launch and no account on the
-            // floor's path is ever named by whoever builds the transfer.
-            ExtraAccountMeta::new_with_seeds(
-                &[Seed::Literal { bytes: USD_STABLES_SEED.to_vec() }],
-                false,
-                false,
-            )?,
+            // ⚠️ THERE IS NO 14. The venue's dollar-stable set used to sit here
+            // — this program's single global ["usd_stables"] PDA, the one fact
+            // the floor took from outside the launch's own reserves. The floor
+            // is one compiled constant now, so there is no account left on its
+            // path that is not a PDA of this launch's own mint.
         ];
         let size = ExtraAccountMetaList::size_of(metas.len())?;
         let lamports = Rent::get()?.minimum_balance(size);
@@ -234,74 +230,14 @@ pub mod sigma_bagwork {
         Ok(())
     }
 
-    /// Create the venue's dollar-stable set — ["usd_stables"], once for the
-    /// deployment. Only the launchpad's `Config.authority` may do it, and the
-    /// set starts EMPTY: until a stable is registered, no launch can be valued
-    /// and therefore no launch's wall can be lifted (the safe direction).
-    pub fn init_usd_stables(ctx: Context<InitUsdStables>) -> Result<()> {
-        require_launchpad_authority(
-            &ctx.accounts.launchpad_config.to_account_info(),
-            &ctx.accounts.authority.key(),
-        )?;
-        let s = &mut ctx.accounts.usd_stables;
-        s.governed_by = ctx.accounts.launchpad_config.key();
-        s.mints = [Pubkey::default(); MAX_USD_STABLES];
-        s.decimals = [0u8; MAX_USD_STABLES];
-        s.count = 0;
-        s.bump = ctx.bumps.usd_stables;
-        Ok(())
-    }
-
-    /// Name a dollar stable, or withdraw one. Launchpad authority only.
-    ///
-    /// ⚠️ THE DECIMALS COME FROM THE MINT ACCOUNT, NOT FROM AN ARGUMENT. There
-    /// is no `decimals: u8` parameter here and there never will be: the handler
-    /// reads `stable_mint.decimals` off a real `Mint` account, which is the one
-    /// place that number cannot be a lie. The floor then re-checks the stored
-    /// value against the launch's own quote descriptor before it uses it, so a
-    /// stale registration shows up as `StableDecimalsMismatch` rather than as a
-    /// power-of-ten error in somebody's valuation.
-    ///
-    /// Removal exists because an issuer can depeg, and a wall priced off a
-    /// broken peg is a wall priced off nothing. Removing swaps in the last
-    /// entry — order carries no meaning, `decimals_of` is a scan.
-    pub fn set_usd_stable(ctx: Context<SetUsdStable>, remove: bool) -> Result<()> {
-        require_launchpad_authority(
-            &ctx.accounts.launchpad_config.to_account_info(),
-            &ctx.accounts.authority.key(),
-        )?;
-        let mint = ctx.accounts.stable_mint.key();
-        require_keys_neq!(mint, NATIVE_QUOTE, BagworkError::StableCannotBeNative);
-        let decimals = ctx.accounts.stable_mint.decimals;
-        require!(
-            decimals <= MAX_STABLE_DECIMALS,
-            BagworkError::StableDecimalsUnsupported
-        );
-        let s = &mut ctx.accounts.usd_stables;
-        let live = (s.count as usize).min(MAX_USD_STABLES);
-        let at = (0..live).find(|&i| s.mints[i] == mint);
-        if remove {
-            let i = at.ok_or(BagworkError::StableNotRegistered)?;
-            let last = live - 1;
-            s.mints[i] = s.mints[last];
-            s.decimals[i] = s.decimals[last];
-            s.mints[last] = Pubkey::default();
-            s.decimals[last] = 0;
-            s.count = last as u8;
-        } else if let Some(i) = at {
-            // Re-registering re-reads the mint: the one way a stored decimals
-            // value is corrected if it was ever written against a different
-            // mint account.
-            s.decimals[i] = decimals;
-        } else {
-            require!(live < MAX_USD_STABLES, BagworkError::StableSetFull);
-            s.mints[live] = mint;
-            s.decimals[live] = decimals;
-            s.count = (live + 1) as u8;
-        }
-        emit!(UsdStableSetChanged { stable_mint: mint, decimals, removed: remove, count: s.count });
-        Ok(())
-    }
+    // ⚠️ `init_usd_stables` AND `set_usd_stable` ARE GONE, WITH THE ACCOUNT
+    // THEY WROTE. They created and maintained ["usd_stables"] — the venue's
+    // dollar-stable set, the floor's one input that was not this launch's own
+    // reserves. The floor is ONE compiled constant now (`FLOOR_SOL`), applying
+    // to native-SOL quotes and to nothing else, so there is no registry to
+    // initialize, no authority to hold, no mint to recognise by name, and no
+    // admin instruction on the floor's path at all. Deleting them is a WIRE
+    // CHANGE, which is permitted: sigma_bagwork has never been deployed.
 
     /// Create a wallet's row. Anyone may pay it for any wallet; it grants
     /// nothing but a ledger entry. Enrolling with the wallet's token account
@@ -390,37 +326,36 @@ pub mod sigma_bagwork {
 
         // 2. The throttle on the movement OUT of a wallet — a sale or a
         //    transfer alike, with no venue check (§4.5). The wall applies while
-        //    the bag is worth $1,000 or more, valued live — or cannot be valued.
+        //    the bag is worth its quote asset's floor or more, valued live — or
+        //    cannot be valued at all.
         if let Some(h) = src.as_mut() {
             let market = &ctx.accounts.market;
             let pool = &ctx.accounts.pool;
             let quote_config = &ctx.accounts.quote_config;
             let pool_quote = &ctx.accounts.pool_quote;
-            let usd_stables = &ctx.accounts.usd_stables;
             let prev = c.floor_status;
             throttle_core(c, h, amount, now, |balance_before| {
-                let (usd, status) = valuation_usd_e6(
+                let r = floor_reading(
                     balance_before,
                     &mint_key,
                     market,
                     pool,
                     quote_config,
                     pool_quote,
-                    usd_stables,
                 )?;
-                // ⚠️ NO SILENT DISABLE. A floor that cannot be computed is
-                // LOUD in three places and lifts nothing: it is logged here,
-                // stamped on the config by `throttle_core`, and the wall stays
-                // on because `walled` is true for every non-`Priced` status.
-                if status != FloorStatus::Priced && status as u8 != prev {
+                // ⚠️ NO SILENT DISABLE. A floor that cannot be read is LOUD in
+                // three places and lifts nothing: it is logged here, stamped on
+                // the config by `throttle_core`, and the wall stays on because
+                // `walled` is true for every non-`Priced` status.
+                if r.status != FloorStatus::Priced && r.status as u8 != prev {
                     emit!(BagworkFloorStatusChanged {
                         mint: mint_key,
                         owner: src_owner,
-                        status: status as u8,
+                        status: r.status as u8,
                         previous: prev,
                     });
                 }
-                Ok((status != FloorStatus::Priced || usd >= FLOOR_USD_E6, status))
+                Ok((r.walled(), r.status))
             })?;
         }
 
@@ -483,25 +418,31 @@ pub mod sigma_bagwork {
         ))
     }
 
-    /// The contract's OWN valuation of `balance` in micro-dollars, read off
-    /// THIS LAUNCH'S OWN POOL (§4.6) — the same function the hook judges the
-    /// floor by, over the same seeds-bound accounts.
+    /// The contract's OWN valuation of `balance`, read off THIS LAUNCH'S OWN
+    /// POOL (§4.6) — the same function the hook judges the floor by, over the
+    /// same seeds-bound accounts.
     ///
-    /// Returns a `FloorQuote` — the valuation AND the status. The old signature
-    /// returned a bare `u64` and collapsed the two, which is the shape of the
-    /// defect this round removed: a caller could not tell a $0 bag from a floor
-    /// that had quietly stopped working.
-    pub fn quote_holdings_usd(ctx: Context<QuoteHoldingsUsd>, balance: u64) -> Result<FloorQuote> {
-        let (usd, status) = valuation_usd_e6(
+    /// Returns a `FloorQuote`: the value, THE FLOOR IT IS MEASURED AGAINST, the
+    /// unit both are in, and the status. The original signature returned a bare
+    /// `u64` of micro-dollars and collapsed all four, which is the shape of the
+    /// defect this round removed — a caller could not tell a worthless bag from
+    /// a floor that had quietly stopped working, nor a priced reading from one
+    /// measured against no floor at all.
+    ///
+    /// ⚠️ RENAMED from `quote_holdings_usd`: the answer is no longer in dollars
+    /// on any path — `FLOOR_SOL` is the only floor, so a `Priced` reading is
+    /// lamports and nothing else is priced. A wire change, permitted because
+    /// this program has never been deployed.
+    pub fn quote_holdings(ctx: Context<QuoteHoldings>, balance: u64) -> Result<FloorQuote> {
+        let r = floor_reading(
             balance,
             &ctx.accounts.config.mint,
             &ctx.accounts.market,
             &ctx.accounts.pool,
             &ctx.accounts.quote_config,
             &ctx.accounts.pool_quote,
-            &ctx.accounts.usd_stables,
         )?;
-        Ok(FloorQuote { usd_e6: u64::try_from(usd).unwrap_or(u64::MAX), status })
+        Ok(r.quote())
     }
 
     /// Make a venue↔venue movement whole (A9's corollary, A10 (d)): the fee
@@ -596,9 +537,9 @@ fn throttle_core(
         c.floor_status = status as u8;
         if walled {
             // The refusal NAMES THE REASON. `HardWall` means the bag really is
-            // worth $1,000 or more; any other variant means the floor could not
-            // be computed and says which input was missing. A caller never has
-            // to guess whether the wall bound or the oracle broke.
+            // at or above its quote asset's floor; any other variant means the
+            // floor could not be read and says which fact was missing. A caller
+            // never has to guess whether the wall bound or the floor broke.
             return Err(floor_refusal(status));
         }
     }
@@ -631,27 +572,81 @@ fn take_income(c: &mut BagworkConfig, fee: u64) -> Result<()> {
 }
 
 /// Which error a non-liftable floor refuses with. `HardWall` only when the bag
-/// genuinely is worth $1,000 or more; every other variant says the valuation
-/// failed and names the input that was missing.
+/// genuinely is at or above its floor; every other variant says the reading
+/// failed and names the fact that was missing.
+///
+/// ⚠️ EXHAUSTIVE, AND THAT IS THE FIX RATHER THAN AN AESTHETIC. This match used
+/// to end in `_ => BagworkError::HardWall`, under a comment claiming that
+/// "Priced, EmptyBag and Unconsulted cannot reach here walled for any reason but
+/// the wall itself". EmptyBag CAN reach here — `FloorEmptyBag`'s docblock walks
+/// the permissionless-`enroll` chain that gets it here — and it was answering
+/// with a message about a bag "worth 10 SOL or more" for a row tracked at zero.
+/// A wildcard is how a status acquires somebody else's message silently, so
+/// there is no wildcard: a new `FloorStatus` variant is a COMPILE ERROR here
+/// until it is given its own name, which is what makes "a distinct named error
+/// per status" a property of the program instead of a claim in a comment.
 fn floor_refusal(status: FloorStatus) -> Error {
     match status {
+        // The ONLY status whose message may speak about the bag's value, because
+        // it is the only one where a value was successfully read.
+        FloorStatus::Priced => BagworkError::HardWall.into(),
+        FloorStatus::EmptyBag => BagworkError::FloorEmptyBag.into(),
         FloorStatus::NoVenueReserves => BagworkError::FloorNoVenueReserves.into(),
-        FloorStatus::NoStableSet => BagworkError::FloorNoStableSet.into(),
-        FloorStatus::QuoteNotStable => BagworkError::FloorQuoteNotStable.into(),
-        FloorStatus::StableDecimalsMismatch => BagworkError::FloorDecimalsMismatch.into(),
-        // Priced (over the floor), EmptyBag and Unconsulted cannot reach here
-        // walled for any reason but the wall itself.
-        _ => BagworkError::HardWall.into(),
+        FloorStatus::QuoteHasNoFloor => BagworkError::FloorQuoteHasNoFloor.into(),
+        FloorStatus::QuoteDecimalsMismatch => BagworkError::FloorQuoteDecimalsMismatch.into(),
+        FloorStatus::Unconsulted => BagworkError::FloorUnconsulted.into(),
     }
 }
 
-/// THE FLOOR (§4.6) — what `balance` is worth in micro-dollars, read off THIS
-/// LAUNCH'S OWN POOL, with the status that says whether the reading is usable.
+/// What one reading of the floor says: the bag's value, the floor it is measured
+/// against, the unit both are in, and whether the reading is usable at all.
+///
+/// Carried as a struct rather than a tuple because there are now FOUR facts and
+/// a tuple of four would be positional at every call site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FloorReading {
+    /// The bag's value in `unit`'s base units. 0 unless `status` is `Priced`.
+    pub value: u128,
+    /// The constant it is compared against, same units. 0 unless `Priced`.
+    pub floor: u128,
+    pub unit: FloorUnit,
+    pub status: FloorStatus,
+}
+
+impl FloorReading {
+    fn unpriced(status: FloorStatus) -> Self {
+        Self { value: 0, floor: 0, unit: FloorUnit::None, status }
+    }
+
+    /// ⚠️ THE ONE PLACE THE WALL IS DECIDED, AND IT CAN ONLY SAY "STANDING"
+    /// FOR AN UNUSABLE READING. A non-`Priced` status is walled — every one of
+    /// them — so no failure of the floor is ever an escape from the protection.
+    /// A `Priced` reading is walled only on its own merits, against its own
+    /// floor, inclusively ("at or above" — §4.6's figure is inclusive).
+    pub fn walled(&self) -> bool {
+        self.status != FloorStatus::Priced || self.value >= self.floor
+    }
+
+    /// The same reading as the IDL type clients see. `u128` saturates to
+    /// `u64::MAX` rather than wrapping: a bag too large to express is reported
+    /// as enormous, which is the walled direction.
+    pub fn quote(&self) -> FloorQuote {
+        FloorQuote {
+            value: u64::try_from(self.value).unwrap_or(u64::MAX),
+            floor: u64::try_from(self.floor).unwrap_or(u64::MAX),
+            unit: self.unit,
+            status: self.status,
+        }
+    }
+}
+
+/// THE FLOOR (§4.6) — what `balance` is worth, read off THIS LAUNCH'S OWN POOL,
+/// against the constant floor its quote asset has.
 ///
 /// ╔══════════════════════════════════════════════════════════════════════════╗
-/// ║  WHAT THIS USED TO READ, AND WHY IT WAS A DESIGN FLAW                    ║
+/// ║  WHAT THIS USED TO READ, IN TWO EARLIER REVISIONS                        ║
 /// ╚══════════════════════════════════════════════════════════════════════════╝
-/// Until this round the dollar leg rested on TWO CREATOR-SUPPLIED, UNVALIDATED
+/// REVISION 1 — the dollar leg rested on TWO CREATOR-SUPPLIED, UNVALIDATED
 /// INPUTS, and either one switched §4.6's hard wall off for the life of the
 /// launch with no error, no log and no visible state:
 ///
@@ -666,8 +661,15 @@ fn floor_refusal(status: FloorStatus) -> Error {
 ///     that in as the venue's dollar basis. The wall then lifted or bound at
 ///     whatever price they had chosen.
 ///
-/// A creator could therefore opt their own launch out of the one protection the
-/// feature exists to provide, and nothing on chain said so.
+/// Both attacks are still EXECUTED, not described, in this crate's tests —
+/// `former_valuation_usd_e6` is the real former arithmetic, kept so the defect
+/// stays demonstrated rather than asserted.
+///
+/// REVISION 2 — one dollar figure (`FLOOR_USD_E6`) plus ["usd_stables"], an
+/// authority-written registry naming which mints were dollars. That took the
+/// naming fact out of the creator's hands, which was the point, but left the
+/// venue holding an admin account that could change every launch's wall, and a
+/// floor whose value still depended on an account rather than on the program.
 ///
 /// ╔══════════════════════════════════════════════════════════════════════════╗
 /// ║  WHAT IT READS NOW — AND WHY THE CREATOR CANNOT REACH ANY OF IT          ║
@@ -681,19 +683,29 @@ fn floor_refusal(status: FloorStatus) -> Error {
 ///   2. THE DENOMINATION, from the launch's own quote descriptor — the
 ///      launchpad's `QuoteConfig` ["quote", mint] pre-graduation, the DEX's
 ///      `PoolQuote` ["pool_quote", mint] after. Both PDAs of this mint. Absent
-///      means SOL, the venue's own convention. On a quote market `virtual_sol`
-///      and `sol_reserves` already COUNT QUOTE BASE UNITS (QuoteConfig's own
-///      docblock), so the reserve ratio is a price in the quote asset directly.
-///   3. THE DECIMALS, from the QUOTE MINT ACCOUNT — read off a real `Mint` by
-///      the venue, never passed as an integer. Two independent readings have to
-///      agree: `init_quote_config` / `init_pool_quote` stored
-///      `quote_mint.decimals` for this launch, and `set_usd_stable` stored
-///      `stable_mint.decimals` for the asset. They are compared below, and a
-///      disagreement REFUSES rather than picks one.
-///   4. THE DOLLAR, from ["usd_stables"] — this program's single global PDA,
-///      written only by the launchpad `Config.authority`. The one fact reserves
-///      cannot supply (see `UsdStableSet`), and the only one taken from outside
-///      them.
+///      means SOL, the venue's own convention — and that default is the one
+///      place on this path where THIS CRATE ALONE IS NOT SUFFICIENT; see the
+///      block below. On a quote market `virtual_sol` and `sol_reserves` already
+///      COUNT QUOTE BASE UNITS (QuoteConfig's own docblock), so the reserve
+///      ratio is a price in the quote asset directly and NOTHING IS CONVERTED
+///      ANYWHERE ON THIS PATH. On the one leg that has a floor the quote asset
+///      IS SOL, so the ratio is lamports — the unit `FLOOR_SOL` is already
+///      written in.
+///   3. THE FLOOR ITSELF, from ONE COMPILED CONSTANT — `FLOOR_SOL`, 10 SOL in
+///      lamports, applying to a SOL-quoted launch and to nothing else. Not an
+///      argument, not an account, not a feed, and no longer a registry either.
+///      The only way that number moves is a redeploy of this program.
+///   4. NOTHING ELSE. There is no fourth input. Every account on this path is a
+///      PDA of this launch's own mint under the venue's own program ids.
+///
+/// A quote asset that is NOT native SOL has no floor constant — there is only
+/// the one — so the reading is `QuoteHasNoFloor` and THE WALL STANDS, at every
+/// bag size, for the life of the launch. That is the loud refusal and not a
+/// disable, and it is the STRICTER direction rather than a gap: a floor can only
+/// ever lift the wall, so an asset with no floor is an asset whose wall never
+/// lifts. A USDC-quoted or stock-paired launch is exactly this case, which is
+/// why deleting the former dollar floor needed no replacement — see
+/// constants.rs's floor block for why no rate can reach a transfer hook.
 ///
 /// No creator-supplied pubkey and no creator-supplied integer survives on this
 /// path. What a creator CAN still do is move their own pool's spot price with
@@ -702,30 +714,79 @@ fn floor_refusal(status: FloorStatus) -> Error {
 /// capital; a lied-about `u8` cost nothing.
 ///
 /// ╔══════════════════════════════════════════════════════════════════════════╗
+/// ║  THE ONE THING THIS CRATE DOES NOT PROVE ABOUT ITSELF:                   ║
+/// ║  AN ABSENT QUOTE DESCRIPTOR *GRANTS* THE 10 SOL FLOOR                    ║
+/// ╚══════════════════════════════════════════════════════════════════════════╝
+/// `read_prefix` answers `None` for an account that `data_is_empty()` or is
+/// owned by someone else, and both descriptor arms below map `None` to
+/// `(NATIVE_QUOTE, SOL_DECIMALS)`. So a MISSING descriptor does not refuse —
+/// it FABRICATES the one quote asset that has a floor, at the one scale the
+/// floor accepts, and the launch is then valued in "lamports" that may be any
+/// asset's base units at all.
+///
+/// ⚠️ AND `QuoteDecimalsMismatch` CANNOT CATCH THAT. The cross-check in
+/// `floor_decide` compares the DESCRIPTOR'S decimals against the expected 9 —
+/// but with the descriptor absent the fabricated default IS 9, so the check
+/// compares 9 against 9 and passes. It guards a descriptor that EXISTS and
+/// claims the wrong scale; it is structurally incapable of guarding one that is
+/// not there. An earlier revision of this docblock credited it with preventing
+/// the power-of-ten misvaluation on this path, and that was wrong.
+///
+/// WHAT ACTUALLY PREVENTS IT IS AN ORDERING INVARIANT THAT LIVES IN TWO OTHER
+/// CRATES — i.e. nothing in this file:
+///
+///   (a) A DESCRIPTOR IS CREATED BEFORE THE VENUE CAN HOLD ANYTHING.
+///       `sigma_launchpad::init_quote_config` require!s
+///       `real_sol_reserves == 0 && total_contributed == 0 && lp_fee_reserve == 0
+///       && protocol_fee_reserve == 0` (`QuoteConfigTooLate`), and
+///       `sigma_dex::init_pool_quote` require!s `!graduated` plus
+///       `lp_supply == 0 && sol_reserves == 0 && token_reserves == 0`.
+///   (b) A DESCRIPTOR IS NEVER REMOVED. Both are `init` (not
+///       `init_if_needed`) and neither program has a `close =` constraint
+///       anywhere, so descriptor existence is MONOTONE for the life of the mint.
+///
+/// (a) and (b) together mean "descriptor absent" can only ever coincide with "no
+/// quote funds have ever existed", and a launch with no quote funds is SOL-
+/// denominated — so the default is a true reading rather than a fabrication.
+/// Note it is NOT the empty-reserves branch in `floor_decide` that saves this:
+/// `INIT_VIRTUAL_SOL` seeds `m.virtual_sol` at market creation, so a curve has
+/// non-zero reserves from birth. The protection is entirely (a) + (b).
+///
+/// ⚠️ EITHER OF THOSE CRATES COULD DROP ITS HALF ALONE AND NOTHING HERE WOULD
+/// FAIL — the three are separately upgradeable and the hazard is a SILENTLY
+/// GRANTED floor, the permissive direction, which no other test exercises. So
+/// the invariant is pinned from outside: scripts/verify-quote-registry.ts § 12
+/// parses (a), (b) and this crate's two `None =>` arms out of source and fails
+/// if any of the three moves. `absent_descriptor_default_is_pinned_by_the_venue_
+/// ordering_invariant_not_by_the_decimals_check` in this crate's tests is the
+/// arithmetic half: it shows the fabricated default passing the decimals check
+/// and granting the floor to a six-decimal bag.
+///
+/// ╔══════════════════════════════════════════════════════════════════════════╗
 /// ║  NO SILENT DISABLE                                                       ║
 /// ╚══════════════════════════════════════════════════════════════════════════╝
 /// Every way the floor can fail returns a NAMED `FloorStatus`, never a bare
 /// "unpriced" bool, and a non-`Priced` status cannot lift the wall — it leaves
-/// it standing, `throttle_core` stamps the reason on the config, and the
-/// refusal carries the reason as its own error (`floor_refusal`). A client
-/// reads the live status for free from `quote_holdings_usd`. There is no
-/// outcome in which the wall stops existing quietly.
-fn valuation_usd_e6(
+/// it standing (`FloorReading::walled`), `throttle_core` stamps the reason on
+/// the config, and the refusal carries the reason as its own error
+/// (`floor_refusal`). A client reads the live status for free from
+/// `quote_holdings`. There is no outcome in which the wall stops existing
+/// quietly.
+fn floor_reading(
     balance: u64,
     mint: &Pubkey,
     market: &AccountInfo,
     pool: &AccountInfo,
     quote_config: &AccountInfo,
     pool_quote: &AccountInfo,
-    usd_stables: &AccountInfo,
-) -> Result<(u128, FloorStatus)> {
+) -> Result<FloorReading> {
     // ⚠️ THIS FUNCTION READS ACCOUNTS AND DECIDES NOTHING. Every status and
-    // every multiplication belongs to `floor_usd_e6` below, which takes plain
+    // every multiplication belongs to `floor_decide` below, which takes plain
     // numbers — so there is exactly one place the floor is decided and the
     // in-crate tests reach all of it. An empty bag short-circuits the reads
     // (compute, in a hook) and still gets its status from the same place.
     if balance == 0 {
-        return floor_usd_e6(0, None, &NATIVE_QUOTE, 0, None);
+        return floor_decide(0, None, &NATIVE_QUOTE, 0);
     }
 
     // 1 + 2. The launch's own pool, and the descriptor that names the asset its
@@ -752,6 +813,11 @@ fn valuation_usd_e6(
                     require_keys_eq!(q.token_mint, *mint, BagworkError::WrongVenueAccount);
                     (q.quote_mint, q.quote_decimals)
                 }
+                // ⚠️ ABSENT GRANTS THE FLOOR, AND NOTHING IN THIS CRATE EARNS
+                // THAT. Safe only because sigma_dex's `init_pool_quote` creates
+                // this descriptor while the pool is empty and ungraduated and
+                // never closes it — see this function's docblock, and
+                // scripts/verify-quote-registry.ts § 12, which pins both halves.
                 None => (NATIVE_QUOTE, SOL_DECIMALS),
             };
             (Some(r), qm, qd)
@@ -764,6 +830,11 @@ fn valuation_usd_e6(
                         require_keys_eq!(q.mint, *mint, BagworkError::WrongVenueAccount);
                         (q.quote_mint, q.quote_decimals)
                     }
+                    // ⚠️ SAME DEFAULT, SAME DEBT: safe only because
+                    // sigma_launchpad's `init_quote_config` refuses once the
+                    // curve has taken anything (`QuoteConfigTooLate`) and the
+                    // descriptor has no close path. § 12 of
+                    // scripts/verify-quote-registry.ts is what holds that.
                     None => (NATIVE_QUOTE, SOL_DECIMALS),
                 };
                 (Some((m.virtual_sol as u128, m.virtual_token as u128)), qm, qd)
@@ -773,89 +844,109 @@ fn valuation_usd_e6(
         },
     };
 
-    // 3 + 4. The venue's dollar-stable set, and then the decision.
-    let set = read_account::<UsdStableSet>(usd_stables, &crate::ID)?;
-    floor_usd_e6(balance, reserves, &quote_mint, quote_decimals, set.as_ref())
+    // 3. The decision, against the compiled floor for this quote asset.
+    floor_decide(balance, reserves, &quote_mint, quote_decimals)
+}
+
+/// WHICH FLOOR APPLIES TO THIS QUOTE ASSET, and what scale its descriptor must
+/// claim for the floor to be usable. `None` means the program has no floor for
+/// it, which leaves the wall standing.
+///
+/// ⚠️ ONE ARM. `FLOOR_SOL` IS THE ONLY FLOOR, AND NATIVE SOL IS THE ONLY QUOTE
+/// THAT HAS ONE. Everything else returns `None`, lands on
+/// `FloorStatus::QuoteHasNoFloor` and is WALLED ALWAYS with its own named error
+/// — stricter than any floor, because a floor's only power is to lift the wall.
+/// A dollar-quoted launch is deliberately in that set: see constants.rs's floor
+/// block for why a dollar floor is a price rather than a policy, and why no
+/// SOL/USD rate can reach a Token-2022 transfer hook even though this repo does
+/// read Pyth elsewhere.
+///
+/// ⚠️ THE WHOLE "WHICH ASSET IS THIS" QUESTION, IN ONE FUNCTION OF ONE PUBKEY.
+/// It reads no account, takes no authority and holds no state: one comparison
+/// against one compiled constant. That is what makes the floor unreachable by a
+/// creator — not a check somewhere that they are not the authority, but the
+/// absence of any writable thing to reach.
+fn floor_for_quote(quote_mint: &Pubkey) -> Option<(u128, FloorUnit, u8)> {
+    if *quote_mint == NATIVE_QUOTE {
+        // A SOL-quoted launch's reserves ARE lamports, so the comparison is
+        // direct: no conversion, no rate, no rescale.
+        Some((FLOOR_SOL, FloorUnit::NativeSol, SOL_DECIMALS))
+    } else {
+        None
+    }
 }
 
 /// The floor's DECISION AND ARITHMETIC, with the accounts already read — so
-/// every branch, the boundary included, is falsifiable in-crate without a
+/// every branch, both boundaries included, is falsifiable in-crate without a
 /// validator. `reserves` is `(quote, token)` off the launch's own pool, `None`
 /// when neither venue had anything to read; `quote_mint` / `quote_decimals` are
-/// the launch's own descriptor (`NATIVE_QUOTE` / 9 when it has none, i.e. SOL);
-/// `stables` is the venue's set, `None` when it does not exist.
-fn floor_usd_e6(
+/// the launch's own descriptor (`NATIVE_QUOTE` / 9 when it has none, i.e. SOL).
+fn floor_decide(
     balance: u64,
     reserves: Option<(u128, u128)>,
     quote_mint: &Pubkey,
     quote_decimals: u8,
-    stables: Option<&UsdStableSet>,
-) -> Result<(u128, FloorStatus)> {
+) -> Result<FloorReading> {
     if balance == 0 {
-        return Ok((0, FloorStatus::EmptyBag));
+        return Ok(FloorReading::unpriced(FloorStatus::EmptyBag));
     }
     // Unseeded, not worthless: a venue with nothing to read is a venue where
     // nothing has been traded, and the wall is the default.
     let (quote_reserves, token_reserves) = match reserves {
         Some((q, t)) if q > 0 && t > 0 => (q, t),
-        _ => return Ok((0, FloorStatus::NoVenueReserves)),
+        _ => return Ok(FloorReading::unpriced(FloorStatus::NoVenueReserves)),
     };
-    // Is the quote asset a dollar, and do the TWO INDEPENDENT READINGS of its
-    // decimals agree? Native SOL is never in the set (`decimals_of` refuses it
-    // outright), so a SOL-quoted launch answers `QuoteNotStable` and stays
-    // walled rather than being valued in a unit nobody named.
-    let set = match stables {
-        Some(s) => s,
-        None => return Ok((0, FloorStatus::NoStableSet)),
+    // Does this program have a floor for the asset this launch is quoted in?
+    // Only native SOL does. Anything else gets nothing — and nothing means the
+    // wall stands, permanently, which is the strict direction.
+    let (floor, unit, expect_decimals) = match floor_for_quote(quote_mint) {
+        Some(f) => f,
+        None => return Ok(FloorReading::unpriced(FloorStatus::QuoteHasNoFloor)),
     };
-    let registered = match set.decimals_of(quote_mint) {
-        Some(d) => d,
-        None => return Ok((0, FloorStatus::QuoteNotStable)),
-    };
-    // ⚠️ THE CROSS-CHECK THAT REPLACES THE CREATOR'S `stable_decimals`. Two
-    // programs each read this asset's decimals off its real mint account — the
-    // launchpad/DEX at registration of THIS LAUNCH'S quote, the authority at
-    // registration of the STABLE — and the floor refuses to value anything
-    // unless those readings agree. There is no third reading and no argument.
-    if registered != quote_decimals || registered > MAX_STABLE_DECIMALS {
-        return Ok((0, FloorStatus::StableDecimalsMismatch));
+    // ⚠️ THE CROSS-CHECK THAT REPLACED THE CREATOR'S `stable_decimals`, KEPT
+    // NOW THAT THE REGISTRY IS GONE AND REPOINTED AT THE NATIVE LEG. The
+    // launch's own descriptor carries the quote asset's decimals as the VENUE
+    // read them off a real mint account (`init_quote_config` /
+    // `init_pool_quote`), and `floor_for_quote` carries what the scale must be
+    // for the floor that applies — `SOL_DECIMALS`, 9. If the two disagree, the
+    // reserve ratio is not in the units `FLOOR_SOL` is written in, and the floor
+    // REFUSES rather than valuing the bag off by a power of ten.
+    //
+    // ⚠️ THE 9 IS CHECKED, NOT ASSUMED, AND THE OTHER SCALES ARE REAL: equity
+    // quote assets carry 8 decimals and dollar stables 6. Neither can reach the
+    // SOL floor today — they have no floor at all and are walled outright one
+    // branch above — and this check is what makes that an EXPLICIT REFUSAL on
+    // the one priced leg instead of an assumption waiting to be inherited. There
+    // is no third reading and no argument anywhere on this path.
+    //
+    // ⚠️ AND HERE IS EXACTLY WHAT THIS CHECK DOES *NOT* DO, BECAUSE THE CLAIM
+    // THAT IT DID WAS THE LAST THING ANYBODY GOT WRONG ABOUT THE FLOOR. It
+    // catches a descriptor that EXISTS and claims a scale other than 9. It
+    // cannot catch a descriptor that is ABSENT: `floor_reading` maps a missing
+    // descriptor to `(NATIVE_QUOTE, SOL_DECIMALS)`, so `quote_decimals` arrives
+    // here already equal to `expect_decimals` and the comparison is 9 against 9.
+    // A missing descriptor therefore GRANTS the SOL floor rather than being
+    // refused by this line. What keeps that from being a power-of-ten
+    // misvaluation is the launchpad's and the DEX's create-before-funds,
+    // never-close ordering on the descriptor — read `floor_reading`'s docblock
+    // for the two require!s by name, and scripts/verify-quote-registry.ts § 12
+    // for the gate that fails if either crate drops its half.
+    if quote_decimals != expect_decimals {
+        return Ok(FloorReading::unpriced(FloorStatus::QuoteDecimalsMismatch));
     }
 
     // `quote_reserves / token_reserves` is the token's price in quote base
-    // units; the bag's worth in those units rescales to the repo's six-decimal
-    // USD basis. For a 6-decimal stable — every stable in
-    // src/lib/launchpad/quoteAssets.ts — the rescale is the identity, and the
-    // division by `token_reserves` is the only rounding on the whole path.
-    let quote_amount = (balance as u128)
+    // units, which — the decimals having just been checked — is the unit the
+    // floor constant is already written in — lamports, because native SOL is
+    // the only quote with a floor. So the bag's value is one multiply and one
+    // divide, and THERE IS NO RESCALE AND NO CONVERSION AT ALL:
+    // `rescale_to_usd_e6` went with the dollar basis. The division by
+    // `token_reserves` is the only rounding on the whole path.
+    let value = (balance as u128)
         .checked_mul(quote_reserves)
         .ok_or(BagworkError::MathOverflow)?
         / token_reserves;
-    let usd = rescale_to_usd_e6(quote_amount, registered).ok_or(BagworkError::MathOverflow)?;
-    Ok((usd, FloorStatus::Priced))
-}
-
-/// `amount` base units of an asset with `decimals` decimals, in micro-dollars.
-/// `decimals` is bounded by `MAX_STABLE_DECIMALS` at registration AND re-checked
-/// by the caller, so neither `pow` can take an attacker-chosen exponent.
-fn rescale_to_usd_e6(amount: u128, decimals: u8) -> Option<u128> {
-    if decimals > MAX_STABLE_DECIMALS {
-        return None;
-    }
-    if decimals >= USD_DECIMALS {
-        Some(amount / 10u128.pow((decimals - USD_DECIMALS) as u32))
-    } else {
-        amount.checked_mul(10u128.pow((USD_DECIMALS - decimals) as u32))
-    }
-}
-
-/// The launchpad's own `Config.authority`, and nobody else, writes the stable
-/// set. Read from the venue's deployed `Config` by seeds — this program adds no
-/// field to it, never writes it, and keeps no authority of its own to drift.
-fn require_launchpad_authority(launchpad_config: &AccountInfo, signer: &Pubkey) -> Result<()> {
-    let cfg = read_prefix::<LaunchpadConfigPrefix>(launchpad_config, &LAUNCHPAD_PROGRAM_ID)?
-        .ok_or(BagworkError::NotLaunchpadAuthority)?;
-    require_keys_eq!(cfg.authority, *signer, BagworkError::NotLaunchpadAuthority);
-    Ok(())
+    Ok(FloorReading { value, floor, unit, status: FloorStatus::Priced })
 }
 
 /// Read another program's account by its leading fields. `None` when the
@@ -870,20 +961,6 @@ fn read_prefix<T: AnchorDeserialize>(ai: &AccountInfo, program: &Pubkey) -> Resu
     }
     let mut slice: &[u8] = &data[8..];
     Ok(Some(T::deserialize(&mut slice)?))
-}
-
-/// Read one of THIS program's own accounts, discriminator checked. Unlike
-/// `read_prefix` — which decodes a foreign program's leading fields by order —
-/// this verifies the account really is the type asked for, which is what makes
-/// "the stable set does not exist" distinguishable from "something else lives
-/// at that address".
-fn read_account<T: AccountDeserialize>(ai: &AccountInfo, program: &Pubkey) -> Result<Option<T>> {
-    if ai.data_is_empty() || ai.owner != program {
-        return Ok(None);
-    }
-    let data = ai.try_borrow_data()?;
-    let mut slice: &[u8] = &data;
-    Ok(Some(T::try_deserialize(&mut slice)?))
 }
 
 fn load_holder(ai: &AccountInfo, owner: &Pubkey, mint: &Pubkey) -> Result<Option<HolderState>> {
@@ -942,59 +1019,11 @@ pub struct BagworkFloorStatusChanged {
     pub previous: u8,
 }
 
-/// Emitted when the launchpad authority names or withdraws a dollar stable.
-/// `decimals` is what the handler read off the mint account, not a parameter.
-#[event]
-pub struct UsdStableSetChanged {
-    pub stable_mint: Pubkey,
-    pub decimals: u8,
-    pub removed: bool,
-    pub count: u8,
-}
-
 /* ── Accounts ─────────────────────────────────────────────────────────────── */
 
-#[derive(Accounts)]
-pub struct InitUsdStables<'info> {
-    /// The launchpad's `Config.authority`, checked in the handler against the
-    /// venue's own config rather than against anything stored here.
-    #[account(mut)]
-    pub authority: Signer<'info>,
-    /// CHECK: the launchpad's ["config"] — read-only, for its `authority`.
-    #[account(
-        seeds = [LAUNCHPAD_CONFIG_SEED],
-        bump,
-        seeds::program = LAUNCHPAD_PROGRAM_ID,
-    )]
-    pub launchpad_config: UncheckedAccount<'info>,
-    #[account(
-        init,
-        payer = authority,
-        space = 8 + UsdStableSet::INIT_SPACE,
-        seeds = [USD_STABLES_SEED],
-        bump
-    )]
-    pub usd_stables: Box<Account<'info, UsdStableSet>>,
-    pub system_program: Program<'info, System>,
-}
-
-#[derive(Accounts)]
-pub struct SetUsdStable<'info> {
-    pub authority: Signer<'info>,
-    /// CHECK: the launchpad's ["config"] — read-only, for its `authority`.
-    #[account(
-        seeds = [LAUNCHPAD_CONFIG_SEED],
-        bump,
-        seeds::program = LAUNCHPAD_PROGRAM_ID,
-    )]
-    pub launchpad_config: UncheckedAccount<'info>,
-    #[account(mut, seeds = [USD_STABLES_SEED], bump = usd_stables.bump)]
-    pub usd_stables: Box<Account<'info, UsdStableSet>>,
-    /// THE MINT ITSELF. `decimals` is read off this account — the whole point
-    /// of the round: there is no `decimals` argument to get wrong or to lie
-    /// about. An `InterfaceAccount<Mint>` cannot be anything but a real mint.
-    pub stable_mint: Box<InterfaceAccount<'info, Mint>>,
-}
+// ⚠️ `InitUsdStables` AND `SetUsdStable` ARE GONE with the instructions that
+// used them, and with them the last account context in this program that took
+// an authority at all. `UsdStableSetChanged` went with the event.
 
 #[derive(Accounts)]
 pub struct Initialize<'info> {
@@ -1093,15 +1122,15 @@ pub struct TransferHookExecute<'info> {
     pub pool: UncheckedAccount<'info>,
     /// CHECK: the launchpad's QuoteConfig ["quote", mint] — names the asset the
     /// curve's quote side is counted in. EMPTY MEANS SOL. Seeds-derived by the
-    /// validation list from the mint, and re-bound to it in `valuation_usd_e6`.
+    /// validation list from the mint, and re-bound to it in `floor_reading`.
     pub quote_config: UncheckedAccount<'info>,
     /// CHECK: the DEX's PoolQuote ["pool_quote", mint] — the same for the
     /// graduated venue. EMPTY MEANS SOL.
+    ///
+    /// ⚠️ THIS IS THE LAST ACCOUNT ON THE FLOOR'S PATH. ["usd_stables"] used to
+    /// follow it; the floor is one compiled constant now, so every account the
+    /// floor reads is a PDA of this launch's own mint.
     pub pool_quote: UncheckedAccount<'info>,
-    /// CHECK: ["usd_stables"] — the venue's dollar-stable set, written only by
-    /// the launchpad authority. The floor's only input that is not this
-    /// launch's own reserves, and the only one a creator has no hand in.
-    pub usd_stables: UncheckedAccount<'info>,
 }
 
 /// The read-only view of the floor. EVERY account is seeds-bound here, not
@@ -1109,9 +1138,9 @@ pub struct TransferHookExecute<'info> {
 /// floor with, so it must be impossible to hand it a flattering pool. The hook
 /// gets the same addresses from its own validation list (which Token-2022
 /// checks against what the transaction supplied) plus the self-identity checks
-/// in `valuation_usd_e6`; here there is compute to spare for the seeds too.
+/// in `floor_reading`; here there is compute to spare for the seeds too.
 #[derive(Accounts)]
-pub struct QuoteHoldingsUsd<'info> {
+pub struct QuoteHoldings<'info> {
     #[account(seeds = [BAGWORK_SEED, config.mint.as_ref()], bump = config.bump)]
     pub config: Box<Account<'info, BagworkConfig>>,
     /// CHECK: the curve's Market PDA ["market", mint] on the launchpad.
@@ -1142,9 +1171,6 @@ pub struct QuoteHoldingsUsd<'info> {
         seeds::program = DEX_PROGRAM_ID,
     )]
     pub pool_quote: UncheckedAccount<'info>,
-    /// CHECK: ["usd_stables"] — the venue's dollar-stable set.
-    #[account(seeds = [USD_STABLES_SEED], bump)]
-    pub usd_stables: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -1454,81 +1480,202 @@ mod tests {
     }
 
     /* ═══════════════════════════════════════════════════════════════════════
-       §4.6 — THE FLOOR, AND THE ATTACK IT USED TO ALLOW
+       §4.6 — THE FLOOR, AND THE ATTACKS TWO EARLIER REVISIONS ALLOWED
        ═══════════════════════════════════════════════════════════════════════
-       The fixture below is a launch quoted in a 6-decimal dollar stable the
-       venue has registered, whose own pool holds 2,000,000 stable units
-       against 1,000 tokens — $2,000 a token at 6 decimals on both sides. A
-       bag of `n` micro-tokens is therefore worth $2n/1,000,000.               */
+       THERE IS ONE FLOOR — `FLOOR_SOL`, 10 SOL in lamports — AND NATIVE SOL IS
+       THE ONLY QUOTE ASSET THAT HAS ONE. A revision of this file carried a
+       second constant, `FLOOR_QUOTE` = 900 USDC; it is gone, because a dollar
+       figure is a price rather than a policy and no SOL/USD rate can reach a
+       transfer hook anyway (constants.rs states both reasons). A launch quoted
+       in anything but SOL now has NO floor, which leaves its wall standing
+       always — strictly stronger protection than the deleted constant gave.
 
-    /// A 6-decimal stable the venue has named, and nothing else.
-    fn stable_set(mint: Pubkey, decimals: u8) -> UsdStableSet {
-        let mut s = UsdStableSet {
-            governed_by: Pubkey::new_unique(),
-            mints: [Pubkey::default(); MAX_USD_STABLES],
-            decimals: [0u8; MAX_USD_STABLES],
-            count: 1,
-            bump: 255,
-        };
-        s.mints[0] = mint;
-        s.decimals[0] = decimals;
-        s
-    }
+       The SOL fixture prices one whole token (1e6 micro-tokens, 6 dp) at TWO
+       SOL, so a bag of `n` micro-tokens is worth 2,000n lamports and ONE
+       MICRO-TOKEN IS 2,000 UNITS OF THE FLOOR'S OWN SCALE. That is what makes
+       "just under / exactly at / just over" testable at the lamport.
 
-    /// Reserves that price one whole token (1e6 micro-tokens) at $2.00, in a
-    /// 6-decimal stable: 2,000,000 stable units against 1,000,000 micro-tokens.
+         · SOL-quoted: 2 SOL (2e9 lamports) against 1 token  →  2,000 lamports
+                       a micro-token, floor FLOOR_SOL = 10e9 lamports.
+
+       The SIX-DECIMAL fixture below is not a second floor — nothing with six
+       decimals has one. It exists only so the `QuoteHasNoFloor` tests have a
+       non-SOL launch to read.
+
+       ⚠️ THE TWO ATTACK TESTS NOW RUN ON THE *SOL* FIXTURE, NOT ON THAT ONE.
+       They used to price the launch through `QUOTE_RESERVES`, which
+       `former_valuation_usd_e6` reads as a LAMPORT reserve — mixing the two
+       fixtures — and then through a "dollar pool" of one lamport per dollar.
+       The honest leg came out at $40 BILLION under a comment calling it a
+       $40,000 bag, and cleared the $1,000 floor by 40,000,000x. One launch
+       pool, one real $90/SOL dollar pool, and a bag sized to the boundary:
+       see `FORMER_USD_POOL` and `bag_at_the_former_floor`.                   */
+
+    /// A SOL-quoted launch's reserves: lamports against micro-tokens. The ONLY
+    /// launch pool in this module now, the attack fixtures included.
+    const SOL_QUOTE_RESERVES: u128 = 2_000_000_000;
+    /// A six-decimal-quoted launch's reserves: quote base units against
+    /// micro-tokens. No floor is measured against it — every asset but native
+    /// SOL is walled outright for having none — so this is purely the shape of a
+    /// non-SOL launch for the `QuoteHasNoFloor` tests to read. It is NOT the
+    /// former dollar fixture: that pool is `FORMER_USD_POOL`, and conflating the
+    /// two is what made the old attack legs pass by seven orders of magnitude.
     const QUOTE_RESERVES: u128 = 2_000_000;
     const TOKEN_RESERVES: u128 = 1_000_000;
 
-    /// The bag, in micro-tokens, that the fixture prices at exactly `usd`.
-    fn bag_worth(usd: u64) -> u64 {
-        (usd as u64) * 1_000_000 / 2
+    /// The bag, in micro-tokens, this SOL fixture prices at exactly `lamports`.
+    fn sol_bag(lamports: u128) -> u64 {
+        (lamports / 2_000) as u64
     }
 
-    fn priced(balance: u64, stable: Pubkey, set: &UsdStableSet, descriptor_decimals: u8) -> (u128, FloorStatus) {
-        floor_usd_e6(
+    /// The bag, in micro-tokens, the six-decimal fixture prices at exactly
+    /// `units` of the QUOTE ASSET'S base units — $`units`/1e6 if that asset is a
+    /// dollar stable. It says nothing about the former dollar VALUATION, which
+    /// went through a second pool: see `former_honest` for that number.
+    fn e6_bag(units: u128) -> u64 {
+        (units / 2) as u64
+    }
+
+    /// A SOL-quoted reading: the descriptor is absent, which the venue spells
+    /// `NATIVE_QUOTE` with SOL's own 9 decimals.
+    fn priced_sol(balance: u64) -> FloorReading {
+        floor_decide(
             balance,
-            Some((QUOTE_RESERVES, TOKEN_RESERVES)),
-            &stable,
-            descriptor_decimals,
-            Some(set),
+            Some((SOL_QUOTE_RESERVES, TOKEN_RESERVES)),
+            &NATIVE_QUOTE,
+            SOL_DECIMALS,
         )
         .unwrap()
     }
 
-    /// What the hook actually does with the floor's answer.
-    fn wall_applies(usd: u128, status: FloorStatus) -> bool {
-        status != FloorStatus::Priced || usd >= FLOOR_USD_E6
+    /// A reading for a launch quoted in `quote`, whose own descriptor claims
+    /// `descriptor_decimals`.
+    fn priced_quote(balance: u64, quote: Pubkey, descriptor_decimals: u8) -> FloorReading {
+        floor_decide(
+            balance,
+            Some((QUOTE_RESERVES, TOKEN_RESERVES)),
+            &quote,
+            descriptor_decimals,
+        )
+        .unwrap()
     }
 
-    // §4.6 — "$1,000 or more is inclusive: a bag worth exactly $1,000.00 is walled."
+    /// A quote asset that is NOT native SOL — the shape of a dollar stable, an
+    /// equity quote, or a mint of a creator's own. Its IDENTITY IS IRRELEVANT,
+    /// which is the point: `floor_for_quote` knows exactly one asset and this is
+    /// not it, so every mint that is not `NATIVE_QUOTE` behaves identically.
+    fn non_sol_quote() -> Pubkey {
+        Pubkey::new_unique()
+    }
+
+    // §4.6 — the figure is inclusive: a bag worth exactly the floor is walled.
     #[test]
-    fn the_floor_is_inclusive_at_exactly_one_thousand_dollars() {
-        let stable = Pubkey::new_unique();
-        let set = stable_set(stable, 6);
+    fn the_sol_floor_is_inclusive_at_exactly_ten_sol() {
+        let r = priced_sol(sol_bag(FLOOR_SOL - 2_000));
+        assert_eq!(r.status, FloorStatus::Priced);
+        assert_eq!(r.unit, FloorUnit::NativeSol, "lamports, and the answer says so");
+        assert_eq!(r.floor, FLOOR_SOL, "the reading carries the floor it was measured against");
+        assert_eq!(r.value, FLOOR_SOL - 2_000);
+        assert!(!r.walled(), "one micro-token under 10 SOL is below the floor: no wall");
 
-        let (usd, st) = priced(bag_worth(999), stable, &set, 6);
-        assert_eq!(st, FloorStatus::Priced);
-        assert_eq!(usd, 999_000_000, "$999 in micro-dollars");
-        assert!(!wall_applies(usd, st), "$999 is below the floor: no wall");
+        let r = priced_sol(sol_bag(FLOOR_SOL));
+        assert_eq!(r.value, FLOOR_SOL, "10.000000000 SOL exactly");
+        assert!(r.walled(), "EXACTLY 10 SOL IS WALLED — the floor is inclusive");
 
-        let (usd, st) = priced(bag_worth(1_000), stable, &set, 6);
-        assert_eq!(usd, FLOOR_USD_E6, "$1,000.00 exactly");
-        assert!(wall_applies(usd, st), "exactly $1,000 is WALLED — the floor is inclusive");
+        let r = priced_sol(sol_bag(FLOOR_SOL) + 1);
+        assert_eq!(r.value, FLOOR_SOL + 2_000);
+        assert!(r.walled(), "and anything above it");
 
-        let (usd, st) = priced(bag_worth(1_001), stable, &set, 6);
-        assert_eq!(usd, 1_001_000_000);
-        assert!(wall_applies(usd, st), "$1,001 is walled");
+        // Far below and far above, so the comparison is not an accident of the
+        // boundary arithmetic.
+        assert!(!priced_sol(sol_bag(1_000_000_000)).walled(), "1 SOL is nowhere near the floor");
+        assert!(priced_sol(sol_bag(400 * LAMPORTS_PER_SOL)).walled(), "400 SOL is walled");
+    }
 
-        // One micro-dollar either side of the line, so the comparison is pinned
-        // at the unit and not merely at the dollar.
-        let one_micro_under = bag_worth(1_000) - 1; // 2 µ$ a micro-token: 1 step = 2 µ$
-        let (usd, st) = priced(one_micro_under, stable, &set, 6);
-        assert_eq!(usd, FLOOR_USD_E6 - 2);
-        assert!(!wall_applies(usd, st), "$999.999998 is below the floor");
-        let (usd, st) = priced(bag_worth(1_000) + 1, stable, &set, 6);
-        assert_eq!(usd, FLOOR_USD_E6 + 2);
-        assert!(wall_applies(usd, st), "$1,000.000002 is above it");
+    /// THE DELETED DOLLAR FLOOR, AND WHY NOTHING REPLACED IT. `FLOOR_QUOTE` =
+    /// 900 USDC used to govern a dollar-quoted launch, and a bag below it was
+    /// NOT walled. There is no dollar floor now, so a dollar-quoted launch is
+    /// walled at EVERY size — including the sizes the old constant let through.
+    /// Deleting a floor can only ever make the wall stand more often, because a
+    /// floor's one power is to lift it.
+    #[test]
+    fn a_dollar_quoted_launch_has_no_floor_at_all_and_is_walled_at_every_size() {
+        // The former dollar floor was 900e6 base units. A bag just UNDER it was
+        // the case that used to escape the wall; it does not any more.
+        let just_under = e6_bag(900_000_000 - 2);
+        let r = priced_quote(just_under, non_sol_quote(), 6);
+        assert_eq!(
+            r.status,
+            FloorStatus::QuoteHasNoFloor,
+            "a six-decimal quote asset has no floor to be under"
+        );
+        assert_eq!(r.floor, 0, "and the answer does not invent the deleted constant");
+        assert_eq!(r.unit, FloorUnit::None);
+        assert!(r.walled(), "THE WALL STANDS — where the old dollar floor would have lifted it");
+
+        // Every other size, including the ones the old constant walled anyway.
+        for units in [2u128, 1_000_000, 900_000_000, 900_000_002, 40_000_000_000] {
+            let r = priced_quote(e6_bag(units), non_sol_quote(), 6);
+            assert_eq!(r.status, FloorStatus::QuoteHasNoFloor, "{} base units", units);
+            assert!(r.walled(), "{} base units must stay walled", units);
+        }
+
+        // And the deleted constant is not reachable through `floor_for_quote`
+        // under any spelling of a non-SOL mint: there is one arm.
+        assert_eq!(floor_for_quote(&non_sol_quote()), None);
+    }
+
+    /// NATIVE SOL IS THE ONLY QUOTE ASSET WITH A FLOOR, and a `Priced` reading
+    /// says so in its unit. `FloorUnit` stays even with one floor, because an
+    /// IMPLICIT unit is the defect this round removed — and `None` carries a
+    /// real distinction: no floor applied is not a floor of zero.
+    #[test]
+    fn native_sol_is_the_only_quote_asset_with_a_floor() {
+        // The one arm, in full: SOL gets the floor, its unit and its scale.
+        assert_eq!(
+            floor_for_quote(&NATIVE_QUOTE),
+            Some((FLOOR_SOL, FloorUnit::NativeSol, SOL_DECIMALS))
+        );
+
+        // And a `match` on one compiled constant, reading nothing, answers
+        // `None` for every other asset — a dollar stable, an equity quote, a
+        // creator's own mint, all identical because none of them is SOL.
+        for _ in 0..16 {
+            assert_eq!(floor_for_quote(&non_sol_quote()), None);
+        }
+
+        // The SAME bag: priced in lamports on the SOL leg, unpriced anywhere
+        // else. The unit is stated on both answers rather than inferred.
+        let bag = e6_bag(900_000_000);
+        let sol = priced_sol(bag);
+        assert_eq!(sol.status, FloorStatus::Priced);
+        assert_eq!(sol.unit, FloorUnit::NativeSol, "lamports, and the answer says so");
+        assert_eq!(sol.value, (bag as u128) * 2_000);
+        assert_eq!(sol.floor, FLOOR_SOL);
+
+        let other = priced_quote(bag, non_sol_quote(), 6);
+        assert_eq!(other.unit, FloorUnit::None, "no floor applied, and the answer says that too");
+        assert!(other.walled());
+    }
+
+    /// FLOOR_SOL really is ten whole SOL, in lamports. A silent edit to the one
+    /// remaining floor fails here — and so does reintroducing a second one,
+    /// because every non-SOL asset must still answer `None`.
+    #[test]
+    fn the_floor_is_the_number_the_docblock_claims() {
+        assert_eq!(FLOOR_SOL, 10 * LAMPORTS_PER_SOL, "10 SOL, in lamports");
+        assert_eq!(FLOOR_SOL, 10_000_000_000);
+        // The floor is a POLICY IN SOL, so there is no SOL/USD reference left on
+        // this path to be stale — the deleted `FLOOR_QUOTE` was 10 SOL at a
+        // $90/SOL snapshot, and a snapshot is what disqualified it.
+        for dp in [0u8, 6, 8, 9, 18, 255] {
+            assert_eq!(
+                floor_for_quote(&non_sol_quote()),
+                None,
+                "a second floor must not come back at any scale ({} dp)",
+                dp
+            );
+        }
     }
 
     /* ── THE ATTACK, BEFORE AND AFTER ─────────────────────────────────────── */
@@ -1556,163 +1703,533 @@ mod tests {
         lamports * stable_e6 / pool_sol
     }
 
+    /// The former dollar floor, $1,000.00 in micro-dollars. Kept HERE and only
+    /// here, beside the arithmetic it belonged to, so the two attacks below
+    /// still compare against the number the old path actually used.
+    const FORMER_FLOOR_USD_E6: u128 = 1_000_000_000;
+
+    /// ╔══════════════════════════════════════════════════════════════════════╗
+    /// ║  THE FIXTURE THE TWO ATTACKS RUN ON, AND WHY IT IS SIZED AT THE      ║
+    /// ║  BOUNDARY RATHER THAN SOMEWHERE SAFE                                 ║
+    /// ╚══════════════════════════════════════════════════════════════════════╝
+    /// ⚠️ A PREVIOUS REVISION OF THIS FIXTURE PASSED BY SEVEN ORDERS OF
+    /// MAGNITUDE AND ITS COMMENTS WERE WRONG ABOUT BOTH LEGS. It priced the
+    /// launch through `(QUOTE_RESERVES, TOKEN_RESERVES)` — read by
+    /// `former_valuation_usd_e6` as a LAMPORT reserve — against a "dollar pool"
+    /// of `(1, 1_000_000)`, i.e. ONE LAMPORT FOR ONE DOLLAR, which is SOL at a
+    /// billion dollars. The honest leg then came out at 40_000_000_000_000_000
+    /// µ$ — FORTY BILLION DOLLARS, 40,000,000x the $1,000 floor it was asserted
+    /// to clear — under a comment calling it "a $40,000 bag". An assertion with
+    /// 10^7 of slack does not demonstrate a boundary; it cannot distinguish the
+    /// attack from an arithmetic error of six decimal places in either
+    /// direction.
+    ///
+    /// So the fixture now uses the SAME launch pool as every other test here
+    /// (`SOL_QUOTE_RESERVES` — 2 SOL a whole token, 2,000 lamports a
+    /// micro-token) and a REAL SOL/USD pool, and the bag is sized so the honest
+    /// valuation lands 80 µ$ — eight hundredths of one cent — over the former
+    /// floor. Every figure below is exact under the integer arithmetic in
+    /// `former_valuation_usd_e6`, not approximate:
+    ///
+    ///   bag 5_555_556 µtok  →  11_111_112_000 lamports (11.111112 SOL)
+    ///                       →  1_000_000_080 µ$ at $90/SOL  ($1,000.00008)
+    ///   bag 5_555_555 µtok  →    999_999_900 µ$             (UNDER the floor)
+    ///
+    /// One micro-token either side of the floor, so the BEFORE leg's
+    /// `>= FORMER_FLOOR_USD_E6` is a real boundary and any drift in the
+    /// arithmetic breaks it. The same bag is also only 1.11x over `FLOOR_SOL`,
+    /// so the AFTER leg sits near its boundary too.
+    ///
+    /// The creator-named dollar pool, as a REAL pool rather than an absurd one:
+    /// 1 SOL against 90 USDC base units at 6 decimals — $90/SOL, which is
+    /// `SOL_USD_POLICY_REFERENCE` in src/lib/launchpad/quoteAssets.ts, the one
+    /// SOL/USD anchor recorded anywhere in this repo (and the snapshot the
+    /// deleted `FLOOR_QUOTE` was derived from). `(sol_reserves, stable_reserves)`,
+    /// in `former_valuation_usd_e6`'s own argument order.
+    const FORMER_USD_POOL: (u128, u128) = (1_000_000_000, 90_000_000);
+
+    /// The bag whose HONEST former valuation is 1_000_000_080 µ$ — 80 µ$ over
+    /// `FORMER_FLOOR_USD_E6`, the tightest the integer arithmetic allows. One
+    /// micro-token less is 999_999_900 µ$ and under the floor;
+    /// `the_attack_fixture_sits_on_the_former_floor_to_the_micro_token` asserts
+    /// both, so this is a boundary rather than a comfortable margin.
+    fn bag_at_the_former_floor() -> u64 {
+        5_555_556
+    }
+
+    /// The former valuation of `balance` on this fixture, told the truth: the
+    /// real 6 for a six-decimal stable, the launch's own SOL pool, and a $90/SOL
+    /// dollar pool. The one number both attacks move away from.
+    fn former_honest(balance: u64) -> u128 {
+        former_valuation_usd_e6(6, balance, (SOL_QUOTE_RESERVES, TOKEN_RESERVES), FORMER_USD_POOL)
+    }
+
+    /// The fixture is ON the former floor, to the micro-token — the assertion
+    /// the two attack tests' BEFORE legs rest on, made once and exactly rather
+    /// than inherited as a `>=` with seven orders of magnitude of slack.
+    #[test]
+    fn the_attack_fixture_sits_on_the_former_floor_to_the_micro_token() {
+        let bag = bag_at_the_former_floor();
+        // The intermediate, so a drift in the launch pool is distinguishable
+        // from a drift in the dollar pool.
+        assert_eq!(
+            (bag as u128) * SOL_QUOTE_RESERVES / TOKEN_RESERVES,
+            11_111_112_000,
+            "11.111112 SOL — 2,000 lamports a micro-token, the fixture every other test here uses"
+        );
+        assert_eq!(former_honest(bag), 1_000_000_080, "$1,000.00008, exact");
+        assert_eq!(
+            former_honest(bag) - FORMER_FLOOR_USD_E6,
+            80,
+            "80 µ$ over the floor: the BEFORE legs clear it by eight hundredths of a cent"
+        );
+        assert_eq!(former_honest(bag - 1), 999_999_900, "and one micro-token less is UNDER");
+        assert!(former_honest(bag - 1) < FORMER_FLOOR_USD_E6);
+        // And the SAME bag is just over the floor that replaced it, so the AFTER
+        // legs are near their boundary too rather than miles above it.
+        let r = priced_sol(bag);
+        assert_eq!(r.value, 11_111_112_000, "the one pool, in lamports");
+        assert!(r.value > FLOOR_SOL && r.value < 2 * FLOOR_SOL, "1.11x FLOOR_SOL, not 1,000x");
+    }
+
     /// ATTACK 1 — the creator lies about the stable's decimals.
-    /// A $40,000 bag, a stable that really has 6 decimals, and a creator who
-    /// passes 18. The old path divided the valuation by 10^12 and the wall was
-    /// gone for the life of the launch, silently.
+    /// A bag sitting 80 µ$ over the former $1,000 floor, a quote asset that
+    /// really has 6 decimals, and a creator who passes 18.
+    ///
+    /// ⚠️ WHAT THE LIE ACTUALLY DID, CORRECTED. An earlier comment here said it
+    /// "divided the valuation by 10^12". It did not: `former_valuation_usd_e6`
+    /// rescales THE POOL'S STABLE RESERVE first — `pool_stable / 10^(d-6)` —
+    /// so a claimed 18 against a 90_000_000-unit reserve truncates that reserve
+    /// to ZERO in integer arithmetic, and the bag then prices at EXACTLY 0 µ$,
+    /// not at a 10^12-scaled figure. Strictly worse than described, and the
+    /// numbers below assert it exactly rather than paraphrasing it.
+    ///
+    /// ⚠️ AND THE LIE DOES NOT NEED TO BE LARGE. At this fixture's boundary a
+    /// claimed 7 — ONE decimal place, the kind of thing that reads like a typo —
+    /// already prices the bag at 100_000_008 µ$, a tenth of the floor, wall off.
     #[test]
     fn attack_lying_about_stable_decimals_can_no_longer_disable_the_wall() {
-        let stable = Pubkey::new_unique();
-        let set = stable_set(stable, 6); // the TRUTH, read off the mint account
-        let whale = bag_worth(40_000);
+        let whale = bag_at_the_former_floor();
 
-        // ── BEFORE: the lie worked. ──
-        let honest = former_valuation_usd_e6(6, whale, (QUOTE_RESERVES, TOKEN_RESERVES), (1, 1_000_000));
-        let lied = former_valuation_usd_e6(18, whale, (QUOTE_RESERVES, TOKEN_RESERVES), (1, 1_000_000));
-        assert!(honest >= FLOOR_USD_E6, "a $40,000 bag is over the floor when told the truth");
+        // ── BEFORE: the lie worked. Against the real former arithmetic, on a
+        //    bag whose honest valuation is 80 µ$ OVER the floor — so what flips
+        //    the wall off below is the lie and not the fixture's slack. ──
+        let honest = former_honest(whale);
+        let lied = former_valuation_usd_e6(18, whale, (SOL_QUOTE_RESERVES, TOKEN_RESERVES), FORMER_USD_POOL);
+        assert_eq!(honest, 1_000_000_080, "$1,000.00008 told the truth");
         assert!(
-            lied < FLOOR_USD_E6,
-            "the former path priced the same bag at {} µ$ on a lied-about 18 — under the floor, wall off",
-            lied
+            honest >= FORMER_FLOOR_USD_E6 && honest - FORMER_FLOOR_USD_E6 == 80,
+            "over the former floor, and by 80 µ$ — a boundary, not a margin"
+        );
+        assert_eq!(
+            lied, 0,
+            "the lie does not scale the valuation, it ANNIHILATES it: 90_000_000 / 10^12 \
+             truncates the pool's stable reserve to 0 before the multiply"
+        );
+        assert!(lied < FORMER_FLOOR_USD_E6, "under the floor, wall off");
+        // The MINIMAL lie — one decimal place — is already enough at this
+        // boundary. This is the assertion the old 10^7-slack fixture could not
+        // make at all, because a 10x error vanished inside its own margin.
+        let off_by_one_decimal =
+            former_valuation_usd_e6(7, whale, (SOL_QUOTE_RESERVES, TOKEN_RESERVES), FORMER_USD_POOL);
+        assert_eq!(off_by_one_decimal, 100_000_008, "a tenth of the honest figure");
+        assert!(
+            off_by_one_decimal < FORMER_FLOOR_USD_E6,
+            "6 -> 7 is the whole attack: one digit, and the wall is off for the life of the launch"
         );
 
-        // ── AFTER: there is no decimals argument. The only way to get 18 onto
-        //    this path is for the LAUNCH'S OWN descriptor to claim 18 while the
-        //    venue's registration says 6 — and the two must agree.
-        let (usd, st) = priced(whale, stable, &set, 18);
-        assert_eq!(st, FloorStatus::StableDecimalsMismatch, "a disagreement is refused, not resolved");
-        assert_eq!(usd, 0, "and no number is handed out from a refused reading");
-        assert!(wall_applies(usd, st), "THE WALL STANDS: the lie cannot lift it");
+        // ── AFTER, PART 1: the asset the attack was about has NO FLOOR AT ALL.
+        //    A six-decimal dollar stable never reaches a decimals check now,
+        //    because `floor_for_quote` answers `None` one branch earlier. The
+        //    lie has nothing left to lie TO, and the wall stands at every size.
+        for claimed in [0u8, 6, 18, 255] {
+            let r = priced_quote(whale, non_sol_quote(), claimed);
+            assert_eq!(
+                r.status,
+                FloorStatus::QuoteHasNoFloor,
+                "a non-SOL quote has no floor, whatever its descriptor claims ({} dp)",
+                claimed
+            );
+            assert!(r.walled(), "THE WALL STANDS: the lie cannot lift it");
+        }
+
+        // ── AFTER, PART 2: there is no decimals ARGUMENT anywhere either, and
+        //    the cross-check that replaced it still guards the one leg that has
+        //    a floor. The only way to get 18 onto this path is for the LAUNCH'S
+        //    OWN descriptor to claim 18 while the PROGRAM'S CONSTANT says a
+        //    SOL-quoted launch is counted at `SOL_DECIMALS` — and the two must
+        //    agree before the floor is used. 9 IS CHECKED, NOT ASSUMED.
+        let lie_on_the_native_leg = |claimed: u8| {
+            floor_decide(whale, Some((SOL_QUOTE_RESERVES, TOKEN_RESERVES)), &NATIVE_QUOTE, claimed)
+                .unwrap()
+        };
+        let r = lie_on_the_native_leg(18);
+        assert_eq!(r.status, FloorStatus::QuoteDecimalsMismatch, "a disagreement is refused, not resolved");
+        assert_eq!(r.value, 0, "and no number is handed out from a refused reading");
+        assert_eq!(r.unit, FloorUnit::None, "nor a unit");
+        assert!(r.walled(), "THE WALL STANDS: the lie cannot lift it");
 
         // 0 in the other direction is refused the same way — the old path used
-        // it to multiply every bag by 1e6 and wall everyone.
-        let (usd, st) = priced(whale, stable, &set, 0);
-        assert_eq!(st, FloorStatus::StableDecimalsMismatch);
-        assert!(wall_applies(usd, st));
+        // it to multiply every bag by 1e6 and wall everyone. So are the two
+        // scales that are REAL on other assets: an equity quote's 8 and a
+        // stable's 6 are each their own branch, never an assumed 9.
+        for claimed in [0u8, 6, 8] {
+            let r = lie_on_the_native_leg(claimed);
+            assert_eq!(r.status, FloorStatus::QuoteDecimalsMismatch, "{} dp", claimed);
+            assert!(r.walled());
+        }
 
-        // Told the truth, the new path agrees with the honest old one and the
-        // wall binds on its merits.
-        let (usd, st) = priced(whale, stable, &set, 6);
-        assert_eq!(st, FloorStatus::Priced);
-        assert_eq!(usd, 40_000_000_000);
-        assert!(wall_applies(usd, st));
+        // Told the truth, the new path values the bag off the launch's own
+        // reserves alone and the wall binds on its merits. It does NOT agree
+        // numerically with `honest` and should not: the former path multiplied
+        // through a SECOND pool's ratio (the `creator_named_usd_pool` leg), and
+        // deleting that leg is the point — a bag is now worth what this
+        // launch's own reserves say and nothing else.
+        let r = priced_sol(whale);
+        assert_eq!(r.status, FloorStatus::Priced);
+        assert_eq!(r.unit, FloorUnit::NativeSol);
+        assert_eq!(r.value, (whale as u128) * 2_000, "lamports, from one pool");
+        assert_eq!(r.value, 11_111_112_000, "11.111112 SOL");
+        assert!(r.walled(), "and over FLOOR_SOL — by 1.11x, not by seven orders of magnitude");
     }
 
     /// ATTACK 2 — the creator names a hostile pool as the venue's dollar basis.
     /// They `init_pool` a worthless mint of their own, seed it at any ratio
     /// they like, and hand it in as `quote_usd_pool`. The old path believed it.
+    ///
+    /// ⚠️ THE RATIO DOES NOT HAVE TO BE ABSURD, AND THAT IS THE POINT THE OLD
+    /// FIXTURE COULD NOT MAKE. Its honest leg cleared the floor by 40,000,000x,
+    /// so only a 10^12 : 1 pool — a pool that prices the bag at exactly 0 — was
+    /// visibly hostile. At the real boundary, UNDERSTATING THE POOL'S STABLE
+    /// RESERVE BY EIGHT BASE UNITS OUT OF NINETY MILLION (0.0000089%) is already
+    /// enough to put the bag under the floor and switch the wall off. Both are
+    /// asserted below, the imperceptible one first.
     #[test]
     fn attack_naming_a_hostile_usd_pool_can_no_longer_disable_the_wall() {
-        let stable = Pubkey::new_unique();
-        let set = stable_set(stable, 6);
-        let whale = bag_worth(40_000);
+        let whale = bag_at_the_former_floor();
 
-        // ── BEFORE: a pool seeded 1e12 : 1 priced the whale at nothing. ──
-        let real = former_valuation_usd_e6(6, whale, (QUOTE_RESERVES, TOKEN_RESERVES), (1, 1_000_000));
-        let hostile = former_valuation_usd_e6(6, whale, (QUOTE_RESERVES, TOKEN_RESERVES), (1_000_000_000_000, 1));
-        assert!(real >= FLOOR_USD_E6);
+        // ── BEFORE: the creator chose the pool, so they chose the valuation. ──
+        let real = former_honest(whale);
+        assert_eq!(real, 1_000_000_080, "told the truth: 80 µ$ over the floor");
+        assert!(real >= FORMER_FLOOR_USD_E6);
+
+        // The MINIMAL hostile pool: the same 1 SOL, eight stable base units
+        // short of honest. Nothing about it looks seeded or worthless.
+        let barely = former_valuation_usd_e6(
+            6,
+            whale,
+            (SOL_QUOTE_RESERVES, TOKEN_RESERVES),
+            (1_000_000_000, 90_000_000 - 8),
+        );
+        assert_eq!(barely, 999_999_991, "eight base units of understatement, exact");
         assert!(
-            hostile < FLOOR_USD_E6,
+            barely < FORMER_FLOOR_USD_E6,
+            "and that is the wall off — a 0.0000089% lie about a pool the creator seeded"
+        );
+
+        // And the extreme, which is what the old fixture demonstrated: a pool
+        // seeded 1e12 : 1 priced the bag at EXACTLY nothing.
+        let hostile = former_valuation_usd_e6(
+            6,
+            whale,
+            (SOL_QUOTE_RESERVES, TOKEN_RESERVES),
+            (1_000_000_000_000, 1),
+        );
+        assert_eq!(hostile, 0, "exactly zero, by integer truncation — not merely 'approximately nothing'");
+        assert!(
+            hostile < FORMER_FLOOR_USD_E6,
             "the former path priced the whale at {} µ$ off a pool the creator seeded — wall off",
             hostile
         );
 
-        // ── AFTER: there is no second pool on the path AT ALL. The only
-        //    reserves the floor reads are this launch's own, and the only
-        //    naming fact is the authority's set. A creator's own mint — the
-        //    "stable" side of their hostile pool — is simply not in it.
+        // ── AFTER: there is no second pool on the path AT ALL, and no registry
+        //    to name one into. The only reserves the floor reads are this
+        //    launch's own, and the floor itself is a compiled constant. A
+        //    creator's own mint — the "stable" side of their hostile pool —
+        //    simply has no floor.
         let creators_own_mint = Pubkey::new_unique();
-        let (usd, st) = priced(whale, creators_own_mint, &set, 6);
-        assert_eq!(st, FloorStatus::QuoteNotStable, "an unregistered asset is not a dollar");
-        assert_eq!(usd, 0);
-        assert!(wall_applies(usd, st), "THE WALL STANDS");
+        let r = priced_quote(whale, creators_own_mint, 6);
+        assert_eq!(r.status, FloorStatus::QuoteHasNoFloor, "an unknown asset has no floor");
+        assert_eq!(r.value, 0);
+        assert!(r.walled(), "THE WALL STANDS");
 
-        // Nor can they get there by registering it themselves: `decimals_of`
-        // is a lookup in an account only the launchpad authority can write
-        // (`require_launchpad_authority`), and the creator is not it.
-        assert_eq!(set.decimals_of(&creators_own_mint), None);
+        // Nor can they get there by registering it: THERE IS NOWHERE TO
+        // REGISTER. `floor_for_quote` reads no account — it is one comparison
+        // against one compiled constant, so the set of assets with a floor is
+        // fixed at build time, and it has exactly one member, for the creator,
+        // the venue and the venue's authority alike.
+        assert_eq!(floor_for_quote(&creators_own_mint), None);
     }
 
-    /// ATTACK 3 — quote the launch in native SOL and hope the floor guesses a
-    /// dollar rate. SOL is never a registered stable, so the answer is a named
-    /// refusal and the wall stands.
+    /// NATIVE SOL IS NO LONGER REFUSED, AND THAT IS THE CHANGE THIS ROUND MADE.
+    /// Under the registry it answered `QuoteNotStable` — SOL is not a dollar and
+    /// nothing could name it one — so §4.6's wall was unliftable on every
+    /// SOL-quoted launch, which is every launch that exists. `FLOOR_SOL` is the
+    /// floor it was missing, and the wall now binds on the bag's merits.
     #[test]
-    fn native_sol_is_never_a_dollar_and_the_wall_stays_on() {
-        let stable = Pubkey::new_unique();
-        let set = stable_set(stable, 6);
-        let (usd, st) = priced(bag_worth(40_000), NATIVE_QUOTE, &set, SOL_DECIMALS);
-        assert_eq!(st, FloorStatus::QuoteNotStable);
-        assert!(wall_applies(usd, st));
-        // Even if NATIVE_QUOTE somehow sat in the set, the lookup refuses it.
-        let mut forged = stable_set(NATIVE_QUOTE, 9);
-        forged.count = 1;
-        assert_eq!(forged.decimals_of(&NATIVE_QUOTE), None, "SOL cannot be looked up as a dollar");
+    fn a_sol_quoted_launch_now_has_a_floor_instead_of_a_permanent_refusal() {
+        let r = priced_sol(sol_bag(400 * LAMPORTS_PER_SOL));
+        assert_eq!(r.status, FloorStatus::Priced, "a SOL-quoted launch is priceable now");
+        assert!(r.walled(), "and a 400 SOL bag is over the floor");
+
+        // The sub-floor direction is the one the floor exists for: a small bag
+        // clips out in one movement rather than being walled by a refusal.
+        let r = priced_sol(sol_bag(LAMPORTS_PER_SOL));
+        assert_eq!(r.status, FloorStatus::Priced);
+        assert!(!r.walled(), "a 1 SOL bag is under the floor: no wall");
+    }
+
+    /// A NON-SOL QUOTE CANNOT LIFT THE WALL — the founder's "empty means no
+    /// wall can be lifted, which is the loud refusal, not a silent disable",
+    /// now that "empty" is "not native SOL".
+    ///
+    /// This is EVERY non-SOL launch, not a corner: `FLOOR_SOL` is the only
+    /// floor, so a USDC-quoted launch, a stock-paired launch and a launch quoted
+    /// in a creator's own mint all land here together. The 9-decimal non-SOL
+    /// quote asset the chain admits today (`init_quote_config` requires 9) is
+    /// this branch too, and so is the 6-decimal stable it does not yet admit.
+    #[test]
+    fn a_non_sol_quote_asset_can_never_lift_the_wall_at_any_size() {
+        for descriptor_decimals in [0u8, 6, 8, 9, 18, 255] {
+            for bag in [1u64, e6_bag(1_000_000), bag_at_the_former_floor(), u64::MAX / 4] {
+                let r = priced_quote(bag, non_sol_quote(), descriptor_decimals);
+                assert_eq!(
+                    r.status,
+                    FloorStatus::QuoteHasNoFloor,
+                    "{} dp, bag {}",
+                    descriptor_decimals,
+                    bag
+                );
+                assert_eq!(r.unit, FloorUnit::None);
+                assert_eq!(r.floor, 0, "no floor was applied, and the answer does not invent one");
+                assert!(r.walled(), "A NON-SOL QUOTE LEAVES THE WALL STANDING, at every size");
+            }
+        }
+        // And it refuses by its OWN name, not as an ordinary wall hit.
+        assert!(format!("{:?}", floor_refusal(FloorStatus::QuoteHasNoFloor))
+            .contains("FloorQuoteHasNoFloor"));
     }
 
     /* ── EVERY PATH WHERE A FLOOR CANNOT BE COMPUTED ──────────────────────── */
 
     #[test]
-    fn every_uncomputable_floor_is_named_and_leaves_the_wall_standing() {
-        let stable = Pubkey::new_unique();
-        let set = stable_set(stable, 6);
-        let bag = bag_worth(40_000);
+    fn every_path_without_a_usable_floor_is_named_and_leaves_the_wall_standing() {
+        let bag = bag_at_the_former_floor();
 
-        // The venue has nothing to read: no pool, no curve reserves.
-        for reserves in [None, Some((0u128, 1u128)), Some((1u128, 0u128))] {
-            let (usd, st) = floor_usd_e6(bag, reserves, &stable, 6, Some(&set)).unwrap();
-            assert_eq!(st, FloorStatus::NoVenueReserves, "{:?}", reserves);
-            assert_eq!(usd, 0);
-            assert!(wall_applies(usd, st));
+        // The venue has nothing to read: no pool, no curve reserves. On a
+        // non-SOL quote as well as on SOL, because this branch is BEFORE the
+        // floor is chosen — an unseeded venue is `NoVenueReserves` and not
+        // `QuoteHasNoFloor`, so the refusal still names the fact that is missing.
+        for (quote, dp) in [(NATIVE_QUOTE, SOL_DECIMALS), (non_sol_quote(), 6)] {
+            for reserves in [None, Some((0u128, 1u128)), Some((1u128, 0u128))] {
+                let r = floor_decide(bag, reserves, &quote, dp).unwrap();
+                assert_eq!(r.status, FloorStatus::NoVenueReserves, "{:?} {:?}", quote, reserves);
+                assert_eq!(r.value, 0);
+                assert_eq!(r.floor, 0);
+                assert!(r.walled());
+            }
         }
 
-        // The set does not exist.
-        let (usd, st) = floor_usd_e6(bag, Some((QUOTE_RESERVES, TOKEN_RESERVES)), &stable, 6, None).unwrap();
-        assert_eq!(st, FloorStatus::NoStableSet);
-        assert!(wall_applies(usd, st));
+        // The quote asset has no floor constant — the branch that replaced both
+        // "no stable set" and "not a registered stable", and that now catches
+        // every asset but SOL. There is no account to be missing any more, so
+        // they collapse into one honest status.
+        let r = priced_quote(bag, non_sol_quote(), 6);
+        assert_eq!(r.status, FloorStatus::QuoteHasNoFloor);
+        assert!(r.walled());
 
-        // The set exists and is empty — the venue has named no dollar yet.
-        let empty = UsdStableSet {
-            governed_by: Pubkey::new_unique(),
-            mints: [Pubkey::default(); MAX_USD_STABLES],
-            decimals: [0u8; MAX_USD_STABLES],
-            count: 0,
-            bump: 255,
-        };
-        let (usd, st) =
-            floor_usd_e6(bag, Some((QUOTE_RESERVES, TOKEN_RESERVES)), &stable, 6, Some(&empty)).unwrap();
-        assert_eq!(st, FloorStatus::QuoteNotStable);
-        assert!(wall_applies(usd, st));
+        // The quote IS native SOL — the one leg with a floor — but its own
+        // descriptor disagrees on the scale: refused rather than valued off by a
+        // power of ten. 6 and 8 are in this list because they are the scales
+        // real quote assets carry (stables and equities); neither is ever
+        // treated as SOL's 9.
+        for wrong in [0u8, 5, 6, 7, 8, 10, 18, 255] {
+            let r = floor_decide(bag, Some((SOL_QUOTE_RESERVES, TOKEN_RESERVES)), &NATIVE_QUOTE, wrong)
+                .unwrap();
+            assert_eq!(r.status, FloorStatus::QuoteDecimalsMismatch, "{} dp", wrong);
+            assert_eq!(r.floor, 0, "a refused reading hands out no floor");
+            assert!(r.walled());
+        }
 
-        // A registration above the bound cannot be used even if it is stored,
-        // so no `pow` ever takes an attacker-chosen exponent.
-        let absurd = stable_set(stable, MAX_STABLE_DECIMALS + 1);
-        let (usd, st) = floor_usd_e6(
-            bag,
-            Some((QUOTE_RESERVES, TOKEN_RESERVES)),
-            &stable,
-            MAX_STABLE_DECIMALS + 1,
-            Some(&absurd),
-        )
-        .unwrap();
-        assert_eq!(st, FloorStatus::StableDecimalsMismatch);
-        assert!(wall_applies(usd, st));
-
-        // An empty bag is the one unpriced status that does NOT wall: there is
-        // nothing to sell, and §4.6's dust case is the reason the floor exists.
-        let (usd, st) = floor_usd_e6(0, Some((QUOTE_RESERVES, TOKEN_RESERVES)), &stable, 6, Some(&set)).unwrap();
-        assert_eq!(st, FloorStatus::EmptyBag);
-        assert_eq!(usd, 0);
+        // An empty bag: nothing to value, with or without a floor. It reaches
+        // the wall only when a wallet with no tracked balance moves tokens out
+        // at all, which is a desynced row, and walling that is the safe
+        // direction — but it is NOT a 10 SOL wall hit, and it has its own named
+        // error now. `an_empty_tracked_row_refuses_by_its_own_name_not_as_a_ten_
+        // sol_wall_hit` executes the whole reachable chain that gets here.
+        for (quote, dp, reserves) in [
+            (NATIVE_QUOTE, SOL_DECIMALS, (SOL_QUOTE_RESERVES, TOKEN_RESERVES)),
+            (non_sol_quote(), 6, (QUOTE_RESERVES, TOKEN_RESERVES)),
+        ] {
+            let r = floor_decide(0, Some(reserves), &quote, dp).unwrap();
+            assert_eq!(r.status, FloorStatus::EmptyBag);
+            assert_eq!(r.value, 0);
+            assert_eq!(r.unit, FloorUnit::None);
+            // ⚠️ AND IT IS WALLED, ASSERTED RATHER THAN LEFT TO `0 >= 0`.
+            // Nothing in this module used to assert this for `EmptyBag`, and a
+            // mutation run found why that mattered: an `unpriced` reading
+            // carries value 0 AND floor 0, so a `walled()` that deliberately
+            // excluded `EmptyBag` still answered true through the `value >=
+            // floor` clause. The outcome is now pinned directly.
+            assert!(r.walled(), "an empty bag leaves the wall STANDING");
+        }
+        // The same with no reserves at all, so the empty-bag branch is shown to
+        // be reached BEFORE the venue is consulted rather than masked by
+        // `NoVenueReserves`.
+        let r = floor_decide(0, None, &NATIVE_QUOTE, SOL_DECIMALS).unwrap();
+        assert_eq!(r.status, FloorStatus::EmptyBag, "the bag is tested before the venue");
+        assert!(r.walled());
     }
 
-    /// Each uncomputable status refuses with its OWN error, so a caller is told
-    /// which input was missing rather than being handed a generic wall hit.
+    /// ⚠️ THE REACHABLE MISLEADING REFUSAL, EXECUTED. A wallet whose row tracks
+    /// ZERO while tokens move out of it reaches the wall and used to be refused
+    /// with `HardWall`, whose message says "while the bag is worth 10 SOL or
+    /// more". For a row the program tracks at zero that message is simply false.
+    ///
+    /// The chain is NOT hypothetical, and every step is in this crate:
+    ///   1. `enroll` is permissionless — `payer: Signer`, `owner:
+    ///      UncheckedAccount`, "Anyone may enroll any wallet".
+    ///   2. Its `owner_token` is `Option<...>`, and omitting it takes the
+    ///      balance from `.unwrap_or(0)`. A wallet that ALREADY HOLDS TOKENS is
+    ///      therefore tracked at 0 — by anyone, for the price of the rent.
+    ///   3. On that wallet's first movement out `last_outflow_at == 0`, so
+    ///      `throttle_core` sets `window_base = balance_before = 0`.
+    ///   4. 20% of zero is zero, so ANY non-zero outflow is over the wall and
+    ///      the floor is consulted with `balance_before == 0`.
+    ///   5. `floor_reading`'s empty-bag short-circuit and `floor_decide`'s first
+    ///      branch both answer `EmptyBag`, which `walled()` treats as standing.
+    ///
+    /// This test runs 3, 4 and 5 for real — the actual `throttle_core` with a
+    /// base of zero, the actual `floor_decide`, the actual `floor_refusal` — so
+    /// the path is demonstrated rather than read off the source.
+    #[test]
+    fn an_empty_tracked_row_refuses_by_its_own_name_not_as_a_ten_sol_wall_hit() {
+        let (mut c, mut h) = (config(), holder(&config(), 0));
+        assert_eq!(h.tracked_balance, 0, "step 2: `enroll` without `owner_token`");
+        assert_eq!(h.last_outflow_at, 0, "step 3: no outflow yet");
+
+        let mut consulted_with = None;
+        let e = throttle_core(&mut c, &mut h, 1, T0, |balance_before| {
+            consulted_with = Some(balance_before);
+            // Step 5, through the real decision function. Reserves are present
+            // and the quote is SOL with the right scale: NOTHING about the floor
+            // is broken here — it is the BAG that is empty.
+            let r = floor_decide(
+                balance_before,
+                Some((SOL_QUOTE_RESERVES, TOKEN_RESERVES)),
+                &NATIVE_QUOTE,
+                SOL_DECIMALS,
+            )
+            .unwrap();
+            assert_eq!(r.status, FloorStatus::EmptyBag);
+            Ok((r.walled(), r.status))
+        })
+        .expect_err("an outflow of 1 against a window base of 0 is over the wall and must refuse");
+
+        assert_eq!(consulted_with, Some(0), "step 4: the floor was asked about an EMPTY bag");
+        assert_eq!(h.window_base, 0, "step 3: the window base is the tracked balance, which is 0");
+        let msg = format!("{:?}", e);
+        assert!(msg.contains("FloorEmptyBag"), "the refusal must name the empty row: {}", msg);
+        assert!(
+            !msg.contains("HardWall"),
+            "AND MUST NOT CLAIM A 10 SOL BAG. `HardWall`'s message is \
+             'while the bag is worth 10 SOL or more', which is false here: {}",
+            msg
+        );
+        assert_eq!(
+            c.floor_status,
+            FloorStatus::EmptyBag as u8,
+            "and the reason is stamped, like every other consulted status"
+        );
+        // The message HardWall would have given, so the falsehood this test
+        // prevents is recorded rather than described.
+        assert!(
+            format!("{:?}", floor_refusal(FloorStatus::Priced)).contains("10 SOL or more"),
+            "HardWall still carries the 10 SOL claim — which is why EmptyBag must not borrow it"
+        );
+    }
+
+    /// ⚠️ AN ABSENT QUOTE DESCRIPTOR GRANTS THE 10 SOL FLOOR, AND THE DECIMALS
+    /// CROSS-CHECK CANNOT SEE IT. `floor_reading` maps a missing descriptor to
+    /// `(NATIVE_QUOTE, SOL_DECIMALS)`, so by the time `floor_decide` compares
+    /// the descriptor's scale against the expected one it is comparing 9 with 9.
+    /// The check passes BY CONSTRUCTION; it guards a descriptor that exists and
+    /// lies, never one that is not there.
+    ///
+    /// What makes the grant correct is an ordering invariant in TWO OTHER
+    /// CRATES — `init_quote_config`'s `QuoteConfigTooLate`, `init_pool_quote`'s
+    /// `!graduated` plus empty-pool gate, and the absence of a close path on
+    /// either descriptor — pinned from outside by
+    /// scripts/verify-quote-registry.ts § 12, because nothing in this crate can
+    /// observe it. This test is the arithmetic half: it shows the misvaluation
+    /// that invariant is the only thing standing between.
+    #[test]
+    fn absent_descriptor_default_is_pinned_by_the_venue_ordering_invariant_not_by_the_decimals_check()
+    {
+        // A six-decimal-quoted launch whose reserves hold 11_111_112_000 of the
+        // QUOTE asset's base units — 11,111.112 USDC, a ~$11k pool side.
+        let bag = bag_at_the_former_floor();
+        let reserves = Some((SOL_QUOTE_RESERVES, TOKEN_RESERVES));
+
+        // WITH the descriptor: refused, because a 6dp asset has no floor.
+        let honest = floor_decide(bag, reserves, &non_sol_quote(), 6).unwrap();
+        assert_eq!(honest.status, FloorStatus::QuoteHasNoFloor);
+        assert!(honest.walled(), "a quote asset with no floor is walled at every size");
+
+        // WITHOUT it: `floor_reading` substitutes `(NATIVE_QUOTE, SOL_DECIMALS)`
+        // — this is that substitution, spelled out — and the SAME reserves are
+        // now read as lamports.
+        let fabricated = floor_decide(bag, reserves, &NATIVE_QUOTE, SOL_DECIMALS).unwrap();
+        assert_eq!(
+            fabricated.status,
+            FloorStatus::Priced,
+            "THE DECIMALS CROSS-CHECK PASSED: with the descriptor absent the default IS 9, \
+             so `quote_decimals != expect_decimals` compares 9 against 9 and lets it through"
+        );
+        assert_eq!(fabricated.unit, FloorUnit::NativeSol, "and the floor APPLIES");
+        assert_eq!(fabricated.floor, FLOOR_SOL);
+
+        // On this bag the fabricated reading happens to land ABOVE the floor, so
+        // it is walled anyway — which is exactly why the hazard is invisible to
+        // a test that only checks `walled()`. The defect is that a floor was
+        // APPLIED to an asset that has none, so bag size now decides the wall.
+        assert!(fabricated.walled());
+        // One thousandth of the bag: 11_111_112 "lamports", 0.011 SOL. Under the
+        // floor, so the wall LIFTS — on a launch that is not SOL-denominated and
+        // whose real wall must never lift at any size.
+        let small = floor_decide(bag / 1_000, reserves, &NATIVE_QUOTE, SOL_DECIMALS).unwrap();
+        assert_eq!(small.status, FloorStatus::Priced);
+        assert!(
+            !small.walled(),
+            "THE WALL IS OFF. A missing descriptor on a non-SOL launch lifts §4.6's wall for \
+             any bag the quote asset's base units price under 10e9 — the permissive direction, \
+             which no other test in this crate exercises."
+        );
+        // And the honest reading of the same bag is walled, so the two differ in
+        // OUTCOME and not merely in status: the default is load-bearing.
+        assert!(floor_decide(bag / 1_000, reserves, &non_sol_quote(), 6).unwrap().walled());
+
+        // THE CROSS-CHECK'S REAL SCOPE, for contrast: a descriptor that EXISTS
+        // and claims anything but 9 is refused. That is the whole of what it
+        // does, and it is not this hazard.
+        for claimed in [0u8, 6, 8, 18, 255] {
+            let r = floor_decide(bag, reserves, &NATIVE_QUOTE, claimed).unwrap();
+            assert_eq!(r.status, FloorStatus::QuoteDecimalsMismatch, "{} dp", claimed);
+        }
+    }
+
+    /// Each unusable status refuses with its OWN error, so a caller is told
+    /// which fact was missing rather than being handed a generic wall hit.
     #[test]
     fn a_refusal_names_the_reason_rather_than_reading_as_an_ordinary_wall_hit() {
         let named = [
+            // `EmptyBag` is FIRST because it is the one that used to fall through
+            // a `_ =>` arm into `HardWall`'s "worth 10 SOL or more" message.
+            (FloorStatus::EmptyBag, BagworkError::FloorEmptyBag),
             (FloorStatus::NoVenueReserves, BagworkError::FloorNoVenueReserves),
-            (FloorStatus::NoStableSet, BagworkError::FloorNoStableSet),
-            (FloorStatus::QuoteNotStable, BagworkError::FloorQuoteNotStable),
-            (FloorStatus::StableDecimalsMismatch, BagworkError::FloorDecimalsMismatch),
+            (FloorStatus::QuoteHasNoFloor, BagworkError::FloorQuoteHasNoFloor),
+            (FloorStatus::QuoteDecimalsMismatch, BagworkError::FloorQuoteDecimalsMismatch),
+            (FloorStatus::Unconsulted, BagworkError::FloorUnconsulted),
         ];
         for (status, want) in named {
             let got = format!("{:?}", floor_refusal(status));
@@ -1731,6 +2248,32 @@ mod tests {
         }
         // A bag genuinely over the floor is the ordinary wall.
         assert!(format!("{:?}", floor_refusal(FloorStatus::Priced)).contains("HardWall"));
+
+        // ⚠️ AND THE MAPPING IS INJECTIVE OVER EVERY STATUS, which is the
+        // property the `_ =>` arm broke: two statuses sharing one error is one
+        // of them wearing the other's message. `floor_refusal`'s match is
+        // exhaustive, so adding a `FloorStatus` fails to COMPILE until it has
+        // its own arm; this asserts that the arms are also distinct.
+        let all = [
+            FloorStatus::Priced,
+            FloorStatus::EmptyBag,
+            FloorStatus::NoVenueReserves,
+            FloorStatus::QuoteHasNoFloor,
+            FloorStatus::QuoteDecimalsMismatch,
+            FloorStatus::Unconsulted,
+        ];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(
+                    format!("{:?}", floor_refusal(*a)),
+                    format!("{:?}", floor_refusal(*b)),
+                    "{:?} and {:?} refuse with the SAME error, so one of them is \
+                     reporting the other's reason",
+                    a,
+                    b
+                );
+            }
+        }
     }
 
     /// The floor's status is STAMPED whenever it is consulted — the readable
@@ -1755,17 +2298,17 @@ mod tests {
         // One that reaches the wall and cannot be priced is REFUSED, by name.
         let (mut c2, mut h2) = (config(), holder(&config(), BASE));
         let e = throttle_core(&mut c2, &mut h2, pct(BASE, 2_500), T0, |_| {
-            Ok((true, FloorStatus::QuoteNotStable))
+            Ok((true, FloorStatus::QuoteHasNoFloor))
         })
         .expect_err("an unpriceable bag over the wall must be refused");
         assert!(
-            format!("{:?}", e).contains("FloorQuoteNotStable"),
+            format!("{:?}", e).contains("FloorQuoteHasNoFloor"),
             "the refusal must name the reason: {:?}",
             e
         );
         assert_eq!(
             c2.floor_status,
-            FloorStatus::QuoteNotStable as u8,
+            FloorStatus::QuoteHasNoFloor as u8,
             "the status is stamped before the refusal, so a caller that inspects state sees why"
         );
     }
@@ -1781,9 +2324,8 @@ mod tests {
             FloorStatus::Priced,
             FloorStatus::EmptyBag,
             FloorStatus::NoVenueReserves,
-            FloorStatus::NoStableSet,
-            FloorStatus::QuoteNotStable,
-            FloorStatus::StableDecimalsMismatch,
+            FloorStatus::QuoteHasNoFloor,
+            FloorStatus::QuoteDecimalsMismatch,
             FloorStatus::Unconsulted,
         ] {
             let encoded = st.try_to_vec().unwrap();
@@ -1794,30 +2336,48 @@ mod tests {
                 st, encoded[0], st as u8
             );
         }
-    }
-
-    /// The rescale is the identity for a 6-decimal stable and exact either way.
-    #[test]
-    fn the_usd_rescale_is_exact_and_refuses_an_unbounded_exponent() {
-        assert_eq!(rescale_to_usd_e6(1_000_000_000, 6), Some(1_000_000_000), "6dp is the identity");
-        assert_eq!(rescale_to_usd_e6(1_000, 3), Some(1_000_000), "3dp scales up by 1e3");
-        assert_eq!(
-            rescale_to_usd_e6(1_000_000_000_000_000_000, 18),
-            Some(1_000_000),
-            "18dp scales down by 1e12: 1.0 unit is $1.00"
-        );
-        assert_eq!(rescale_to_usd_e6(1, MAX_STABLE_DECIMALS + 1), None, "bounded, never a free pow");
-        assert_eq!(rescale_to_usd_e6(1, 255), None);
+        // `FloorUnit` is stored nowhere, but it rides the same IDL and the same
+        // rule keeps it readable beside the status. `Usdc = 2` was deleted with
+        // the dollar floor; the two survivors must stay 0 and 1.
+        for u in [FloorUnit::None, FloorUnit::NativeSol] {
+            let encoded = u.try_to_vec().unwrap();
+            assert_eq!(encoded.len(), 1);
+            assert_eq!(encoded[0], u as u8, "{:?} drifted", u);
+        }
     }
 
     /// Overflow on the floor's multiply is an ERROR, not a wrap — and an error
     /// in the hook reverts the transfer, which is the walled direction.
     #[test]
     fn an_overflowing_valuation_errors_rather_than_wrapping_under_the_floor() {
-        let stable = Pubkey::new_unique();
-        let set = stable_set(stable, 6);
-        let r = floor_usd_e6(u64::MAX, Some((u128::MAX, 1)), &stable, 6, Some(&set));
-        assert!(r.is_err(), "u64::MAX x u128::MAX must not wrap into a sub-floor valuation");
+        let r = floor_decide(u64::MAX, Some((u128::MAX, 1)), &NATIVE_QUOTE, SOL_DECIMALS);
+        assert!(
+            r.is_err(),
+            "u64::MAX x u128::MAX must not wrap into a sub-floor valuation"
+        );
+
+        // A non-SOL quote never reaches the multiply at all: it is refused one
+        // branch earlier for having no floor, which is also walled. So the
+        // overflow guard has exactly one leg to guard, and this is it.
+        let r = floor_decide(u64::MAX, Some((u128::MAX, 1)), &non_sol_quote(), 6).unwrap();
+        assert_eq!(r.status, FloorStatus::QuoteHasNoFloor);
+        assert!(r.walled());
+    }
+
+    /// A value too large for `u64` SATURATES in the IDL answer rather than
+    /// wrapping — a bag reported as enormous is the walled direction, and the
+    /// wall itself was already decided in `u128` before the narrowing.
+    #[test]
+    fn the_idl_answer_saturates_rather_than_wrapping() {
+        let huge = FloorReading {
+            value: (u64::MAX as u128) + 1,
+            floor: FLOOR_SOL,
+            unit: FloorUnit::NativeSol,
+            status: FloorStatus::Priced,
+        };
+        assert!(huge.walled(), "the wall is decided in u128, before any narrowing");
+        assert_eq!(huge.quote().value, u64::MAX, "and the narrowed answer saturates");
+        assert_eq!(huge.quote().floor, FLOOR_SOL as u64);
     }
 
     #[test]

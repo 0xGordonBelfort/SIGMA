@@ -6,30 +6,30 @@ import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
 import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
 import {SigmaBagworkFactory} from "../../contracts/evm/SigmaBagworkFactory.sol";
 import {SigmaBagworkToken} from "../../contracts/evm/SigmaBagworkToken.sol";
-import {MockStable} from "./SigmaBagworkSpec.t.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// What BagworkSpec.t.sol does NOT pin, and an implementation could still get
 /// wrong: the accumulator's solvency, the eligibility bookkeeping the O(1)
 /// index depends on, the venue's reserve accounting under a tax carved from
-/// every movement, and the shape of the venue's two introductions. Each test
-/// here states the invariant it tries to break and the way a wrong build
-/// would break it.
+/// every movement, the shape of the venue's two introductions, and — since
+/// 2026-10-05 — the floor's denomination and the inclusiveness of its
+/// comparison. Each test here states the invariant it tries to break and the
+/// way a wrong build would break it.
 ///
 /// Fixtures are the binding's (see SigmaBagworkSpec.t.sol) — the Solana 30/85
-/// curve shape in ETH units and a $3,000-per-ETH dollar-stable pool.
+/// curve shape in ETH units. No dollar-stable pool: the floor is
+/// `SigmaBagworkToken.FLOOR_ETH`, a compiled native-asset constant.
 contract SigmaBagworkFalsificationTest is Test {
     uint256 internal constant BPS = 10_000;
     uint256 internal constant WINDOW = 24 hours;
     uint256 internal constant INIT_VQ = 30 ether;
-    uint256 internal constant STABLE_QUOTE_SEED = 100 ether;
-    uint256 internal constant STABLE_USD_SEED = 300_000e6;
+    uint256 internal constant FLOOR_WEI = 0.5 ether;
 
     address internal constant AUTHORITY_TREASURY = address(0x7EEA);
     address internal constant CREATOR = address(0xC0FFEE);
 
     SigmaBondingCurve internal curve;
     SigmaBagworkFactory internal factory;
-    SigmaPool internal stablePool;
     SigmaBagworkToken internal token;
     SigmaPool internal pool;
 
@@ -40,12 +40,7 @@ contract SigmaBagworkFalsificationTest is Test {
             address(this), AUTHORITY_TREASURY, INIT_VQ, 1 wei, 0, false, address(0), address(0)
         );
         factory = new SigmaBagworkFactory();
-        MockStable stable = new MockStable();
-        stablePool = new SigmaPool(address(this), address(stable), address(this), AUTHORITY_TREASURY);
-        stable.mint(address(stablePool), STABLE_USD_SEED);
-        vm.deal(address(stablePool), STABLE_QUOTE_SEED);
-        stablePool.seed(STABLE_QUOTE_SEED, STABLE_USD_SEED, address(this));
-        curve.setBagworkConfig(address(factory), address(stablePool));
+        curve.setBagworkConfig(address(factory));
         for (uint160 i = 1; i <= 4; i++) {
             actors.push(address(uint160(0xA0000) + i));
         }
@@ -220,7 +215,7 @@ contract SigmaBagworkFalsificationTest is Test {
         address b = actors[1];
         _buy(a, 2 ether);
         uint256 base = token.balanceOf(a);
-        assertGe(token.holdingsUsd(a), 1_000e6, "precondition: walled");
+        assertGe(token.holdingsWei(a), FLOOR_WEI, "precondition: walled");
         uint256 cap = (base * 2_000) / BPS;
         uint256 spent;
         uint256 rng = seed;
@@ -441,5 +436,210 @@ contract SigmaBagworkFalsificationTest is Test {
         vm.prank(a);
         curve.sell(plain, bal - bal / 2, 0, address(0));
         assertEq(SigmaBagworkToken(plain).balanceOf(a), 0, "and has no wall");
+    }
+
+    /* ── F13: the floor is INCLUSIVE, to the wei ─────────────────────────── */
+
+    /// `_throttle` compares with `>=`, and that single character is the
+    /// difference between "a bag worth exactly the floor is protected" and "a
+    /// bag worth exactly the floor clips out". Nothing in the suite above can
+    /// see it: every other floor spec funds through a real curve buy, which
+    /// lands on an arbitrary wei and never on the boundary itself.
+    ///
+    /// So this test puts the valuation on the boundary EXACTLY. With the
+    /// launch's own spot set to (FLOOR_WEI, bag), the valuation
+    /// `mulDiv(bag, FLOOR_WEI, bag)` is FLOOR_WEI to the wei — then one wei is
+    /// taken off the quote reserve and the same outflow is retried.
+    ///
+    /// ⚠️ A BUILD THAT WEAKENED `>=` TO `>` PASSES EVERY OTHER TEST IN THIS
+    /// REPO AND FAILS THIS ONE. That is the only reason it exists.
+    function test_floor_isInclusiveAtExactlyTheFloor() public {
+        // Zero tax on purpose: the throttle stays ON at zero tax (spec §2), and
+        // an untaxed hand-out makes the bag an exact figure, so the valuation
+        // lands on the boundary rather than near it.
+        MockFloorVenue venue = new MockFloorVenue();
+        SigmaBagworkToken t = venue.launch(0);
+        address whale = actors[0];
+        address sink = actors[1];
+        uint256 bag = 1_000_000e18;
+        venue.handOut(whale, bag);
+        assertEq(t.balanceOf(whale), bag, "precondition: an untaxed hand-out is exact");
+
+        // Worth EXACTLY the floor.
+        venue.setSpot(FLOOR_WEI, bag);
+        assertEq(t.holdingsWei(whale), FLOOR_WEI, "precondition: the bag is worth exactly FLOOR_WEI");
+
+        uint256 outflow = (bag * 2_500) / BPS; // 25%: over the 20% wall
+        vm.prank(whale);
+        vm.expectRevert(abi.encodeWithSelector(SigmaBagworkToken.HardWall.selector, whale, outflow, bag));
+        t.transfer(sink, outflow);
+        assertEq(t.balanceOf(whale), bag, "the refused outflow moved nothing");
+
+        // One wei below the floor: the wall lifts, and nothing else changed.
+        venue.setSpot(FLOOR_WEI - 1, bag);
+        assertEq(t.holdingsWei(whale), FLOOR_WEI - 1, "precondition: one wei under the floor");
+        vm.prank(whale);
+        t.transfer(sink, outflow);
+        assertEq(t.balanceOf(whale), bag - outflow, "one wei under the floor, 25% must clip out");
+        assertTrue(t.disqualified(whale), "and the LINE still measured it: the floor lifts the wall only");
+    }
+
+    /* ── F14: the two attacks the retired dollar valuation carried ───────── */
+
+    /// THE RETIRED ARITHMETIC, reproduced exactly as it stood in
+    /// `SigmaBagworkToken._valuation` before 2026-10-05, so the attacks below
+    /// are demonstrated against the real former code rather than described in
+    /// a comment. The same treatment `former_valuation_usd_e6` gets on the
+    /// Solana side (programs/sigma-bagwork/src/lib.rs). Nothing in the live
+    /// contract calls this, and that is the point.
+    function _formerValuationUsdE6(
+        uint8 stableDecimals,
+        uint256 balance,
+        uint256 quoteReserve,
+        uint256 tokenReserve,
+        uint256 stableQuote,
+        uint256 stableUsd
+    ) internal pure returns (uint256) {
+        uint256 quoteWei = Math.mulDiv(balance, quoteReserve, tokenReserve);
+        uint256 stableUsdE6 =
+            stableDecimals >= 6 ? stableUsd / (10 ** (stableDecimals - 6)) : stableUsd * (10 ** (6 - stableDecimals));
+        return Math.mulDiv(quoteWei, stableUsdE6, stableQuote);
+    }
+
+    /// ATTACK 1 — THE HOSTILE (OR MERELY ROTATED) STABLE POOL. The floor used
+    /// to read a venue-level pool named by `setBagworkConfig`, an onlyAuthority
+    /// setter with deliberately no AlreadySet guard. Whoever held that address
+    /// held EVERY live launch's wall: point it at a pool quoting ETH at a
+    /// trillion dollars and every bag reads astronomically above the floor so
+    /// every wall stands; point it at one quoting ETH at a fraction of a cent
+    /// and every bag reads sub-floor so every wall LIFTS AT ONCE, across all
+    /// launches, in one transaction.
+    ///
+    /// The first half of this test is that attack landing on the former
+    /// arithmetic. The second half is why it is now unreachable: there is no
+    /// venue input to the valuation at all — the getter is gone from the curve,
+    /// and the live figure is exactly `mulDiv(balance, ownQuote, ownToken)` on
+    /// the launch's OWN pool, asserted to the wei.
+    function test_retiredDesign_aHostileStablePoolMovedEveryWall_theConstantCannot() public {
+        uint256 bag = 1_000_000e18;
+        uint256 ownQuote = 2 ether;
+        uint256 ownToken = 2_000_000e18; // the bag is worth 1 ETH of the pool
+
+        // The honest fixture this suite used to seed: 100 ETH : 300,000 MUSD.
+        uint256 honest = _formerValuationUsdE6(6, bag, ownQuote, ownToken, 100 ether, 300_000e6);
+        assertGt(honest, 1_000e6, "the former design walled this bag under an honest stable pool");
+
+        // The SAME bag, the SAME own pool, one venue-level write different.
+        uint256 underHostile = _formerValuationUsdE6(6, bag, ownQuote, ownToken, 100 ether, 1e6);
+        assertLt(underHostile, 1_000e6, "and one re-point of a venue address lifted its wall");
+        assertGt(honest / underHostile, 100_000, "by five orders of magnitude, on a bag nobody touched");
+
+        // Why that is now unreachable. 1: the venue no longer exposes the read.
+        (bool found,) = address(curve).staticcall(abi.encodeWithSignature("quoteUsdPool()"));
+        assertFalse(found, "the venue must expose NO pool the floor reads: that surface is retired");
+
+        // 2: the live valuation is the launch's own spot and nothing else —
+        // pinned as an exact equality, so any second input would break it.
+        MockFloorVenue venue = new MockFloorVenue();
+        SigmaBagworkToken t = venue.launch(0);
+        venue.handOut(actors[0], bag);
+        venue.setSpot(ownQuote, ownToken);
+        assertEq(
+            t.holdingsWei(actors[0]),
+            Math.mulDiv(bag, ownQuote, ownToken),
+            "the live valuation must be the launch's own spot, exactly, with no other input"
+        );
+        assertGe(t.holdingsWei(actors[0]), FLOOR_WEI, "and this bag is walled, with nothing able to say otherwise");
+    }
+
+    /// ATTACK 2 — LYING DECIMALS. The former design made a LIVE
+    /// `IERC20Metadata(stablePool.token()).decimals()` call and rescaled the
+    /// reserve by it. `decimals()` is an optional, unauthenticated ERC-20
+    /// hint that the token itself answers, so a stable whose token reported 18
+    /// where the reserve was really 6-decimal moved every floor reading by 1e12
+    /// — and a token may change its answer between blocks, so even a pool
+    /// vetted at configuration time could start lying afterwards.
+    ///
+    /// This attack is now STRUCTURALLY IMPOSSIBLE rather than mitigated: the
+    /// valuation makes no external call other than the launch's own reserves,
+    /// so there is no `decimals()` to lie to. Asserted here the only way a
+    /// Solidity test can assert the absence of a read — by pinning the live
+    /// figure to a closed-form expression that contains no decimals term, and
+    /// showing it does not move when a would-be hostile token's answer would
+    /// have moved the retired one by twelve orders of magnitude.
+    function test_retiredDesign_lyingDecimalsMovedTheFloor_nowThereIsNothingToLieTo() public {
+        uint256 bag = 1_000_000e18;
+        uint256 ownQuote = 2 ether;
+        uint256 ownToken = 2_000_000e18;
+
+        uint256 honest = _formerValuationUsdE6(6, bag, ownQuote, ownToken, 100 ether, 300_000e6);
+        uint256 lied = _formerValuationUsdE6(18, bag, ownQuote, ownToken, 100 ether, 300_000e6);
+        assertEq(lied, honest / 1e12, "the former design scaled the whole floor reading by a token's own claim");
+        assertGt(honest, 1_000e6, "walled when the token told the truth");
+        assertLt(lied, 1_000e6, "and unwalled when it did not: same bag, same pools");
+
+        // The live path: one read, no decimals term, and the figure is the same
+        // whatever any other contract in the world would answer.
+        MockFloorVenue venue = new MockFloorVenue();
+        SigmaBagworkToken t = venue.launch(0);
+        venue.handOut(actors[0], bag);
+        venue.setSpot(ownQuote, ownToken);
+        assertEq(
+            t.holdingsWei(actors[0]),
+            Math.mulDiv(bag, ownQuote, ownToken),
+            "no decimals term exists in the live valuation to be lied to"
+        );
+    }
+
+    /* ── F15: an empty pool prices nothing, and is WALLED ────────────────── */
+
+    /// The strictest case, and the one a reader is most likely to assume is a
+    /// gap: a launch whose pool has no reserves cannot value a bag, so
+    /// `_valuation` returns priced=false — and a non-priced reading is WALLED,
+    /// not waved through. A floor can only ever lift a wall.
+    function test_unpriceablePool_isWalled_notExempt() public {
+        MockFloorVenue venue = new MockFloorVenue();
+        SigmaBagworkToken t = venue.launch(0);
+        address whale = actors[0];
+        uint256 bag = 1_000_000e18;
+        venue.handOut(whale, bag);
+
+        venue.setSpot(0, 0); // nothing to read
+        assertEq(t.holdingsWei(whale), 0, "an unpriceable bag reads zero");
+        uint256 outflow = (bag * 2_500) / BPS;
+        vm.prank(whale);
+        vm.expectRevert(abi.encodeWithSelector(SigmaBagworkToken.HardWall.selector, whale, outflow, bag));
+        t.transfer(actors[1], outflow);
+        assertEq(t.balanceOf(whale), bag, "zero worth must NOT be read as 'under the floor, clip out'");
+    }
+}
+
+/// A venue whose only job is to answer `curveSpot` with figures a test chose,
+/// so the floor's comparison can be driven to the wei. SigmaBagworkToken reads
+/// its own pool when one has been introduced and the launchpad's `curveSpot`
+/// before that, so leaving `pool` unset makes this the whole price oracle.
+contract MockFloorVenue {
+    uint256 public quoteReserve;
+    uint256 public tokenReserve;
+    SigmaBagworkToken public token;
+
+    function launch(uint16 taxBps) external returns (SigmaBagworkToken) {
+        // The supply mints to this contract (the launchpad) — a counterparty,
+        // so handing it out is not a throttled outflow.
+        token = new SigmaBagworkToken("Bagwork", "BAG", 1_000_000_000e18, msg.sender, taxBps, address(this));
+        return token;
+    }
+
+    function curveSpot(address) external view returns (uint256, uint256) {
+        return (quoteReserve, tokenReserve);
+    }
+
+    function setSpot(uint256 quoteReserve_, uint256 tokenReserve_) external {
+        quoteReserve = quoteReserve_;
+        tokenReserve = tokenReserve_;
+    }
+
+    function handOut(address to, uint256 amount) external {
+        token.transfer(to, amount);
     }
 }

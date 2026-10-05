@@ -552,7 +552,9 @@ console.log("\n── 8. Registry keys reconcile with the catalogue by ASSET IDE
   // in a suite of twenty-two gates. A check nobody reads is the failure mode this
   // repo keeps finding, so the consequences get printed rather than implied.
   // ── THE REGISTRY MUST BIND TO THE PROGRAM, NOT ONLY TO ITSELF ────────────
-  console.log("\n── 9. The calibration the table declares is the one the PROGRAM applies ──");
+  // (Numbered 10: section 9 above is the probe-shape section. Both shipped as
+  // "9." for a while, which made the two impossible to cite apart in a review.)
+  console.log("\n── 10. The calibration the table declares is the one the PROGRAM applies ──");
   {
     // ⚠️ EVERY CHECK ABOVE THIS ONE READS ONLY THIS REPO'S TYPESCRIPT, AND THAT IS
     //    HOW A DECLARED CALIBRATION SURVIVED THREE ADVERSARIAL REVIEW ROUNDS.
@@ -705,6 +707,477 @@ console.log("\n── 8. Registry keys reconcile with the catalogue by ASSET IDE
         scaledCount >= 1,
         `and at least one asset's scale genuinely matches the program (${scaledCount}) — not all-refused`,
         "every calibrated asset is refused, so the scale comparison above tested nothing"
+      );
+    }
+  }
+
+  console.log("\n── 11. The scale the LAUNCHPAD admits is a scale BAGWORK can FLOOR ──");
+  {
+    // ⚠️ THIS IS A CROSS-CRATE TIME BOMB, AND THE TWO HALVES SHIP SEPARATELY.
+    // sigma-bagwork's `floor_for_quote` now floors NATIVE SOL AND NOTHING ELSE:
+    // one arm, `Some((FLOOR_SOL, FloorUnit::NativeSol, SOL_DECIMALS))`, and
+    // `None` for every other quote asset. That is safe today only because of a
+    // require! in a DIFFERENT CRATE — programs/sigma-launchpad/src/lib.rs's
+    // `init_quote_config` demands `quote_mint.decimals == QUOTE_DECIMALS_SUPPORTED`,
+    // and programs/sigma-launchpad/src/constants.rs sets that to 9. USDC is 6 and
+    // equity is 8, so no non-native quote can be launched at all.
+    //
+    // Nothing inside sigma-bagwork asserts that. The two crates are SEPARATELY
+    // UPGRADEABLE, so a future SCALE round that widens QUOTE_DECIMALS_SUPPORTED
+    // without revisiting bagwork in the same breath compiles, deploys, and
+    // passes every other gate in this suite. The resulting launches are not
+    // mispriced — `FloorReading::walled()` is true for every non-`Priced`
+    // status, so they are WALLED, which is the strict direction — but that
+    // silently shuts off §4.6's sub-floor relief for every holder on them. A
+    // safe-but-silent regression is the exact failure mode this file exists for.
+    //
+    // BOTH SIDES ARE PARSED FROM SOURCE, NEVER HARDCODED. A gate that pinned 9
+    // would be a third copy of the constant and would drift from the other two;
+    // this one tracks the code, so it keeps being right after the code changes.
+    // It also re-reads constants.rs independently of section 10 rather than
+    // reusing its locals: section 10's parse sits behind an `if (initVirtual &&
+    // gradBar)`, and inheriting that would mean an unrelated parse failure there
+    // silently skipped this coupling.
+    const lpConstants = fs.readFileSync(
+      path.join(__dirname, "..", "programs/sigma-launchpad/src/constants.rs"),
+      "utf8"
+    );
+    const bwLib = fs.readFileSync(
+      path.join(__dirname, "..", "programs/sigma-bagwork/src/lib.rs"),
+      "utf8"
+    );
+    const bwConstants = fs.readFileSync(
+      path.join(__dirname, "..", "programs/sigma-bagwork/src/constants.rs"),
+      "utf8"
+    );
+
+    // SIDE A — the scale the launchpad admits.
+    const admitted = (() => {
+      const m = /pub const QUOTE_DECIMALS_SUPPORTED: u8 = (\d+);/.exec(lpConstants);
+      return m ? Number(m[1]) : null;
+    })();
+
+    // SIDE B — the scales bagwork's floor actually covers. `floor_for_quote` is
+    // the single arbiter of whether a quote asset has a floor at all, so its
+    // `Some((FLOOR, FloorUnit::_, EXPECT_DECIMALS))` arms ARE the coverage set.
+    // The body is BRACE-MATCHED rather than regex-sliced: a lazy match would
+    // stop at the first `}` and a later arm would fall outside it, shrinking the
+    // coverage set silently — which would make this gate fail CLOSED, but for a
+    // parsing reason it could not explain.
+    const floorBody = (() => {
+      const at = bwLib.indexOf("fn floor_for_quote");
+      if (at < 0) return null;
+      const open = bwLib.indexOf("{", at);
+      if (open < 0) return null;
+      let depth = 0;
+      for (let i = open; i < bwLib.length; i++) {
+        if (bwLib[i] === "{") depth++;
+        else if (bwLib[i] === "}") {
+          depth--;
+          if (depth === 0) return bwLib.slice(open + 1, i);
+        }
+      }
+      return null;
+    })();
+
+    const bwU8 = (name: string): number | null => {
+      const m = new RegExp(`pub const ${name}: u8 = (\\d+);`).exec(bwConstants);
+      return m ? Number(m[1]) : null;
+    };
+
+    // Third tuple element of each arm: a literal, or a `u8` const in bagwork's
+    // own constants.rs (today `SOL_DECIMALS`).
+    const armExprs: string[] = [];
+    for (const m of (floorBody ?? "").matchAll(/Some\(\(([^)]*(?:\)[^)]*)*?)\)\)/g)) {
+      const parts = m[1].split(",").map((p) => p.trim());
+      if (parts.length >= 3) armExprs.push(parts[2]);
+    }
+    const armValues = new Map<string, number | null>();
+    for (const a of armExprs) armValues.set(a, /^\d+$/.test(a) ? Number(a) : bwU8(a));
+
+    // ⚠️ NON-VACUITY BEFORE THE COUPLING, THREE WAYS. Every one of these is a
+    // way the parse could yield an empty coverage set for a reason that has
+    // nothing to do with the code, and an unexplained red is nearly as bad as a
+    // false green.
+    check(
+      floorBody !== null,
+      "bagwork's floor_for_quote body was located and brace-matched",
+      "no `fn floor_for_quote` in programs/sigma-bagwork/src/lib.rs. The coverage set " +
+        "below is empty for a PARSING reason, not a code reason — fix this gate's " +
+        "parser before trusting its verdict."
+    );
+    check(
+      armExprs.length > 0,
+      `and it declares ${armExprs.length} floor arm(s): ${armExprs.join(", ")}`,
+      "floor_for_quote yielded no `Some((_, _, decimals))` arm. Either its shape changed " +
+        "(fix this parser) or bagwork now floors NOTHING — in which case every launch is " +
+        "permanently walled, which is a product decision and must be a deliberate one."
+    );
+    const unresolvedArms = [...armValues.entries()].filter(([, v]) => v === null).map(([k]) => k);
+    check(
+      unresolvedArms.length === 0,
+      "and every arm's expected-decimals resolves to a number",
+      `unresolved: ${unresolvedArms.join(", ")} — neither a numeric literal nor a ` +
+        "`pub const <NAME>: u8` in programs/sigma-bagwork/src/constants.rs. An arm this " +
+        "gate cannot read is an arm it cannot vouch for."
+    );
+
+    const covered = new Set([...armValues.values()].filter((v): v is number => v !== null));
+
+    check(
+      admitted !== null,
+      `and the launchpad declares the scale it admits — QUOTE_DECIMALS_SUPPORTED=${admitted}`,
+      "no QUOTE_DECIMALS_SUPPORTED in programs/sigma-launchpad/src/constants.rs; the " +
+        "coupling below cannot be evaluated at all."
+    );
+
+    // ⚠️ AND THE GATE MUST DISCRIMINATE. If the coverage set ever held every
+    // plausible scale, the coupling below would be satisfied by ANY launchpad
+    // edit and this section would be decoration — the precise shape of the dead
+    // checks sections 3 and 8 above were rewritten to remove.
+    const PLAUSIBLE = [0, 2, 6, 8, 9, 18];
+    const notCovered = PLAUSIBLE.filter((d) => !covered.has(d));
+    check(
+      notCovered.length > 0,
+      `and the coverage set is NARROWER than the plausible scales — ` +
+        `{${[...covered].join(", ")}} floored, {${notCovered.join(", ")}} not`,
+      "bagwork claims a floor for every plausible decimals value, so the coupling below " +
+        "cannot fail and therefore asserts nothing."
+    );
+
+    // ── THE COUPLING ──
+    if (admitted !== null) {
+      check(
+        covered.has(admitted),
+        `and BAGWORK HAS A FLOOR FOR THE SCALE THE LAUNCHPAD ADMITS — ` +
+          `launchpad admits ${admitted}dp, bagwork floors {${[...covered].join(", ")}}dp`,
+        `THE CROSS-CRATE SCALE TIME BOMB JUST WENT OFF.\n` +
+          `        programs/sigma-launchpad/src/constants.rs admits QUOTE_DECIMALS_SUPPORTED=${admitted}, ` +
+          `but programs/sigma-bagwork/src/lib.rs's floor_for_quote has an arm for ` +
+          `{${[...covered].join(", ")}} only (each arm's expected-decimals resolved against ` +
+          `programs/sigma-bagwork/src/constants.rs).\n` +
+          `        NOTHING ELSE WILL FAIL. The two crates upgrade separately, so the launch is ` +
+          `admitted on chain, bagwork returns None from floor_for_quote, the reading lands on ` +
+          `FloorStatus::QuoteHasNoFloor, and FloorReading::walled() is true for every ` +
+          `non-Priced status. The result is SAFE BUT SILENT: those launches are walled at ` +
+          `every bag size, which permanently shuts off §4.6's sub-floor relief for every ` +
+          `holder on them. No test fails and no runtime error is raised.\n` +
+          `        DO ONE OF TWO THINGS, AND DO IT EXPLICITLY:\n` +
+          `          (1) GIVE BAGWORK A FLOOR FOR ${admitted}-DECIMAL QUOTES — a new arm in ` +
+          `floor_for_quote with its own FLOOR_* constant and FloorUnit. Be aware a DOLLAR floor ` +
+          `is unavailable on this path, not merely declined: the floor is read inside a ` +
+          `Token-2022 transfer hook whose accounts come from an ExtraAccountMetaList written ` +
+          `once at initialize, so no caller can be made to deliver an oracle update, and the ` +
+          `platform's only USD feed is a CoinGecko HTTP call no BPF program can reach. A ` +
+          `${admitted}dp floor must therefore be a POLICY number in that asset's own base ` +
+          `units — the mistake FLOOR_QUOTE made was being a frozen price reading instead.\n` +
+          `          (2) OR DECIDE ON PURPOSE that ${admitted}dp launches stay PERMANENTLY ` +
+          `WALLED, and record that decision next to the widened set here so the next reader ` +
+          `sees a choice rather than an oversight.\n` +
+          `        DO NOT delete this check to go green. The silent outcome it describes is the ` +
+          `one it exists to make loud.`
+      );
+    }
+  }
+
+  console.log(
+    "\n── 12. AN ABSENT QUOTE DESCRIPTOR MEANS SOL — AND ONLY THE VENUE'S ORDERING MAKES THAT TRUE ──"
+  );
+  {
+    // ⚠️ THIS IS THE INVARIANT DOING THE REAL SAFETY WORK ON THE FLOOR, AND
+    //    BEFORE THIS SECTION IT WAS PINNED BY NOTHING AT ALL.
+    //
+    // sigma-bagwork's `floor_reading` maps a MISSING quote descriptor to
+    // `(NATIVE_QUOTE, SOL_DECIMALS)` — on both venue legs — and `read_prefix`
+    // returns `None` for any account that `data_is_empty()` or has the wrong
+    // owner. So an absent descriptor does not refuse: it FABRICATES the one
+    // quote asset that has a floor, at the one scale that floor accepts, and
+    // `FLOOR_SOL` is then applied to reserves that may be any asset's base
+    // units. On a six-decimal launch that is a power-of-ten misvaluation in the
+    // PERMISSIVE direction — the wall LIFTS for bags it must never lift for.
+    //
+    // ⚠️ AND BAGWORK'S OWN DECIMALS CROSS-CHECK CANNOT CATCH IT. `floor_decide`
+    // compares the descriptor's decimals against the expected 9; with the
+    // descriptor absent the fabricated default IS 9, so it compares 9 against 9
+    // and passes by construction. An earlier revision of bagwork's docblock
+    // credited that check with preventing this misvaluation. It does not and
+    // structurally cannot — it guards a descriptor that EXISTS and lies.
+    //
+    // WHAT ACTUALLY PREVENTS IT IS AN ORDERING INVARIANT IN TWO OTHER CRATES:
+    //   (a) CREATED BEFORE THE VENUE CAN HOLD ANYTHING — the launchpad's
+    //       `init_quote_config` require!s `real_sol_reserves == 0 &&
+    //       total_contributed == 0 && ...` (`QuoteConfigTooLate`), and the DEX's
+    //       `init_pool_quote` require!s `!graduated` plus an empty pool.
+    //   (b) NEVER REMOVED — both descriptors are `init` (not `init_if_needed`)
+    //       and neither carries a `close =` constraint, so their existence is
+    //       MONOTONE for the life of the mint.
+    // (a) + (b) mean "descriptor absent" can only coincide with "no quote funds
+    // have ever existed", and such a launch really is SOL-denominated.
+    //
+    // ⚠️ NOTE WHAT DOES *NOT* PROTECT IT: bagwork's empty-reserves branch.
+    // `INIT_VIRTUAL_SOL` seeds `m.virtual_sol` at market creation, so a curve
+    // has non-zero reserves from birth and `NoVenueReserves` never fires on a
+    // live market. The protection is entirely (a) + (b).
+    //
+    // THREE CRATES, SEPARATELY UPGRADEABLE, AND THE HAZARD IS PERMISSIVE — so
+    // no test anywhere fails the day one of them drops its half. The halves are
+    // parsed out of source here, never hardcoded, and the coupling is
+    // CONDITIONAL on bagwork still defaulting: a future bagwork that REFUSES an
+    // absent descriptor makes (a) and (b) unnecessary, and this section says so
+    // rather than demanding them forever.
+    const bwFloorLib = fs.readFileSync(
+      path.join(__dirname, "..", "programs/sigma-bagwork/src/lib.rs"),
+      "utf8"
+    );
+    const lpLib = fs.readFileSync(
+      path.join(__dirname, "..", "programs/sigma-launchpad/src/lib.rs"),
+      "utf8"
+    );
+    const dexLib = fs.readFileSync(
+      path.join(__dirname, "..", "programs/sigma-dex/src/lib.rs"),
+      "utf8"
+    );
+
+    /** Brace-matched body after the first match of `locator`. Same reason as
+     *  section 11: a lazy regex stops at the first `}` and silently shrinks what
+     *  is searched.
+     *
+     *  ⚠️ `locator` IS A REGEX ANCHORED ON WHAT FOLLOWS THE NAME — `\(` for a
+     *  function, `\s*<` for a generic — AND THAT IS NOT COSMETIC. The first
+     *  version of this helper took a plain string and used `indexOf`, so
+     *  renaming `fn floor_reading` to `fn floor_reading_v2` still matched on the
+     *  PREFIX: the mutation run came back green and the vacuity proof passed for
+     *  a reason that had nothing to do with the code. A renamed symbol must be
+     *  UNFOUND, so that the non-vacuity checks below fire instead of the gate
+     *  quietly evaluating something it was not asked about. */
+    const bodyAfter = (src: string, locator: RegExp): string | null => {
+      const m = locator.exec(src);
+      if (!m) return null;
+      const open = src.indexOf("{", m.index);
+      if (open < 0) return null;
+      let depth = 0;
+      for (let i = open; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}") {
+          depth--;
+          if (depth === 0) return src.slice(open + 1, i);
+        }
+      }
+      return null;
+    };
+    /** The `#[account(...)]` attribute block immediately preceding a field
+     *  declaration — paren-matched, so nested `token::mint = x` and the like do
+     *  not truncate it. `null` when the field or its attribute is not found. */
+    const attrBefore = (structBody: string, fieldDecl: string): string | null => {
+      const at = structBody.indexOf(fieldDecl);
+      if (at < 0) return null;
+      const head = structBody.slice(0, at);
+      const start = head.lastIndexOf("#[account(");
+      if (start < 0) return null;
+      let depth = 0;
+      for (let i = head.indexOf("(", start); i < head.length; i++) {
+        if (head[i] === "(") depth++;
+        else if (head[i] === ")") {
+          depth--;
+          if (depth === 0) return head.slice(start, i + 1);
+        }
+      }
+      return null;
+    };
+
+    // ── SIDE A — does bagwork still default an absent descriptor to SOL? ──
+    const floorReading = bodyAfter(bwFloorLib, /\bfn floor_reading\s*\(/);
+    const readPrefix = bodyAfter(bwFloorLib, /\bfn read_prefix\s*</);
+    // ⚠️ NON-VACUITY FIRST, AND EVERY ONE OF THESE IS A WAY A RENAME COULD MAKE
+    //    THE COUPLING BELOW SKIP FOR A REASON THAT IS NOT ABOUT THE CODE.
+    check(
+      floorReading !== null,
+      "bagwork's floor_reading body was located and brace-matched",
+      "no `fn floor_reading` in programs/sigma-bagwork/src/lib.rs. Everything in this " +
+        "section would be vacuous — fix this gate's parser before trusting its verdict."
+    );
+    check(
+      readPrefix !== null,
+      "and read_prefix's body too — the function that turns an absent account into None",
+      "no `fn read_prefix` in programs/sigma-bagwork/src/lib.rs; this gate cannot see " +
+        "how an absent descriptor is represented."
+    );
+    const bothLegsRead =
+      /read_prefix::<QuoteConfigPrefix>/.test(floorReading ?? "") &&
+      /read_prefix::<PoolQuotePrefix>/.test(floorReading ?? "");
+    check(
+      bothLegsRead,
+      "and it reads BOTH venue descriptors — QuoteConfigPrefix (curve) and PoolQuotePrefix (AMM)",
+      "floor_reading no longer reads one of the two descriptor prefixes by name. Either " +
+        "the shape changed (fix this parser) or a venue leg stopped consulting its " +
+        "descriptor at all, which is a bigger change than this gate can vouch for."
+    );
+    const absentIsNone =
+      /data_is_empty\(\)/.test(readPrefix ?? "") && /Ok\(None\)/.test(readPrefix ?? "");
+    check(
+      absentIsNone,
+      "and read_prefix answers None for an account with no data (so 'absent' is reachable)",
+      "read_prefix no longer maps `data_is_empty()` to `Ok(None)`. The premise of this " +
+        "whole section — that a missing descriptor is indistinguishable from None — no " +
+        "longer holds, and the section must be rewritten rather than deleted."
+    );
+    const solDefaults = [
+      ...(floorReading ?? "").matchAll(/None\s*=>\s*\(\s*NATIVE_QUOTE\s*,\s*SOL_DECIMALS\s*\)/g),
+    ].length;
+    const defaultsToSol = solDefaults > 0;
+    // ⚠️ `console.log`, NOT `check`. This line REPORTS which branch the section
+    // takes; it asserts nothing, and a `check(true, ...)` here would print OK
+    // for a fact nobody verified — the dead-check shape sections 3 and 8 of this
+    // file were rewritten to remove. The assertions are below.
+    console.log(
+      `        ·  absent-descriptor default present on ${solDefaults} of floor_reading's 2 venue legs` +
+        (defaultsToSol
+          ? " — THE VENUE ORDERING BELOW IS LOAD-BEARING"
+          : " — no default left, so (a) and (b) below are no longer required")
+    );
+    if (defaultsToSol && solDefaults !== 2) {
+      check(
+        false,
+        "and the default is consistent across both legs",
+        `only ${solDefaults} of the two legs defaults to SOL. One venue leg refusing an ` +
+          "absent descriptor while the other fabricates SOL is a split rule, and whichever " +
+          "leg still fabricates is the one carrying the hazard. Make both the same."
+      );
+    }
+
+    // ── SIDE B(a) — the descriptor is created BEFORE the venue holds funds ──
+    const iqc = bodyAfter(lpLib, /\bpub fn init_quote_config\s*\(/);
+    const ipq = bodyAfter(dexLib, /\bpub fn init_pool_quote\s*\(/);
+    check(
+      iqc !== null,
+      "the launchpad's init_quote_config body was located",
+      "no `pub fn init_quote_config` in programs/sigma-launchpad/src/lib.rs; half (a) of " +
+        "the invariant cannot be evaluated."
+    );
+    check(
+      ipq !== null,
+      "and the DEX's init_pool_quote body too",
+      "no `pub fn init_pool_quote` in programs/sigma-dex/src/lib.rs; half (a) of the " +
+        "invariant cannot be evaluated for the graduated venue."
+    );
+    const lpPreFunds =
+      /QuoteConfigTooLate/.test(iqc ?? "") &&
+      /real_sol_reserves\s*==\s*0/.test(iqc ?? "") &&
+      /total_contributed\s*==\s*0/.test(iqc ?? "");
+    const dexPreFunds =
+      /!\s*p\.graduated/.test(ipq ?? "") &&
+      /sol_reserves\s*==\s*0/.test(ipq ?? "") &&
+      /token_reserves\s*==\s*0/.test(ipq ?? "");
+
+    // ── SIDE B(b) — and it is never removed once created ──
+    const iqcStruct = bodyAfter(lpLib, /\bpub struct InitQuoteConfig\s*</);
+    const ipqStruct = bodyAfter(dexLib, /\bpub struct InitPoolQuote\s*</);
+    check(
+      iqcStruct !== null && ipqStruct !== null,
+      "both descriptor account contexts were located — InitQuoteConfig and InitPoolQuote",
+      "one of `pub struct InitQuoteConfig` / `pub struct InitPoolQuote` is missing; half " +
+        "(b) of the invariant cannot be evaluated."
+    );
+    const qcAttr = attrBefore(iqcStruct ?? "", "pub quote_config:");
+    const pqAttr = attrBefore(ipqStruct ?? "", "pub pool_quote:");
+    check(
+      qcAttr !== null && pqAttr !== null,
+      "and each descriptor field's own #[account(...)] constraint was paren-matched",
+      `unresolved: ${[qcAttr === null && "quote_config", pqAttr === null && "pool_quote"]
+        .filter(Boolean)
+        .join(", ")} — the field was renamed or lost its attribute. An account this gate ` +
+        "cannot read is an account it cannot vouch for."
+    );
+    const createOnce = (attr: string | null) =>
+      attr !== null &&
+      /(^|[(,\s])init\s*,/.test(attr) &&
+      !/init_if_needed/.test(attr) &&
+      !/\bclose\b/.test(attr);
+    const monotone = createOnce(qcAttr) && createOnce(pqAttr);
+    // And no `close =` constraint anywhere in either program names a descriptor.
+    const closeBlocksNamingDescriptor = (src: string, needles: string[]) =>
+      [...src.matchAll(/#\[account\(([\s\S]*?)\)\]/g)]
+        .map((m) => m[1])
+        .filter((b) => /\bclose\s*=/.test(b) && needles.some((n) => b.includes(n)));
+    const lpCloses = closeBlocksNamingDescriptor(lpLib, ["QuoteConfig", "QUOTE_SEED", "quote_config"]);
+    const dexCloses = closeBlocksNamingDescriptor(dexLib, ["PoolQuote", "POOL_QUOTE_SEED", "pool_quote"]);
+
+    // ── THE COUPLING ──
+    if (defaultsToSol) {
+      check(
+        lpPreFunds,
+        "(a) the launchpad REFUSES to name a quote asset once the curve has taken anything " +
+          "— QuoteConfigTooLate over real_sol_reserves == 0 && total_contributed == 0",
+        "THE FLOOR'S ABSENT-DESCRIPTOR DEFAULT JUST LOST ITS LAUNCHPAD HALF.\n" +
+          "        programs/sigma-bagwork/src/lib.rs's floor_reading still maps a missing\n" +
+          "        QuoteConfig to (NATIVE_QUOTE, SOL_DECIMALS), which GRANTS the 10 SOL floor.\n" +
+          "        That is only correct while a QuoteConfig cannot come into existence AFTER the\n" +
+          "        curve holds value — programs/sigma-launchpad/src/lib.rs's init_quote_config\n" +
+          "        require!(real_sol_reserves == 0 && total_contributed == 0 && ..., \n" +
+          "        QuoteConfigTooLate). Relax that and a market can hold quote funds during a\n" +
+          "        window in which bagwork reads NO descriptor and therefore prices those funds\n" +
+          "        as lamports against FLOOR_SOL.\n" +
+          "        BAGWORK'S DECIMALS CROSS-CHECK WILL NOT SAVE YOU: with the descriptor absent\n" +
+          "        the fabricated default is 9, so the check compares 9 against 9 and passes.\n" +
+          "        The misvaluation is PERMISSIVE — the wall LIFTS for bags whose real quote\n" +
+          "        value is far above the floor — so nothing reverts and no other test fails.\n" +
+          "        EITHER keep this require!, OR make bagwork refuse an absent descriptor\n" +
+          "        instead of defaulting to SOL. Do not delete this check to go green."
+      );
+      check(
+        dexPreFunds,
+        "(a) and the DEX refuses the same thing after graduation — !graduated plus " +
+          "lp_supply/sol_reserves/token_reserves all zero",
+        "THE FLOOR'S ABSENT-DESCRIPTOR DEFAULT JUST LOST ITS DEX HALF.\n" +
+          "        programs/sigma-dex/src/lib.rs's init_pool_quote must keep require!(!p.graduated)\n" +
+          "        and the empty-pool require!. Without them a graduated pool can hold quote\n" +
+          "        reserves while its PoolQuote does not yet exist, and bagwork's floor_reading\n" +
+          "        reads those reserves as lamports against FLOOR_SOL — the same permissive\n" +
+          "        misvaluation as the launchpad half above, on the post-graduation leg."
+      );
+      check(
+        monotone,
+        "(b) and neither descriptor can be removed once created — both `init`, neither " +
+          "`init_if_needed`, neither carrying a close constraint",
+        "THE FLOOR'S ABSENT-DESCRIPTOR DEFAULT NOW HAS A WAY TO BECOME TRUE MID-LIFE.\n" +
+          `        quote_config: ${qcAttr ?? "<unreadable>"}\n` +
+          `        pool_quote:   ${pqAttr ?? "<unreadable>"}\n` +
+          "        `init` is what makes descriptor existence MONOTONE: created once, before any\n" +
+          "        funds, and never torn down. An `init_if_needed` or a `close` turns 'absent'\n" +
+          "        from 'this launch is SOL-denominated' into 'somebody closed the account', and\n" +
+          "        bagwork reads the second as the first — granting the 10 SOL floor to a launch\n" +
+          "        denominated in something else. If a close path is genuinely needed, bagwork\n" +
+          "        must stop defaulting FIRST."
+      );
+      check(
+        lpCloses.length === 0 && dexCloses.length === 0,
+        "(b) and no close constraint anywhere in either program names a quote descriptor",
+        `found ${lpCloses.length + dexCloses.length} #[account(close = ...)] block(s) naming a ` +
+          "quote descriptor:\n        " +
+          [...lpCloses, ...dexCloses].map((b) => b.replace(/\s+/g, " ").trim()).join("\n        ") +
+          "\n        See the (b) failure text above: a closable descriptor makes bagwork's " +
+          "'absent means SOL' default reachable on a funded launch."
+      );
+    } else {
+      // ⚠️ THE ONLY WAY THIS SECTION STOPS ASSERTING THE COUPLING IS THE RIGHT
+      // FIX LANDING: bagwork refusing an absent descriptor instead of
+      // fabricating SOL. Say so loudly rather than going quiet, and keep
+      // reporting the venue halves so a reader can see whether they were kept
+      // for their own reasons or dropped at the same time.
+      console.log(
+        "        ·  bagwork no longer fabricates SOL for an absent descriptor, so halves (a)\n" +
+          "           and (b) are no longer load-bearing FOR THE FLOOR. They remain correct for\n" +
+          "           their own reasons (a mid-curve redenomination is a 100,000x revaluation of\n" +
+          "           live reserves) — section 12 simply no longer couples them to bagwork.\n" +
+          `           Currently in place: launchpad=${lpPreFunds}, dex=${dexPreFunds}, ` +
+          `descriptors monotone=${monotone}.`
+      );
+      check(
+        absentIsNone === false || solDefaults === 0,
+        "and the premise and the conclusion agree — no SOL default left to need the ordering",
+        "this branch was taken while bagwork still fabricates SOL somewhere; the parse and " +
+          "the branch disagree, which means this gate is reading something it does not " +
+          "understand. Fix the parser."
       );
     }
   }

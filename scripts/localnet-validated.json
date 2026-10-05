@@ -1,9 +1,9 @@
 {
-  "validatedAt": "2026-10-05T04:32:07Z",
+  "validatedAt": "2026-10-05T12:22:51Z",
   "fullSuite": true,
   "firingSuites": true,
-  "passingSpecs": 198,
-  "pendingSpecs": 53,
+  "passingSpecs": 236,
+  "pendingSpecs": 19,
   "programs": {
     "sigma_launchpad": "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma",
     "sigma_dex": "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma",

@@ -6,20 +6,6 @@ import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
 import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
 import {SigmaBagworkFactory} from "../../contracts/evm/SigmaBagworkFactory.sol";
 import {SigmaBagworkToken} from "../../contracts/evm/SigmaBagworkToken.sol";
-import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-
-/// A 6-decimal dollar stable for the venue's own quote/dollar pool. Fixture.
-contract MockStable is ERC20 {
-    constructor() ERC20("Mock Dollar", "MUSD") {}
-
-    function decimals() public pure override returns (uint8) {
-        return 6;
-    }
-
-    function mint(address to, uint256 amount) external {
-        _mint(to, amount);
-    }
-}
 
 /// The binding of BagworkSpec.t.sol to the real thing: SigmaBagworkToken,
 /// created through SigmaBondingCurve.createBagworkLaunch and graduated into a
@@ -33,9 +19,12 @@ contract MockStable is ERC20 {
 ///     exhaust it. The product's Robinhood scale is 4.2 ETH; the curve's shape
 ///     is scale-invariant (scripts/evm/verify-curve-parity.mjs), so nothing a
 ///     spec measures depends on this.
-///   • The dollar-stable pool is seeded at 100 ETH : 300,000 MUSD — $3,000 per
-///     ETH — which lands QUOTE_IN (1 ETH) at roughly $2,900 of holdings, well
-///     over the $1,000 floor, as _aliceFunded requires.
+///   • QUOTE_IN (1 ETH) lands roughly 0.96 ETH of holdings — the spend less the
+///     venue's 1.30% fee, the 3% Bagwork tax and the buy's own price impact —
+///     which is comfortably over the half-ETH floor, as _aliceFunded requires.
+///     THERE IS NO DOLLAR-STABLE POOL IN THIS FIXTURE ANY MORE: the floor is a
+///     constant in the token (FLOOR_ETH) and the valuation reads one pool, the
+///     launch's own, so the venue has no second pool to seed.
 ///   • A WHALE buys 20 ETH at every deploy, before any watched wallet. It is
 ///     the third party _crashTokenPrice needs: the only way to move a price
 ///     DOWN on the venue is to sell, and only a wallet that bought earlier can.
@@ -52,8 +41,6 @@ contract MockStable is ERC20 {
 contract SigmaBagworkSpecTest is BagworkSpec {
     uint256 internal constant INIT_VQ = 30 ether;
     uint256 internal constant MIN_BUY = 1 wei;
-    uint256 internal constant STABLE_QUOTE_SEED = 100 ether;
-    uint256 internal constant STABLE_USD_SEED = 300_000e6;
     uint256 internal constant WHALE_BUY = 20 ether;
     uint256 internal constant SNIPE_WINDOW = 3 seconds;
     uint256 internal constant CROSSING_PROBE = 1_000 ether;
@@ -63,8 +50,6 @@ contract SigmaBagworkSpecTest is BagworkSpec {
 
     SigmaBondingCurve internal curve;
     SigmaBagworkFactory internal factory;
-    MockStable internal stable;
-    SigmaPool internal stablePool;
     SigmaBagworkToken internal token;
     SigmaPool internal pool;
     /// Seeded lazily by the first _buyWorth of a deployment — see that hook.
@@ -85,15 +70,7 @@ contract SigmaBagworkSpecTest is BagworkSpec {
         );
         _assertCurveMirror();
         factory = new SigmaBagworkFactory();
-
-        // The venue's own dollar-stable pool: a SigmaPool whose token is the
-        // stable, seeded by its launchpad (this test) at the fixture rate.
-        stable = new MockStable();
-        stablePool = new SigmaPool(address(this), address(stable), address(this), TREASURY);
-        stable.mint(address(stablePool), STABLE_USD_SEED);
-        vm.deal(address(stablePool), STABLE_QUOTE_SEED);
-        stablePool.seed(STABLE_QUOTE_SEED, STABLE_USD_SEED, address(this));
-        curve.setBagworkConfig(address(factory), address(stablePool));
+        curve.setBagworkConfig(address(factory));
 
         pool = SigmaPool(payable(address(0)));
         whaleSeeded = false;
@@ -199,7 +176,7 @@ contract SigmaBagworkSpecTest is BagworkSpec {
     /// exactly one taxed movement between _deploy and its assertion, and every
     /// floor spec that could need a price crash (I31) funds its bag through
     /// this hook first.
-    function _buyWorth(address wallet, uint256 usdE6) internal override {
+    function _buyWorth(address wallet, uint256 targetWei) internal override {
         if (!whaleSeeded) {
             whaleSeeded = true;
             _buy(WHALE, WHALE_BUY);
@@ -211,16 +188,16 @@ contract SigmaBagworkSpecTest is BagworkSpec {
             if (mid == lo) break;
             uint256 snap = vm.snapshotState();
             _buy(wallet, mid);
-            uint256 worth = _holdingsUsd(wallet);
+            uint256 worth = _holdingsWei(wallet);
             vm.revertToState(snap);
-            if (worth < usdE6) lo = mid;
+            if (worth < targetWei) lo = mid;
             else hi = mid;
         }
         _buy(wallet, hi);
     }
 
-    function _holdingsUsd(address wallet) internal view override returns (uint256) {
-        return token.holdingsUsd(wallet);
+    function _holdingsWei(address wallet) internal view override returns (uint256) {
+        return token.holdingsWei(wallet);
     }
 
     /// The whale sells its window's 20% until the token's own pool has moved

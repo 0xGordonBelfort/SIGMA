@@ -1115,7 +1115,7 @@ pub mod sigma_launchpad {
     /// the authority is revoked after, and no second mint authority ever
     /// exists.
     ///
-    /// ⚠️ THE CREATOR SUPPLIES NOTHING THE $1,000 FLOOR READS, AND THAT IS A
+    /// ⚠️ THE CREATOR SUPPLIES NOTHING THE §4.6 FLOOR READS, AND THAT IS A
     /// DELIBERATE REMOVAL FROM AN EARLIER REVISION OF THIS INSTRUCTION.
     /// It used to take `stable_decimals: u8` and a `quote_usd_pool` account,
     /// pass both to `sigma_bagwork::initialize`, and have them stored verbatim
@@ -1124,9 +1124,16 @@ pub mod sigma_launchpad {
     /// pool of their own naming — priced every bag on the launch at
     /// approximately nothing, put it below the floor, and SWITCHED THE HARD
     /// WALL OFF for the life of the launch with no error and no visible state.
-    /// The floor now reads this launch's OWN pool reserves, the launch's own
-    /// quote descriptor and the venue's authority-written dollar-stable set —
-    /// all PDAs, none of them nameable here. See `valuation_usd_e6`.
+    /// The floor now reads this launch's OWN pool reserves and the launch's own
+    /// quote descriptor — both PDAs of this mint, neither nameable here — and
+    /// compares them against ONE COMPILED CONSTANT, `sigma_bagwork::FLOOR_SOL`
+    /// (10 SOL, in lamports), which is the only floor there is: a launch not
+    /// quoted in native SOL has no floor at all and is therefore walled always,
+    /// which is the stricter direction rather than a gap. A later revision's
+    /// authority-written dollar-stable set is gone too, as is the dollar floor
+    /// that went with it: there is no account anywhere on the floor's path that
+    /// anyone can write, and no rate for anyone to move. See
+    /// `sigma_bagwork::floor_reading`.
     ///
     /// Dropping the argument and the account is a WIRE CHANGE to this
     /// instruction, which is permitted because `create_launch_bagwork` is an
@@ -3728,10 +3735,16 @@ pub mod sigma_launchpad {
         // cannot price.
         //
         // REMOVING THIS require! WITHOUT SHIPPING THE SCALE re-opens both
-        // directions. scripts/verify-quote-registry.ts §9 is the gate that says so:
-        // it binds every calibrated asset in the registry to the constants this
-        // program actually applies, and it fails unless the asset's scale reaches
-        // the program OR the program refuses that asset.
+        // directions. scripts/verify-quote-registry.ts §10 is the gate that says
+        // so: it binds every calibrated asset in the registry to the constants
+        // this program actually applies, and it fails unless the asset's scale
+        // reaches the program OR the program refuses that asset. (It cited §9
+        // until that file's two sections — both of which shipped printed as
+        // "9." — were renumbered; §9 is the probe-shape section and has nothing
+        // to do with the scale binding.) §11 then couples the scale admitted
+        // here to a scale sigma-bagwork has a FLOOR for, and §12 pins the
+        // create-before-funds, never-close ordering on `quote_config` that
+        // bagwork's "an absent descriptor means SOL" default rests on.
         require!(
             ctx.accounts.quote_mint.decimals == QUOTE_DECIMALS_SUPPORTED,
             LaunchpadError::QuoteScaleUnsupported

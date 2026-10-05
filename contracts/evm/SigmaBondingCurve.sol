@@ -398,22 +398,24 @@ contract SigmaBondingCurve {
     ///         token already created, whose rules are immutable.
     ///
     /// ⚠️ UNLIKE `goldFactory`, THIS IS RE-POINTABLE, and `setBagworkConfig`
-    /// deliberately has no AlreadySet guard. It is written together with
-    /// `quoteUsdPool`, which every live Bagwork token reads on every walled
-    /// outflow — a one-shot write would make the stable pool unrotatable and
-    /// strand every existing launch's dollar read the day that pool is retired.
-    /// The two cannot be split into a one-shot factory and a rotatable pool
-    /// without letting a caller rotate one while leaving the other stale, so
-    /// they move as a pair.
+    /// has no AlreadySet guard — so that the venue can ship a later token
+    /// implementation for FUTURE launches without redeploying the curve. What
+    /// that re-pointing can reach is bounded by the field's own scope: the
+    /// bytecode the NEXT `createBagworkLaunch` deploys, and nothing about a
+    /// token already created, whose rules are immutable once its constructor
+    /// has run.
+    ///
+    /// ⚠️ IT USED TO REACH FURTHER, AND THAT IS WHY THE FLOOR IS A CONSTANT.
+    /// This setter also wrote a `quoteUsdPool` — a venue-level dollar-stable
+    /// pool every live Bagwork token read on every walled outflow — which made
+    /// one `onlyAuthority` call move EVERY existing launch's wall at once, and
+    /// the missing AlreadySet guard was justified BY that reach (the pool had
+    /// to stay rotatable). The floor is now `SigmaBagworkToken.FLOOR_ETH`, a
+    /// compiled native-asset constant on the same rule as Solana's 10 SOL, so
+    /// the pool and that reach are gone. Do not reintroduce a venue-level
+    /// figure the floor reads: the authority would own every launch's wall
+    /// again.
     address public bagworkFactory;
-
-    /// @notice The venue's own dollar-stable pool — a SigmaPool whose `token`
-    ///         is the dollar stable — read LIVE by every Bagwork token to value
-    ///         a bag against the $1,000 floor (spec §4.6). No external oracle.
-    ///         Read live rather than pinned per token so that retiring a stable
-    ///         or moving to a deeper pool re-points every token's dollar read
-    ///         at once instead of stranding old launches on a dead pool.
-    address public quoteUsdPool;
 
     /// @notice Which markets are Bagwork launches — the tokens `_migrateInto`
     ///         must introduce the pool to BEFORE the seed moves (A9).
@@ -593,7 +595,7 @@ contract SigmaBondingCurve {
     ///         indexer sees the market, and this one carries the one choice the
     ///         creator made.
     event BagworkLaunch(address indexed token, uint16 taxBps);
-    event BagworkConfigUpdated(address bagworkFactory, address quoteUsdPool);
+    event BagworkConfigUpdated(address bagworkFactory);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentrancy();
@@ -937,11 +939,13 @@ contract SigmaBondingCurve {
     ) external nonReentrant returns (address token) {
         if (paused) revert Paused();
         if (delaySeconds > MAX_LAUNCH_DELAY) revert DelayTooLong();
-        // Refuse rather than create a token that cannot value a bag: the floor
-        // reads the venue's dollar-stable pool on every walled outflow, so a
-        // launch created before that pool is named would have an unpriceable
-        // floor for its whole life and no way to be told so.
-        if (bagworkFactory == address(0) || quoteUsdPool == address(0)) revert ZeroAddress();
+        // No factory, no bytecode to deploy. Nothing else is required to value
+        // a bag: the floor is a constant compiled into the token
+        // (SigmaBagworkToken.FLOOR_ETH) and the price comes from the launch's
+        // OWN pool, so there is no venue-level figure that could be unset here.
+        // This gate used to also require a `quoteUsdPool` — see the
+        // `bagworkFactory` docblock for what that pool was and why it is gone.
+        if (bagworkFactory == address(0)) revert ZeroAddress();
 
         token = ISigmaBagworkFactory(bagworkFactory).create(name_, symbol_, TOTAL_SUPPLY, msg.sender, taxBps);
         // The factory mints the supply to its caller, so this contract is the
@@ -1533,24 +1537,21 @@ contract SigmaBondingCurve {
         emit GoldFactorySet(factory);
     }
 
-    /// @notice Name the venue's Bagwork factory and its dollar-stable pool.
-    ///         Venue plumbing for FUTURE Bagwork launches, not a Bagwork rule:
-    ///         no tax, wall, line or floor moves, and no token already created
-    ///         changes — except that every Bagwork token reads `quoteUsdPool`
-    ///         live, so rotating it re-points the floor's dollar read for all
-    ///         of them at once. See the field's docblock for why that is right,
-    ///         and `bagworkFactory`'s for why this is NOT one-shot the way
-    ///         `setGoldFactory` is.
-    function setBagworkConfig(address bagworkFactory_, address quoteUsdPool_) external onlyAuthority {
-        if (bagworkFactory_ == address(0) || quoteUsdPool_ == address(0)) revert ZeroAddress();
-        // Both must be CONTRACTS, the same check setGoldFactory makes and for
-        // the same reason: an EOA typo passes a non-zero check, and the failure
-        // surfaces as every Bagwork launch reverting (the factory) or every
-        // walled outflow being unpriceable (the pool), neither at this call.
-        if (bagworkFactory_.code.length == 0 || quoteUsdPool_.code.length == 0) revert ZeroAddress();
+    /// @notice Name the venue's Bagwork factory. Venue plumbing for FUTURE
+    ///         Bagwork launches, not a Bagwork rule: no tax, wall, line or
+    ///         floor moves, and NO TOKEN ALREADY CREATED CHANGES IN ANY WAY.
+    ///         That last clause is unqualified now — it used to carry an
+    ///         exception for the dollar-stable pool this call also wrote. See
+    ///         `bagworkFactory`'s docblock for that history, and for why this
+    ///         is not one-shot the way `setGoldFactory` is.
+    function setBagworkConfig(address bagworkFactory_) external onlyAuthority {
+        if (bagworkFactory_ == address(0)) revert ZeroAddress();
+        // Must be a CONTRACT, the same check setGoldFactory makes and for the
+        // same reason: an EOA typo passes a non-zero check, and the failure
+        // surfaces as every Bagwork launch reverting rather than at this call.
+        if (bagworkFactory_.code.length == 0) revert ZeroAddress();
         bagworkFactory = bagworkFactory_;
-        quoteUsdPool = quoteUsdPool_;
-        emit BagworkConfigUpdated(bagworkFactory_, quoteUsdPool_);
+        emit BagworkConfigUpdated(bagworkFactory_);
     }
 
     // ── Views ───────────────────────────────────────────────────────────────

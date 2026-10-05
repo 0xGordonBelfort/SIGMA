@@ -4,21 +4,26 @@
  *
  * ── WHY THIS FILE EXISTS SEPARATELY FROM tests/bagwork.ts ────────────────────
  * tests/bagwork.ts mirrors all thirty-eight of BAGWORK_CONTRACT_SPEC.md's
- * specs, and almost every one of them reads §4.6's $1,000 floor. After the
- * oracle fix the floor is derived from THE LAUNCH'S OWN POOL RESERVES, so it is
- * only computable when the launch's quote asset is itself a registered dollar
- * stable — a SOL-quoted launch answers `FloorQuoteNotStable` and stays walled
- * at 20%/day (the safe, loud direction, by design). MEASURED, NOT ASSUMED: the
- * last describe below is that finding, on chain. Those thirty-eight specs
- * therefore need a quote-denominated fixture, which is a larger change than
- * closing this gap and is the lead's call (see tests/bagwork.ts's own header).
+ * specs and drives §4.6's floor end to end. This file is the CLAIM path only:
+ * `claim_reflections` is an INFLOW to the claimant, the floor is consulted only
+ * on an outflow past the 20% wall (`throttle_core`), and so the whole claim
+ * path runs here on a plain SOL-quoted fair launch that never touches the DEX.
  *
- * `claim_reflections` needs NONE of that. It is an INFLOW to the claimant, the
- * floor is consulted only on an outflow past the 20% wall (`throttle_core`), and
- * so this file exercises the whole claim path on a plain SOL-quoted fair launch:
- * no dollar-stable mint, no `init_pool`, and no `seed_venue_pool` — the
- * authority-only, one-shot instruction that was deliberately NOT ported and that
- * used to gate tests/bagwork.ts's `before` hook.
+ * ⚠️ THE LAST DESCRIBE BELOW IS NOT THE FINDING IT USED TO BE, AND THE CHANGE
+ * IS THE POINT. It used to measure a SOL-quoted launch having NO FLOOR AT ALL:
+ * the floor was one figure in dollars plus an authority-written registry naming
+ * which mint counted as a dollar, native SOL could never be registered, and so
+ * every SOL-quoted launch answered `QuoteNotStable` and stayed walled at
+ * 20%/day — on the only kind of launch the chain admits. §4.6's escape hatch
+ * did not exist in practice. The registry is gone, and so is the dollar figure:
+ * the floor is now ONE COMPILED CONSTANT, `FLOOR_SOL` (10 SOL in lamports),
+ * reached through a `match` on the launch's quote mint that has a single arm.
+ * NATIVE SOL IS THE ONLY QUOTE ASSET WITH A FLOOR — every other one answers
+ * `QuoteHasNoFloor` and is walled at every size, which is stricter than a floor
+ * rather than weaker, since a floor's only power is to LIFT the wall. So a
+ * SOL-quoted launch is PRICED, and this fixture is SOL-quoted. The describe
+ * below measures that, including the sub-floor bag clipping out in one movement:
+ * the case §4.6 exists for, which nothing could reach before this round.
  *
  * ── WHAT IS PINNED HERE, AND WHY EACH ONE ───────────────────────────────────
  *  1. Reflections accrue from the tax on real trades, and the accrual matches
@@ -51,18 +56,15 @@
  *     paid zero — no branch in the spec, zero accrual by construction.
  *  8. The holder row's seeds bind it to the signer: BOB naming ALICE's row is
  *     refused and nothing moves for either of them.
- *  9. THE FLOOR IS LOUD ON A SOL-QUOTED LAUNCH, IN TWO DISTINCT WAYS (the last
- *     describe). With no `["usd_stables"]` at all the status is `NoStableSet`
- *     and a wall hit refuses `FloorNoStableSet`; once the authority creates the
- *     set and registers a real 6-decimal stable, the SAME launch answers
- *     `QuoteNotStable` and refuses `FloorQuoteNotStable`. A different missing
- *     input gives a different named error — never a bare `HardWall`, never
- *     silence, and never a lifted wall. This is §4.6 requirement 3 observed
- *     rather than argued, and it is the measurement that says what
- *     tests/bagwork.ts's fixture must become.
- * 10. And the counterpart: a 10% outflow never consults the floor at all, so an
- *     unvaluable launch still trades below the wall. That is why a claim — an
- *     inflow — needs no dollar price, and why this file needs no venue pool.
+ *  9. A SOL-QUOTED LAUNCH IS PRICED, AGAINST THE FLOOR THE PROGRAM ITSELF
+ *     REPORTS (the last describe). `quote_holdings` answers `Priced`, in
+ *     `NativeSol`, and the floor it names is read out of the program's own
+ *     answer rather than retyped here. This fixture's bags are SUB-FLOOR, so
+ *     the counterpart is observed too: the whole bag leaves in ONE movement,
+ *     which is §4.6's escape hatch working rather than being argued for.
+ * 10. And a 10% outflow never consults the floor at all — the floor is the
+ *     escape hatch, not a precondition for trading. That is why a claim (an
+ *     inflow) needs no price at all, and why this file needs no venue pool.
  *
  * Run: LOCALNET_PORT=18899 SKIP_BUILD=1 ./scripts/test-localnet.sh tests/bagwork-reflections.ts
  */
@@ -84,11 +86,9 @@ import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   ExtensionType,
   TOKEN_2022_PROGRAM_ID,
-  TOKEN_PROGRAM_ID,
   addExtraAccountMetasForExecute,
   calculateEpochFee,
   createAssociatedTokenAccountIdempotentInstruction,
-  createMint,
   createInitializeMintInstruction,
   createInitializeTransferFeeConfigInstruction,
   createInitializeTransferHookInstruction,
@@ -152,12 +152,82 @@ const DEX_PROGRAM_ID = new PublicKey(idlOf("sigma_dex").address);
 type Fetchable = Record<string, { fetch(addr: PublicKey): Promise<any> }>;
 const bwAccount = bagwork.account as unknown as Fetchable;
 
+/**
+ * `FloorStatus`'s variant names IN DECLARATION ORDER, read out of the IDL — and
+ * the stored `u8` for one of them.
+ *
+ * ⚠️ WHY A NUMBER IS UNAVOIDABLE HERE, AND WHY IT IS STILL NOT TYPED IN.
+ * `FloorQuote.status` is typed as the enum in the IDL, so a READING decodes to a
+ * named variant and the specs below compare names. `BagworkConfig.floor_status`
+ * is a stored `u8`, written with `status as u8`, so the account decoder hands
+ * back a plain integer with no name attached. The index is therefore looked up
+ * in the IDL the program just built instead of being written into the
+ * assertion — the enum has already been renumbered once this round (`NoStableSet`
+ * and `QuoteNotStable` were deleted), and a hardcoded 5 would have gone on
+ * passing against whatever variant inherited the slot.
+ *
+ * Sound for the reason state.rs gives: the discriminants are required to stay
+ * SEQUENTIAL, because Borsh writes the variant index while `as u8` writes the
+ * declared discriminant and the stored byte must mean the same thing as the wire
+ * enum — so the IDL's variant ORDER is the discriminant. The Rust unit test
+ * `the_stored_floor_status_byte_and_the_borsh_encoding_are_the_same_number`
+ * fails first if that ever stops being true.
+ *
+ * ⚠️ LOOKED UP LAZILY, NOT AT MODULE LOAD. Mocha runs every file's module body
+ * before any spec, so a throw out here would fail `"before all" hook in
+ * "{root}"` and skip every spec in every file — the exact failure this file's
+ * fixture comment already warns about. A missing or renamed type must fail the
+ * spec that reads it and nobody else's.
+ */
+let floorStatusVariantsCache: string[] | null = null;
+const floorStatusCode = (variant: string): number => {
+  if (floorStatusVariantsCache === null) {
+    const t = (idlOf("sigma_bagwork").types as any[]).find((x) => x.name === "FloorStatus");
+    assert.isDefined(t, "binding: the IDL must carry a FloorStatus type");
+    floorStatusVariantsCache = (t.type.variants as any[]).map((v) => v.name as string);
+  }
+  const i = floorStatusVariantsCache.indexOf(variant);
+  assert.isTrue(
+    i >= 0,
+    `binding: FloorStatus has no variant "${variant}" — the IDL declares ${floorStatusVariantsCache.join(", ")}`
+  );
+  return i;
+};
+
 const BPS = 10_000n;
 const TRADE_FEE_BPS = 130; // mirrors sigma-launchpad::TRADE_FEE_BPS
 const DECIMALS = 6; // mirrors TOKEN_DECIMALS
 const ACC_PRECISION = 1n << 64n; // mirrors sigma-bagwork::ACC_PRECISION
 const TAX_BPS = 250; // local — a chosen creator tax inside the 300 bps ceiling, not a mirror of any program constant
 const QUOTE_IN = BigInt(LAMPORTS_PER_SOL);
+/**
+ * §4.6's SOL floor, IN LAMPORTS — the product decision, stated once.
+ *
+ * ⚠️ BOUND TWICE, AND BOTH BINDINGS EARN THEIR KEEP.
+ *   · BUILD TIME — the `// mirrors` annotation. scripts/verify-test-constants.ts
+ *     resolves `sigma-bagwork::FLOOR_SOL` (`10 * LAMPORTS_PER_SOL`, in
+ *     programs/sigma-bagwork/src/constants.rs) and fails if this literal has
+ *     drifted from it. It needs no validator and no deploy, so a change to the
+ *     Rust constant breaks the commit that makes it instead of surviving until
+ *     someone next runs a localnet suite.
+ *   · RUN TIME — the first spec below, against the floor the program REPORTS in
+ *     `FloorQuote.floor`. A source comparison cannot tell you the floor PATH
+ *     applies that constant; this can. A wrong `match` arm, a unit mix-up, or a
+ *     stale `.so` leaves both source files agreeing and fails only here.
+ *
+ * Mirrorable only since the gate learned to strip `_` inside numeric literals
+ * rather than across the whole expression: while it did the latter,
+ * `10 * LAMPORTS_PER_SOL` normalised to `10 * LAMPORTSPERSOL`, resolved to
+ * nothing, and the gate failed the ANNOTATION without comparing the numbers —
+ * so `// local` was the honest marking then and is not now.
+ */
+const FLOOR_SOL = 10_000_000_000; // mirrors sigma-bagwork::FLOOR_SOL
+/**
+ * The same floor in WHOLE SOL, DERIVED — the product figure is typed once,
+ * above, where the gate checks it. Message readability only, and not an
+ * independent number, so it needs no marking of its own.
+ */
+const FLOOR_SOL_IN_WHOLE_SOL = FLOOR_SOL / LAMPORTS_PER_SOL;
 
 const keeper = Keypair.generate();
 /**
@@ -374,14 +444,16 @@ async function claimIx(wallet: Keypair): Promise<TransactionInstruction> {
   return withHook(ix, ata(mint, accumAuthPda(mint)), ata(mint, wallet.publicKey), accumAuthPda(mint));
 }
 
-/**
- * Whether THIS file claimed the launchpad config. The usd-stables registry is
- * gated on `Config.authority`, so the registry spec can only run when the
- * authority is a key this file can sign for (see the guard below).
- */
-let weOwnTheConfig = false;
-
 /* ── the fixture: one SOL-quoted Bagwork launch, two taxed buys ───────────── */
+/**
+ * ⚠️ `weOwnTheConfig` IS GONE, AND ITS ABSENCE IS A PROPERTY OF THE PROGRAM.
+ * It existed so the registry spec could skip itself when another file in a
+ * full run had claimed the launchpad `Config` singleton with an authority this
+ * file cannot sign for — the usd-stables registry was gated on that authority.
+ * sigma-bagwork now has NO account context that takes an authority at all, so
+ * no spec in this file depends on who owns the config and none of them can be
+ * skipped for that reason.
+ */
 async function fixture() {
   for (const a of [provider.wallet.publicKey, keeper.publicKey, ...ACTORS.map((x) => x.publicKey)]) {
     await airdrop(a, 200);
@@ -396,22 +468,20 @@ async function fixture() {
       .initializeConfig(keeper.publicKey, treasury, TRADE_FEE_BPS, 0)
       .accountsPartial({ config: lpConfig(), payer: provider.wallet.publicKey, systemProgram: SystemProgram.programId })
       .rpc();
-    weOwnTheConfig = true;
   }
   // Whoever claimed it, the trade fee has to be the constant the arithmetic
   // below is stated against. Read, don't assume.
   const cfg = await (launchpad.account as any).config.fetch(lpConfig());
   assert.equal(cfg.tradeFeeBps, TRADE_FEE_BPS, "config trade fee must be the 130 bps this file's numbers assume");
   assert.isFalse(cfg.paused, "a paused launchpad cannot create a launch");
-  // Follow whoever owns it (see the declaration), and only claim authority
-  // powers when the authority really is a key this file can sign for.
+  // Follow whoever owns the singleton: `Buy.treasury` carries `address =
+  // config.platform_treasury`, so a hard-coded one fails every buy here.
   treasury = new PublicKey(cfg.platformTreasury);
-  weOwnTheConfig = weOwnTheConfig && new PublicKey(cfg.authority).equals(keeper.publicKey);
 
-  // ⚠️ NO DOLLAR-STABLE MINT, NO `init_pool`, NO `seed_venue_pool`.
-  // That block is what gated tests/bagwork.ts, and the whole claim path needs
-  // none of it: the floor is read only on an OUTFLOW past the 20% wall, and a
-  // claim is an inflow. Nothing below touches sigma-dex at all.
+  // ⚠️ NO STABLE MINT, NO REGISTRY, NO `init_pool`. The claim path is an inflow
+  // and the floor is read only on an OUTFLOW past the 20% wall, so nothing here
+  // touches sigma-dex at all — and with the registry deleted there is no longer
+  // an authority-written account anywhere on the floor's path to set up.
   const mintKp = Keypair.generate();
   const m = mintKp.publicKey;
   const mintLen = getMintLen([ExtensionType.TransferFeeConfig, ExtensionType.TransferHook]);
@@ -647,22 +717,54 @@ describe("claim_reflections — the core Bagwork mechanic, on chain", () => {
 });
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   WHY THIS FILE IS SOL-QUOTED, MEASURED RATHER THAN ASSUMED
+   §4.6's FLOOR ON A SOL-QUOTED LAUNCH — PRICED, AND MEASURED RATHER THAN ARGUED
    ═══════════════════════════════════════════════════════════════════════════ */
-describe("the floor on a SOL-quoted launch — loud, not silent (the reason tests/bagwork.ts needs a new fixture)", () => {
-  /** The floor's own view instruction, over the seeds-bound accounts only. */
+/**
+ * ⚠️ WHAT THIS DESCRIBE USED TO SAY, AND WHY IT COULD NOT STAY.
+ * It measured a SOL-quoted launch having no floor at all, twice over: with the
+ * `["usd_stables"]` registry absent the status was `NoStableSet`, and with the
+ * registry created and a real 6-decimal stable registered the SAME launch
+ * answered `QuoteNotStable`. Both refused a 25% outflow by name. That was the
+ * honest reading of the former design — and it meant §4.6's 20% wall could
+ * never be lifted on ANY launch the chain admits, because native SOL could not
+ * be a registered dollar and SOL-quoted is the only kind `init_quote_config`
+ * will create. The escape hatch was unreachable on 100% of launches.
+ *
+ * With the registry deleted the floor is ONE compiled constant, reached by a
+ * one-arm `match` on the quote mint, so the same launch is now PRICED. These
+ * three specs are the new truth in the same three places: the reading, the
+ * sub-floor exit the former design could not reach, and the counterpart that a
+ * movement under the wall never asks the floor anything.
+ *
+ * THE WALL ENGAGING AT OR ABOVE THE FLOOR IS NOT HERE — this fixture's bags are
+ * ~1 SOL against a 10 SOL floor, and sizing a bag onto the floor needs the whale
+ * and the binary search in tests/bagwork.ts. Both sides of the boundary, and its
+ * INCLUSIVE EDGE to the exact lamport, are driven there
+ * (test_floor_solQuoted_theBoundaryIsInclusive_atTheExactLamport). The quote
+ * assets with NO floor are driven there too; this file never needs one, because
+ * a claim is an inflow and inflows never consult the floor.
+ */
+describe("the floor on a SOL-quoted launch — priced against the program's own FLOOR_SOL", () => {
+  /**
+   * The floor's own view instruction, over the seeds-bound accounts only.
+   *
+   * ⚠️ FIVE ACCOUNTS, NOT SIX, AND THE SIXTH IS THE POINT. `usd_stables` — the
+   * one global, authority-written account on this path — is gone with the
+   * registry. Every account named here is a PDA of THIS LAUNCH'S MINT under the
+   * venue's own program ids, so there is nothing left for a creator or for the
+   * venue's own authority to substitute.
+   */
   async function floorQuote(wallet: Keypair) {
     const balance = await bal(mint, wallet.publicKey);
     assert.isTrue(balance > 0n, "binding: the wallet must hold a bag to value");
     return (bagwork.methods as any)
-      .quoteHoldingsUsd(new BN(balance.toString()))
+      .quoteHoldings(new BN(balance.toString()))
       .accountsPartial({
         config: bagworkConfigPda(mint),
         market: marketPda(mint),
         pool: pda([seed("pool"), mint.toBuffer()], DEX_PROGRAM_ID),
         quoteConfig: pda([seed("quote"), mint.toBuffer()], launchpad.programId),
         poolQuote: pda([seed("pool_quote"), mint.toBuffer()], DEX_PROGRAM_ID),
-        usdStables: pda([seed("usd_stables")], bagwork.programId),
       })
       .view();
   }
@@ -682,97 +784,74 @@ describe("the floor on a SOL-quoted launch — loud, not silent (the reason test
     }
   }
 
-  it("with no dollar-stable set at all: NoStableSet, and a wall hit refuses FloorNoStableSet", async () => {
-    // ⚠️ ZERO DOLLARS WITH A NAMED STATUS IS NOT "WORTH NOTHING".
-    // The old signature returned a bare u64 and collapsed the two, which is the
-    // shape of the defect the oracle fix removed. Both halves are read here.
+  it("is Priced, in NativeSol, against a floor the PROGRAM reports — and the reported floor is FLOOR_SOL", async () => {
     const q = await floorQuote(ALICE);
-    assert.equal(big(q.usdE6), 0n, "an unvaluable bag reports zero dollars");
-    assert.property(q.status, "noStableSet", `expected NoStableSet, got ${JSON.stringify(q.status)}`);
-    const c = await bwAccount.bagworkConfig.fetch(bagworkConfigPda(mint));
-    assert.equal(c.floorStatus, 6, "FloorStatus::Unconsulted (6) until the first outflow reaches the wall");
-
-    await enroll(BOB);
-    const r = await tryOutflow(2_500n);
-    assert.isFalse(r.ok, "25% of the bag in one window must be refused");
-    assert.match(r.err, /FloorNoStableSet/, `expected FloorNoStableSet, got: ${r.err.slice(0, 800)}`);
-    assert.notMatch(r.err, /HardWall/, "an unpriceable floor must not masquerade as an ordinary wall hit");
-    assert.equal(await bal(mint, ALICE.publicKey), r.before, "a refused outflow moves nothing");
-    // The refusal is atomic, so the config stamp inside it rolls back with the
-    // rest — the LOUDNESS on a refusal is the named error, not the stamp.
-    const after = await bwAccount.bagworkConfig.fetch(bagworkConfigPda(mint));
-    assert.equal(after.floorStatus, 6, "the reverted stamp rolls back with the transaction, as it must");
-  });
-
-  it("with the set created and a real stable registered: QuoteNotStable — a DIFFERENT input, a DIFFERENT error", async function () {
-    // `init_usd_stables` is gated on the launchpad's `Config.authority`. In a
-    // full run another file may have claimed that singleton with ITS authority,
-    // which this file cannot sign for — so this spec reports PENDING rather
-    // than failing on somebody else's config. Run this file alone to get it.
-    if (!weOwnTheConfig) {
-      this.skip();
-      return;
-    }
-    // THE WHOLE POINT OF THE ORACLE FIX, OBSERVED TWICE OVER. A floor that
-    // cannot be computed leaves the wall standing and names WHICH input was
-    // missing — so a caller never has to guess whether the wall bound, the
-    // registry was empty, or the launch simply is not dollar-quoted.
-    //
-    // ⚠️ THE REGISTRY IS NOT THE REMOVED VENUE POOL. What is created here is a
-    // MINT and a registry row — no DEX pool, no `init_pool`, no
-    // `seed_venue_pool`. The floor reads this launch's OWN reserves for the
-    // price; the registry only says which asset is a dollar.
-    const authority = keeper; // the launchpad Config.authority, set in `before`
-    const stable = await createMint(
-      connection, (provider.wallet as any).payer, authority.publicKey, null, 6, undefined,
-      { commitment: "confirmed" }, TOKEN_PROGRAM_ID
+    assert.property(q.status, "priced", `expected Priced, got ${JSON.stringify(q.status)}`);
+    assert.property(q.unit, "nativeSol", `expected NativeSol, got ${JSON.stringify(q.unit)}`);
+    // ⚠️ THE FLOOR IS READ OUT OF THE ANSWER, NOT RETYPED INTO THE ASSERTION.
+    // `FloorQuote.floor` exists so a caller never has to know which constant
+    // applied; this is that field used as intended, and then checked against the
+    // product decision — 10 SOL. This is the RUN-TIME half of `FLOOR_SOL`'s two
+    // bindings: it proves the floor path on the deployed program really applies
+    // that constant, where the `// mirrors` annotation on `FLOOR_SOL` proves the
+    // literal still matches the Rust source.
+    assert.equal(
+      big(q.floor),
+      BigInt(FLOOR_SOL),
+      `§4.6's SOL floor must be exactly ${FLOOR_SOL_IN_WHOLE_SOL} SOL (${FLOOR_SOL} lamports) — the program reports ${q.floor}`
     );
-    await (bagwork.methods as any)
-      .initUsdStables()
-      .accountsPartial({
-        authority: authority.publicKey,
-        launchpadConfig: lpConfig(),
-        usdStables: pda([seed("usd_stables")], bagwork.programId),
-        systemProgram: SystemProgram.programId,
-      })
-      .signers([authority])
-      .rpc();
-    await (bagwork.methods as any)
-      .setUsdStable(false)
-      .accountsPartial({
-        authority: authority.publicKey,
-        launchpadConfig: lpConfig(),
-        usdStables: pda([seed("usd_stables")], bagwork.programId),
-        stableMint: stable,
-      })
-      .signers([authority])
-      .rpc();
-    const set = await bwAccount.usdStableSet.fetch(pda([seed("usd_stables")], bagwork.programId));
-    assert.equal(set.count, 1, "one stable registered");
-    assert.equal(set.decimals[0], 6, "its decimals were READ OFF THE MINT, not supplied");
-
-    // This launch is SOL-quoted, so there is still no dollar to convert into —
-    // and the status now says exactly that instead of blaming the registry.
-    const q = await floorQuote(ALICE);
-    assert.equal(big(q.usdE6), 0n);
-    assert.property(q.status, "quoteNotStable", `expected QuoteNotStable, got ${JSON.stringify(q.status)}`);
-
-    const r = await tryOutflow(2_500n);
-    assert.isFalse(r.ok, "25% must still be refused: the wall never lifts on an unpriceable floor");
-    assert.match(r.err, /FloorQuoteNotStable/, `expected FloorQuoteNotStable, got: ${r.err.slice(0, 800)}`);
-    assert.notMatch(r.err, /FloorNoStableSet/, "the stale reason must not survive a registration");
-    assert.equal(await bal(mint, ALICE.publicKey), r.before, "a refused outflow moves nothing");
+    // A priced reading is a POSITIVE valuation. Zero with a Priced status would
+    // be the collapse the former bare-u64 signature allowed.
+    assert.isTrue(big(q.value) > 0n, "a priced bag is worth something");
+    assert.isTrue(
+      big(q.value) < big(q.floor),
+      `binding: this fixture's ~1 SOL bag must sit below the floor (value ${q.value}, floor ${q.floor})`
+    );
+    const c = await bwAccount.bagworkConfig.fetch(bagworkConfigPda(mint));
+    // The code comes from the IDL, not from this line: `NoStableSet` and
+    // `QuoteNotStable` were deleted this round and everything after them moved
+    // down, which is exactly the drift a typed-in number would not notice.
+    assert.equal(
+      c.floorStatus,
+      floorStatusCode("Unconsulted"),
+      "FloorStatus::Unconsulted until the first outflow reaches the wall"
+    );
   });
 
-  it("a 10% outflow is under the wall, so the floor is never consulted and the launch still trades", async () => {
-    // The floor is the ESCAPE HATCH, not a precondition: an unvaluable launch is
-    // perfectly tradeable below 20%. This is why claim_reflections — an inflow —
-    // needs no dollar price, and why this file can exist without a venue pool.
+  it("a 10% outflow is under the wall, so the floor is never consulted at all", async () => {
+    // The floor is the ESCAPE HATCH, not a precondition: a launch trades freely
+    // below 20% whether or not it can be valued. This is why claim_reflections
+    // — an inflow — needs no price, and why this file needs no venue pool.
     const r = await tryOutflow(1_000n);
     assert.isTrue(r.ok, `10% is under the wall and must land: ${r.err.slice(0, 600)}`);
     assert.equal(await bal(mint, ALICE.publicKey), r.before - r.amount, "the sender parted with the gross");
     const row = await bwAccount.holderState.fetch(holderPda(mint, ALICE.publicKey));
     assert.isTrue(row.disqualified, "10% is over the 5% soft line: eligibility is struck (§3)");
+    const c = await bwAccount.bagworkConfig.fetch(bagworkConfigPda(mint));
+    assert.equal(
+      c.floorStatus,
+      floorStatusCode("Unconsulted"),
+      "still Unconsulted: a movement under the wall asks the floor nothing"
+    );
+  });
+
+  it("below the floor the WHOLE bag leaves in one movement, and the config records Priced", async () => {
+    // ⚠️ THIS IS THE CASE THE FORMER DESIGN COULD NOT REACH ON ANY LAUNCH.
+    // Cumulatively this is 100% of the window base — five times the 20% wall —
+    // so the floor IS consulted, and because the bag is worth less than 10 SOL
+    // the wall does not bind and the remainder clips out in a single movement.
+    // Under the registry this answered QuoteNotStable and was refused.
+    const r = await tryOutflow(10_000n);
+    assert.isTrue(r.ok, `a sub-floor bag must clip out in one movement: ${r.err.slice(0, 600)}`);
+    assert.equal(await bal(mint, ALICE.publicKey), 0n, "the whole bag left");
+    // The stamp SURVIVES here, unlike on a refusal: a successful outflow commits
+    // it, so the config now carries the reading the wall was judged by.
+    const c = await bwAccount.bagworkConfig.fetch(bagworkConfigPda(mint));
+    assert.equal(
+      c.floorStatus,
+      floorStatusCode("Priced"),
+      "FloorStatus::Priced — the floor was consulted and the reading was usable"
+    );
   });
 });
 });

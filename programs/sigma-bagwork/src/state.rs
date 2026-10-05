@@ -1,7 +1,5 @@
 use anchor_lang::prelude::*;
 
-use crate::constants::{MAX_USD_STABLES, NATIVE_QUOTE};
-
 /// Per-launch config and the reflection accumulator's index — PDA ["bagwork", mint].
 ///
 /// One row for the whole launch. The index is the Synthetix/MasterChef shape:
@@ -28,7 +26,7 @@ pub struct BagworkConfig {
     /// that stops existing quietly is worse than no wall, so there is no path
     /// on which the floor fails without leaving this field and a
     /// `BagworkFloorStatusChanged` event behind. `FloorStatus::Unconsulted`
-    /// (255) until the first outflow large enough to reach the wall.
+    /// until the first outflow large enough to reach the wall.
     ///
     /// A non-`Priced` status never LIFTS the wall — an unpriceable bag is
     /// walled (`throttle_core`) — so this field reads "the wall is on and the
@@ -46,57 +44,14 @@ pub struct BagworkConfig {
     pub bump: u8,
 }
 
-/// The venue's dollar-stable set — PDA ["usd_stables"], ONE for the deployment.
-///
-/// ⚠️ WHY A REGISTRY AT ALL, WHEN THE FLOOR IS SUPPOSED TO COME FROM RESERVES.
-/// A pool's reserves give the token's price IN ITS QUOTE ASSET and nothing
-/// more. Turning that into dollars needs one further fact — *which mint is a
-/// dollar* — and no amount of reserve-reading produces it: it is a name, not a
-/// number. §4.6's defect was not that the floor used a second input, it was
-/// that the input came from the CREATOR, who could therefore price their own
-/// bag at anything and switch their own wall off. So the naming fact is moved
-/// to the only party with no stake in any one launch: the launchpad's own
-/// `authority`, writing here.
-///
-/// Everything else the floor needs now comes from the launch's own pool.
-///
-/// ⚠️ EMPTY IS SAFE, AND THAT IS THE POINT. With nothing registered, no launch
-/// can be valued, so no launch's wall can be lifted — the conservative
-/// direction. The dangerous direction (a wall that lifts) requires BOTH an
-/// authority-registered stable AND the launch's own reserves genuinely valuing
-/// the bag under $1,000. A creator reaches neither.
-#[account]
-#[derive(InitSpace)]
-pub struct UsdStableSet {
-    /// The launchpad `Config` whose `authority` may write this — recorded so a
-    /// decoded account says who governs it rather than leaving it to a reader
-    /// to re-derive. Same rule as `QuoteConfig.mint`.
-    pub governed_by: Pubkey,
-    /// Registered mints, `count` of them live, the rest `Pubkey::default()`.
-    /// Fixed-size: an account that never reallocs is an account no admin
-    /// instruction can brick halfway.
-    pub mints: [Pubkey; MAX_USD_STABLES],
-    /// Each entry's decimals, READ OFF THE MINT ACCOUNT at registration and
-    /// stored. Parallel to `mints` by index.
-    pub decimals: [u8; MAX_USD_STABLES],
-    pub count: u8,
-    pub bump: u8,
-}
-
-impl UsdStableSet {
-    /// The decimals registered for `mint`, or `None` when it is not a stable.
-    /// Native SOL is never in the set, so a SOL-quoted launch answers `None`.
-    pub fn decimals_of(&self, mint: &Pubkey) -> Option<u8> {
-        if *mint == NATIVE_QUOTE {
-            return None;
-        }
-        let n = (self.count as usize).min(MAX_USD_STABLES);
-        (0..n).find(|&i| self.mints[i] == *mint).map(|i| self.decimals[i])
-    }
-}
-
 /// Why the floor could — or could not — value a bag, recorded on the config and
-/// returned by `quote_holdings_usd`. Only `Priced` can lift the wall.
+/// returned by `quote_holdings`. Only `Priced` can lift the wall.
+///
+/// ⚠️ NO STATUS HERE IS "THE WALL IS OFF". Every non-`Priced` variant leaves
+/// the wall STANDING and refuses with its own named error (`floor_refusal`).
+/// There is no value of this enum that disables §4.6's protection, which is the
+/// property the founder asked for in so many words: "empty means no wall can be
+/// lifted, which is the loud refusal, not a silent disable."
 ///
 /// ⚠️ THE DISCRIMINANTS ARE SEQUENTIAL AND MUST STAY SEQUENTIAL. Borsh writes
 /// an enum's VARIANT INDEX, while `status as u8` writes the declared
@@ -108,35 +63,72 @@ impl UsdStableSet {
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum FloorStatus {
-    /// Valued from this launch's own pool reserves in a registered stable.
+    /// Valued from this launch's own pool reserves, against the floor its quote
+    /// asset has. `FloorQuote.unit` says which floor that was.
     Priced = 0,
-    /// The bag is empty. Nothing to value and nothing to sell.
+    /// The bag is empty. Nothing to value.
     EmptyBag = 1,
     /// Neither the curve nor the AMM has reserves on both sides: the venue is
     /// unseeded, so there is no price to read. The wall is the default.
     NoVenueReserves = 2,
-    /// The venue has not created ["usd_stables"] at all.
-    NoStableSet = 3,
-    /// The launch is quoted in an asset the venue has not named a dollar
-    /// stable — native SOL included. There is no dollar to convert into.
-    QuoteNotStable = 4,
-    /// The venue's registration and the launch's own quote descriptor disagree
-    /// on the quote asset's decimals. Refused rather than guessed at.
-    StableDecimalsMismatch = 5,
+    /// The launch is quoted in an asset THIS PROGRAM HAS NO FLOOR FOR — which
+    /// is EVERY asset but native SOL. `FLOOR_SOL` is the only floor, so there is
+    /// no constant to compare a dollar- or equity-quoted bag against and the
+    /// wall stands. This is the variant that replaced the former registry's "not
+    /// a registered stable", and it is deliberately the default for anything but
+    /// SOL: a quote with no floor cannot lift a wall, it can only fail to lift
+    /// one, so this is the STRICTEST outcome rather than a gap.
+    QuoteHasNoFloor = 3,
+    /// The quote IS native SOL, but the launch's own quote descriptor disagrees
+    /// with `SOL_DECIMALS` about its scale. Refused rather than guessed at — the
+    /// cross-check that replaced the creator's `stable_decimals`, kept now that
+    /// the registry is gone and repointed at the one leg that has a floor. An
+    /// 8-decimal equity quote or a 6-decimal stable must never be valued as
+    /// though it were SOL's 9.
+    QuoteDecimalsMismatch = 4,
     /// No outflow has yet reached the wall, so the floor has not been asked.
-    Unconsulted = 6,
+    Unconsulted = 5,
 }
 
-/// What `quote_holdings_usd` answers: the valuation AND why it is or is not
-/// usable. A named struct rather than a tuple because Anchor drops a tuple
-/// return from the IDL — the return type would silently not exist for clients.
+/// WHICH FLOOR a reading was measured against, and therefore what unit its two
+/// numbers are in.
 ///
-/// A zero `usd_e6` with a non-`Priced` status is NOT "worth nothing": it is
+/// ⚠️ THE UNIT IS STATED EVEN THOUGH THERE IS ONLY ONE FLOOR, AND DELIBERATELY.
+/// The former `FloorQuote` carried a single `usd_e6`, so every reading was
+/// micro-dollars and the unit was implicit — a client that assumed the wrong
+/// basis was out by a factor of a thousand with nothing to warn it. `FLOOR_SOL`
+/// is now the only floor, so every `Priced` reading is `NativeSol` and in
+/// lamports; the enum stays because an IMPLICIT unit is exactly the defect this
+/// round removed, and because `None` carries a real distinction — a reading with
+/// no floor applied is not a reading of zero lamports. Sequential discriminants,
+/// same rule as `FloorStatus`.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum FloorUnit {
+    /// No floor applied: the reading is not `Priced` and both numbers are 0.
+    /// EVERY non-SOL quote lands here, because no other asset has a floor.
+    None = 0,
+    /// Lamports, compared against `FLOOR_SOL`. The only priced unit there is.
+    NativeSol = 1,
+}
+
+/// What `quote_holdings` answers: the valuation, THE FLOOR IT WAS MEASURED
+/// AGAINST, the unit both are in, and why the reading is or is not usable. A
+/// named struct rather than a tuple because Anchor drops a tuple return from the
+/// IDL — the return type would silently not exist for clients.
+///
+/// A zero `value` with a non-`Priced` status is NOT "worth nothing": it is
 /// "not valuable from here, and here is why".
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug)]
 pub struct FloorQuote {
-    /// Micro-dollars, the repo's USD basis.
-    pub usd_e6: u64,
+    /// The bag's value in `unit`'s base units. 0 unless `status` is `Priced`.
+    pub value: u64,
+    /// The floor it was compared against, in the SAME base units — so a caller
+    /// never has to know which constant applied to check the comparison, and a
+    /// redeploy that moves a floor is visible in the answer. 0 unless `Priced`.
+    pub floor: u64,
+    /// Which floor that was, and hence the unit of both numbers above.
+    pub unit: FloorUnit,
     pub status: FloorStatus,
 }
 
@@ -162,14 +154,6 @@ pub struct PoolQuotePrefix {
     pub token_mint: Pubkey,
     pub quote_mint: Pubkey,
     pub quote_decimals: u8,
-}
-
-/// The prefix of sigma-launchpad's `Config` (state.rs): `authority` first. Read
-/// read-only and for one purpose — who may write `UsdStableSet`. This program
-/// adds no field to the venue's deployed config and never writes it.
-#[derive(AnchorDeserialize)]
-pub struct LaunchpadConfigPrefix {
-    pub authority: Pubkey,
 }
 
 /// One wallet's row — PDA ["holder", mint, wallet]. Constant size, created by

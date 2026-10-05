@@ -7,13 +7,22 @@ import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
 import {SigmaBagworkFactory} from "../../contracts/evm/SigmaBagworkFactory.sol";
 import {SigmaBagworkToken} from "../../contracts/evm/SigmaBagworkToken.sol";
 import {SigmaLaunchToken} from "../../contracts/evm/SigmaLaunchToken.sol";
-import {MockStable} from "./SigmaBagworkSpec.t.sol";
 
 /// The gas report's source: the same operation on a plain SigmaLaunchToken and
 /// on a SigmaBagworkToken, measured as the gas the CALLER pays for the whole
 /// venue call. Run with `forge test --match-contract SigmaBagworkGasTest -vv`.
 /// Every Bagwork path is O(1): nothing here loops over holders, and the only
 /// external reads are the pool's reserves on an outflow that reaches the wall.
+///
+/// ── THE FLOOR BEING A CONSTANT IS VISIBLE IN THIS REPORT ──
+/// The walled-outflow line below used to pay for THREE extra external calls on
+/// top of the launch's own pool read: the venue's `quoteUsdPool()`, that pool's
+/// two reserves, and a live `decimals()` on its token. Reading
+/// `SigmaBagworkToken.FLOOR_ETH` — a compiled constant — costs none of them.
+/// Measured on this fixture, 2026-10-05: 229,385 gas before, 211,840 after, so
+/// every walled outflow on every EVM Bagwork launch is 17,545 gas (7.7%)
+/// cheaper. The non-walled lines moved by about 38 gas, which is the smaller
+/// contract paying off, not a behaviour change.
 contract SigmaBagworkGasTest is Test {
     uint256 internal constant BPS = 10_000;
     address internal constant TREASURY = address(0x7EEA);
@@ -31,12 +40,7 @@ contract SigmaBagworkGasTest is Test {
     function setUp() public {
         curve = new SigmaBondingCurve(address(this), TREASURY, 30 ether, 1 wei, 0, false, address(0), address(0));
         SigmaBagworkFactory factory = new SigmaBagworkFactory();
-        MockStable stable = new MockStable();
-        SigmaPool stablePool = new SigmaPool(address(this), address(stable), address(this), TREASURY);
-        stable.mint(address(stablePool), 300_000e6);
-        vm.deal(address(stablePool), 100 ether);
-        stablePool.seed(100 ether, 300_000e6, address(this));
-        curve.setBagworkConfig(address(factory), address(stablePool));
+        curve.setBagworkConfig(address(factory));
         vm.prank(CREATOR);
         bag = SigmaBagworkToken(curve.createBagworkLaunch("Bagwork", "BAG", 0, 0, 300, 0));
         vm.prank(CREATOR);
@@ -106,11 +110,12 @@ contract SigmaBagworkGasTest is Test {
         uint256 gBagSell = _sell(address(bag), A, amt);
         console2.log("curve sell, inside wall     plain %d  bagwork %d  delta %d", gPlainSell, gBagSell, gBagSell - gPlainSell);
 
-        // An outflow that reaches the wall pays for the live valuation: two
-        // pool reads plus the stable pool's. Here it is under the floor's
-        // valuation? No: A is worth thousands, so this reverts at the wall.
-        // Measure the lifted path instead with a sub-floor wallet C.
-        _buy(address(bag), C, 0.05 ether); // ~$150 of holdings
+        // An outflow that reaches the wall pays for the live valuation: the
+        // launch's OWN pool reserves, and nothing else — the floor itself is a
+        // constant. A is worth multiples of the floor, so a 100% exit by A
+        // would revert at the wall and measure nothing; wallet C is funded
+        // sub-floor so the read happens and the wall then lifts.
+        _buy(address(bag), C, 0.05 ether); // ~0.048 ETH of holdings: well under FLOOR_ETH
         uint256 all = bag.balanceOf(C);
         uint256 gBagClip = _sell(address(bag), C, all);
         console2.log("curve sell, 100%% under floor (wall read)  bagwork %d", gBagClip);

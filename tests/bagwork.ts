@@ -30,49 +30,81 @@
  * + init_pool + migrate, the venue's own tokens moving between its own
  * accounts, grow the accumulator by nothing and are made whole for the pool.
  *
- * ── THE BLOCKER, RESTATED AFTER THE ORACLE FIX ──
- * ⚠️ THE OLD BLOCKER IS GONE AND THE NEW ONE IS NOT THE SAME THING. This file
- * used to fail in its `before` hook because the fixture needed sigma-dex's
- * unported `seed_venue_pool` to PRICE a venue dollar-stable pool. That pool and
- * the `quote_usd_pool` account it fed NO LONGER EXIST: the oracle fix derives
- * §4.6's floor from THE LAUNCH'S OWN POOL RESERVES plus the launch's own quote
- * descriptor, and `create_launch_bagwork` no longer takes `stable_decimals`.
- * `seed_venue_pool` is therefore NOT needed and must NOT be ported for this.
+ * ── THE BLOCKER IS GONE, AND WHAT REMOVED IT ──
+ * ⚠️ THESE SPECS WERE PENDING, AND THE REASON WAS A DESIGN GAP, NOT A FIXTURE
+ * GAP. Two blockers died in order. The FIRST was sigma-dex's unported
+ * `seed_venue_pool`, needed to price a VENUE dollar-stable pool; that pool and
+ * the `quote_usd_pool` account it fed were deleted when §4.6's floor moved onto
+ * THE LAUNCH'S OWN RESERVES. `seed_venue_pool` is not a dependency of this file
+ * and must not be ported for it.
  *
- * What blocks the file now is a CONSEQUENCE of that design, measured on chain in
- * tests/bagwork-reflections.ts: a floor read off the launch's own reserves can
- * only be denominated in dollars when the launch's QUOTE ASSET is itself a
- * registered dollar stable. This fixture launches SOL-QUOTED, so every holding
- * answers `FloorQuoteNotStable` with zero dollars — the safe, loud direction by
- * design — and the thirty-eight specs below, nearly all of which read the
- * $1,000 floor, have no floor to read. `fundAbove`/`fundBelow` cannot be
- * satisfied at all.
+ * The SECOND was a consequence of the design that replaced it, measured on
+ * chain rather than argued: the floor was ONE FIGURE IN DOLLARS plus an
+ * authority-written registry naming which mint counted as a dollar. Native SOL
+ * could never be a registered dollar, and `init_quote_config` admits 9-decimal
+ * quote assets only, so EVERY launch the chain can create answered
+ * `FloorQuoteNotStable` and the 20% wall could not be lifted on any of them.
+ * §4.6's escape hatch was unreachable on 100% of launches, and the thirty-eight
+ * specs below — nearly all of which read that floor — had no floor to read.
  *
- * ── WHAT THE FIXTURE MUST BECOME (the lead's call, not this port's) ──
- * A QUOTE-DENOMINATED Bagwork launch: a 6-decimal stable mint, registered by the
- * launchpad authority through sigma-bagwork's `init_usd_stables` +
- * `set_usd_stable`, with the launch itself quoted in it via the launchpad's
- * `init_quote_config` and traded through `buy_v2`/`sell_v2`. Then the quote base
- * unit IS the micro-dollar, §4.6's "second factor is one" holds, and every spec
- * below works with its dollar arithmetic SIMPLIFIED rather than rebuilt (see
- * `buyWorth`, already rewritten for it). That is a fixture rewrite across the
- * whole file plus a check that the curve's quote path admits a Bagwork mint —
- * materially more than closing the claim_reflections gap, and a design question
- * (§4.6 says nothing about SOL-quoted Bagwork launches) rather than a test fix.
+ * ── THE SETTLED RULE THESE SPECS NOW RUN AGAINST: ONE FLOOR ──
+ * The registry is deleted, and so is the second constant that briefly replaced
+ * it. §4.6's wall applies to EVERY Bagwork launch, and the floor is ONE COMPILED
+ * CONSTANT reached through a `match` on the launch's quote mint — not an
+ * argument, not an account, not a feed:
+ *   · SOL-quoted      → `FLOOR_SOL` = 10 SOL, in lamports. Compared DIRECTLY
+ *                       against the pool's own reserve ratio: no conversion.
+ *   · EVERYTHING ELSE → NO FLOOR AT ALL — USDC, an equity pair, any other mint.
+ *                       `floor_for_quote` answers `None`, the reading is
+ *                       `QuoteHasNoFloor`, and the wall therefore STANDS at
+ *                       every bag size, refusing by its own name
+ *                       (`FloorQuoteHasNoFloor`).
  *
- * Everything in this file below the `before` hook is CORRECT AGAINST THE CURRENT
- * PROGRAM SURFACE — the four-argument `create_launch_bagwork`, the removed
- * `quote_usd_pool`, and `quote_holdings_usd`'s `FloorQuote` return are all
- * updated here — so the rewrite above is a fixture change, not a port.
+ * ⚠️ A QUOTE WITH NO FLOOR IS THE STRICTEST CASE, NOT A GAP. A floor's only
+ * power is to LIFT the wall, so an asset with no floor is an asset whose wall
+ * never lifts. That is why deleting the former `FLOOR_QUOTE` (900 USDC) needed
+ * no replacement: 900 USDC was 10 SOL × $90/SOL — a PRICE frozen into a deployed
+ * program rather than a policy, drifting against the SOL floor the moment SOL
+ * moves. A conversion is unavailable anyway: the floor is consulted inside a
+ * Token-2022 transfer hook whose accounts come from the `ExtraAccountMetaList`
+ * written once at `initialize`, so a hook cannot make a sender bring an oracle
+ * update along, and the platform's only USD feed is a CoinGecko HTTP call no BPF
+ * program can reach.
  *
- * ── THE COVERAGE THAT DOES EXIST TODAY ──
- * tests/bagwork-reflections.ts runs on this branch and exercises
- * `claim_reflections` — the core mechanic — end to end on a localnet, including
- * the gross-up against the mint's live fee schedule, `settle_claim` zeroing
- * pending, the claimant's holder row arriving twice in one instruction, and the
- * floor's two named refusals.
+ * A SOL-quoted launch is PRICEABLE, which is the whole unblock: the fixture
+ * below needs no venue pool, no stable mint, no registry and no authority —
+ * every account on the floor's path is a PDA of this launch's own mint — and
+ * `fundAbove`/`fundBelow` drive both sides of the boundary for real.
  *
- * Run: bash scripts/test-localnet.sh tests/bagwork.ts
+ * ── WHAT IS DRIVEN ON CHAIN HERE ──
+ * FLOOR_SOL is driven end to end: above it the 20% wall binds, below it a whole
+ * bag clips out in one movement, the valuation follows the pool down live, and
+ * the INCLUSIVE EDGE is driven at the exact lamport — a bag the program values at
+ * PRECISELY the floor it reports is walled, and the same wallet one token base
+ * unit lighter is not (test_floor_solQuoted_theBoundaryIsInclusive_…).
+ *
+ * A NON-NATIVE QUOTE is driven end to end too, in the two halves that together
+ * are the founder's "explicit refusal, written as one":
+ *   · a 9-decimal mint the launchpad DOES admit (`init_quote_config` +
+ *     `buy_v2`) leaves the wall standing at 25%, 50% and 100% of the bag with
+ *     `FloorQuoteHasNoFloor`, and nothing lifts it — there is no bag size, and
+ *     no quote asset but native SOL, that can.
+ *   · a 6-decimal mint (a dollar stable's scale, USDC's included) and an
+ *     8-decimal mint (an equity pair's) are REFUSED AT CREATION by
+ *     `init_quote_config`'s `QuoteScaleUnsupported`, so neither can even reach
+ *     the hook — and the launch stays SOL-quoted, governed by the one floor.
+ * Both halves are pinned against `floor_decide` itself in
+ * programs/sigma-bagwork/src/lib.rs `mod tests` as well
+ * (`a_non_sol_quote_asset_can_never_lift_the_wall_at_any_size`,
+ * `the_sol_floor_is_inclusive_at_exactly_ten_sol`), together with the two
+ * attacks the old creator-supplied-decimals design permitted.
+ *
+ * ── WHY THIS FILE TAKES MINUTES ──
+ * Every `deploy` waits out SNIPE_FEE_WINDOW_SECONDS before the first buy (see
+ * `deploy` for why that is load-bearing and not politeness), and four specs
+ * drive a real 85-SOL graduation. ~6 minutes for 36 specs on a local validator.
+ *
+ * Run: LOCALNET_PORT=18899 SKIP_BUILD=1 ./scripts/test-localnet.sh tests/bagwork.ts
  */
 import * as anchor from "@coral-xyz/anchor";
 import { BN, Program } from "@coral-xyz/anchor";
@@ -92,9 +124,13 @@ import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   ExtensionType,
   TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
   addExtraAccountMetasForExecute,
+  createAssociatedTokenAccountIdempotent,
   createAssociatedTokenAccountIdempotentInstruction,
   createInitializeMintInstruction,
+  createMint,
+  mintTo,
   createInitializeTransferFeeConfigInstruction,
   createInitializeTransferHookInstruction,
   createTransferCheckedWithTransferHookInstruction,
@@ -144,33 +180,185 @@ const lpAccount = launchpad.account as unknown as Fetchable;
 const dexAccount = dex.account as unknown as Fetchable;
 const bwAccount = bagwork.account as unknown as Fetchable;
 
+/**
+ * `FloorStatus`'s variant names IN DECLARATION ORDER, read out of the IDL.
+ *
+ * ⚠️ WHY A NUMBER IS UNAVOIDABLE FOR ONE FIELD, AND WHY IT IS STILL NOT A MAGIC
+ * NUMBER. `FloorQuote.status` is typed as the enum in the IDL, so Anchor decodes
+ * it to a named variant and every assertion about a READING compares names
+ * (`variantOf(q.status) === "quoteHasNoFloor"`). `BagworkConfig.floor_status` is
+ * different: it is a stored `u8`, written with `status as u8`, so the account
+ * decoder hands back a plain integer and there is no name to compare. Rather
+ * than typing 5 into the spec, the index is looked up HERE, in the IDL the
+ * program just built — so a renumbering of the enum moves these assertions with
+ * it instead of silently passing against the wrong variant.
+ *
+ * This is sound for exactly the reason sigma-bagwork's state.rs gives: the
+ * discriminants are required to stay SEQUENTIAL, because Borsh writes the
+ * variant index while `as u8` writes the declared discriminant, and the stored
+ * byte has to mean the same thing as the wire enum. The IDL carries the variant
+ * ORDER, which under that rule IS the discriminant. If the two ever diverge, the
+ * Rust unit test `the_stored_floor_status_byte_and_the_borsh_encoding_are_the_
+ * same_number` fails first.
+ *
+ * ⚠️ LOOKED UP LAZILY, NOT AT MODULE LOAD, AND THAT IS THE SAME BUG CLASS THIS
+ * FILE DOCUMENTS TWICE ELSEWHERE. Mocha executes every file's MODULE BODY before
+ * running any spec, so a throw out here would not fail this file — it would fail
+ * `"before all" hook in "{root}"` and skip EVERY spec in EVERY file. A missing or
+ * renamed type must fail the spec that reads it and nobody else's.
+ */
+let floorStatusVariantsCache: string[] | null = null;
+/** The stored `u8` for a named `FloorStatus` variant — from the IDL, never typed in. */
+const floorStatusCode = (variant: string): number => {
+  if (floorStatusVariantsCache === null) {
+    const t = (idlOf("sigma_bagwork").types as any[]).find((x) => x.name === "FloorStatus");
+    assert.isDefined(t, "binding: the IDL must carry a FloorStatus type");
+    floorStatusVariantsCache = (t.type.variants as any[]).map((v) => v.name as string);
+  }
+  const i = floorStatusVariantsCache.indexOf(variant);
+  assert.isTrue(
+    i >= 0,
+    `binding: FloorStatus has no variant "${variant}" — the IDL declares ${floorStatusVariantsCache.join(", ")}`
+  );
+  return i;
+};
+
 // ── The spec's numbers (BagworkSpec.t.sol) ──────────────────────────────────
 const BPS = 10_000n;
 const MAX_TAX_BPS = 300;
 const HARD_WALL_BPS = 2_000n;
 const SOFT_LINE_BPS = 500n;
-const FLOOR_USD = 1_000_000_000n; // $1,000.00 in micro-dollars
 const QUOTE_IN = BigInt(LAMPORTS_PER_SOL); // 1 SOL — "units are the venue's quote"
 const TRADE_FEE_BPS = 130; // mirrors sigma-launchpad::TRADE_FEE_BPS
 const DECIMALS = 6; // mirrors TOKEN_DECIMALS
 const ACC_PRECISION = 1n << 64n; // mirrors sigma-bagwork::ACC_PRECISION
 
+// ── §4.6's ONE FLOOR ────────────────────────────────────────────────────────
+//
+// ⚠️ NOTHING HERE IS A DOLLAR ANY MORE, AND THERE IS NO SECOND FLOOR TO STATE.
+// The former `FLOOR_USD = 1_000_000_000n` ("$1,000.00 in micro-dollars") went
+// with the dollar basis, and the `FLOOR_QUOTE = 900_000_000` that briefly
+// replaced it (900 USDC) went with the second leg: there is no rate inside the
+// program, no micro-dollar on any path, and no floor for any asset but native
+// SOL. A `Priced` bag is valued in LAMPORTS and in nothing else, which is what
+// `FloorQuote.unit` reports — `NativeSol` on every priced reading there can be,
+// `None` on every reading measured against no floor at all.
+//
+// ⚠️ ALMOST NOTHING HERE TREATS THE FLOOR AS A CONSTANT — IT IS READ OFF THE
+// PROGRAM. `quote_holdings` returns the floor it applied, in the same base units
+// as the value, precisely so a caller never has to know which constant did the
+// work. `deploy` reads it once per launch into `floorLamports`, every bag size
+// below is a FRACTION OF THAT (`floors`), and `floorOf` re-reads it on every
+// assertion. The ONE figure stated outright is the next one, and it is stated so
+// the specs pin the founder's DECISION rather than merely "whatever the program
+// currently says".
+/**
+ * §4.6's SOL floor, IN LAMPORTS — the one product number this file states.
+ *
+ * ⚠️ BOUND TWICE, AT BUILD TIME AND AT RUN TIME. Belt and braces, and neither
+ * belt is the other's spare: they fail at different moments, for different
+ * reasons, and each one passes the case the other catches.
+ *
+ *   · BUILD TIME — the `// mirrors` annotation below.
+ *     scripts/verify-test-constants.ts resolves `sigma-bagwork::FLOOR_SOL`
+ *     (`10 * LAMPORTS_PER_SOL`, programs/sigma-bagwork/src/constants.rs) and
+ *     FAILS if this literal has drifted from it. That check needs no validator,
+ *     no toolchain and no deploy — it compares two source files in
+ *     milliseconds — so an edit to the Rust constant breaks the commit that
+ *     makes it, rather than waiting for whenever somebody next spends six
+ *     minutes on a localnet run. The former `// local` marking opted this number
+ *     out of that check — the same blind spot the gate was written for, where a
+ *     stale `CREATOR_FEE_BPS` sat in `tests/big-red.ts` for weeks looking exactly
+ *     like a right one because nothing compared it to anything.
+ *   · RUN TIME — the assertion in `test_floor_solQuoted_…` below, against the
+ *     floor the program REPORTS in `FloorQuote.floor`. That is the part no
+ *     source comparison can do: it proves the floor PATH actually applies this
+ *     constant on chain. A `floor_for_quote` that took the wrong `match` arm, a
+ *     unit mix-up between lamports and the reserve ratio, or a stale `.so` in
+ *     target/deploy all keep the two source files in perfect agreement and fail
+ *     only here.
+ *
+ * Mirrorable only since the gate learned to strip `_` INSIDE NUMERIC LITERALS
+ * rather than across the whole expression. While it did the latter,
+ * `10 * LAMPORTS_PER_SOL` normalised to `10 * LAMPORTSPERSOL`, resolved to
+ * nothing, and the gate failed the ANNOTATION without ever comparing the two
+ * numbers — so the honest marking at the time was `// local`.
+ */
+const FLOOR_SOL = 10_000_000_000; // mirrors sigma-bagwork::FLOOR_SOL
+/**
+ * The same floor in WHOLE SOL, DERIVED — so the product figure is typed ONCE,
+ * above, where the gate can see it. This exists for readability in assertion
+ * messages; it is not an independent number, which is why it needs no `mirrors`
+ * or `local` marking of its own.
+ */
+const FLOOR_SOL_IN_WHOLE_SOL = FLOOR_SOL / LAMPORTS_PER_SOL;
+/** The ONLY quote-asset scale `init_quote_config` admits. Native SOL's, and the one `floor_decide` cross-checks. */
+const QUOTE_DECIMALS_SUPPORTED = 9; // mirrors sigma-launchpad::QUOTE_DECIMALS_SUPPORTED
+/**
+ * The two OTHER real scales, and why both are literals rather than mirrors.
+ *
+ * ⚠️ NEITHER IS A PROGRAM CONSTANT ANY MORE, AND THAT IS THE DELETION WORKING.
+ * `USDC_DECIMALS` was a `pub const` in sigma-bagwork while a dollar-quoted
+ * launch had a floor of its own; it went with `FLOOR_QUOTE`, because the program
+ * no longer needs to know which mint is a dollar — every asset but native SOL is
+ * handled by the SAME branch (`floor_for_quote` → `None`) and needs no name, no
+ * decimals and no constant. So these two numbers are NOT mirrors of anything:
+ * they are the scales REAL quote assets carry in the world (6 for dollar
+ * stables, 8 for tokenised equity — the two sigma-bagwork's constants.rs calls
+ * out by name in prose), used here only to build the mints the launchpad must
+ * REFUSE. A mirror annotation would be a lie; `// local` is the truth.
+ */
+const DOLLAR_STABLE_DECIMALS = 6; // local — a real-world scale, not a program constant: see above
+const EQUITY_QUOTE_DECIMALS = 8; // local — a real-world scale, not a program constant: see above
+
 // ── Fixtures. Test-only numbers, not product numbers. ───────────────────────
 // The two STABLE_*_SEED numbers that stood here seeded a VENUE dollar-stable
 // pool at $3,000/SOL. Both are gone with that pool: the floor no longer reads
-// any pool but this launch's own, so there is no venue rate to fix. A
-// quote-denominated fixture (see the header) states its dollar sizes directly in
-// quote base units instead, which ARE micro-dollars on a 6-decimal stable.
+// any pool but this launch's own, so there is no venue rate to fix and no
+// dollar to convert into. Bag sizes below are stated in LAMPORTS, as multiples
+// of the floor the program reports.
 //
-// The WHALE still buys 40 SOL of the 30-SOL curve before the first dollar-sized
+// The WHALE still buys 40 SOL of the 30-SOL curve before the first floor-sized
 // bag exists: one 20% sale of that bag moves the curve's spot more than 30%
 // (I31), which a validator without a clock has to manage in a single window.
-const WHALE_BUY = 40n * BigInt(LAMPORTS_PER_SOL);
+const WHALE_BUY = 40n * BigInt(LAMPORTS_PER_SOL); // local — the whale's seed buy, a fixture size
+/**
+ * What `aliceFunded` spends so ALICE lands ABOVE the floor on a fresh curve.
+ *
+ * ⚠️ NOT A ROUND NUMBER PICKED FOR LOOKS. On the curve's own constants a buy of
+ * `q` into virtual reserves `(Q, T)` leaves a bag worth `Q·(r² − r)` where
+ * `r = 1 + q/Q`, so clearing a floor of `Q/3` needs `r ≥ 1.264` — about 7.9 SOL
+ * before fees against `INIT_VIRTUAL_SOL = 30 SOL` and `FLOOR_SOL = 10 SOL`.
+ * 12 SOL clears it with roughly 60% of headroom, which is what lets the specs
+ * that sell 20% off the bag STAY above the floor for their next assertion.
+ * `aliceFunded` asserts the outcome against the program rather than trusting
+ * this number, so an arithmetic change here fails loudly instead of silently.
+ */
+const FLOOR_BUY = 12n * BigInt(LAMPORTS_PER_SOL); // local — sized against the curve, see above
+/** Past SNIPE_FEE_WINDOW_SECONDS (3). See `deploy`. */
+const SNIPE_WINDOW_WAIT_MS = 4_200; // local — wall-clock, not a program constant
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ── Actors ──────────────────────────────────────────────────────────────────
 const keeper = Keypair.generate();
-const treasury = Keypair.generate().publicKey;
-const dexTreasury = Keypair.generate().publicKey;
+/**
+ * ⚠️ `let`, NOT `const`, AND THAT IS A FULL-RUN BUG FIX RATHER THAN A STYLE
+ * CHANGE — IT BECAME REACHABLE THE MOMENT THIS SUITE STOPPED BEING SKIPPED.
+ * Both launchpad and DEX `Config` are SINGLETONS claimed by whichever file gets
+ * there first, and both fee recipients are address-pinned to the live config:
+ * `Buy.treasury` carries `address = config.platform_treasury` and the DEX's
+ * `Swap.treasury` carries `address = config.treasury`, specifically so a trader
+ * cannot redirect a fee. A hard-coded random treasury here therefore makes
+ * EVERY buy and sell in this file fail `ConstraintAddress` whenever another
+ * suite claimed the singleton first — which is exactly what
+ * tests/bagwork-reflections.ts measured and documents at length ("the whole
+ * fixture died in a seven-file run while passing on its own"). While this file
+ * was `describe.skip`ped nothing here ran, so the same latent bug could not
+ * show. Overwritten from the live configs in `fixture()`; every helper reads
+ * them at call time.
+ */
+let treasury = Keypair.generate().publicKey;
+let dexTreasury = Keypair.generate().publicKey;
 const CREATOR = Keypair.generate();
 const ALICE = Keypair.generate();
 const BOB = Keypair.generate();
@@ -189,6 +377,15 @@ const vaultTokenPda = (mint: PublicKey) => pda([seed("vault"), mint.toBuffer()],
 const vaultAuthPda = (mint: PublicKey) =>
   pda([seed("vault"), mint.toBuffer(), seed("auth")], launchpad.programId);
 const bigRedVaultPda = (mint: PublicKey) => pda([seed("bigred"), mint.toBuffer()], launchpad.programId);
+const bigRedStatePda = (mint: PublicKey) => pda([seed("bigred_state"), mint.toBuffer()], launchpad.programId);
+// ── Phase I quote markets. Used only by the two specs that drive the floor's
+//    ONE non-SOL branch — the scale the launchpad admits, and the scales it
+//    refuses; every other launch in this file is SOL-quoted, which is the only
+//    quote asset with a floor at all.
+const quoteConfigPda = (mint: PublicKey) => pda([seed("quote"), mint.toBuffer()], launchpad.programId);
+const quoteVaultPda = (mint: PublicKey) => pda([seed("quote_vault"), mint.toBuffer()], launchpad.programId);
+const bigRedQuoteVaultPda = (mint: PublicKey) =>
+  pda([seed("bigred_vault"), mint.toBuffer()], launchpad.programId);
 const contributionPda = (market: PublicKey, user: PublicKey) =>
   pda([seed("contribution"), market.toBuffer(), user.toBuffer()], launchpad.programId);
 const accumAuthPda = (mint: PublicKey) => pda([seed("bagwork_vault"), mint.toBuffer()], launchpad.programId);
@@ -245,6 +442,12 @@ let mint: PublicKey;
 let graduated = false;
 let whaleSeeded = false;
 let taxBpsLive = 0;
+/**
+ * THE FLOOR THIS LAUNCH IS JUDGED BY, AS THE PROGRAM REPORTS IT. Read once per
+ * launch by `deploy`, in the launch's own unit. Every bag size below is a
+ * fraction of this (`floors`), so no spec carries a floor figure of its own.
+ */
+let floorLamports = 0n;
 
 /* ── The binding ─────────────────────────────────────────────────────────── */
 
@@ -267,7 +470,7 @@ async function deploy(taxBps: number) {
       vaultToken: vaultTokenPda(m),
       vault: vaultAuthPda(m),
       creator: CREATOR.publicKey,
-      bigRedState: pda([seed("bigred_state"), m.toBuffer()], launchpad.programId),
+      bigRedState: bigRedStatePda(m),
       bagworkConfig: bagworkConfigPda(m),
       extraAccountMetaList: extraMetasPda(m),
       accumulatorAuthority: accumAuthPda(m),
@@ -305,6 +508,39 @@ async function deploy(taxBps: number) {
   graduated = false;
   whaleSeeded = false;
   taxBpsLive = taxBps;
+  // ⚠️ PAST THE SNIPE WINDOW BEFORE ANY BUY, AND THIS IS LOAD-BEARING TWICE.
+  // S1 charges a DECAYING fee on the first SNIPE_FEE_WINDOW_SECONDS of a
+  // market — 9,900 bps at the open, halving each second — cut from the gross
+  // BEFORE the curve sees it. Two specs here compare one deploy's accumulator
+  // or platform fee against another's (`test_tax_isLinearInRate`,
+  // `test_platformFee_isIndependentOfTheTax`), and a buy that lands one second
+  // later than its twin pays a different fee on a different gross: the ratio
+  // breaks for a reason that has nothing to do with the tax. The floor
+  // arithmetic is worse off still — a 99% cut on the input buys almost no
+  // tokens, so no bag could be sized against the floor at all. tests/big-red.ts
+  // waits the same way for the same reason; neither suite can warp a clock.
+  await sleep(SNIPE_WINDOW_WAIT_MS);
+
+  // ⚠️ THE FLOOR IS TAKEN FROM THE PROGRAM, NOT TYPED INTO THIS FILE, AND IT IS
+  // AVAILABLE THE INSTANT THE LAUNCH EXISTS. `quote_holdings` takes the balance
+  // to value as an ARGUMENT and reads the price off the launch's own virtual
+  // reserves, which `create_launch_bagwork` seeded at `INIT_VIRTUAL_SOL` /
+  // `INIT_VIRTUAL_TOKEN` — so one unit is enough to make the reading `Priced`
+  // and the floor it names is the launch's real floor before anyone has traded.
+  const q = await (bagwork.methods as any)
+    .quoteHoldings(new BN(1))
+    .accountsPartial({
+      config: bagworkConfigPda(m),
+      market,
+      pool: poolPda(m),
+      quoteConfig: quoteConfigPda(m),
+      poolQuote: pda([seed("pool_quote"), m.toBuffer()], dex.programId),
+    })
+    .view();
+  assert.equal(variantOf(q.status), "priced", "binding: a fresh SOL-quoted launch must be priceable");
+  assert.equal(variantOf(q.unit), "nativeSol", "binding: and quoted in native SOL");
+  floorLamports = big(q.floor);
+  assert.isTrue(floorLamports > 0n, "binding: the program must report a positive floor");
 }
 
 async function tryDeploy(taxBps: number) {
@@ -314,6 +550,113 @@ async function tryDeploy(taxBps: number) {
   } catch {
     return false;
   }
+}
+
+/* ── A QUOTE-DENOMINATED Bagwork launch, for the floor's non-SOL branches ──── */
+/**
+ * Name the live launch's quote asset. Returns the attempt so a spec can assert
+ * the REFUSAL as well as the success.
+ *
+ * ⚠️ BEFORE ANY FUNDS, OR NOT AT ALL — which is why this is called straight
+ * after `deploy` and never after a buy. `init_quote_config` require!s
+ * `real_sol_reserves == 0` and three other accumulators at zero, because
+ * switching denomination mid-curve would reinterpret 30_000_000_000 lamports
+ * as 30_000_000_000 quote base units: a 100,000x revaluation of a live market.
+ */
+async function initQuoteConfigError(quoteMint: PublicKey): Promise<Attempt> {
+  try {
+    await (launchpad.methods as any)
+      .initQuoteConfig()
+      .accountsPartial({
+        market: marketPda(mint),
+        quoteMint,
+        quoteConfig: quoteConfigPda(mint),
+        quoteVault: quoteVaultPda(mint),
+        bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+        bigRedVault: bigRedVaultPda(mint),
+        creator: CREATOR.publicKey,
+        quoteTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([CREATOR])
+      .rpc();
+    return { ok: true, err: "" };
+  } catch (e: any) {
+    return { ok: false, err: errText(e) };
+  }
+}
+/**
+ * Deploy a Bagwork launch QUOTED IN A FRESH MINT of `quoteDecimals`, and return
+ * that mint. The launch mint stays the module-level `mint`, so every helper in
+ * this file keeps working on it.
+ *
+ * ⚠️ THIS IS WHAT MAKES `floor_for_quote`'s SECOND — AND ONLY OTHER — BRANCH
+ * REAL RATHER THAN SIMULATED. The quote asset here is simply not native SOL,
+ * which is the whole of the condition now: there is no second recognised mint to
+ * be distinguished from, no `USDC_MINT` constant left to miss, and nothing about
+ * this mint is special-cased anywhere. The launchpad admits any 9-decimal mint
+ * with no hazardous extensions and no allowlist on any path, so this is
+ * precisely the launch a creator could make today — and the program has no floor
+ * constant for it, so the wall stands at every size.
+ */
+async function deployQuoted(taxBps: number, quoteDecimals: number): Promise<PublicKey> {
+  await deploy(taxBps);
+  const quoteMint = await createMint(
+    connection, (provider.wallet as any).payer, provider.wallet.publicKey, null,
+    quoteDecimals, undefined, { commitment: "confirmed" }, TOKEN_PROGRAM_ID
+  );
+  // The creator's fee leg is paid in the PAIR ASSET, so the destination has to
+  // exist before the first buy — `init_quote_config` opens the curve's and Big
+  // Red's quote vaults in the same instruction for exactly that reason, and the
+  // creator's own account is the one it cannot create.
+  await createAssociatedTokenAccountIdempotent(
+    connection, (provider.wallet as any).payer, quoteMint, CREATOR.publicKey,
+    { commitment: "confirmed" }, TOKEN_PROGRAM_ID
+  );
+  const named = await initQuoteConfigError(quoteMint);
+  assert.isTrue(named.ok, `binding: the launchpad must admit a ${quoteDecimals}-decimal quote: ${named.err.slice(0, 600)}`);
+  return quoteMint;
+}
+/** `wallet` buys on a quote market with `quoteIn` base units of the pair asset. */
+async function buyV2(wallet: Keypair, quoteMint: PublicKey, quoteIn: bigint) {
+  await enroll(wallet);
+  const userQuote = await createAssociatedTokenAccountIdempotent(
+    connection, (provider.wallet as any).payer, quoteMint, wallet.publicKey,
+    { commitment: "confirmed" }, TOKEN_PROGRAM_ID
+  );
+  await mintTo(
+    connection, (provider.wallet as any).payer, quoteMint, userQuote,
+    provider.wallet.publicKey, quoteIn, [], { commitment: "confirmed" }, TOKEN_PROGRAM_ID
+  );
+  const userToken = ata(mint, wallet.publicKey);
+  const ix = await (launchpad.methods as any)
+    .buyV2(new BN(quoteIn.toString()), new BN(0))
+    .accountsPartial({
+      config: lpConfig(),
+      market: marketPda(mint),
+      quoteConfig: quoteConfigPda(mint),
+      mint,
+      quoteMint,
+      vaultToken: vaultTokenPda(mint),
+      vault: vaultAuthPda(mint),
+      quoteVault: quoteVaultPda(mint),
+      bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+      bigRedState: bigRedStatePda(mint),
+      user: wallet.publicKey,
+      userToken,
+      userQuote,
+      creator: CREATOR.publicKey,
+      creatorQuote: getAssociatedTokenAddressSync(quoteMint, CREATOR.publicKey, true, TOKEN_PROGRAM_ID),
+      tokenProgram: TOKEN_2022_PROGRAM_ID,
+      quoteTokenProgram: TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+    })
+    .instruction();
+  // The launch-token leg is a HOOKED transfer like any other, and `buy_v2`
+  // passes its own remaining accounts straight into `transfer_launch_token` —
+  // so the hook's resolved extras go here exactly as they do on `buy`.
+  await withHook(ix, vaultTokenPda(mint), userToken, vaultAuthPda(mint));
+  await send([ix], [wallet], "quote_buy_v2");
 }
 
 /** Create the wallet's token account and its holder row, once. */
@@ -486,6 +829,37 @@ async function tryTransfer(from: Keypair, to: Keypair, tokens: bigint) {
   }
 }
 
+/**
+ * The same two attempts, but KEEPING THE ERROR.
+ *
+ * ⚠️ `trySell` / `tryTransfer` SWALLOW THE REASON, AND THREE SPECS CANNOT
+ * AFFORD THAT. §4.6 gives the wall FOUR distinct refusals — `HardWall` when
+ * the bag genuinely is at or above its floor, and `FloorNoVenueReserves`,
+ * `FloorQuoteHasNoFloor`, `FloorQuoteDecimalsMismatch` when the floor could not
+ * be read at all. A spec that only asks "did it revert?" passes identically
+ * against a program whose floor silently stopped working, which is the exact
+ * defect this round removed. These two return the logs so the refusal can be
+ * named, and asserted NOT to be one of the others.
+ */
+type Attempt = { ok: boolean; err: string };
+const errText = (e: any) => JSON.stringify(e?.logs ?? []) + String(e?.message ?? e);
+async function sellError(wallet: Keypair, tokens: bigint): Promise<Attempt> {
+  try {
+    await sell(wallet, tokens);
+    return { ok: true, err: "" };
+  } catch (e: any) {
+    return { ok: false, err: errText(e) };
+  }
+}
+async function transferError(from: Keypair, to: Keypair, tokens: bigint): Promise<Attempt> {
+  try {
+    await transfer(from, to, tokens);
+    return { ok: true, err: "" };
+  } catch (e: any) {
+    return { ok: false, err: errText(e) };
+  }
+}
+
 async function taxBps(): Promise<number> {
   return (await bwAccount.bagworkConfig.fetch(bagworkConfigPda(mint))).taxBps;
 }
@@ -511,39 +885,75 @@ async function claimable(wallet: Keypair): Promise<bigint> {
   return owed;
 }
 /**
- * The contract's OWN valuation of the wallet's bag, in micro-dollars — read
- * over the seeds-bound accounts the floor itself reads. No account here is
- * nameable by anyone: every one is a PDA of THIS launch's mint under the venue's
- * own program ids, plus the single global `["usd_stables"]`.
+ * The contract's OWN reading of a bag — value, THE FLOOR IT WAS MEASURED
+ * AGAINST, the unit both are in, and why the reading is or is not usable.
  *
- * ⚠️ THE STATUS IS CHECKED, NOT DISCARDED. `quote_holdings_usd` returns a
- * `FloorQuote { usd_e6, status }` precisely so that a caller cannot mistake "the
- * bag is worth nothing" for "the floor could not be computed" — the collapse
- * that was the old bare-u64 signature's defect. A non-`Priced` status is thrown
- * here with the reason in the message rather than silently read as $0.
+ * ⚠️ FIVE ACCOUNTS, NOT SIX, AND THE MISSING ONE IS THE DESIGN. `usd_stables`
+ * — the single global, authority-written account this path used to read — went
+ * with the registry. Every account named here is a PDA of THIS LAUNCH'S MINT
+ * under the venue's own program ids, so there is nothing left for a creator OR
+ * for the venue's own authority to substitute, and nothing to set up first.
  */
-async function holdingsUsd(wallet: Keypair): Promise<bigint> {
-  const balance = await bal(mint, wallet.publicKey);
-  const q = await (bagwork.methods as any)
-    .quoteHoldingsUsd(new BN(balance.toString()))
+async function floorReadingFor(balance: bigint, override?: PublicKey) {
+  const m = override ?? mint;
+  return (bagwork.methods as any)
+    .quoteHoldings(new BN(balance.toString()))
     .accountsPartial({
-      config: bagworkConfigPda(mint),
-      market: marketPda(mint),
-      pool: poolPda(mint),
-      quoteConfig: pda([seed("quote"), mint.toBuffer()], launchpad.programId),
-      poolQuote: pda([seed("pool_quote"), mint.toBuffer()], dex.programId),
-      usdStables: pda([seed("usd_stables")], bagwork.programId),
+      config: bagworkConfigPda(m),
+      market: marketPda(m),
+      pool: poolPda(m),
+      quoteConfig: pda([seed("quote"), m.toBuffer()], launchpad.programId),
+      poolQuote: pda([seed("pool_quote"), m.toBuffer()], dex.programId),
     })
     .view();
-  const status = Object.keys(q.status ?? {})[0] ?? "unknown";
+}
+/**
+ * The same reading for a wallet's CURRENT bag.
+ *
+ * ⚠️ THE BALANCE IS AN ARGUMENT TO THE INSTRUCTION, NOT AN ACCOUNT IT READS —
+ * which is what lets `floorReadingFor` above ask the program what an ARBITRARY
+ * balance would be worth against the live reserves, with no wallet holding it.
+ * The boundary spec uses exactly that to find the edge to the lamport before
+ * building a wallet that sits on it.
+ */
+async function floorReading(wallet: Keypair, override?: PublicKey) {
+  const m = override ?? mint;
+  return floorReadingFor(await bal(m, wallet.publicKey), override);
+}
+/** The single variant name of an IDL enum, e.g. "priced" / "nativeSol". */
+const variantOf = (e: any) => Object.keys(e ?? {})[0] ?? "unknown";
+/**
+ * The bag's value in its OWN unit, with the status checked rather than discarded.
+ *
+ * ⚠️ A NON-`Priced` STATUS IS THROWN, NEVER READ AS ZERO. `FloorQuote` carries
+ * four fields precisely so a caller cannot mistake "the bag is worth nothing"
+ * for "the floor could not be computed" — the collapse the old bare-`u64`
+ * signature allowed. `EmptyBag` is the one benign zero and is let through.
+ */
+async function holdings(wallet: Keypair): Promise<bigint> {
+  const q = await floorReading(wallet);
+  const status = variantOf(q.status);
   if (status !== "priced" && status !== "emptyBag") {
-    throw new Error(
-      `the floor is not computable for this launch: FloorStatus::${status}. A SOL-quoted ` +
-        `Bagwork launch has no dollar denomination — see this file's header for the ` +
-        `quote-denominated fixture the floor specs need.`
-    );
+    throw new Error(`the floor could not value this bag: FloorStatus::${status}`);
   }
-  return big(q.usdE6);
+  return big(q.value);
+}
+/**
+ * THE FLOOR THIS BAG IS JUDGED BY, TAKEN FROM THE PROGRAM'S OWN ANSWER.
+ *
+ * ⚠️ RE-READ PER ASSERTION, AND CHECKED FOR AGREEMENT WITH THE LAUNCH'S OWN
+ * READING. A floor that varied between two readings of one launch — or between
+ * the curve and the AMM — would make every comparison below meaningless, so the
+ * equality is asserted rather than assumed. The UNIT is asserted too: the two
+ * legs differ by a factor of a thousand, and a reading in the wrong one would
+ * still be a plausible-looking number.
+ */
+async function floorOf(wallet: Keypair): Promise<bigint> {
+  const q = await floorReading(wallet);
+  assert.equal(variantOf(q.status), "priced", `binding: the bag must be priceable, got ${variantOf(q.status)}`);
+  assert.equal(variantOf(q.unit), "nativeSol", "this fixture is SOL-quoted: the floor must be the native-SOL one");
+  assert.equal(big(q.floor), floorLamports, "the floor must not move between readings of one launch");
+  return big(q.floor);
 }
 async function spotLamportsPerToken(): Promise<[bigint, bigint]> {
   if (graduated) {
@@ -564,22 +974,30 @@ async function creatorProceedsFromBagwork(): Promise<bigint> {
   return bal(mint, CREATOR.publicKey);
 }
 
-/** Size a buy so the wallet's holdings land close to `usdE6`, on the venue's own arithmetic. */
-async function buyWorth(wallet: Keypair, usdE6: bigint) {
+/**
+ * Size a buy so the wallet's bag lands close to `targetLamports`, on the
+ * venue's own arithmetic.
+ *
+ * ⚠️ THERE IS NO CONVERSION FACTOR LEFT ANYWHERE IN HERE, AND THAT IS THE
+ * SETTLED RULE WORKING. This used to read a SEPARATE venue dollar-stable pool
+ * to turn lamports into dollars — the account a creator could name, which is
+ * why it went — and then, briefly, to assume the quote base unit WAS the
+ * micro-dollar. A SOL-quoted launch needs neither: `virtual_sol / virtual_token`
+ * is a price in LAMPORTS, which is the unit `FLOOR_SOL` is already written in,
+ * so the bag's value is one multiply and one divide with nothing in between.
+ *
+ * The model is for SIZING ONLY and is allowed to be approximate — fee legs and
+ * the extension's ceiling rounding are not reproduced to the unit. Every caller
+ * then asserts the OUTCOME against the program's own valuation, so an
+ * approximation that drifts too far fails as a binding rather than as a spec.
+ */
+async function buyWorth(wallet: Keypair, targetLamports: bigint) {
   if (!whaleSeeded) {
     whaleSeeded = true;
     await buy(WHALE, WHALE_BUY);
   }
   const have = await bal(mint, wallet.publicKey);
   const [q0, t0] = await spotLamportsPerToken();
-  // ⚠️ THE DOLLAR FACTOR IS ONE, AND THAT IS THE WHOLE POINT OF THE ORACLE FIX.
-  // This used to read a SEPARATE venue dollar-stable pool to convert lamports
-  // into dollars — the account a creator could name, which is why it is gone.
-  // The floor now reads THIS LAUNCH'S OWN reserves, which on a quote market are
-  // already counted in QUOTE BASE UNITS; for a 6-decimal dollar stable those
-  // base units ARE micro-dollars, so §4.6's second factor is literally one.
-  // Nothing to fetch, nothing to name. On a SOL-quoted launch there is no
-  // factor at all, which is the blocker in this file's header.
   const tax = BigInt(taxBpsLive);
   const worthAfter = (q: bigint) => {
     const inAfterFee = q - (q * BigInt(TRADE_FEE_BPS)) / BPS;
@@ -597,25 +1015,45 @@ async function buyWorth(wallet: Keypair, usdE6: bigint) {
       out = t0 - tt;
     }
     const net = out - ceilPct(out, tax);
-    // Quote base units, which on a 6-decimal dollar-stable quote are micro-dollars.
+    // Lamports: the quote side of this launch's own reserves, which is exactly
+    // what the hook divides by `token_reserves` to value the bag.
     return ((have + net) * qq) / tt;
   };
   let lo = 0n;
-  let hi = 50n * BigInt(LAMPORTS_PER_SOL);
+  let hi = 60n * BigInt(LAMPORTS_PER_SOL);
   for (let i = 0; i < 64 && hi - lo > 1n; i++) {
     const mid = (lo + hi) / 2n;
-    if (worthAfter(mid) < usdE6) lo = mid;
+    if (worthAfter(mid) < targetLamports) lo = mid;
     else hi = mid;
   }
   await buy(wallet, hi);
 }
-async function fundAbove(wallet: Keypair, usdE6: bigint) {
-  await buyWorth(wallet, usdE6);
-  assert.isTrue((await holdingsUsd(wallet)) >= FLOOR_USD, "binding: expected holdings at or above the $1,000 floor");
+/** Fund `wallet` to about `targetLamports` and PROVE it landed at or above the program's floor. */
+async function fundAbove(wallet: Keypair, targetLamports: bigint) {
+  await buyWorth(wallet, targetLamports);
+  const floor = await floorOf(wallet);
+  const worth = await holdings(wallet);
+  assert.isTrue(worth >= floor, `binding: expected holdings at or above the floor (worth ${worth}, floor ${floor})`);
 }
-async function fundBelow(wallet: Keypair, usdE6: bigint) {
-  await buyWorth(wallet, usdE6);
-  assert.isTrue((await holdingsUsd(wallet)) < FLOOR_USD, "binding: expected holdings below the $1,000 floor");
+/** Fund `wallet` to about `targetLamports` and PROVE it landed below the program's floor. */
+async function fundBelow(wallet: Keypair, targetLamports: bigint) {
+  await buyWorth(wallet, targetLamports);
+  const floor = await floorOf(wallet);
+  const worth = await holdings(wallet);
+  assert.isTrue(worth < floor, `binding: expected holdings below the floor (worth ${worth}, floor ${floor})`);
+}
+/**
+ * A bag SIZE stated in TENTHS OF THE FLOOR — `floors(12n)` is 1.2 floors.
+ *
+ * ⚠️ THE ONLY FLOOR FIGURE ANYWHERE BELOW, AND IT CAME FROM THE PROGRAM.
+ * `deploy` read `floorLamports` out of `quote_holdings`'s own `floor` field for
+ * this launch, so a spec asking for "1.2 floors" or "0.6 floors" says what it
+ * means about §4.6 and carries no lamport literal of its own. Move the floor in
+ * the program and every size here moves with it.
+ */
+function floors(tenths: bigint): bigint {
+  assert.isTrue(floorLamports > 0n, "binding: deploy() must have read the floor off the program first");
+  return (floorLamports * tenths) / 10n;
 }
 
 /** The whale sells its window's 20%: on this fixture one sale moves the spot more than `bps`. */
@@ -753,13 +1191,26 @@ async function crossThreshold() {
   throw new Error("binding: could not reach the graduation threshold");
 }
 
-/** A fresh market at `taxBps` with ALICE holding a window-sized balance. */
+/**
+ * A fresh market at `taxBps` with ALICE holding a window-sized balance ABOVE
+ * the floor — the precondition nearly every wall and line spec below needs,
+ * because the 20% wall only binds on a bag at or above its quote's floor.
+ *
+ * ⚠️ THIS IS THE HELPER THAT COULD NOT BE SATISFIED AT ALL. Under the registry
+ * a SOL-quoted launch had no floor, so this assertion was unmeetable and the
+ * thirty-eight specs were pending behind it. It is a plain buy now.
+ */
 async function aliceFunded(taxBps: number): Promise<bigint> {
   await deploy(taxBps);
-  await buy(ALICE, QUOTE_IN);
+  await buy(ALICE, FLOOR_BUY);
   const base = await bal(mint, ALICE.publicKey);
   assert.isTrue(base > BPS, "binding: ALICE's balance must be > 10_000 units");
-  assert.isTrue((await holdingsUsd(ALICE)) >= FLOOR_USD, "binding: QUOTE_IN must land ALICE at or above the $1,000 floor");
+  const floor = await floorOf(ALICE);
+  const worth = await holdings(ALICE);
+  assert.isTrue(
+    worth >= floor,
+    `binding: FLOOR_BUY must land ALICE at or above the floor (worth ${worth}, floor ${floor})`
+  );
   return base;
 }
 
@@ -780,7 +1231,8 @@ async function venueIsUntouched() {
  * scripts/localnet-validated.json still records a 7-program run with no
  * sigma_bagwork — no full run has been able to complete since this file landed.
  *
- * It is now the gated suite's OWN hook, so it runs only when the suite does.
+ * It is this suite's OWN `before` hook, and it stays one now that the suite is
+ * no longer skipped: a throw in here must fail THIS file and nobody else's.
  */
 async function fixture() {
   for (const a of [provider.wallet.publicKey, keeper.publicKey, ...ACTORS.map((a) => a.publicKey)]) {
@@ -797,62 +1249,65 @@ async function fixture() {
   }
   if (!(await exists(dexConfig()))) {
     await (dex.methods as any)
-      .initializeConfig(provider.wallet.publicKey, dexTreasury, 130)
+      .initializeConfig(provider.wallet.publicKey, dexTreasury, TRADE_FEE_BPS)
       .accountsPartial({ config: dexConfig(), payer: provider.wallet.publicKey, systemProgram: SystemProgram.programId })
       .rpc();
   }
+  // ⚠️ FOLLOW WHOEVER OWNS THE SINGLETONS — DO NOT ASSUME IT WAS US.
+  // Both fee recipients are address-pinned to the live config (see the
+  // declarations of `treasury` / `dexTreasury`), so these two reads are what
+  // let this file share a validator with every other suite. The trade fee is
+  // read back too: `buyWorth`'s sizing and several specs' arithmetic are stated
+  // against TRADE_FEE_BPS, and a config carrying a different one would make
+  // them wrong in a way no assertion here would name.
+  const lpCfg = await lpAccount.config.fetch(lpConfig());
+  assert.equal(lpCfg.tradeFeeBps, TRADE_FEE_BPS, "the live launchpad fee must be the 130 bps this file's numbers assume");
+  assert.isFalse(lpCfg.paused, "a paused launchpad cannot create a launch");
+  treasury = new PublicKey(lpCfg.platformTreasury);
+  const dexCfg = await dexAccount.config.fetch(dexConfig());
+  dexTreasury = new PublicKey(dexCfg.treasury);
 
-  // ⚠️ THE FIXTURE STOPS HERE, AND NOT FOR THE REASON IT USED TO.
-  // What stood here was a venue dollar-stable POOL (a 6-decimal mint, a DEX
-  // `init_pool`, and sigma-dex's unported `seed_venue_pool` to price it). ALL OF
-  // THAT IS DELETED, because the account it existed to feed — `quote_usd_pool` —
-  // no longer exists: the oracle fix derives §4.6's floor from THIS LAUNCH'S OWN
-  // reserves and the launch's own quote descriptor. `seed_venue_pool` is NOT a
-  // dependency of this file any more and must NOT be ported for it.
+  // ⚠️ THE FIXTURE ENDS HERE, AND WHAT IS ABSENT IS THE WHOLE STORY.
+  // Three things used to stand below this line and all three are gone:
+  //   · a VENUE dollar-stable POOL — a 6-decimal mint, a DEX `init_pool`, and
+  //     sigma-dex's unported `seed_venue_pool` to price it — deleted when §4.6's
+  //     floor moved onto THIS LAUNCH'S OWN reserves. Not a dependency; must not
+  //     be ported for this file.
+  //   · the `["usd_stables"]` REGISTRY and its two authority instructions,
+  //     deleted when the floor became a compiled constant — and nothing replaced
+  //     them when the dollar leg itself went, because there is only one floor
+  //     now and native SOL needs no registry to be recognised. There is no
+  //     authority-written account anywhere on the floor's path, so there is
+  //     nothing here to claim, register or own — which also means no spec below
+  //     can be skipped for losing a race over the config singleton.
+  //   · a `throw` that refused to build the fixture at all, because a SOL-quoted
+  //     launch had no floor and `fundAbove`/`fundBelow` were unsatisfiable.
+  //     `FLOOR_SOL` is the floor that was missing.
   //
-  // The remaining blocker is the design consequence, measured on chain in
-  // tests/bagwork-reflections.ts: a floor read off the launch's own reserves can
-  // only be denominated in dollars when the launch's QUOTE ASSET is a registered
-  // dollar stable. This fixture launches SOL-QUOTED, so `quote_holdings_usd`
-  // answers `FloorQuoteNotStable` with zero dollars and `fundAbove`/`fundBelow`
-  // — which nearly every spec below goes through — cannot be satisfied at all.
-  //
-  // Refused here, by name, rather than thirty-eight specs failing one at a time
-  // on a $0 valuation that looks like arithmetic drift. The fixture rewrite this
-  // needs is spelled out in the file header; everything below the hook is
-  // already correct against the current program surface.
-  throw new Error(
-    "tests/bagwork.ts needs a QUOTE-DENOMINATED Bagwork fixture. Its thirty-eight specs read " +
-      "BAGWORK_CONTRACT_SPEC.md §4.6's $1,000 floor, and after the oracle fix that floor is only " +
-      "computable when the launch's quote asset is a registered dollar stable — a SOL-quoted launch " +
-      "answers FloorQuoteNotStable (measured in tests/bagwork-reflections.ts). Build the launch on a " +
-      "6-decimal stable via init_usd_stables + set_usd_stable + the launchpad's init_quote_config and " +
-      "trade it through buy_v2/sell_v2; then the quote base unit IS the micro-dollar and the dollar " +
-      "arithmetic below simplifies rather than changes. `seed_venue_pool` is NOT needed: the venue USD " +
-      "pool and the creator-named quote_usd_pool account are both gone. claim_reflections — the core " +
-      "mechanic this file was the only coverage for — is exercised end to end in tests/bagwork-reflections.ts."
-  );
+  // What is left is two program configs and some airdropped SOL. The launches
+  // themselves are built per-spec by `deploy`.
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
    THE THIRTY-EIGHT, BY NAME
    ═══════════════════════════════════════════════════════════════════════════ */
 /**
- * ⚠️ PENDING, NOT FAILING, AND GATED THE WAY tests/big-red.ts GATES ITS FIRING
- * SUITE. The thirty-eight specs cannot be satisfied without a quote-denominated
- * fixture (see the header and `fixture()` above), so they report as PENDING with
- * the reason in the suite title — which is the repo's existing idiom for specs a
- * runtime cannot reach, and which scripts/test-localnet.sh records in
- * `pendingSpecs` so the gap is visible in the stamp rather than invisible.
+ * ⚠️ NO LONGER GATED, AND THE GATE'S REMOVAL IS THE DELIVERABLE.
+ * These specs used to be wrapped in `describe.skip` behind a
+ * `BAGWORK_QUOTE_FIXTURE=1` env flag, reporting PENDING with the reason in the
+ * suite title, because the floor they read could not exist on any launch the
+ * chain would create. §4.6's rule is settled and `FLOOR_SOL` is that floor, so
+ * the flag and the skip are deleted rather than left switched on: a suite that
+ * runs only under an env var nobody sets is a suite that does not run.
  *
- * Set BAGWORK_QUOTE_FIXTURE=1 to run them once `fixture()` builds a launch quoted
- * in a registered dollar stable. Until then the only honest states are "pending
- * with the reason named" or "red for a reason that is not a defect"; the first is
- * the one that does not block everybody else's suite.
+ * The specs that remain PENDING are the handful a validator cannot reach at
+ * all: the clock-dependent window rules, each one titled with its reason and
+ * pinned in the hook program's own unit tests against the very functions the
+ * hook runs, with `now` supplied. NOTHING ABOUT THE FLOOR IS PENDING ANY MORE —
+ * the second floor whose boundary no launch could reach is deleted, and the one
+ * that remains is driven on chain on both sides and at its inclusive edge.
  */
-const RUN_BAGWORK_SPEC = process.env.BAGWORK_QUOTE_FIXTURE === "1";
-const bagworkSuite = RUN_BAGWORK_SPEC ? describe : describe.skip;
-bagworkSuite("Bagwork on Solana — BAGWORK_CONTRACT_SPEC.md, mirrored by name (PENDING: needs a quote-denominated fixture; claim_reflections is covered in tests/bagwork-reflections.ts)", () => {
+describe("Bagwork on Solana — BAGWORK_CONTRACT_SPEC.md, mirrored by name", () => {
   before(fixture);
   /* §2 The tax */
 
@@ -991,7 +1446,7 @@ bagworkSuite("Bagwork on Solana — BAGWORK_CONTRACT_SPEC.md, mirrored by name (
     await deploy(MAX_TAX_BPS);
     await crossThreshold();
     await graduateVenue();
-    await fundBelow(BOB, 600_000_000n);
+    await fundBelow(BOB, floors(6n));
     const bag = await bal(mint, BOB.publicKey);
     const acc0 = await accumulator();
     const fee0 = await platformFeeCollected();
@@ -1067,8 +1522,14 @@ bagworkSuite("Bagwork on Solana — BAGWORK_CONTRACT_SPEC.md, mirrored by name (
     const base = await aliceFunded(MAX_TAX_BPS);
     assert.isTrue(await trySell(ALICE, pct(base, 1_500n)), "15% must succeed (under the wall)");
     assert.isTrue(await disqualified(ALICE), "15% must disqualify (over the line)");
-    await buy(BOB, QUOTE_IN);
-    assert.isTrue((await holdingsUsd(BOB)) >= FLOOR_USD, "binding: BOB must be at or above the floor for the wall to apply");
+    // BOB needs a FLOOR-SIZED bag, not an accrual-sized one: the 20% wall only
+    // binds at or above the floor, so a 1 SOL buy here would make the spec pass
+    // for the wrong reason (or fail for one).
+    await buy(BOB, FLOOR_BUY);
+    assert.isTrue(
+      (await holdings(BOB)) >= (await floorOf(BOB)),
+      "binding: BOB must be at or above the floor for the wall to apply"
+    );
     const bobBase = await bal(mint, BOB.publicKey);
     assert.isFalse(await trySell(BOB, pct(bobBase, 2_500n)), "25% must revert (over the wall)");
     assert.isFalse(await disqualified(BOB), "a reverted sell must not disqualify");
@@ -1107,25 +1568,25 @@ bagworkSuite("Bagwork on Solana — BAGWORK_CONTRACT_SPEC.md, mirrored by name (
 
   /* §4.6 The floor */
 
-  it("test_floor_wallHoldsAtOrAbove1000Usd_25pctReverts", async () => {
+  it("test_floor_wallHoldsAtOrAboveTheFloor_25pctReverts", async () => {
     await deploy(MAX_TAX_BPS);
-    await fundAbove(ALICE, 4_000_000_000n);
+    await fundAbove(ALICE, floors(40n));
     const bag = await bal(mint, ALICE.publicKey);
     assert.isFalse(await trySell(ALICE, pct(bag, 2_500n)), "25% must revert at or above the floor");
     assert.equal(await bal(mint, ALICE.publicKey), bag, "a reverted sell must move nothing");
   });
 
-  it("test_floor_below1000Usd_clipsOutInOneSell", async () => {
+  it("test_floor_belowTheFloor_clipsOutInOneSell", async () => {
     await deploy(MAX_TAX_BPS);
-    await fundBelow(BOB, 600_000_000n);
+    await fundBelow(BOB, floors(6n));
     const bag = await bal(mint, BOB.publicKey);
     assert.isTrue(await trySell(BOB, bag), "100% of a sub-floor bag must be allowed, in one sell");
     assert.equal(await bal(mint, BOB.publicKey), 0n, "the whole bag must leave");
   });
 
-  it("test_floor_below1000Usd_sellIsTaxed_platformFeeToo", async () => {
+  it("test_floor_belowTheFloor_sellIsTaxed_platformFeeToo", async () => {
     await deploy(MAX_TAX_BPS);
-    await fundBelow(BOB, 600_000_000n);
+    await fundBelow(BOB, floors(6n));
     const accBefore = await accumulator();
     const feeBefore = await platformFeeCollected();
     await sell(BOB, await bal(mint, BOB.publicKey));
@@ -1133,23 +1594,29 @@ bagworkSuite("Bagwork on Solana — BAGWORK_CONTRACT_SPEC.md, mirrored by name (
     assert.isTrue((await platformFeeCollected()) > feeBefore, "and the platform fee is the venue's, unaffected by the floor");
   });
 
-  it("test_floor_below1000Usd_lineStillMeasures_100pctExitDisqualifies", async () => {
+  it("test_floor_belowTheFloor_lineStillMeasures_100pctExitDisqualifies", async () => {
     await deploy(MAX_TAX_BPS);
-    await fundBelow(BOB, 600_000_000n);
+    await fundBelow(BOB, floors(6n));
     assert.isTrue(await trySell(BOB, await bal(mint, BOB.publicKey)), "100% of a sub-floor bag: no wall");
     assert.isTrue(await disqualified(BOB), "but 100% is over the 5% line: a sub-floor exit disqualifies");
-    await fundBelow(BOB, 600_000_000n);
+    await fundBelow(BOB, floors(6n));
     assert.isTrue(await trySell(BOB, await bal(mint, BOB.publicKey)), "a second sub-floor exit in the same 24 h: still no wall");
     assert.isTrue(await disqualified(BOB), "and still disqualified");
   });
 
   it("test_floor_theWallLandsBelowIt_thenTheRemainderClipsOut", async () => {
     await deploy(MAX_TAX_BPS);
-    await fundAbove(ALICE, 1_200_000_000n);
+    await fundAbove(ALICE, floors(12n));
     const bag = await bal(mint, ALICE.publicKey);
-    assert.isTrue(await trySell(ALICE, pct(bag, HARD_WALL_BPS)), "20% at $1,200 is inside the wall");
+    assert.isTrue(await trySell(ALICE, pct(bag, HARD_WALL_BPS)), "20% at 1.2 floors is inside the wall");
     assert.isTrue(await disqualified(ALICE), "and over the line: a measured sell");
-    assert.isTrue((await holdingsUsd(ALICE)) < FLOOR_USD, "binding: 20% off $1,200 lands below the floor without a second window");
+    // 0.8 × 1.2 floors is 0.96 floors on quantity alone, and the sale moves the
+    // spot down as well — so the remainder is sub-floor inside the SAME window,
+    // with no clock to roll over. That is the shape this spec exists to pin.
+    assert.isTrue(
+      (await holdings(ALICE)) < (await floorOf(ALICE)),
+      "binding: 20% off 1.2 floors lands below the floor without a second window"
+    );
     const accBefore = await accumulator();
     assert.isTrue(await trySell(ALICE, await bal(mint, ALICE.publicKey)), "below the floor the remainder must clip out in one sell");
     assert.equal(await bal(mint, ALICE.publicKey), 0n);
@@ -1202,7 +1669,7 @@ bagworkSuite("Bagwork on Solana — BAGWORK_CONTRACT_SPEC.md, mirrored by name (
 
   it("test_transfer_belowTheFloor_stillPaysTheTax", async () => {
     await deploy(MAX_TAX_BPS);
-    await fundBelow(BOB, 600_000_000n);
+    await fundBelow(BOB, floors(6n));
     const bag = await bal(mint, BOB.publicKey);
     const acc0 = await accumulator();
     const tax = await transferTaxPaid(BOB, CAROL, bag);
@@ -1215,7 +1682,7 @@ bagworkSuite("Bagwork on Solana — BAGWORK_CONTRACT_SPEC.md, mirrored by name (
 
   it("test_transfer_isAnOutflow_walledAndMeasuredLikeASell", async () => {
     await deploy(MAX_TAX_BPS);
-    await fundAbove(ALICE, 4_000_000_000n);
+    await fundAbove(ALICE, floors(40n));
     const bag = await bal(mint, ALICE.publicKey);
     assert.isFalse(await tryTransfer(ALICE, BOB, pct(bag, 2_500n)), "25% out by transfer must revert: the wall asks no venue");
     assert.equal(await bal(mint, ALICE.publicKey), bag, "a reverted transfer must move nothing");
@@ -1234,14 +1701,17 @@ bagworkSuite("Bagwork on Solana — BAGWORK_CONTRACT_SPEC.md, mirrored by name (
 
   it("test_launder_viaFreshWallet_isTaxedTwice_andTheWhaleStaysWalled", async () => {
     await deploy(MAX_TAX_BPS);
-    await fundAbove(ALICE, 4_000_000_000n);
+    await fundAbove(ALICE, floors(40n));
     const slice = pct(await bal(mint, ALICE.publicKey), 1_000n);
     const acc0 = await accumulator();
     const transferTax = await transferTaxPaid(ALICE, CAROL, slice);
     assert.equal(transferTax, ceilPct(slice, BigInt(MAX_TAX_BPS)), "the transfer to the fresh wallet is taxed");
     const acc1 = await accumulator();
     assert.equal(acc1 - acc0, transferTax, "and the accumulator grew by exactly it");
-    assert.isTrue((await holdingsUsd(CAROL)) < FLOOR_USD, "precondition: the fresh wallet is below the floor");
+    assert.isTrue(
+      (await holdings(CAROL)) < (await floorOf(CAROL)),
+      "precondition: the fresh wallet is below the floor"
+    );
     const carolBag = await bal(mint, CAROL.publicKey);
     assert.isTrue(await trySell(CAROL, carolBag), "the fresh wallet clips out in one sell: no wall");
     assert.equal((await accumulator()) - acc1, ceilPct(carolBag, BigInt(MAX_TAX_BPS)), "and pays the tax again on the sell");
@@ -1254,25 +1724,346 @@ bagworkSuite("Bagwork on Solana — BAGWORK_CONTRACT_SPEC.md, mirrored by name (
 
   it("test_floor_readsLivePoolPrices_aPriceDropLiftsTheWall", async () => {
     await deploy(MAX_TAX_BPS);
-    await fundAbove(ALICE, 1_200_000_000n);
+    await fundAbove(ALICE, floors(12n));
     const bag = await bal(mint, ALICE.publicKey);
-    assert.isFalse(await trySell(ALICE, pct(bag, 2_500n)), "precondition: at $1,200 the wall holds");
-    const worthBefore = await holdingsUsd(ALICE);
+    assert.isFalse(await trySell(ALICE, pct(bag, 2_500n)), "precondition: at 1.2 floors the wall holds");
+    const worthBefore = await holdings(ALICE);
     await crashTokenPrice(3_000n);
     assert.equal(await bal(mint, ALICE.publicKey), bag, "precondition: the bag is untouched");
-    assert.isTrue((await holdingsUsd(ALICE)) < worthBefore, "the contract's valuation must follow the pool down");
-    assert.isTrue((await holdingsUsd(ALICE)) < FLOOR_USD, "binding: a 30% drop from $1,200 must land below the $1,000 floor");
+    assert.isTrue((await holdings(ALICE)) < worthBefore, "the contract's valuation must follow the pool down");
+    assert.isTrue(
+      (await holdings(ALICE)) < (await floorOf(ALICE)),
+      "binding: a 30% drop from 1.2 floors must land below the floor"
+    );
     assert.isTrue(await trySell(ALICE, bag), "below the floor, read live, the whole bag clips out in one sell");
     assert.equal(await bal(mint, ALICE.publicKey), 0n);
+  });
+
+  /* ═════════════════════════════════════════════════════════════════════════
+     §4.6 WHICH FLOOR APPLIED — the settled rule, one spec per branch
+     ═════════════════════════════════════════════════════════════════════════
+     The specs above read the floor through `fundAbove`/`fundBelow` and care only
+     which side of it a bag is on. These four ask the questions those cannot:
+     WHICH floor the program applied, whether the line it draws is inclusive to
+     the lamport, and what happens on the ONE branch that is not native SOL —
+     which is every other quote asset there is, approached from both ends: the
+     scale the launchpad admits (and the hook then walls) and the scales it
+     refuses outright. */
+
+  it("test_floor_solQuoted_theProgramNamesTheFloorAndItsUnit_andTheWallTurnsOnThatLine", async () => {
+    // ⚠️ THE FLOOR AND THE UNIT ARE READ OUT OF THE PROGRAM'S OWN ANSWER.
+    // `FloorQuote` carries `floor` and `unit` precisely so a caller need not
+    // know which constant applied — and so that a redeploy which moved a floor
+    // is visible in the answer instead of silently shifting every wall. Both
+    // are asserted here, and so is the value the founder settled on: this spec
+    // is the one place in the file that would fail if 10 SOL stopped being 10.
+    await deploy(MAX_TAX_BPS);
+    await fundAbove(ALICE, floors(40n));
+    const above = await floorReading(ALICE);
+    assert.equal(variantOf(above.status), "priced", "a SOL-quoted launch with reserves is priceable");
+    assert.equal(variantOf(above.unit), "nativeSol", "and the unit is lamports — the only priced unit there is");
+    // ⚠️ THE PRODUCT DECISION ITSELF, DRIVEN ON CHAIN HERE AND NOWHERE ELSE IN
+    // THIS FILE. Every other spec compares against whatever floor the program
+    // reports, so this is the one assertion that would fail if the floor stopped
+    // being 10 SOL — and it is the RUN-TIME half of `FLOOR_SOL`'s two bindings
+    // (see its docblock). The build-time half proves this literal still equals
+    // the Rust constant; this one proves the deployed floor path actually
+    // applies it, which no source comparison can.
+    assert.equal(
+      big(above.floor),
+      BigInt(FLOOR_SOL),
+      `§4.6's SOL floor must be exactly ${FLOOR_SOL_IN_WHOLE_SOL} SOL (${FLOOR_SOL} lamports) — the program reports ${above.floor}`
+    );
+    assert.equal(big(above.floor), floorLamports, "and it is the same floor deploy() read off the launch");
+    assert.isTrue(big(above.value) >= big(above.floor), "precondition: ALICE is at or above it");
+
+    // THE WALL ENGAGES ABOVE THE FLOOR — and refuses as an ORDINARY WALL HIT.
+    // `HardWall` means the bag really is at or above its floor; the three
+    // Floor* errors mean the floor could not be read. A spec that accepted any
+    // revert would pass against a program whose floor had stopped working.
+    const refusal = await sellError(ALICE, pct(await bal(mint, ALICE.publicKey), 2_500n));
+    assert.isFalse(refusal.ok, "25% must revert while the bag is at or above the floor");
+    assert.match(refusal.err, /HardWall/, `expected HardWall, got: ${refusal.err.slice(0, 800)}`);
+    assert.notMatch(refusal.err, /FloorQuoteHasNoFloor|FloorNoVenueReserves|FloorQuoteDecimalsMismatch/,
+      "an ordinary wall hit must not report a floor that could not be read");
+
+    // AND NOT BELOW IT — same launch, same floor, a smaller bag, no wall.
+    await fundBelow(BOB, floors(6n));
+    const below = await floorReading(BOB);
+    assert.equal(variantOf(below.status), "priced", "the sub-floor bag is priced too: it is small, not unpriceable");
+    assert.equal(big(below.floor), floorLamports, "measured against the same floor as the bag above it");
+    assert.isTrue(big(below.value) < big(below.floor), "precondition: BOB is below it");
+    const bobBag = await bal(mint, BOB.publicKey);
+    assert.isTrue(await trySell(BOB, bobBag), "100% of a sub-floor bag leaves in ONE movement: the wall does not bind");
+    assert.equal(await bal(mint, BOB.publicKey), 0n);
+  });
+
+  it("test_floor_solQuoted_theBoundaryIsInclusive_atTheExactLamport", async () => {
+    // ⚠️ §4.6's FIGURE IS INCLUSIVE — "at or above the floor" — AND THIS IS THAT
+    // LINE DRIVEN ON CHAIN, NOT APPROXIMATED. Every other floor spec in this file
+    // puts a bag comfortably on one side (`fundAbove` / `fundBelow`); none of them
+    // would notice if `walled()` were `value > floor` instead of `>=`. This one
+    // builds a wallet whose bag the program values at PRECISELY the floor it
+    // reports, and then shows the same wallet, ONE TOKEN BASE UNIT lighter,
+    // escaping the identical outflow. Only a SOL-quoted launch makes this
+    // expressible at all — it is the only quote asset with a floor, and its
+    // reserve ratio is already in the floor's own unit.
+    //
+    // ⚠️ THE EDGE IS FOUND BY ASKING THE PROGRAM, AND THE ARITHMETIC BELOW IS
+    // ONLY A CANDIDATE. `quote_holdings` takes the balance to value as an
+    // ARGUMENT, so the exact crossing can be located without anyone holding it:
+    // the hook computes `value = balance · quote_reserves / token_reserves` in
+    // integer arithmetic, so the smallest balance that reaches a floor F is
+    // ceil(F · T / Q) — and both readings are then CHECKED against the program
+    // rather than trusted.
+    //
+    // ⚠️ 0 bps, DELIBERATELY: at a nonzero tax Token-2022 carves a ceiling-rounded
+    // fee out of every transfer, so a top-up could not land on an exact balance.
+    // Zero tax is reflections off with the throttle still ON (the founder's rule),
+    // which is exactly the regime this spec needs.
+    await deploy(0);
+    // CAROL first, then BOB: each buy moves the spot, so the SUBJECT buys last
+    // and nothing after it touches the venue. CAROL is the donor — sub-floor, so
+    // the wall never binds on her and she can send any size in one movement.
+    await buyWorth(CAROL, floors(5n));
+    await buyWorth(BOB, floors(6n));
+    const floor = await floorOf(BOB);
+    const [q0, t0] = await spotLamportsPerToken();
+    assert.isTrue(
+      q0 < t0,
+      `binding: one token base unit must be worth under a lamport (quote ${q0}, token ${t0}), or the ` +
+        `valuation steps by more than 1 and there is no single-lamport crossing to sit on`
+    );
+    assert.isTrue((await holdings(BOB)) < floor, "binding: the subject must start below the floor");
+    assert.isTrue((await holdings(CAROL)) < floor, "binding: the donor must be sub-floor so it can send any size");
+
+    // The candidate edge, then the program's own verdict on both sides of it.
+    const atFloor = (floor * t0 + q0 - 1n) / q0;
+    const onTheLine = await floorReadingFor(atFloor);
+    assert.equal(variantOf(onTheLine.status), "priced", "the edge balance is priceable");
+    assert.equal(
+      big(onTheLine.value), floor,
+      `the program must value ${atFloor} base units at EXACTLY the floor (got ${onTheLine.value}, floor ${floor})`
+    );
+    const oneUnitLighter = await floorReadingFor(atFloor - 1n);
+    assert.isTrue(
+      big(oneUnitLighter.value) < floor,
+      `one base unit lighter must fall below the floor (got ${oneUnitLighter.value}, floor ${floor})`
+    );
+    assert.equal(big(oneUnitLighter.value), floor - 1n, "and by exactly one lamport: the crossing is a single step");
+
+    // Put BOB ON the line. A 0 bps transfer moves exactly what it says, which is
+    // the only reason an exact balance is constructible here.
+    const bobBefore = await bal(mint, BOB.publicKey);
+    const delta = atFloor - bobBefore;
+    assert.isTrue(delta > 0n, `binding: the subject must sit below the edge (${bobBefore} vs ${atFloor})`);
+    assert.isTrue(
+      delta <= (await bal(mint, CAROL.publicKey)),
+      `binding: the donor must hold the ${delta} base units the top-up needs`
+    );
+    await transfer(CAROL, BOB, delta);
+    assert.equal(await bal(mint, BOB.publicKey), atFloor, "the top-up was untaxed and exact: the subject is on the line");
+    // And the HOOK'S OWN LEDGER agrees — `throttle_core` judges `tracked_balance`,
+    // not the token account, so an exact token balance would prove nothing alone.
+    const row = await bwAccount.holderState.fetch(holderPda(mint, BOB.publicKey));
+    assert.equal(big(row.trackedBalance), atFloor, "and the hook's tracked balance is the same number");
+    const onLine = await floorReading(BOB);
+    assert.equal(big(onLine.value), big(onLine.floor), "the program values the bag at EXACTLY its own floor");
+    assert.equal(big(onLine.floor), floorLamports, "the same floor every other spec here is measured against");
+
+    // AT THE FLOOR: WALLED. And as an ORDINARY wall hit — `HardWall`, not a
+    // floor that could not be read. This assertion is what "inclusive" means.
+    const atEdge = await transferError(BOB, ALICE, pct(atFloor, HARD_WALL_BPS) + 1n);
+    assert.isFalse(atEdge.ok, "20% + 1 unit must revert while the bag is worth EXACTLY the floor: the figure is inclusive");
+    assert.match(atEdge.err, /HardWall/, `expected HardWall, got: ${atEdge.err.slice(0, 800)}`);
+    assert.notMatch(atEdge.err, /FloorQuoteHasNoFloor|FloorNoVenueReserves|FloorQuoteDecimalsMismatch/,
+      "the bag really is at its floor: this is the wall binding, not the floor failing");
+    assert.equal(await bal(mint, BOB.publicKey), atFloor, "a refused outflow moves nothing");
+
+    // ONE BASE UNIT LIGHTER: THE SAME OUTFLOW IS ALLOWED. A single unit out is
+    // far under the 20% wall, so the floor is not even consulted for it — and it
+    // leaves the window base at the edge balance, so the retry below is the
+    // identical cumulative crossing, judged against a bag now worth floor − 1.
+    const nudge = await transferError(BOB, ALICE, 1n);
+    assert.isTrue(nudge.ok, `one base unit out is under the wall and must land: ${nudge.err.slice(0, 600)}`);
+    assert.equal(await bal(mint, BOB.publicKey), atFloor - 1n, "the subject is now one base unit below the line");
+    const belowEdge = await transferError(BOB, ALICE, pct(atFloor, HARD_WALL_BPS) + 1n);
+    assert.isTrue(
+      belowEdge.ok,
+      `the identical outflow must be ALLOWED one base unit below the floor — the wall lifts: ${belowEdge.err.slice(0, 800)}`
+    );
+
+    // And the reason is recorded, not only acted on: a successful outflow commits
+    // the stamp the refusal above rolled back.
+    const c = await bwAccount.bagworkConfig.fetch(bagworkConfigPda(mint));
+    assert.equal(
+      c.floorStatus,
+      floorStatusCode("Priced"),
+      "FloorStatus::Priced — the floor was consulted, the reading was usable, and it lifted the wall"
+    );
+  });
+
+  it("test_floor_nonNativeQuote_hasNoFloorAtAll_soTheWallStandsAtEverySize_withItsOwnNamedError", async () => {
+    // ⚠️ THE LOUD REFUSAL, DRIVEN ON CHAIN RATHER THAN ARGUED FOR.
+    // The founder's rule: a quote asset the program has no floor constant for
+    // gets NOTHING, and nothing means the wall STANDS — "empty means no wall
+    // can be lifted, which is the loud refusal, not a silent disable."
+    //
+    // ⚠️ AND "NO FLOOR CONSTANT FOR IT" IS NOW EVERY ASSET BUT NATIVE SOL, SO
+    // THIS IS NOT A CORNER CASE — IT IS THE WHOLE NON-NATIVE WORLD. There is no
+    // second recognised mint left to be distinguished from: `floor_for_quote`
+    // compares one pubkey against `NATIVE_QUOTE` and answers `None` for
+    // everything else, USDC and tokenised equity included. The launch below is
+    // quoted in a plain 9-decimal mint the launchpad genuinely admits, so this
+    // is that branch running for real rather than a simulation of it — and what
+    // the spec pins is that NO BAG SIZE lifts the wall, because a floor's only
+    // power is to lift it and this launch has no floor to lift with.
+    const quoteMint = await deployQuoted(MAX_TAX_BPS, QUOTE_DECIMALS_SUPPORTED);
+    await buyV2(ALICE, quoteMint, 5n * BigInt(LAMPORTS_PER_SOL));
+    const bag = await bal(mint, ALICE.publicKey);
+    assert.isTrue(bag > BPS, "precondition: the quote buy must deliver a bag worth measuring");
+
+    const q = await floorReading(ALICE);
+    assert.equal(variantOf(q.status), "quoteHasNoFloor", `expected QuoteHasNoFloor, got ${JSON.stringify(q.status)}`);
+    assert.equal(variantOf(q.unit), "none", "no floor applied, so no unit: both numbers are meaningless and say so");
+    assert.equal(big(q.value), 0n, "and zero here is NOT 'worth nothing' — the status is what carries the meaning");
+    assert.equal(big(q.floor), 0n, "and no floor is reported, because there is none to report");
+
+    // THE WALL STANDS AT EVERY SIZE, AND THE REFUSAL NAMES THE MISSING FACT.
+    // 25%, 50% and the whole bag: a sub-floor SOL-quoted bag clips 100% out in
+    // one movement, and the point of this loop is that NO size does so here.
+    // Each attempt is independent because a refusal is atomic — the window
+    // counters it bumped roll back with it — so these are three fresh windows.
+    await enroll(BOB);
+    for (const bps of [2_500n, 5_000n, 10_000n]) {
+      const refusal = await transferError(ALICE, BOB, pct(bag, bps));
+      assert.isFalse(refusal.ok, `${bps / 100n}% out must be refused: no quote but native SOL can lift the wall`);
+      assert.match(refusal.err, /FloorQuoteHasNoFloor/, `expected FloorQuoteHasNoFloor at ${bps} bps, got: ${refusal.err.slice(0, 800)}`);
+      assert.notMatch(refusal.err, /HardWall/, "an unreadable floor must not masquerade as an ordinary wall hit");
+      assert.notMatch(refusal.err, /FloorNoVenueReserves|FloorQuoteDecimalsMismatch/,
+        "the venue IS seeded and the descriptor's scale IS the admitted one: the missing fact is the floor itself");
+      assert.equal(await bal(mint, ALICE.publicKey), bag, "a refused outflow moves nothing");
+    }
+
+    // THE REASON IS READABLE, NOT ONLY THROWN. §4.6 requirement 3: the status
+    // is stamped whenever the floor is consulted. A refusal is atomic, so that
+    // stamp rolls back with it — which is why the LOUDNESS on a refusal is the
+    // named error, and the stamp is what a later successful outflow leaves.
+    const c = await bwAccount.bagworkConfig.fetch(bagworkConfigPda(mint));
+    assert.equal(
+      c.floorStatus,
+      floorStatusCode("Unconsulted"),
+      "the reverted stamp rolled back: still FloorStatus::Unconsulted"
+    );
+
+    // AND IT IS A WALL, NOT A FREEZE: an unvaluable launch still trades below
+    // 20%, because the floor is the escape hatch and not a precondition.
+    const under = await transferError(ALICE, BOB, pct(bag, 1_000n));
+    assert.isTrue(under.ok, `10% is under the wall and must land: ${under.err.slice(0, 600)}`);
+    assert.equal(await bal(mint, ALICE.publicKey), bag - pct(bag, 1_000n), "the sender parted with the gross");
+
+    // ONE MOVEMENT UNDER THE WALL DOES NOT BUY A SECOND: the window is
+    // cumulative, and crossing 20% inside it still finds no floor to lift with.
+    const cumulative = await transferError(ALICE, BOB, pct(bag, 1_500n));
+    assert.isFalse(cumulative.ok, "10% then 15% is 25% in one window: refused again");
+    assert.match(cumulative.err, /FloorQuoteHasNoFloor/,
+      `the cumulative crossing must name the same missing fact, got: ${cumulative.err.slice(0, 800)}`);
+  });
+
+  // ⚠️ THE NAME SAYS "THIS LAUNCH", NOT "EVERY LAUNCH", AND THE DIFFERENCE IS
+  // LOAD-BEARING. An earlier name claimed the refusals below meant "the SOL
+  // floor governs every launch". They do not: `InitQuoteConfig` has NO quote-mint
+  // allowlist — `quote_mint` is a bare `InterfaceAccount<'info, Mint>` with no
+  // `address =` constraint (programs/sigma-launchpad/src/lib.rs, and the
+  // program's own comment there says so outright) — so ANY non-hazardous
+  // 9-decimal mint can be a quote asset. Such a launch gets no floor AT ALL
+  // (`QuoteHasNoFloor`, walled at every size), which is the companion spec
+  // directly above, not "the SOL floor". What this spec proves is narrower and
+  // true: the WRONG-SCALE quotes are refused at creation, and the launch that
+  // was never given a QuoteConfig stays SOL-quoted and priced.
+  it("test_floor_aNon9DecimalQuoteCannotBeCreatedAtAll_andThisLaunchStaysSolQuotedAndPriced", async () => {
+    // ⚠️ THE OTHER END OF THE SAME REFUSAL, AND IT IS A GATE AT CREATION RATHER
+    // THAN A WALL AT RUNTIME. The spec above drives the quote asset the launchpad
+    // ADMITS (9 decimals) and shows the hook walling it forever. This one drives
+    // the two scales the launchpad REFUSES OUTRIGHT, so they never reach the hook
+    // at all:
+    //   · 6 decimals — every dollar stable's scale, USDC's included. The former
+    //     `FLOOR_QUOTE` (900 USDC) was written FOR this case and is deleted; a
+    //     dollar floor is a price rather than a policy, and no SOL/USD rate can
+    //     reach a Token-2022 transfer hook anyway (see the header).
+    //   · 8 decimals — tokenised equity's scale, the "stock-paired" case in the
+    //     founder's rule. It gets no floor either, by the same one-arm `match`.
+    // Together with the spec above, these ARE the founder's "explicit refusal,
+    // written as one": a non-SOL quote is refused at creation if its scale is
+    // wrong, and walled forever by name if its scale is right. Neither path
+    // silently values a bag against a floor denominated in something else, which
+    // is what `FloorStatus::QuoteDecimalsMismatch` guards on the one priced leg —
+    // pinned against `floor_decide` in programs/sigma-bagwork/src/lib.rs
+    // `mod tests` (`every_path_without_a_usable_floor_is_named_and_leaves_the_
+    // wall_standing`).
+    //
+    // `QUOTE_DECIMALS_SUPPORTED` is a MIRRORED constant, so this inequality is
+    // the program's own and not a claim typed here: if a later round lowers the
+    // admitted scale, the assertions below fail and say so.
+    await deploy(MAX_TAX_BPS);
+    for (const decimals of [DOLLAR_STABLE_DECIMALS, EQUITY_QUOTE_DECIMALS]) {
+      assert.notEqual(
+        decimals, QUOTE_DECIMALS_SUPPORTED,
+        `binding: ${decimals} decimals must differ from the admitted scale, or this is not a refusal case`
+      );
+      const quoteMint = await createMint(
+        connection, (provider.wallet as any).payer, provider.wallet.publicKey, null,
+        decimals, undefined, { commitment: "confirmed" }, TOKEN_PROGRAM_ID
+      );
+      const refusal = await initQuoteConfigError(quoteMint);
+      assert.isFalse(refusal.ok, `a ${decimals}-decimal quote asset must be refused at creation, not half-supported`);
+      assert.match(refusal.err, /QuoteScaleUnsupported/,
+        `expected QuoteScaleUnsupported at ${decimals} decimals, got: ${refusal.err.slice(0, 800)}`);
+      assert.isFalse(await exists(quoteConfigPda(mint)), "and no QuoteConfig exists afterwards");
+    }
+
+    // So THIS launch is still SOL-quoted — it was never given a QuoteConfig, and
+    // the two attempts to give it one were refused — and `FLOOR_SOL` is therefore
+    // the floor that governs it. Not a claim about every launch: a 9-decimal
+    // quote the launchpad DOES admit gets no floor at all, which is the spec
+    // directly above.
+    await buy(ALICE, FLOOR_BUY);
+    const q = await floorReading(ALICE);
+    assert.equal(variantOf(q.status), "priced", "the launch is unharmed by the refusals: it is still priceable");
+    assert.equal(variantOf(q.unit), "nativeSol", "no QuoteConfig means SOL, the launchpad's own convention");
+    assert.equal(big(q.floor), floorLamports, "and the floor that applies is the native-SOL one, unchanged by the refusals");
   });
 
   /* §3 The reward asset is the launch token */
 
   it("test_claim_paysLaunchTokens_untaxed", async () => {
     await aliceFunded(MAX_TAX_BPS);
-    await buy(BOB, QUOTE_IN);
+    // ⚠️ A FLOOR-SIZED SECOND BUYER, AND IT IS A PRECONDITION OF THE CLAIM
+    // RATHER THAN OF THE WALL — WHICH IS WHY IT IS ASSERTED BELOW.
+    // `claim_reflections` pays the SMALLEST GROSS whose net is at least what is
+    // owed (A10 (d)): the payout is itself a taxed transfer, so it withdraws
+    // owed/(1 − rate) from the accumulator and Token-2022 withholds the
+    // difference in the claimant's own account. The vault therefore has to hold
+    // MORE than the claimant's own entitlement, which means it has to hold tax
+    // the claimant is not entitled to — tax that accrued while somebody else
+    // owned part of the eligible supply.
+    //
+    // ALICE owns ~95% of the eligible supply after a floor-sized buy, so a
+    // 1 SOL second buyer leaves her owed ~99% of a pot that must fund 103% of
+    // her claim, and the payout fails `insufficient funds` inside Token-2022 —
+    // measured, not reasoned about. A floor-sized BOB puts ALICE at ~64% of the
+    // supply and the gross-up clears with room. The eventual return of the
+    // withheld fee closes this in production (harvest → withdraw_withheld
+    // brings it back to the vault), but it closes AFTER the claim, not before.
+    await buy(BOB, FLOOR_BUY);
     const owed = await claimable(ALICE);
     assert.isTrue(owed > 0n, "precondition: ALICE accrued reflections");
+    const pot = await accumulator();
+    assert.isTrue(
+      pot > owed,
+      `precondition: the accumulator must hold more than ALICE is owed, or the gross-up cannot be funded ` +
+        `(pot ${pot}, owed ${owed}) — the fixture needs a second holder large enough to accrue tax ALICE has no claim on`
+    );
     const bal0 = await bal(mint, ALICE.publicKey);
     const acc0 = await accumulator();
     const paid = await claim(ALICE);

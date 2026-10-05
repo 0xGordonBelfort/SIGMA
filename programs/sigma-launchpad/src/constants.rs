@@ -35,10 +35,18 @@ pub const GRADUATION_SOL_THRESHOLD: u64 = 85 * 1_000_000_000; // ~85 SOL
 /// 11.11x the registry's own calibration; at 18 it is ~0 and the market
 /// graduates on dust.
 ///
-/// Tied to the registry by scripts/verify-quote-registry.ts §9, which fails
+/// Tied to the registry by scripts/verify-quote-registry.ts §10, which fails
 /// unless each calibrated asset's scale reaches this program or this program
 /// refuses that asset. Raising this to a per-asset parameter is the sequenced
 /// scale round, not an edit to this line.
+///
+/// ⚠️ THE SECTION NUMBER MOVED, AND THE OLD ONE POINTED AT THE WRONG GATE. This
+/// line cited §9 while that file shipped TWO sections both printed as "9."; the
+/// second — the one that actually reads this constant — is now §10, and §9 is
+/// the probe-shape section, which has nothing to do with the scale binding.
+/// §11 additionally couples this value to a scale sigma-bagwork has a FLOOR
+/// for: widening it without giving `floor_for_quote` a matching arm goes red
+/// there, not here.
 pub const QUOTE_DECIMALS_SUPPORTED: u8 = 9;
 
 /// Longest launch delay a creator may set, in seconds.
