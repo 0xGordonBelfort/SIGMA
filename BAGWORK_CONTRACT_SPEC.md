@@ -9,7 +9,7 @@
 > **The rules follow the wallet, not the pool** (decided 2026-09-30). Sigma is a
 > launchpad first, with its own DEX: the bonding curve and the AMM are both the
 > venue's own, and every Bagwork rule — the reflection tax (§2), the 20% wall
-> (§4.2), the 5% line (§4.3) and the $1,000 floor (§4.6) — binds on every
+> (§4.2), the 5% line (§4.3) and the native-asset floor (§4.6) — binds on every
 > movement out of a wallet on either one, before and after graduation, with one
 > window per wallet spanning both. A wallet that sells on the AMM meets the same
 > wall and the same line as one that sells on the curve. There is no venue
@@ -173,6 +173,32 @@ the venue's own moves — kept untaxed by construction, because the extension
 itself exempts nothing. §6 holds the price-read hardening alone; A6 is the one
 reading left.
 
+**Decision (2026-10-05): the floor is a compiled native-asset constant, one per
+chain.** The dollar floor is gone — $1,000, and the $500 before it, are
+superseded. The floor is now a constant **compiled into the program in the
+chain's native asset**: `FLOOR_SOL`, 10 SOL, in
+`programs/sigma-bagwork/src/constants.rs`, and `FLOOR_ETH`, 0.5 ether, in
+`contracts/evm/SigmaBagworkToken.sol` (§4.6; every figure in §4 and every floor
+spec — I19–I24, I27, I29, I31, I37 — moves with it, and the four spec names that
+carried `1000Usd` now read `TheFloor`; the founder's earlier words in the
+appendix keep their $500 and their $1,000). A native-quoted launch's reserve
+ratio is already a price in those units, so nothing is converted anywhere on the
+path. Anything **not natively priced** — USDC-quoted, stock- or equity-paired,
+any unrecognised quote asset — gets **no floor at all**: the reading lands on
+`FloorStatus::QuoteHasNoFloor` and the wall **always stands**, stricter than a
+floor and never weaker. The drift is the product rule, in the founder's words:
+"the product rule is a native-asset constant, not a dollar peg". No USD
+conversion, no oracle, no registry — the `["usd_stables"]` registry and
+`FLOOR_USD_E6` are deleted on Solana, the `quoteUsdPool()` authority pointer on
+EVM, and the floor is a program constant that only a redeploy can move. §6's one
+open item stands as filed, now read against the native floor. **The spec moves
+alone here:** this decision is implemented on `feat/marketing-allocation` (and
+`claude/bagwork-merge-prep`), neither of which carries a copy of this document —
+which is why the implementation pass could not update it — while this branch's
+own `programs/sigma-bagwork` and `contracts/evm/SigmaBagworkToken.sol` still
+carry the superseded dollar floor. §4.6 is the rule; those branches are where it
+is built.
+
 **Provenance.** The draft being written in the "Holder reflection and
 sell-throttle system" session (2026-09-28, chat only, nothing on disk) states the
 throttle as ONE gate — "may sell up to 20% of its current balance per 24-hour
@@ -255,8 +281,9 @@ doesn't change the Bagwork spec." Nothing in §2–§7 moves.
   transfer pays it like any other.
 - **Transfers are sells for tax purposes.** A transfer out of a wallet is taxed
   at the creator's rate and the tax funds the accumulator, exactly as a sell's
-  does. Why: a $1,000 floor that exempted transfers made fresh-wallet laundering
-  free — a whale spins up a wallet, moves $1,000 into it, clips it out, repeats.
+  does. Why: a floor that exempted transfers made fresh-wallet laundering free
+  — a whale spins up a wallet, moves a sub-floor bag into it, clips it out,
+  repeats.
   Taxing the transfer closes that at the source, with no list of addresses and
   nobody to keep it. Transfers out are taxed **and throttled** (§4.5, decided
   2026-09-29): the throttle measures any movement out of the wallet.
@@ -395,8 +422,10 @@ not lift it. Exactly 20% is allowed. The window's clock runs from the wallet's
 last outflow (§4.1, A8): hitting the cap by sale or by transfer, or moving
 anything at all, puts the next fresh 20% twenty-four hours after that movement.
 
-It applies only to a wallet whose **current holdings are worth $1,000 or more**
-(§4.6). Below that the wall is lifted — and only the wall: the outflow is still
+It applies only to a wallet whose **current holdings are worth the floor or
+more** — 10 SOL on Solana, 0.5 ETH on EVM, compiled native-asset constants
+(§4.6) — and to every wallet on a launch whose quote asset has no floor at all.
+Below the floor the wall is lifted — and only the wall: the outflow is still
 taxed and still measured against the line. That is not an override — it is the
 rule's own boundary, and it is the holder's bag size, not anyone's decision.
 
@@ -410,7 +439,7 @@ than". Under 5%, reflections continue.
 Disqualification is **prospective only** (§3): it ends future earnings and
 leaves everything already earned claimable.
 
-It is measured on **every outflow**, above or below the $1,000 floor: the floor lifts
+It is measured on **every outflow**, above or below the floor: the floor lifts
 the wall only (§4.6), so a sub-floor 100% exit is over the line and disqualifies.
 (Revision 3 read "no tracking" as lifting the line too, and flagged it; the
 founder's revision-4 words — "the floor only lifts the wall, never the tax" and
@@ -457,10 +486,12 @@ quantity, two consequences — one of them floor-dependent, the other not.
 | 100, 12 h later 100 by transfer, 24 h after that 200 | all allowed: the transfer reset the clock exactly as a sale would; hour 36 is a fresh window | disqualified on the first |
 | 50, 23 h later 10, 1 h later 200 | third **reverts**: an outflow of any size re-anchors the clock (A8); 140 still fits, a fresh 20% comes 24 h after the last outflow | disqualified on the second (60 > 50) |
 
-Every row above is a wallet **at or above the $1,000 floor** (§4.6): the bag is
-worth well over $1,000 throughout. Below the floor, gate 1's column reads
-"allowed" in every row and gate 2's column is unchanged. At `taxBps == 0` the
-table is unchanged in both columns (§2): only the tax is zero.
+Every row above is a wallet **at or above the floor** (§4.6): the bag is worth
+well over 10 SOL — 0.5 ETH on EVM — throughout. Below the floor, gate 1's
+column reads "allowed" in every row and gate 2's column is unchanged; on a
+launch whose quote asset has no floor at all, gate 1's column is the one above
+at every bag size, dust included. At `taxBps == 0` the table is unchanged in
+both columns (§2): only the tax is zero.
 
 The un-conflation in one line: **a 15% outflow succeeds and disqualifies; a 25%
 outflow reverts and does not** — by sale or by transfer.
@@ -475,7 +506,7 @@ line. Both are **taxed** (§2).
 floor and measured against the line exactly like a sale, in the same window
 against the same base (§4.1, A7). There is no venue check — the throttle does
 not ask where the tokens went, only that they left the wallet. So a wallet may
-not move 25% of a $4,000 bag to another wallet in one day, its owner's other
+not move 25% of a 40 SOL bag to another wallet in one day, its owner's other
 wallet included, and moving more than 5% of it ends its future reflections.
 The clock is shared too: a whale that sells 20% cannot transfer 20% an hour
 later — it is one window, and it runs 24 hours from the last outflow by either
@@ -524,99 +555,203 @@ rules all thirty-eight pass.
 > pool — and nothing of a holder's moves, so it is not a taxed movement: the
 > accumulator is unchanged by it and nobody accrues on it.
 
-### 4.6 The floor — $1,000 of current holdings
+### 4.6 The floor — a compiled native-asset constant, one per chain
 
 Without a floor a holder who has sold down to dust is walled for ever: at 20%
-of a shrinking window base per day, a bag never reaches zero. The floor is a
-dollar figure on the bag as it stands, and it lifts **the wall, and only the
+of a shrinking window base per day, a bag never reaches zero. The floor is the
+bag's value at the moment of the outflow, read live from the venue's own pools
+and compared against **a constant compiled into the program — the chain's
+native asset, never a dollar figure** — and it lifts **the wall, and only the
 wall**:
 
-- **The wall applies only to a wallet whose current holdings are worth $1,000
-  or more.** "$1,000 or more" is inclusive: a bag worth exactly $1,000.00 is
-  walled. Raised from $500 on 2026-09-30: "The wall lifts at $1,000 of
-  holdings, inclusive. Below it, the holder can exit in one shot; the tax and
-  the 5% disqualification line still apply." The same floor on the curve and
-  on the AMM (I37).
-- **Below $1,000 an outflow clips out in one transaction — no wall.** Nothing
+- **The floor is a native-asset constant, one per chain** (decided 2026-10-05,
+  superseding the $1,000 of 2026-09-30 and the $500 before it). On Solana it is
+  `FLOOR_SOL = 10 * LAMPORTS_PER_SOL` — 10 SOL — in
+  `programs/sigma-bagwork/src/constants.rs`; on EVM it is `FLOOR_ETH = 0.5 ether`,
+  in `contracts/evm/SigmaBagworkToken.sol`. A native-SOL-quoted launch's pool
+  reserve ratio is a price in lamports already, so a bag's value compares
+  against the constant **directly, with no conversion of any kind**; every EVM
+  pool is ETH-quoted (`SigmaBondingCurve.buy` and
+  `SigmaPool.swapQuoteForToken` are payable and credit the quote reserve from
+  `msg.value`), so the same holds in wei there and the wall
+  applies to every EVM Bagwork launch. The same floor on the curve and on the
+  AMM (I37).
+- **"At or above the floor" is inclusive**: a bag worth exactly 10.000000000 SOL
+  is walled and one lamport below it is not — 0.5 ETH and one wei on EVM.
+  Weakening the comparison to `>` goes red (`the_sol_floor_is_inclusive_at_exactly_ten_sol`,
+  `test_floor_isInclusiveAtExactlyTheFloor`).
+- **The wall applies only to a wallet whose current holdings are worth the floor
+  or more. Below it an outflow clips out in one transaction — no wall.** Nothing
   else changes: it **pays the tax** (§2) and **is measured against the 5%
   line** (§4.3), so a sub-floor 100% exit — sold or transferred — is taxed and
   disqualifies. Revision 3 said "no tax, no tracking" here; both are withdrawn
   by the founder's revision-4 decision ("the floor only lifts the wall, never
   the tax"), confirmed 2026-09-29. The venue's platform fee is unaffected either
   way (§1).
+- **A quote asset that is not natively priced gets NO floor, and the wall ALWAYS
+  STANDS.** There is one floor constant per chain and it is the native asset's,
+  so a USDC-quoted launch, a stock- or equity-paired launch — the custom pairs
+  that are the launchpad's flagship mechanic — and any unrecognised quote asset
+  have no constant to be compared against. The reading lands on
+  `FloorStatus::QuoteHasNoFloor` and the outflow refuses by its own named error,
+  at every bag size, for the life of the launch. That is **stricter than any
+  floor, never weaker**: a floor can only ever lift the wall, so an asset with
+  no floor is an asset whose wall never lifts. It is a loud refusal and not a
+  disable — the tax (§2) and the 5% line (§4.3) are untouched by it, and the
+  consequence is stated rather than softened: on such a launch no bag ever clips
+  out in one movement, and 20% of the window base is the only exit, which is the
+  accepted cost of having no rate to read. A venue with nothing to read is the
+  same direction — `NoVenueReserves`, an unseeded pool — and so is every other
+  non-`Priced` reading: unpriceable is walled, on both chains.
 - **Measured on current holdings**, at the moment of each outflow, on the bag
   **before** it, at the pools' live prices (below). Not on lifetime buys —
   revision 2's assumption A2 is retired, and nothing about a wallet's history
   needs recording for the floor.
-- **The rules compose.** A walled outflow that lands the bag below $1,000 is
+- **The rules compose.** A walled outflow that lands the bag below the floor is
   measured (and disqualifies if it is over the line); from there the remainder
   clips out — taxed, measured, and in one movement — in the same window whose
   wall the crossing outflow exhausted.
 - **Transfers out obey the floor exactly as sales do** (§4.5): taxed at any
-  bag size, walled at or above $1,000 and not below, measured everywhere.
+  bag size, walled at or above the floor and not below, measured everywhere.
   Splitting a bag into sub-floor wallets therefore costs the tax on every
   transfer and again on every sale, is walled at 20% a day while the source bag
-  is worth $1,000 or more, ends the source wallet's reflections past 5%, and
+  is worth the floor or more, ends the source wallet's reflections past 5%, and
   disqualifies each fresh wallet on its exit: laundering costs at least what
   dumping costs, and buys nothing.
 - **Disqualification is untouched by the floor.** A disqualified wallet below
-  $1,000 clips out like any other; its status persists (§3), and a rebuy at or
-  above $1,000 is walled and still disqualified.
-- A wallet whose holdings rise to $1,000 or more — by buying, by transfers in,
-  or by the price moving — is walled from its next outflow; one whose holdings
-  fall below it — by selling, by transferring out, or by the price moving — is
-  unwalled from its next. The valuation is live, so the price alone can do
-  either (I31).
+  the floor clips out like any other; its status persists (§3), and a rebuy at
+  or above the floor is walled and still disqualified.
+- A wallet whose holdings rise to the floor or more — by buying, by transfers
+  in, or by the price moving — is walled from its next outflow; one whose
+  holdings fall below it — by selling, by transferring out, or by the price
+  moving — is unwalled from its next. The valuation is live, so the price alone
+  can do either (I31).
 
-> Decided 2026-09-29 (was assumption A4) — valuation is **live, from the
-> venue's own pools**. The token's price is read from the token's own pool and
-> the quote's dollar price from the venue's own dollar-stable pool — the
-> founder's words: "Token price from the token's pool, SOL/USD from the SOL/USDC
-> pool, multiply for the dollar value of holdings" — at the moment of each
-> outflow. **No external oracle. No fixed rate**: the $1,000 is not frozen into
-> quote units at creation (`scripts/evm/deploy-launchpad.ts` derives
-> `minBuyQuote` that way from an operator-supplied rate; the floor does not).
-> Three consequences follow, stated because they change what gets built, not
-> because they are open. (1) The chain is EVM first (§7), so "the SOL/USDC
-> pool" is the venue's own pool between the launch's quote asset and its dollar
-> stable; for a dollar-stable quote the second factor is one and only the
-> token's pool is read. Before graduation the token's pool is the curve, after
-> it the AMM pool — both are the venue's own. (2) A live spot price is a price
-> that can be moved inside a transaction: a holder can push their own bag under
-> $1,000 with a large sale on the same pool — or a flash-loaned one — and clip
-> out in the next call. The rule is decided and the suite pins it (I31 pins
-> that the valuation follows the pool; no spec fixes a rate). How the read is
-> hardened is the implementer's — a time-weighted read of the same pools is
-> still "live, from our own pools" and uses no external oracle — and is the
-> one thing to ask about at implementation if "live" is meant to exclude it.
-> (3) The wall can lift and re-arm within one window as the price moves: a bag
-> walled at $1,200 at its first outflow may be unwalled at its second an hour
-> later if the pool fell, because the floor is judged per outflow, not per
-> window. The suite pins the rule against the contract's OWN valuation and pins
-> that the valuation follows the pool; the pool-reading arithmetic is the
-> binding's. A binding that fixes the valuation at creation fails I31 alone
-> (measured against a throwaway double, never committed).
+> Decided 2026-10-05 — **a native-asset constant, not a dollar peg**, and the
+> drift that follows is the product rule. The founder's words: "when ETH runs to
+> four thousand, the floor becomes two thousand dollars; when it drops to
+> fifteen hundred, the wall loosens. Same drift as 10 SOL on Solana — the
+> product rule is a native-asset constant, not a dollar peg." So the dollar
+> protection a bag gets moves with the native asset and nothing on chain
+> corrects it, **by design, not by oversight**. The alternative is worse rather
+> than better: a dollar figure compiled into a deployed program is one day's
+> market frozen in place, so the same bag is walled on one launch and clips out
+> of another and nothing on chain notices or can correct that either. An
+> intermediate `FLOOR_QUOTE = 900 USDC` was built and then deleted for exactly
+> that reason — it was derived as 10 SOL × $90/SOL, the one SOL/USD anchor
+> recorded anywhere in this repo, which makes it **a price rather than a
+> policy**, and a dollar floor drifts against a SOL floor on every SOL move:
+> at $180/SOL the SOL floor is $1,800 of protection while the dollar one is
+> still $900.
 
-Worked examples (the window base is the bag when the window opened):
+> **No USD conversion, no oracle, no registry.** The floor is a program
+> constant — never an instruction argument, never an account, never a feed — so
+> the only way it moves is a redeploy. The `["usd_stables"]`
+> launchpad-authority registry and `FLOOR_USD_E6` are **deleted** on Solana,
+> and the `quoteUsdPool()` authority pointer is **deleted** on EVM; each was an
+> admin surface that could move every live launch's wall at once, and a
+> constant has none. Nor is it an operator's number:
+> `scripts/evm/deploy-launchpad.ts` derives `minBuyQuote` from an
+> operator-supplied rate, and the floor is compiled in with nobody to pass it.
+> **Why a conversion is unavailable rather than declined** — the stronger and
+> more specific claim, stated because the weaker one would be false. The floor
+> is consulted inside a Token-2022 **transfer hook**, whose account list comes
+> from the `ExtraAccountMetaList` this program writes **once** at `initialize`:
+> a fixed, seed-derived list. Pyth is a **pull** oracle — the caller must post
+> a fresh `PriceUpdateV2` account in the same transaction — and a hook cannot
+> make whoever is sending tokens bring an oracle update account along, so there
+> is no transaction shape in which the rate arrives. This venue does **not**
+> lack an on-chain oracle: `programs/prediction-escrow/src/pyth.rs` is a
+> working `PriceUpdateV2` reader and `resolve` is wired to it. The platform's
+> only USD feed otherwise is a CoinGecko HTTP call at
+> `src/lib/launchpad/solUsdOracle.ts`, which no BPF program can reach at all.
+
+> Decided 2026-09-29 (was assumption A4), **amended 2026-10-05** — the bag's
+> valuation is **live, from the venue's own pools**, and it is now **one read**:
+> the token's price from the token's own pool, in the launch's own quote asset.
+> The founder's 2026-09-29 words — "Token price from the token's pool, SOL/USD
+> from the SOL/USDC pool, multiply for the dollar value of holdings" —
+> described a dollar valuation with two factors; the floor is no longer in
+> dollars, so **the second factor goes with it**. On the one leg that has a
+> floor the quote asset *is* the native asset, the reserve ratio is already a
+> price in lamports (in wei on EVM), and nothing is multiplied, converted, or
+> read from a second pool. Before graduation the token's pool is the curve,
+> after it the AMM pool — both are the venue's own. The floor itself is **not**
+> live and is not meant to be: it is frozen into the program at compile time,
+> which is the decision above. Two consequences follow, stated because they
+> change what gets built, not because they are open. (1) A live spot price is a
+> price that can be moved inside a transaction: a holder can push their own bag
+> under the floor with a large sale on the same pool — or a flash-loaned one —
+> and clip out in the next call. The rule is decided and the suite pins it (I31
+> pins that the valuation follows the pool; no spec fixes a rate). How the read
+> is hardened is the implementer's — a time-weighted read of the same pools is
+> still "live, from our own pools" and uses no external oracle — and is the one
+> thing to ask about at implementation if "live" is meant to exclude it. (2) The
+> wall can lift and re-arm within one window as the price moves: a bag walled at
+> 12 SOL at its first outflow may be unwalled at its second an hour later if the
+> pool fell, because the floor is judged per outflow, not per window. The suite
+> pins the rule against the contract's OWN valuation and pins that the valuation
+> follows the pool; the pool-reading arithmetic is the binding's. A binding that
+> fixes the valuation at creation fails I31 alone (measured against a throwaway
+> double, never committed).
+
+**Decimals are an explicit branch, never an assumption.** Equity quote assets
+carry 8 decimals and stables 6; `QUOTE_DECIMALS_SUPPORTED = 9` in
+`programs/sigma-launchpad/src/constants.rs`, enforced by a `require!` in
+`init_quote_config`, **refuses both at creation**. So no 6- or 8-decimal quote
+reaches a launch today and the floor path never guesses a scale — which is why
+the no-floor case above is reached by the quote asset's identity and not by a
+mis-scaled number.
+
+**And that coupling is machine-enforced, not remembered.** The two crates
+compile separately: nothing inside `sigma-bagwork` asserts which scale
+`sigma-launchpad` admits, so a future SCALE round that widened the launchpad to
+6- or 8-decimal quotes without revisiting the floor in the same breath would
+compile, deploy, and silently shut §4.6 relief for every holder on those
+launches — each one walled at every bag size by `QuoteHasNoFloor`, with nothing
+red to show it. Section 11 of `scripts/verify-quote-registry.ts` — "The scale
+the LAUNCHPAD admits is a scale BAGWORK can FLOOR" — now reads the scale
+`init_quote_config` admits on one side and the scales `floor_for_quote`
+actually covers on the other, and **fails the build** when the launchpad
+admits a scale bagwork has no floor arm for. The widening and the floor move
+together or the gate goes red. Like the constants themselves, that section is on
+the implementation branches named in the 2026-10-05 revision note above and not
+on this one, whose copy of the script stops at nine sections and never mentions
+bagwork.
+
+Worked examples (the window base is the bag when the window opened; figures in
+SOL against the 10 SOL floor — the EVM table is the same shape against
+0.5 ETH: 2 ETH for 40 SOL, 0.6 ETH for 12 SOL, 0.3 ETH for 6 SOL):
 
 | Holdings before the movement | Movement | Gate 1 | Gate 2 | Bagwork tax |
 | --- | --- | --- | --- | --- |
-| $4,000 | sells 25% | **reverts** | — | — |
-| $4,000 | sells 20% | allowed | disqualified | charged |
-| $1,200 | sells 20% ($240) | allowed; the bag is now ~$960, below the floor | disqualified | charged |
-| ~$960, same window | sells 100% | **allowed**: no wall | already disqualified | **charged** |
-| $600, never sold before | sells 100% | allowed: no wall | **disqualified**: 100% is over the line | **charged** |
-| $600, rebought the same day | sells 100% | allowed: the wall stays lifted | still disqualified (§3) | charged |
-| that wallet, next day, rebuys $4,000 | sells 25% | **reverts**: walled again | — | — |
-| a disqualified wallet, sold to zero, rebuys $4,000 | sells 20% | allowed | still disqualified: the bag inherits it | charged |
-| $4,000 | transfers 25% to another wallet | **reverts**: an outflow is walled like a sale, venue or no venue | — | — |
-| $4,000 | transfers 10% to another wallet | allowed | **disqualified**: 10% out is over the line; the receiver is not | **charged**; the receiver gets the net |
+| 40 SOL | sells 25% | **reverts** | — | — |
+| 40 SOL | sells 20% | allowed | disqualified | charged |
+| 12 SOL | sells 20% (2.4 SOL) | allowed; the bag is now ~9.6 SOL, below the floor | disqualified | charged |
+| ~9.6 SOL, same window | sells 100% | **allowed**: no wall | already disqualified | **charged** |
+| 6 SOL, never sold before | sells 100% | allowed: no wall | **disqualified**: 100% is over the line | **charged** |
+| 6 SOL, rebought the same day | sells 100% | allowed: the wall stays lifted | still disqualified (§3) | charged |
+| that wallet, next day, rebuys 40 SOL | sells 25% | **reverts**: walled again | — | — |
+| a disqualified wallet, sold to zero, rebuys 40 SOL | sells 20% | allowed | still disqualified: the bag inherits it | charged |
+| 40 SOL | transfers 25% to another wallet | **reverts**: an outflow is walled like a sale, venue or no venue | — | — |
+| 40 SOL | transfers 10% to another wallet | allowed | **disqualified**: 10% out is over the line; the receiver is not | **charged**; the receiver gets the net |
 | that wallet, same window | sells 10% | allowed: 10% by transfer and 10% by sale is exactly 20% (A7) | already disqualified | charged |
-| that wallet, same window | sells or transfers 1 wei more | **reverts**: one window, one total | — | — |
-| $600 | transfers 100% out | allowed: no wall below the floor | **disqualified**: 100% out is over the line | **charged**: the floor lifts the wall, never the tax |
-| a $4,000 whale | transfers 10% ($400) to a fresh wallet, which sells 100% | the transfer is inside the wall; the fresh wallet's sale has none; the whale's next 25% sale **reverts** (cumulative 35%) | **both** disqualified: 10% out and 100% out are over the line | charged **twice** — on the transfer and on the sale |
-| $1,200 | none: the token's pool price falls 30% | the bag is now worth $840, read live — the wall is lifted | — | — |
-| that $840 bag | sells 100% | allowed: no wall | disqualified | charged |
+| that wallet, same window | sells or transfers one base unit more | **reverts**: one window, one total | — | — |
+| 6 SOL | transfers 100% out | allowed: no wall below the floor | **disqualified**: 100% out is over the line | **charged**: the floor lifts the wall, never the tax |
+| a 40 SOL whale | transfers 10% (4 SOL) to a fresh wallet, which sells 100% | the transfer is inside the wall; the fresh wallet's sale has none; the whale's next 25% sale **reverts** (cumulative 35%) | **both** disqualified: 10% out and 100% out are over the line | charged **twice** — on the transfer and on the sale |
+| 12 SOL | none: the token's pool price falls 30% | the bag is now worth 8.4 SOL, read live — the wall is lifted | — | — |
+| that 8.4 SOL bag | sells 100% | allowed: no wall | disqualified | charged |
+| any bag on a USDC-quoted or stock-paired launch | sells 25% | **reverts**: no floor for the quote asset, so the wall never lifts (`QuoteHasNoFloor`) | — | — |
+| the same launch, a dust bag | sells 100% | **reverts**: still walled — there is no floor to fall below | — | — |
+
+The last two rows are the whole of the no-floor direction: the thirty-eight
+specs (§5) measure the floor on a natively quoted launch, and the no-floor
+reading is pinned in the Solana program's own unit tests —
+`a_dollar_quoted_launch_has_no_floor_at_all_and_is_walled_at_every_size`,
+`native_sol_is_the_only_quote_asset_with_a_floor`,
+`a_non_sol_quote_asset_can_never_lift_the_wall_at_any_size` and
+`every_path_without_a_usable_floor_is_named_and_leaves_the_wall_standing`.
+It cannot arise on EVM today, where every pool is ETH-quoted.
 
 ## 5. Invariants, and the test that pins each
 
@@ -640,10 +775,10 @@ Worked examples (the window base is the bag when the window opened):
 | I16 | the two gates are distinct | `test_gatesAreDistinct_15pctDisqualifies_25pctReverts` |
 | I17 | a disqualified wallet is still walled | `test_disqualified_isStillBoundByTheHardWall` |
 | I18 | disqualification is prospective: the pre-breach balance is claimed in full, in launch tokens, then nothing more accrues | `test_disqualification_isProspective_accruedStaysClaimable` |
-| I19 | at or above $1,000, a 25% sell reverts | `test_floor_wallHoldsAtOrAbove1000Usd_25pctReverts` |
-| I20 | below $1,000, the whole bag clips out in one sell | `test_floor_below1000Usd_clipsOutInOneSell` |
-| I21 | below $1,000 the sell is still taxed; the platform fee accrues too | `test_floor_below1000Usd_sellIsTaxed_platformFeeToo` |
-| I22 | below $1,000 the line still measures: a 100% exit disqualifies; the wall stays lifted for a rebuy | `test_floor_below1000Usd_lineStillMeasures_100pctExitDisqualifies` |
+| I19 | at or above the floor, a 25% sell reverts | `test_floor_wallHoldsAtOrAboveTheFloor_25pctReverts` |
+| I20 | below the floor, the whole bag clips out in one sell | `test_floor_belowTheFloor_clipsOutInOneSell` |
+| I21 | below the floor the sell is still taxed; the platform fee accrues too | `test_floor_belowTheFloor_sellIsTaxed_platformFeeToo` |
+| I22 | below the floor the line still measures: a 100% exit disqualifies; the wall stays lifted for a rebuy | `test_floor_belowTheFloor_lineStillMeasures_100pctExitDisqualifies` |
 | I23 | the wall lands a bag below the floor; the remainder clips out in one sell, taxed, in the same window | `test_floor_theWallLandsBelowIt_thenTheRemainderClipsOut` |
 | I24 | disqualification is per wallet: a rebuy after selling to zero inherits it | `test_disqualification_isPerWallet_aRebuyInheritsIt` |
 | I25 | a transfer is taxed at the creator rate, carved from the amount moved: the sender parts with exactly what it sent, the receiver gets the net, the accumulator grows by exactly the difference, in launch tokens | `test_transfer_isTaxedAtTheCreatorRate_intoTheAccumulator` |
@@ -652,7 +787,7 @@ Worked examples (the window base is the bag when the window opened):
 | I28 | a transfer out is an outflow: 25% reverts at or above the floor, 10% is allowed and disqualifies the sender (never the receiver), and sales and transfers share one window and one 20% (A7) | `test_transfer_isAnOutflow_walledAndMeasuredLikeASell` |
 | I29 | laundering through a fresh wallet is taxed on the transfer and again on the sale, both in launch tokens at the creator rate; 10% out is over the line, so the whale is disqualified too, and it stays walled | `test_launder_viaFreshWallet_isTaxedTwice_andTheWhaleStaysWalled` |
 | I30 | reflections pay out in launch tokens: a claim grows the claimer's balance by exactly the amount paid, and the payout is not a taxed movement | `test_claim_paysLaunchTokens_untaxed` |
-| I31 | the floor reads the pools live: an untouched $1,200 bag is walled, and clips out after the token's pool price falls 30% | `test_floor_readsLivePoolPrices_aPriceDropLiftsTheWall` |
+| I31 | the floor reads the pools live: an untouched 12 SOL bag is walled, and clips out after the token's pool price falls 30% | `test_floor_readsLivePoolPrices_aPriceDropLiftsTheWall` |
 | I32 | the window runs 24 h from the last outflow, by sale: a cap hit at hour 12 keeps hour 24 walled by either route; hour 36 is a fresh window | `test_window_runs24hFromTheLastOutflow_bySale` |
 | I33 | a transfer that hits the cap resets the window exactly as a sale would | `test_window_runs24hFromTheLastOutflow_aTransferHittingTheCapResetsItLikeASale` |
 | I34 | every outflow re-anchors the clock, not only a cap hit (A8, confirmed): 1% at hour 23 keeps hour 24 in the same window — the old base's remainder fits, a new 20% does not | `test_window_anyOutflowReanchorsTheClock_notOnlyACapHit` |
@@ -673,7 +808,7 @@ Everything the founder was asked has been decided. What remains is owned by
 the implementer and is stated so that it is not forgotten.
 
 1. **Hardening the live pool-price read** against a single-transaction push
-   under $1,000 (§4.6, A4, consequence 2). A time-weighted read of the venue's
+   under the floor (§4.6, A4, consequence 1). A time-weighted read of the venue's
    own pools is still "live, from our own pools" and uses no external oracle;
    whether "live" is meant to exclude it is the question to put to the founder
    when the read is chosen.
@@ -682,8 +817,9 @@ Resolved and removed, in order: forfeiture (revision 2, §3); transfers versus
 sells (revision 4, §2; throttled alike 2026-09-29, §4.5); tax direction
 (2026-09-29); the reward asset (2026-09-29, §3); venue recognition (2026-09-29:
 no venue check; 2026-09-30: both venues bind — the callout at the top);
-on-chain dollar valuation (2026-09-29, §4.6); the floor's figure ($1,000,
-2026-09-30, §4.6); the rolling clock (A8, confirmed 2026-09-30, §4.1); chain
+on-chain dollar valuation (2026-09-29, §4.6); the floor's figure and its unit
+($500, then $1,000, then a compiled native-asset constant per chain —
+2026-10-05, §4.6); the rolling clock (A8, confirmed 2026-09-30, §4.1); chain
 (2026-09-30: both chains, together, §7); feature off (2026-09-29, §2); the
 Solana transfer gap (2026-09-30, last: Sigma's own hook on Sigma's own
 launches, §7). The Cashback-premise gate is an implementation step, §7.
@@ -1137,3 +1273,52 @@ graduation's seed, the venue's own moves — kept untaxed by construction, since
 the extension exempts nothing. §2 notes that the burned authority is its
 immutability on Solana. A6 is the one reading left; §6 holds the price-read
 hardening alone. The suite is untouched.
+
+### Decision (2026-10-05): the floor is a native-asset constant, one per chain
+
+> when ETH runs to four thousand, the floor becomes two thousand dollars; when
+> it drops to fifteen hundred, the wall loosens. Same drift as 10 SOL on
+> Solana — the product rule is a native-asset constant, not a dollar peg.
+
+The floor is §4.6, rewritten: **one compiled constant per chain** — `FLOOR_SOL`
+= 10 SOL in `programs/sigma-bagwork/src/constants.rs`, `FLOOR_ETH` = 0.5 ether
+in `contracts/evm/SigmaBagworkToken.sol` — and no dollar figure anywhere on the
+path. The drift the founder describes is therefore the product rule and is
+stated as accepted, not noted as a risk. Anything not natively priced gets no
+floor: the reading is `FloorStatus::QuoteHasNoFloor` and the wall stands at
+every bag size, which is the stricter direction, never the weaker one. An
+intermediate `FLOOR_QUOTE` = 900 USDC was built and deleted — derived from a
+$90/SOL snapshot, so a price rather than a policy, and drifting against the SOL
+floor on every SOL move. The registry and the pointer that supported a dollar
+floor are deleted with it (`["usd_stables"]` and `FLOOR_USD_E6` on Solana,
+`quoteUsdPool()` on EVM), and the floor is a program constant that no
+instruction, account or feed can reach — only a redeploy moves it. §4.6 states
+why a conversion is **unavailable** rather than declined: the floor is read
+inside a Token-2022 transfer hook whose accounts come from an
+`ExtraAccountMetaList` written once at `initialize`, and Pyth is a pull oracle,
+so no transaction shape delivers a rate — this repo's own
+`programs/prediction-escrow/src/pyth.rs` is a working `PriceUpdateV2` reader, so
+"no on-chain oracle" would be false; the platform's only USD feed is a
+CoinGecko HTTP call (`src/lib/launchpad/solUsdOracle.ts`) that no BPF program
+can reach.
+
+A4 is **amended rather than reopened**: the bag's valuation is still live from
+the venue's own pools, now one read in the launch's own quote asset, and the
+second factor — the quote's dollar price — is deleted with the dollar floor. The
+floor itself is deliberately not live. Every floor spec moves with the unit
+(I19–I24, I27, I29, I31, I37), and the four that named the dollar figure are
+renamed in the bound suite: `test_floor_wallHoldsAtOrAboveTheFloor_25pctReverts`,
+`test_floor_belowTheFloor_clipsOutInOneSell`,
+`test_floor_belowTheFloor_sellIsTaxed_platformFeeToo` and
+`test_floor_belowTheFloor_lineStillMeasures_100pctExitDisqualifies`. The
+no-floor reading sits outside the thirty-eight, in the Solana program's own unit
+tests. Decimals are an explicit branch and not an assumption — equity quotes are
+8dp, stables 6dp, and `QUOTE_DECIMALS_SUPPORTED` = 9 with its `require!` in
+`init_quote_config` refuses both at creation — and the launchpad↔bagwork scale
+coupling is now machine-enforced by section 11 of
+`scripts/verify-quote-registry.ts`, so a future SCALE round that admits 6- or
+8-decimal quotes fails the build instead of silently shutting §4.6 relief for
+holders on those launches. The suite stands at thirty-eight specs. §6 holds the
+price-read hardening alone; A6 is the one reading left. Nothing else in this
+document moves: the reflection tax, the two-gate throttle, the 20% wall, the
+24-hour window from the last outflow and the >5% line are unchanged.
