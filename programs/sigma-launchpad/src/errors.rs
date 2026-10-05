@@ -160,4 +160,22 @@ pub enum LaunchpadError {
     SelfReferral,
     #[msg("this launch has a referral partner: pass its ['referral', mint] account AND the partner's destination (the wallet on a SOL market, its quote ATA on a pair market) in the remaining accounts")]
     ReferralWalletMismatch,
+    // ── Bagwork (BAGWORK_CONTRACT_SPEC.md) — APPENDED ──
+    // ⚠️ APPENDED AFTER EVERY PRE-EXISTING VARIANT, AND THAT IS WIRE.
+    // Anchor numbers these POSITIONALLY from 6000. A variant inserted above
+    // renumbers every code below it, and src/lib/describeTxError.ts maps codes
+    // to prose — so an insert makes every later failure name the wrong cause.
+    // verify-deployed-idl-parity §B gates exactly this.
+    #[msg("the reflection tax is bounded at 300 bps")]
+    BagworkTaxTooHigh,
+    #[msg("a Bagwork launch needs a fresh Token-2022 mint: supply 0, 6 decimals, mint authority = this market PDA, no freeze authority")]
+    BagworkMintNotFresh,
+    #[msg("a Bagwork launch mint must be Token-2022 carrying exactly two extensions: the sigma-bagwork transfer hook and its transfer-fee config, both with their authorities burned")]
+    BagworkMintExtensions,
+    #[msg("nothing to claim")]
+    BagworkNothingToClaim,
+    #[msg("this is a Bagwork market: pass the sigma-bagwork program and its ['bagwork', mint] config (the hook's own accounts) with the graduation")]
+    BagworkAccountsMissing,
+    #[msg("a fixed-raise presale cannot be a Bagwork launch: claim_presale pays each contributor through a taxed transfer and does not gross it up, so every allocation would be short by the tax rate")]
+    BagworkPresaleFixedUnsupported,
 }

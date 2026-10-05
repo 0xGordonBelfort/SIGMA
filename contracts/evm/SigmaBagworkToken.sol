@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
+/// The venue that created this token — SigmaBondingCurve. Read for the
+/// pre-graduation spot price and for the venue's own dollar-stable pool.
+interface IBagworkVenue {
+    function curveSpot(address token) external view returns (uint256 virtualQuote, uint256 virtualToken);
+    function quoteUsdPool() external view returns (address);
+}
+
+/// A SigmaPool: this token's AMM after graduation, and the venue's own
+/// quote/dollar-stable pool. Reserves only — no swap path is ever called.
+interface IBagworkPool {
+    function reserveQuote() external view returns (uint256);
+    function reserveToken() external view returns (uint256);
+    function token() external view returns (address);
+}
+
+/// @title SigmaBagworkToken
+/// @notice A Sigma launch token that carries the Bagwork rules in its own
+///         transfer path: a creator-set reflection tax on every movement, a
+///         two-gate sell throttle on every movement OUT of a wallet, and a
+///         reflection accumulator that holds and pays this token.
+///         Spec: BAGWORK_CONTRACT_SPEC.md. Executable half: test/evm/BagworkSpec.t.sol.
+///
+/// ============================================================================
+/// WHERE THE RULES LIVE, AND WHY IT IS HERE
+/// ============================================================================
+/// The rules follow the wallet, not the pool (spec, decided 2026-09-30). The
+/// only place every movement of the token passes — a sale on the curve, a sale
+/// on the AMM, a buy from either, a wallet-to-wallet transfer — is this
+/// contract's `_update`. So the tax, the wall, the line and the floor are
+/// enforced here and nowhere else: SigmaPool carries no Bagwork code, and the
+/// curve's only Bagwork duty is to tell this token which addresses are the
+/// venue's own reserves (A9), at creation and at graduation.
+///
+/// ============================================================================
+/// THE THREE RULES, IN ONE PLACE
+/// ============================================================================
+///   TAX   (§2)  `taxBps` of every movement is carved from the amount moved and
+///               lands in the accumulator — this contract's own balance. The
+///               sender parts with exactly what it sent; the receiver gets the
+///               net. Not taxed: the venue's own tokens moving between the
+///               venue's own accounts (graduation's seed), and a claim's payout
+///               (A6). No other exemption exists, and no setter exists.
+///   WALL  (§4.2) Cumulative outflows in a window may not exceed 20% of the
+///               window's base. Over it: REVERT. Lifted — the wall only — while
+///               the wallet's current holdings are worth under $1,000, valued
+///               live from the venue's own pools (§4.6).
+///   LINE  (§4.3) Cumulative outflows over 5% of the base permanently end the
+///               wallet's future reflections. The movement itself goes through.
+///               Prospective: everything accrued before the breach stays
+///               claimable (§3). Per wallet and permanent: a rebuy inherits it.
+///
+/// A window opens at a wallet's first outflow when none is live, its base is
+/// the balance at that moment, and it stays live until 24 h after the wallet's
+/// LAST outflow — every outflow re-anchors the clock (A8).
+///
+/// ============================================================================
+/// THE ACCUMULATOR — O(1) PER MOVEMENT, CONSTANT STORAGE PER HOLDER
+/// ============================================================================
+/// One global index, `accPerShare`, grows by tax / eligibleSupply on every
+/// taxed movement. Each holder carries the index at its last checkpoint and a
+/// pending balance; a checkpoint (every movement touching the holder, and a
+/// claim) folds balance × (index − paid) into pending. No loop over holders
+/// anywhere. `eligibleSupply` is the total held by wallets that can still
+/// earn: counterparties (the curve, the pool, Big Red, this contract) and
+/// disqualified wallets are outside it, so their share of every tax stays
+/// with the remaining eligible holders by the arithmetic itself (§3).
+///
+/// ============================================================================
+/// IMMUTABLE. NO ADMIN. NO UPGRADE.
+/// ============================================================================
+/// `taxBps` is a constructor immutable bounded at 300. The 20%, the 5%, the
+/// 24 h and the $1,000 are constants. The only writes anyone but a holder can
+/// perform are the venue's two one-shot introductions: the pool at graduation
+/// and the Big Red vault at creation. Neither changes a rule.
+contract SigmaBagworkToken is ERC20 {
+    // ── Errors ──────────────────────────────────────────────────────────────
+    error TaxTooHigh(uint16 taxBps);
+    error HardWall(address wallet, uint256 outflowInWindow, uint256 windowBase);
+    error NotLaunchpad();
+    error AlreadySet();
+    error ZeroAddress();
+    error NothingToClaim();
+
+    // ── Constants (spec §2, §4.1, §4.2, §4.3, §4.6) ─────────────────────────
+    uint256 public constant BPS = 10_000;
+    uint16 public constant MAX_TAX_BPS = 300;
+    uint256 public constant HARD_WALL_BPS = 2_000;
+    uint256 public constant SOFT_LINE_BPS = 500;
+    uint256 public constant WINDOW = 24 hours;
+    /// @notice $1,000.00 in micro-dollars — the repo's USD basis (1e6 = $1.00).
+    uint256 public constant FLOOR_USD_E6 = 1_000_000_000;
+    /// @dev Index scale. With balances at 1e18 decimals and Math.mulDiv on
+    ///      every product, nothing here can overflow at any realistic size.
+    uint256 private constant ACC_PRECISION = 1e18;
+
+    // ── Immutables ──────────────────────────────────────────────────────────
+    /// @notice The bonding curve that created this token. Counterparty #1 and
+    ///         the only address that may introduce the pool and the Big Red vault.
+    address public immutable launchpad;
+    /// @notice Provenance only. The creator holds NO privilege here — it cannot
+    ///         change the tax, exempt an address, pause, or touch a balance.
+    address public immutable creator;
+    /// @notice The creator's reflection tax, 0..300 bps, fixed at creation.
+    uint16 public immutable taxBps;
+
+    // ── The venue's own accounts (A9): counterparties, not holders ──────────
+    /// @notice The AMM pool, introduced once by the curve at graduation.
+    address public pool;
+    /// @notice The Big Red vault, introduced once by the curve at creation.
+    ///         The venue's own buyback engine: its movements are taxed like
+    ///         any other, but it is never throttled and never earns — see
+    ///         docs/bagwork-architecture.md (decision D-BR).
+    address public bigRed;
+
+    // ── Accumulator ─────────────────────────────────────────────────────────
+    uint256 public accPerShare;
+    uint256 public eligibleSupply;
+    /// @notice Cumulative tax ever routed into the accumulator, in this token.
+    ///         Monotone; unchanged by claims.
+    uint256 public totalTaxCollected;
+    /// @notice Tax collected while no wallet was eligible. Folded into the
+    ///         index at the next distribution rather than stranded.
+    uint256 public undistributedTax;
+
+    struct Holder {
+        uint256 accPaid;
+        uint128 pending;
+        uint64 lastOutflowAt;
+        bool disqualified;
+    }
+
+    struct Window {
+        uint128 base;
+        uint128 outflow;
+    }
+
+    mapping(address => Holder) private _holders;
+    mapping(address => Window) private _windows;
+
+    // ── Events ──────────────────────────────────────────────────────────────
+    event Taxed(address indexed from, address indexed to, uint256 amount, uint256 tax);
+    event WindowOpened(address indexed wallet, uint256 base, uint64 at);
+    event Disqualified(address indexed wallet, uint256 outflowInWindow, uint256 windowBase);
+    event Claimed(address indexed wallet, uint256 amount);
+    event PoolSet(address indexed pool);
+    event BigRedSet(address indexed bigRed);
+
+    constructor(
+        string memory name_,
+        string memory symbol_,
+        uint256 totalSupply_,
+        address creator_,
+        uint16 taxBps_,
+        address launchpad_
+    ) ERC20(name_, symbol_) {
+        if (taxBps_ > MAX_TAX_BPS) revert TaxTooHigh(taxBps_);
+        if (launchpad_ == address(0) || creator_ == address(0)) revert ZeroAddress();
+        launchpad = launchpad_;
+        creator = creator_;
+        taxBps = taxBps_;
+        // The whole supply to the venue's curve reserve. Not a movement of a
+        // holder's tokens: no tax, no window, no reflection.
+        _mint(launchpad_, totalSupply_);
+    }
+
+    /* ── The venue's introductions (A9) ─────────────────────────────────── */
+
+    /// @notice Told once, by the curve, at graduation — before the seed moves.
+    function setPool(address pool_) external {
+        if (msg.sender != launchpad) revert NotLaunchpad();
+        if (pool != address(0)) revert AlreadySet();
+        if (pool_ == address(0)) revert ZeroAddress();
+        _retireFromEligibility(pool_);
+        pool = pool_;
+        emit PoolSet(pool_);
+    }
+
+    /// @notice Told once, by the curve, at creation when a vault is attached.
+    function setBigRed(address bigRed_) external {
+        if (msg.sender != launchpad) revert NotLaunchpad();
+        if (bigRed != address(0)) revert AlreadySet();
+        if (bigRed_ == address(0)) revert ZeroAddress();
+        _retireFromEligibility(bigRed_);
+        bigRed = bigRed_;
+        emit BigRedSet(bigRed_);
+    }
+
+    /* ── Claims (§3) ────────────────────────────────────────────────────── */
+
+    /// @notice Pay the caller everything it can claim, in this token. The
+    ///         payout is the tax's destination, not a taxed movement (A6): no
+    ///         tax, no window, and it does not touch eligibility.
+    function claim() external returns (uint256 paid) {
+        address who = msg.sender;
+        _checkpoint(who, balanceOf(who));
+        Holder storage h = _holders[who];
+        paid = h.pending;
+        if (paid == 0) revert NothingToClaim();
+        h.pending = 0;
+        // Straight to ERC20's ledger: this contract's own `_update` is the
+        // rule path, and a payout is not a movement the rules apply to.
+        super._update(address(this), who, paid);
+        if (!h.disqualified && !_isCounterparty(who, pool, bigRed)) eligibleSupply += paid;
+        emit Claimed(who, paid);
+    }
+
+    /* ── Views ──────────────────────────────────────────────────────────── */
+
+    /// @notice Reflections `wallet` could claim right now, in this token.
+    function claimable(address wallet) external view returns (uint256) {
+        Holder storage h = _holders[wallet];
+        uint256 owed = h.pending;
+        if (!h.disqualified && !_isCounterparty(wallet, pool, bigRed)) {
+            uint256 acc = accPerShare;
+            if (acc > h.accPaid) owed += Math.mulDiv(balanceOf(wallet), acc - h.accPaid, ACC_PRECISION);
+        }
+        return owed;
+    }
+
+    /// @notice Has the 5% line struck this wallet? Permanent.
+    function disqualified(address wallet) external view returns (bool) {
+        return _holders[wallet].disqualified;
+    }
+
+    /// @notice The window a wallet is in: its base, what has left in it, and
+    ///         when it expires (0 = no window has ever opened).
+    function windowOf(address wallet)
+        external
+        view
+        returns (uint256 base, uint256 outflow, uint64 lastOutflowAt, uint64 expiresAt)
+    {
+        Window storage w = _windows[wallet];
+        Holder storage h = _holders[wallet];
+        base = w.base;
+        outflow = w.outflow;
+        lastOutflowAt = h.lastOutflowAt;
+        expiresAt = lastOutflowAt == 0 ? 0 : lastOutflowAt + uint64(WINDOW);
+    }
+
+    /// @notice This contract's OWN valuation of `wallet`'s current holdings in
+    ///         micro-dollars, read LIVE from the venue's own pools: the token's
+    ///         price from its pool (the curve before graduation, the AMM after)
+    ///         times the quote's dollar price from the venue's dollar-stable
+    ///         pool. No external oracle, no fixed rate (§4.6). Returns 0 when
+    ///         the venue has no priced pool to read — see `_valuation` for what
+    ///         the wall does then.
+    function holdingsUsd(address wallet) external view returns (uint256 usdE6) {
+        (usdE6,) = _valuation(balanceOf(wallet));
+    }
+
+    /// @notice The venue's own accounts: they never earn and are never measured.
+    function isCounterparty(address a) external view returns (bool) {
+        return _isCounterparty(a, pool, bigRed);
+    }
+
+    /// @notice What the accumulator holds right now, in this token.
+    function accumulatorBalance() external view returns (uint256) {
+        return balanceOf(address(this));
+    }
+
+    /* ── The rule path ──────────────────────────────────────────────────── */
+
+    /// @dev Every movement of the token comes through here. The order is
+    ///      load-bearing: checkpoints on the PRE-movement balances at the
+    ///      CURRENT index, then the throttle (which may revert or disqualify),
+    ///      then the ledger, then eligibility, then the distribution of this
+    ///      movement's own tax — so the receiver's new tokens and the sender's
+    ///      remaining ones both share in it, and a wallet disqualified by this
+    ///      very movement does not.
+    function _update(address from, address to, uint256 value) internal override {
+        // Minting the supply at construction, or a self-transfer: not a
+        // movement of a holder's tokens.
+        if (from == address(0) || from == to) {
+            super._update(from, to, value);
+            return;
+        }
+        address pool_ = pool;
+        address bigRed_ = bigRed;
+        bool fromCp = _isCounterparty(from, pool_, bigRed_);
+        bool toCp = _isCounterparty(to, pool_, bigRed_);
+        uint256 fromBal = balanceOf(from);
+        uint256 toBal = balanceOf(to);
+
+        if (!fromCp) _checkpoint(from, fromBal);
+        if (!toCp) _checkpoint(to, toBal);
+
+        // The throttle measures every movement OUT of a wallet — a sale at
+        // either venue or a transfer, alike, with no venue check (§4.5).
+        if (!fromCp) _throttle(from, fromBal, value);
+
+        // The tax fires on every movement — sell, buy, transfer — except the
+        // venue's own tokens moving between the venue's own accounts (A9).
+        uint256 tax = (fromCp && toCp) ? 0 : (value * taxBps) / BPS;
+
+        super._update(from, to, value - tax);
+        if (tax > 0) super._update(from, address(this), tax);
+
+        if (!fromCp && !_holders[from].disqualified) eligibleSupply -= value;
+        if (!toCp && !_holders[to].disqualified) eligibleSupply += value - tax;
+
+        if (tax > 0) {
+            totalTaxCollected += tax;
+            _distribute(tax);
+            emit Taxed(from, to, value, tax);
+        }
+    }
+
+    /// @dev Fold what `wallet` has earned since its last checkpoint into its
+    ///      pending balance and stamp the index. A disqualified wallet earns
+    ///      nothing new, so nothing is folded.
+    function _checkpoint(address wallet, uint256 balance) private {
+        Holder storage h = _holders[wallet];
+        if (h.disqualified) return;
+        uint256 acc = accPerShare;
+        uint256 paid = h.accPaid;
+        if (acc == paid) return;
+        if (balance > 0) {
+            h.pending += uint128(Math.mulDiv(balance, acc - paid, ACC_PRECISION));
+        }
+        h.accPaid = acc;
+    }
+
+    /// @dev Both gates, on the window's running total. `balanceBefore` is the
+    ///      bag as it stood before this movement: the base if a window opens
+    ///      now, the floor's valuation basis either way (§4.6).
+    function _throttle(address wallet, uint256 balanceBefore, uint256 amount) private {
+        Holder storage h = _holders[wallet];
+        Window storage w = _windows[wallet];
+        uint64 nowTs = uint64(block.timestamp);
+        uint64 last = h.lastOutflowAt;
+        if (last == 0 || nowTs >= last + uint64(WINDOW)) {
+            w.base = uint128(balanceBefore);
+            w.outflow = 0;
+            emit WindowOpened(wallet, balanceBefore, nowTs);
+        }
+        uint256 base = w.base;
+        uint256 outflow = uint256(w.outflow) + amount;
+        w.outflow = uint128(outflow);
+        // Every outflow re-anchors the clock, cap hit or not (A8).
+        h.lastOutflowAt = nowTs;
+
+        // Gate 1 — the hard wall, lifted (and only the wall) under the floor.
+        // The valuation is only read when the wall would bind: an outflow
+        // inside the 20% never pays for a price read.
+        if (outflow > (base * HARD_WALL_BPS) / BPS) {
+            (uint256 usdE6, bool priced) = _valuation(balanceBefore);
+            // Unpriceable is walled: a venue with no pool to read is a venue
+            // where nothing has been sold yet, and the wall is the default.
+            if (!priced || usdE6 >= FLOOR_USD_E6) revert HardWall(wallet, outflow, base);
+        }
+
+        // Gate 2 — the soft line. The movement goes through; eligibility does not.
+        if (!h.disqualified && outflow > (base * SOFT_LINE_BPS) / BPS) {
+            h.disqualified = true;
+            // The whole bag leaves eligibility. Pending, folded at the
+            // checkpoint just before this, stays claimable (§3).
+            eligibleSupply -= balanceBefore;
+            emit Disqualified(wallet, outflow, base);
+        }
+    }
+
+    /// @dev Grow the index by this tax over the eligible supply. With nobody
+    ///      eligible the tax waits in `undistributedTax` for the next
+    ///      distribution that has a recipient.
+    function _distribute(uint256 tax) private {
+        uint256 supply = eligibleSupply;
+        if (supply == 0) {
+            undistributedTax += tax;
+            return;
+        }
+        uint256 amount = tax + undistributedTax;
+        undistributedTax = 0;
+        accPerShare += Math.mulDiv(amount, ACC_PRECISION, supply);
+    }
+
+    /// @dev An address the venue is about to name a counterparty may already
+    ///      hold tokens as a wallet (nothing stops a transfer to it). Its bag
+    ///      leaves eligibility so the index stays exact; anything it had
+    ///      earned stays pending, which it can never claim.
+    function _retireFromEligibility(address a) private {
+        uint256 bal = balanceOf(a);
+        if (bal == 0) return;
+        Holder storage h = _holders[a];
+        if (h.disqualified) return;
+        _checkpoint(a, bal);
+        eligibleSupply -= bal;
+    }
+
+    function _isCounterparty(address a, address pool_, address bigRed_) private view returns (bool) {
+        if (a == address(0) || a == launchpad || a == address(this)) return true;
+        if (pool_ != address(0) && a == pool_) return true;
+        if (bigRed_ != address(0) && a == bigRed_) return true;
+        return false;
+    }
+
+    /// @dev holdings × (token price in quote, from the live pool) × (quote's
+    ///      dollar price, from the venue's dollar-stable pool). `priced` is
+    ///      false when any of those has nothing to read.
+    function _valuation(uint256 balance) private view returns (uint256 usdE6, bool priced) {
+        if (balance == 0) return (0, true);
+        (uint256 quoteReserve, uint256 tokenReserve) = _spot();
+        if (quoteReserve == 0 || tokenReserve == 0) return (0, false);
+        uint256 quoteWei = Math.mulDiv(balance, quoteReserve, tokenReserve);
+
+        address stablePool = IBagworkVenue(launchpad).quoteUsdPool();
+        if (stablePool == address(0)) return (0, false);
+        uint256 stableQuote = IBagworkPool(stablePool).reserveQuote();
+        uint256 stableUsd = IBagworkPool(stablePool).reserveToken();
+        if (stableQuote == 0 || stableUsd == 0) return (0, false);
+        uint8 stableDecimals = IERC20Metadata(IBagworkPool(stablePool).token()).decimals();
+        uint256 stableUsdE6 = stableDecimals >= 6
+            ? stableUsd / (10 ** (stableDecimals - 6))
+            : stableUsd * (10 ** (6 - stableDecimals));
+        usdE6 = Math.mulDiv(quoteWei, stableUsdE6, stableQuote);
+        priced = true;
+    }
+
+    /// @dev The token's own pool: the curve's virtual reserves before
+    ///      graduation, the AMM's real reserves after.
+    function _spot() private view returns (uint256 quoteReserve, uint256 tokenReserve) {
+        address p = pool;
+        if (p != address(0)) {
+            quoteReserve = IBagworkPool(p).reserveQuote();
+            tokenReserve = IBagworkPool(p).reserveToken();
+        } else {
+            (quoteReserve, tokenReserve) = IBagworkVenue(launchpad).curveSpot(address(this));
+        }
+    }
+}

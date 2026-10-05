@@ -135,3 +135,26 @@ pub struct LaunchReferralSet {
     pub creator: Pubkey,
     pub wallet: Pubkey,
 }
+
+// ── Bagwork (BAGWORK_CONTRACT_SPEC.md) — APPENDED ───────────────────────────
+
+/// Emitted once per Bagwork launch, beside the usual `MarketCreated`. The rate
+/// is the whole point of carrying it: it is fixed at creation with the config
+/// authority burned, so this log line is the only place the indexer can learn
+/// a launch's tax without unpacking the mint's extension data.
+#[event]
+pub struct BagworkLaunched {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+    pub tax_bps: u16,
+}
+
+#[event]
+pub struct ReflectionsClaimed {
+    pub mint: Pubkey,
+    pub owner: Pubkey,
+    /// What the wallet NETTED, in the launch token, after the extension's
+    /// withheld slice on the grossed-up payout — not what left the vault.
+    /// Reporting the gross would overstate every claim by the tax rate.
+    pub amount: u64,
+}

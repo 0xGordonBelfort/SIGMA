@@ -83,7 +83,7 @@
     "verify:indexer": "node scripts/verify-indexer.mjs",
     "verify:stripper": "node scripts/verify-stripper.mjs",
     "verify:secrets": "node scripts/verify-no-committed-secrets.mjs",
-    "verify:rust-units": "PATH=\"$HOME/.cargo/bin:$PATH\" cargo test -p sigma-launchpad -p sigma-dex -p sigma-marketing -p sigma-paperhands -p sigma-gold --lib",
+    "verify:rust-units": "PATH=\"$HOME/.cargo/bin:$PATH\" cargo test -p sigma-launchpad -p sigma-dex -p sigma-marketing -p sigma-paperhands -p sigma-gold -p sigma-bagwork --lib",
     "verify:wallet-selection": "tsx scripts/verify-wallet-selection.ts",
     "verify:community-gate": "tsx scripts/verify-community-gate.ts",
     "verify:sweep-desync": "tsx scripts/verify-sweep-desync.ts",

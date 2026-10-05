@@ -548,9 +548,25 @@ contract SigmaPool {
         _touch();
         if (!seeded) revert NotSeeded();
         if (tokensIn == 0) revert ZeroAmount();
+        // ── PRICE WHAT ARRIVED, NOT WHAT WAS SENT ──
+        // A token that carves a tax from the amount moved (SigmaBagworkToken)
+        // delivers the NET of `tokensIn`. Crediting `tokensIn` to the reserve
+        // would overstate it on every sell AND pay the seller for tokens the
+        // pool never received, until the pool could not cover what it claims
+        // to hold — the same drain programs/sigma-dex/src/lib.rs names in its
+        // mint-extension guard, and the same fix.
+        //
+        // For a plain token `received == tokensIn` and nothing below changes.
+        // This is not Bagwork code and it exempts nothing: it is the pool
+        // declining to believe a number it did not measure. The view quote
+        // further down is deliberately NOT changed — a quote prices the amount
+        // the caller asks about, which is what they will send.
+        uint256 held = IERC20(token).balanceOf(address(this));
         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
+        uint256 received = IERC20(token).balanceOf(address(this)) - held;
+        if (received == 0) revert ZeroAmount();
 
-        uint256 gross = (reserveQuote * tokensIn) / (reserveToken + tokensIn);
+        uint256 gross = (reserveQuote * received) / (reserveToken + received);
         // ⚠️ REJECT A ZERO-OUTPUT SELL. The buy side has this
         // (`if (out == 0) revert ZeroAmount();`) and the sell side did not, so a
         // sell whose gross floors to 0 SUCCEEDED: the trader's tokens were
@@ -585,14 +601,17 @@ contract SigmaPool {
         // it. The floor above was checked on the net figure, so this only
         // ever pays more than was promised.
         uint256 waived = _takeBackGoldLeg(fee, paidReferrer);
-        reserveToken += tokensIn;
+        reserveToken += received;
         // The pool gives up `gross` and keeps the LP leg, exactly mirroring the
         // buy side.
         reserveQuote = reserveQuote - gross + lpCut;
 
         out += waived;
         _send(msg.sender, out);
-        emit Swap(msg.sender, false, tokensIn, out, fee - waived);
+        // `received`, not `tokensIn`: what the pool absorbed, so amountIn /
+        // amountOut is the price it actually traded at. Equal for a plain
+        // token, and the Solana venue's SwapEvent keeps the same discipline.
+        emit Swap(msg.sender, false, received, out, fee - waived);
     }
 
     /* ── Liquidity ─────────────────────────────────────────────────────── */
@@ -632,7 +651,23 @@ contract SigmaPool {
         // Take only the matching amounts; refund the rest of the ETH.
         uint256 quoteUsed = (minted * reserveQuote) / totalShares;
         uint256 tokensUsed = (minted * reserveToken) / totalShares;
+        uint256 held = IERC20(token).balanceOf(address(this));
         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensUsed)) revert TransferFailed();
+        uint256 received = IERC20(token).balanceOf(address(this)) - held;
+        if (received != tokensUsed) {
+            // A tax-on-movement token delivered less than was asked for. Mint
+            // shares for what ARRIVED, re-derived by the one minting rule
+            // above, and take the matching quote for that; the reserve below is
+            // credited with `received`, which is what the pool holds. Re-checks
+            // `minShares`, because a taxed deposit buys fewer shares than the
+            // quote implied and the provider's bound is where they say how many
+            // fewer is acceptable. A plain token never enters this branch.
+            minted = quoteAddLiquidity(msg.value, received);
+            if (minted == 0) revert ZeroAmount();
+            if (minted < minShares) revert SlippageExceeded();
+            quoteUsed = (minted * reserveQuote) / totalShares;
+            tokensUsed = received;
+        }
 
         // ── RECORD THE PRE-ADD DEPTH, AND DO NOT LET TRANCHES LAUNDER IT ──
         // Taken BEFORE the reserve grows. If an addition is already maturing,

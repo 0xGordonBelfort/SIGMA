@@ -188,7 +188,12 @@ fi
 # build just wrote. Deriving them first would read a stale IDL and load the
 # binaries at last build's addresses — a silent version skew rather than an
 # error.
-PROGRAM_NAMES=(sigma_launchpad sigma_dex bounty_escrow prediction_escrow sigma_marketing sigma_paperhands sigma_gold)
+# sigma_bagwork is here for the same reason sigma_paperhands and sigma_gold are:
+# it is a TRANSFER HOOK, so Token-2022 invokes it inside every transfer of a
+# Bagwork mint. A validator without it loaded does not fail in bagwork.ts's own
+# specs — it fails inside the token program on the first transfer, naming an
+# account that does not exist rather than a missing program.
+PROGRAM_NAMES=(sigma_launchpad sigma_dex bounty_escrow prediction_escrow sigma_marketing sigma_paperhands sigma_gold sigma_bagwork)
 PROGRAMS=()
 for NAME in "${PROGRAM_NAMES[@]}"; do
   IDL="target/idl/${NAME}.json"

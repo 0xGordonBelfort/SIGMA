@@ -137,6 +137,20 @@ const BUILD_COUPLED: { file: string; what: string; re: RegExp; why: string }[] =
     why: "`initialize` admits only the Market PDA signing under this id — stale, every create_launch_gold fails its CPI with a seeds violation",
   },
   {
+    file: "programs/sigma-bagwork/src/constants.rs",
+    what: "sigma-bagwork LAUNCHPAD_PROGRAM_ID (compiled cross-pin)",
+    re: new RegExp(`pub const LAUNCHPAD_PROGRAM_ID: Pubkey\\s*=\\s*pubkey!\\("(${B58})"\\)`),
+    why:
+      "⚠️ THIS IS THE ONE THAT ACTUALLY DRIFTED, AND THIS GATE IS WHY IT WENT UNSEEN. " +
+      "claude/bagwork-spec sat 31 commits behind the vanity-id switch holding the pre-vanity " +
+      "launchpad id, and the constant's own comment named THIS script as its gate — while the " +
+      "script read the launchpad's declare_id, the DEX's copy, marketing's and gold's, and never " +
+      "opened the file that was pointing at it. Stale, `initialize` derives the curve-vault, " +
+      "Big-Red and accumulator-vault counterparties under the wrong program: every venue address " +
+      "lands somewhere nobody owns, the real curve vault is taxed and throttled as an ordinary " +
+      "wallet, and the launch cannot be re-initialized.",
+  },
+  {
     file: "Anchor.toml",
     what: "[programs.localnet] sigma_launchpad",
     re: new RegExp(`^sigma_launchpad = "(${B58})"`, "m"),
@@ -433,9 +447,261 @@ console.log("\n── §G · the Gold program id is pinned equal across its thre
   }
 }
 
+// ═══ §H · the DEX's own id, and the Bagwork program's ═══════════════════════
+// §B and §G pin the launchpad's and Gold's ids. Two more cross-pins exist now
+// and neither had a gate: sigma-bagwork restates the DEX's id, and both
+// sigma-dex and Anchor.toml restate sigma-bagwork's.
+//
+// ⚠️ WHY THIS SECTION IS SHAPED LIKE §G AND NOT LIKE §F. Every id below is
+// BUILD-COUPLED, so equality is the right rule: sigma_bagwork has never been
+// deployed anywhere, so there is no live-coupled reader of it to break, and the
+// DEX's id has exactly one live deployment that declare_id already names. The
+// gate pins the copies to each OTHER, never to a hardcoded cluster address —
+// that way regenerating a key stays a one-line edit to declare_id instead of a
+// hunt through five files.
+console.log("\n── §H · the DEX and Bagwork program ids are pinned equal across their readers ──");
+const CROSS_PINNED: {
+  declarer: string;
+  label: string;
+  pins: { file: string; what: string; re: RegExp; why: string }[];
+}[] = [
+  {
+    declarer: "programs/sigma-dex/src/lib.rs",
+    label: "dex",
+    pins: [
+      {
+        file: "programs/sigma-bagwork/src/constants.rs",
+        what: "sigma-bagwork DEX_PROGRAM_ID",
+        re: new RegExp(`pub const DEX_PROGRAM_ID: Pubkey\\s*=\\s*pubkey!\\("(${B58})"\\)`),
+        why:
+          "drifted alongside its LAUNCHPAD_PROGRAM_ID (§B). Stale, `initialize` derives the wrong " +
+          "[\"pool\", mint] PDA, so the post-graduation counterparty is never recognised and the " +
+          "pool's own transfers are taxed and throttled like a trader's.",
+      },
+      {
+        file: "Anchor.toml",
+        what: "[programs.localnet] sigma_dex",
+        re: new RegExp(`^sigma_dex = "(${B58})"`, "m"),
+        why: "`anchor keys sync` rewrites declare_id! FROM here, so a stale value propagates backwards into the source",
+      },
+    ],
+  },
+  {
+    declarer: "programs/sigma-bagwork/src/lib.rs",
+    label: "bagwork",
+    pins: [
+      {
+        file: "programs/sigma-dex/src/constants.rs",
+        what: "sigma-dex BAGWORK_PROGRAM_ID",
+        re: new RegExp(`pub const BAGWORK_PROGRAM_ID: Pubkey\\s*=\\s*pubkey!\\("(${B58})"\\)`),
+        why:
+          "it is the whole hook half of the fee-config admission in " +
+          "reject_hazardous_mint_extensions, AND the program the admitted withdraw-withheld " +
+          "authority is a PDA of. Stale, every Bagwork graduation is refused MintHasTransferFee " +
+          "on seed_pool — a one-shot path, with the market already finalized.",
+      },
+      {
+        file: "Anchor.toml",
+        what: "[programs.localnet] sigma_bagwork",
+        re: new RegExp(`^sigma_bagwork = "(${B58})"`, "m"),
+        why: "same `anchor keys sync` hazard as every other entry in that table",
+      },
+    ],
+  },
+];
+for (const group of CROSS_PINNED) {
+  const src = read(group.declarer);
+  const declared = new RegExp(`declare_id!\\("(${B58})"\\)`).exec(src)?.[1] ?? null;
+  check(declared !== null, `${group.declarer} — declare_id! is readable`);
+  if (declared === null) continue;
+  console.log(`        ${group.label} declare_id = ${declared}`);
+  for (const s of group.pins) {
+    const found = s.re.exec(read(s.file))?.[1] ?? null;
+    check(
+      found !== null,
+      `${s.file} — ${s.what} is readable`,
+      "pattern did not match; if the constant was renamed, update this gate"
+    );
+    if (found === null) continue;
+    check(
+      found === declared,
+      `${s.file} — ${s.what} == ${group.label} declare_id`,
+      `${group.label} declares ${declared}, this says ${found}\n${s.why}`
+    );
+  }
+}
+
+// ═══ §I · the sweep §D could not do: programs/ ══════════════════════════════
+// ⚠️ THE BLIND SPOT, NAMED. §D sweeps scripts/ and src/ and stops there, so a
+// superseded id pasted into a PROGRAM was invisible to every gate in the repo —
+// which is exactly where the Bagwork drift sat, for 31 commits, in a constant
+// whose own comment pointed at this file.
+//
+// NO EXEMPTION LIST, DELIBERATELY. §D needs one because scripts/ and src/ hold
+// live-coupled surfaces that must name a deployed-but-superseded program (the
+// indexer's default, a backfill, audit evidence). A program crate has no such
+// surface: a `.rs` file under programs/ is compiled into bytecode, so every id
+// in it is build-coupled by definition and a prior id is never right — not even
+// in a comment. That is also why the two prior ids this pass removed are
+// described in prose in sigma-bagwork's constants.rs rather than quoted: an
+// exemption carved for explanatory text is the hole this section closes.
+console.log("\n── §I · no superseded program id anywhere under programs/ ──");
+
+/** DEX addresses this repo has used before the current one. Same provenance
+ *  rule as PRIOR_LAUNCHPAD_IDS: recorded so a regression is caught BY NAME
+ *  rather than only by a cross-pin mismatch.
+ *    3bEepHPc… the pre-vanity sigma-dex id, superseded by the mined vanity id
+ *              (…cESigma) that is live on devnet as of 2026-10-04. It is what
+ *              sigma-bagwork's DEX_PROGRAM_ID held while the branch sat behind. */
+const PRIOR_DEX_IDS = ["3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"];
+
+{
+  const SUPERSEDED = [...PRIOR_LAUNCHPAD_IDS, ...PRIOR_DEX_IDS];
+  const programFiles = walk("programs").filter((f) => f.endsWith(".rs") || f.endsWith(".toml"));
+  const stray: string[] = [];
+  for (const f of programFiles) {
+    read(f)
+      .split("\n")
+      .forEach((text, i) => {
+        const hit = SUPERSEDED.find((id) => text.includes(id));
+        if (hit) stray.push(`${f}:${i + 1}  ${hit}\n  ${text.trim().slice(0, 120)}`);
+      });
+  }
+  check(
+    stray.length === 0,
+    `swept ${programFiles.length} files under programs/ for ${SUPERSEDED.length} superseded ids`,
+    stray.join("\n") +
+      "\n\nEvery id in a program crate is build-coupled — it is compiled into the bytecode. " +
+      "Point it at the current declare_id. There is no exemption list here and there should not be: " +
+      "if you need to MENTION a superseded id, describe it without the base58, the way " +
+      "sigma-bagwork/src/constants.rs does."
+  );
+  // Non-vacuous on every run, for the same reason §E is: a sweep that only ever
+  // sees a clean tree carries no evidence it can fail.
+  const fixture = `pub const LAUNCHPAD_PROGRAM_ID: Pubkey = pubkey!("${PRIOR_LAUNCHPAD_IDS[4]}");`;
+  check(
+    SUPERSEDED.some((id) => fixture.includes(id)),
+    "and the sweep still fires on a known-bad line"
+  );
+}
+
+// ═══ §J · Bagwork's NON-ID cross-program constants ══════════════════════════
+// §H pins the Bagwork program ID across its readers. These are the OTHER facts
+// three programs restate about a Bagwork mint, and until now nothing read them.
+//
+// ── WHY AN ID GATE IS NOT ENOUGH HERE ──
+// sigma-launchpad pins its copies at COMPILE TIME: constants.rs const-asserts
+// BAGWORK_MAX_TAX_BPS == sigma_bagwork::constants::MAX_TAX_BPS and
+// BAGWORK_VAULT_SEED == sigma-bagwork's LAUNCHPAD_BAGWORK_VAULT_SEED, so a
+// drift there fails `cargo check`. sigma-dex CANNOT do that: it deliberately
+// does not depend on the sigma-bagwork crate — its guard reads the mint's
+// extension BYTES rather than the hook's types — so its BAGWORK_MAX_TAX_BPS
+// and BAGWORK_CONFIG_SEED are plain literals with no compiler holding them to
+// anything. That is the same shape as the id drift §H exists for, in a
+// constant the id gate does not look at.
+//
+// ── WHAT A DRIFT WOULD DO, AND WHEN YOU WOULD FIND OUT ──
+// The DEX's copies are load-bearing inside `is_bagwork_mint_shape`:
+//   • BAGWORK_MAX_TAX_BPS is the RATE PIN. Raised to 9_999 the guard would
+//     admit a 99.99% mint with a burned authority and a computable PDA — the
+//     exact admission the narrow predicate was written to refuse. Lowered, every
+//     Bagwork pool at the real ceiling stops being seedable.
+//   • BAGWORK_CONFIG_SEED derives the withdraw-withheld authority the guard
+//     requires. One character off and it derives an address no launch will ever
+//     have, so EVERY Bagwork graduation is refused MintHasTransferFee.
+// Both surface at `seed_pool` — graduation, one-shot, on a finalized market —
+// which is the longest possible gap between the edit and the symptom.
+console.log("\n── §J · Bagwork's tax ceiling and config seed agree across all three programs ──");
+{
+  const bwSrc = read("programs/sigma-bagwork/src/constants.rs");
+  const dexSrc = read("programs/sigma-dex/src/constants.rs");
+  const lpSrcJ = read("programs/sigma-launchpad/src/constants.rs");
+
+  const num = (src: string, name: string) =>
+    new RegExp(`pub const ${name}: u16 = ([0-9_]+);`).exec(src)?.[1]?.replace(/_/g, "") ?? null;
+  const seedOf = (src: string, name: string) =>
+    new RegExp(`pub const ${name}: &\\[u8\\] = b"([^"]*)"`).exec(src)?.[1] ?? null;
+
+  const bwMax = num(bwSrc, "MAX_TAX_BPS");
+  check(
+    bwMax !== null,
+    "sigma-bagwork MAX_TAX_BPS is readable",
+    "pub const MAX_TAX_BPS: u16 = …  not found in programs/sigma-bagwork/src/constants.rs"
+  );
+  if (bwMax !== null) console.log(`        bagwork MAX_TAX_BPS = ${bwMax}`);
+
+  const bwSeed = seedOf(bwSrc, "BAGWORK_SEED");
+  check(
+    bwSeed !== null,
+    "sigma-bagwork BAGWORK_SEED is readable",
+    'pub const BAGWORK_SEED: &[u8] = b"…"  not found in programs/sigma-bagwork/src/constants.rs'
+  );
+  if (bwSeed !== null) console.log(`        bagwork BAGWORK_SEED = "${bwSeed}"`);
+
+  const RESTATED: { file: string; what: string; got: string | null; want: string | null; why: string }[] = [
+    {
+      file: "programs/sigma-dex/src/constants.rs",
+      what: "sigma-dex BAGWORK_MAX_TAX_BPS",
+      got: num(dexSrc, "BAGWORK_MAX_TAX_BPS"),
+      want: bwMax,
+      why:
+        "this is the RATE PIN in is_bagwork_mint_shape and sigma-dex has no compile-time coupling to " +
+        "sigma-bagwork to hold it. Too high and the guard admits a mint whose tax the hook would refuse " +
+        "to create — including, at 9_999, the 99.99% mint the narrow predicate exists to keep out. " +
+        "Too low and every Bagwork pool at the real ceiling is refused at graduation.",
+    },
+    {
+      file: "programs/sigma-dex/src/constants.rs",
+      what: "sigma-dex BAGWORK_CONFIG_SEED",
+      got: seedOf(dexSrc, "BAGWORK_CONFIG_SEED"),
+      want: bwSeed,
+      why:
+        "the guard derives PDA([this seed, mint], BAGWORK_PROGRAM_ID) and requires the mint's " +
+        "withdraw-withheld authority to equal it. Drifted, it derives an address no launch has, so every " +
+        "Bagwork graduation is refused MintHasTransferFee — one-shot, on a finalized market.",
+    },
+    // The launchpad's copies are const-asserted in Rust, so a drift already
+    // fails the build. Read anyway: a gate that only watches two of the three
+    // readers would say "all three agree" on the strength of two.
+    {
+      file: "programs/sigma-launchpad/src/constants.rs",
+      what: "sigma-launchpad BAGWORK_MAX_TAX_BPS (also const-asserted in Rust)",
+      got: num(lpSrcJ, "BAGWORK_MAX_TAX_BPS"),
+      want: bwMax,
+      why:
+        "create_launch_bagwork refuses above this before the mint exists. A ceiling ABOVE the DEX's " +
+        "mints a token whose pool can never be seeded — bricked at graduation, long after the edit.",
+    },
+  ];
+  for (const r of RESTATED) {
+    check(
+      r.got !== null,
+      `${r.file} — ${r.what} is readable`,
+      "the constant was renamed or removed — this gate reads it by name"
+    );
+    if (r.got === null || r.want === null) continue;
+    check(
+      r.got === r.want,
+      `${r.file} — ${r.what} == sigma-bagwork's`,
+      `sigma-bagwork says ${r.want}, ${r.file} says ${r.got}\n\n${r.why}`
+    );
+  }
+
+  // Non-vacuous, for the same reason §E and §I carry fixtures: a comparison
+  // that has only ever seen equal values is no evidence it can fail.
+  check(
+    num("pub const BAGWORK_MAX_TAX_BPS: u16 = 9_999;", "BAGWORK_MAX_TAX_BPS") === "9999",
+    "and the reader still parses a drifted ceiling (9_999) rather than silently reading null"
+  );
+  check(
+    seedOf('pub const BAGWORK_CONFIG_SEED: &[u8] = b"bagwrok";', "BAGWORK_CONFIG_SEED") === "bagwrok",
+    "and the reader still parses a drifted seed rather than silently reading null"
+  );
+}
+
 console.log(
   failures === 0
-    ? "\nEvery restatement of the launchpad id agrees with declare_id, and every deriver still derives.\n"
+    ? "\nEvery restatement of the launchpad, Gold, DEX and Bagwork ids agrees with its declare_id, every deriver still derives, and Bagwork's tax ceiling and config seed agree across all three programs.\n"
     : `\n${failures} check(s) FAILED.\n`
 );
 process.exit(failures === 0 ? 0 : 1);

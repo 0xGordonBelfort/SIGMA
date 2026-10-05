@@ -468,7 +468,13 @@ async function main(): Promise<void> {
     const st = lpLib ? lpLib.slice(lpLib.indexOf("pub struct CreateLaunch<"), lpLib.indexOf("pub struct CreateLaunchMarketing<")) : "";
     check(st.length > 0 && !/gold/i.test(st), "CreateLaunch's accounts mention nothing Gold");
   }
-  check(!!read("scripts/test-localnet.sh")?.includes("sigma_paperhands sigma_gold)"), "scripts/test-localnet.sh PROGRAM_NAMES includes sigma_gold");
+  // ⚠️ THIS PINS THE TAIL OF THE ARRAY, SO APPENDING A PROGRAM MOVES IT. The
+  // Bagwork port appended `sigma_bagwork` after `sigma_gold`, which closed the
+  // paren this literal was matching and failed a gate that had nothing wrong
+  // with it. Whoever appends the next program updates this line in the same
+  // commit — the literal is deliberate (it pins the ORDER, not just
+  // membership), not an accident to be loosened into a regex.
+  check(!!read("scripts/test-localnet.sh")?.includes("sigma_paperhands sigma_gold sigma_bagwork)"), "scripts/test-localnet.sh PROGRAM_NAMES includes sigma_gold");
   check(!!read("scripts/verify-caller-accounts.ts")?.includes('"sigma_gold"'), "scripts/verify-caller-accounts.ts IDL_NAMES includes sigma_gold");
   // package.json is outside this gate's owner's set: reported, not failed,
   // with the exact line the orchestrator adds.

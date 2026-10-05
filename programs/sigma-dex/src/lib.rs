@@ -18,7 +18,9 @@ use anchor_spl::token_interface::{
     TransferChecked,
 };
 use anchor_spl::token_interface::spl_token_2022::extension::{
-    transfer_hook::TransferHook, BaseStateWithExtensions, ExtensionType, StateWithExtensions,
+    transfer_fee::{TransferFee, TransferFeeConfig},
+    transfer_hook::TransferHook,
+    BaseStateWithExtensions, ExtensionType, StateWithExtensions,
 };
 
 /// ── WHICH TOKEN-2022 MINTS MAY BACK A POOL ──────────────────────────────────
@@ -69,22 +71,87 @@ use anchor_spl::token_interface::spl_token_2022::extension::{
 /// creator leg can reflect pro-rata — so the pool's accounting is as exact as
 /// on a paper-hands mint. Two hooks are admitted now; everything else is
 /// refused exactly as before.
-fn reject_hazardous_mint_extensions(mint: &AccountInfo) -> Result<()> {
+///
+/// ── AND BAGWORK — THE FIRST FEE CONFIG EVER ADMITTED (BAGWORK_CONTRACT_SPEC.md §7) ──
+/// A Bagwork launch mint carries a transfer-FEE config by construction: the
+/// creator-set reflection tax IS the mechanism, not an attribute of it. So
+/// unlike paper-hands and Gold this is not another hook to allowlist — it is
+/// the one case the paragraph at the top of this docblock refused outright,
+/// and it is admitted only because every clause of that refusal is answered:
+///
+///   "A transfer fee means the vault receives less than the amount this
+///    program credits to `token_reserves`." — ANSWERED, and not by argument:
+///    `add_liquidity` and `swap`'s sell leg now MEASURE the vault across the
+///    inbound transfer and credit what ARRIVED, and the sell leg prices the
+///    fill on the arrived amount too. That change is not optional decoration
+///    around this one. Admitting a fee config without it is a guaranteed,
+///    repeatable drain — the curve would pay out SOL for tokens the vault
+///    never received, k would inflate on both sides, and the pool would end
+///    bricked with the last LP out paid nothing. The two changes ship
+///    together or neither ships.
+///   "A transfer hook can be installed or repointed AFTER a pool is live." —
+///    ANSWERED the same way it is for the other two: the hook authority is
+///    burned, asserted here and again by sigma_bagwork::initialize.
+///   And the hazard the fee config adds that no hook does — a rate that can be
+///    RAISED after the pool is live, or a live fee authority that could tax the
+///    pool's own transfers — cannot arise: `transfer_fee_config_authority` must
+///    be None, so `set_transfer_fee` is unreachable for the life of the mint,
+///    and `older`/`newer` are pinned to the same rate so there is no pending
+///    epoch window either.
+///
+/// THE ADMISSION IS DELIBERATELY NARROWER THAN THE BAGWORK BRANCH'S. That
+/// version checked the two authorities and nothing else, which admits a mint
+/// with a 100% fee; and the clause that looks like proof of a Bagwork launch
+/// — withdraw-withheld == PDA(["bagwork", mint]) — is derivable by anyone from
+/// any mint, with nobody having to call `initialize`. Four things are added:
+/// the rate is bounded by the literal `BAGWORK_MAX_TAX_BPS` (see the long note
+/// on that constant — it is the real security margin); `maximum_fee` is pinned
+/// at u64::MAX, so the tax stays proportional and can never degenerate into a
+/// flat skim that rounds small transfers to nothing; fee and hook are required
+/// TOGETHER, in both directions, as an EXACT extension set of two, so neither
+/// half is admitted alone and no third extension rides in beside them; and the
+/// whole admission is scoped to the POOL TOKEN mint.
+///
+/// WHY THAT LAST SCOPING MATTERS MORE THAN IT LOOKS. This one function guards
+/// two very different mints: `seed_pool`'s pool token, which only the
+/// launchpad's market PDA can bring here, and `init_pool_quote`'s QUOTE mint,
+/// which the launchpad itself documents as creator-supplied with no allowlist
+/// anywhere on the path. A widening that reached the quote side would let a
+/// creator point a pool at a quote asset that taxes the pool's own quote
+/// transfers. The quote mint keeps the absolute refusal it has today.
+///
+/// WHAT IS NOT WIDENED: the `_ => {}` arm. Permanent-delegate, pausable and
+/// scaled-ui-amount still pass on their own, per the founder's 2026-09-21
+/// decision at the top of this docblock — narrowing that would make the
+/// tokenized-equity class ungraduatable, which is the product decision this
+/// check has no business making. The exact-set clause above is scoped to the
+/// Bagwork admission, so it closes that arm for a FEE mint without touching
+/// what a plain or hooked mint may carry.
+fn reject_hazardous_mint_extensions(mint: &AccountInfo, is_pool_token_mint: bool) -> Result<()> {
     // A legacy SPL mint has no extension data by construction — nothing to read.
     if *mint.owner == anchor_spl::token::ID {
         return Ok(());
     }
     let data = mint.try_borrow_data()?;
     let state = StateWithExtensions::<anchor_spl::token_interface::spl_token_2022::state::Mint>::unpack(&data)?;
-    for ext in state.get_extension_types()? {
+    let exts = state.get_extension_types()?;
+    // Decided ONCE, before the loop, because it is a fact about the whole
+    // extension set and not about any single extension: checking it per-arm is
+    // how the branch's version ended up admitting each half on its own.
+    let bagwork = is_pool_token_mint && is_bagwork_mint_shape(&state, mint.key, &exts)?;
+    for ext in &exts {
         match ext {
-            ExtensionType::TransferFeeConfig => return Err(DexError::MintHasTransferFee.into()),
+            ExtensionType::TransferFeeConfig => {
+                if !bagwork {
+                    return Err(DexError::MintHasTransferFee.into());
+                }
+            }
             ExtensionType::TransferHook => {
                 let h = state.get_extension::<TransferHook>()?;
                 let program = Option::<Pubkey>::from(h.program_id);
                 let sigmas_own = (program == Some(PAPERHANDS_PROGRAM_ID) || program == Some(GOLD_PROGRAM_ID))
                     && Option::<Pubkey>::from(h.authority).is_none();
-                if !sigmas_own {
+                if !(sigmas_own || bagwork) {
                     return Err(DexError::MintHasTransferHook.into());
                 }
             }
@@ -92,6 +159,85 @@ fn reject_hazardous_mint_extensions(mint: &AccountInfo) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether `mint` carries EXACTLY the extension set a Bagwork launch mint
+/// carries, configured exactly the way `sigma_bagwork::initialize` demands.
+///
+/// Every clause mirrors one in that program's own `initialize` (its lib.rs,
+/// the `require!` on the mint), with ONE deliberate difference: it cannot
+/// check `bps == tax_bps` for a specific launch, because the DEX does not read
+/// `BagworkConfig` — it has no crate dependency on sigma-bagwork, for the same
+/// reason it has none on the launchpad or sigma-gold. So where the hook pins
+/// the rate to the launch's own figure, this pins it to the ceiling that
+/// figure is itself bounded by. Returns false — never an error — for every
+/// non-match, so the caller decides which error the shape earns.
+///
+/// THE AVAILABLE HARDENING, NOT TAKEN HERE. The rate could be pinned exactly
+/// rather than bounded, by requiring the real `BagworkConfig` in the
+/// instruction's remaining accounts and checking owner + discriminator +
+/// stored mint + `tax_bps` against the fee — which is precisely what
+/// `read_gold_config` does a few functions down, and it would also turn "this
+/// PDA address derives" into "this launch exists". It is not taken because it
+/// changes what `seed_pool` requires on the wire, and the launchpad's
+/// `migrate` CPI is the only caller that could supply it: a bigger, deployed-
+/// program-shaped change than the guard itself. Recorded as the next
+/// narrowing, not as a gap this version leaves open — the bound below holds
+/// without it.
+fn is_bagwork_mint_shape(
+    state: &StateWithExtensions<anchor_spl::token_interface::spl_token_2022::state::Mint>,
+    mint_key: &Pubkey,
+    exts: &[ExtensionType],
+) -> Result<bool> {
+    // EXACTLY these two, in either order. Not "contains" — an extra extension
+    // beside them is a shape this program has never seen and has not reasoned
+    // about, and a Bagwork mint never has one.
+    //
+    // ⚠️ A FORWARD CONSTRAINT WORTH KNOWING ABOUT, NOT A BUG. This makes the
+    // admitted shape brittle BY DESIGN: the day a Bagwork launch mint wants a
+    // MetadataPointer or TokenMetadata extension, every Bagwork pool stops
+    // being seedable until this list grows to match — loudly, at the
+    // graduation that is refused, not quietly in the arithmetic. That is the
+    // right direction for the trade to fail, but it means "add on-chain
+    // metadata to Bagwork mints" is a change to THIS function too.
+    if exts.len() != 2
+        || !exts.contains(&ExtensionType::TransferFeeConfig)
+        || !exts.contains(&ExtensionType::TransferHook)
+    {
+        return Ok(false);
+    }
+    let h = state.get_extension::<TransferHook>()?;
+    if Option::<Pubkey>::from(h.program_id) != Some(BAGWORK_PROGRAM_ID)
+        || Option::<Pubkey>::from(h.authority).is_some()
+    {
+        return Ok(false);
+    }
+    let f = state.get_extension::<TransferFeeConfig>()?;
+    // The rate can never be raised: with no config authority there is no
+    // signer for `set_transfer_fee`, for the life of the mint.
+    if Option::<Pubkey>::from(f.transfer_fee_config_authority).is_some() {
+        return Ok(false);
+    }
+    // The withheld tax is collectable only by the launch's own config PDA —
+    // never a wallet. Weak on its own (the address derives for any mint); it
+    // earns its place next to the rate bound, not instead of it.
+    let (config, _) =
+        Pubkey::find_program_address(&[BAGWORK_CONFIG_SEED, mint_key.as_ref()], &BAGWORK_PROGRAM_ID);
+    if Option::<Pubkey>::from(f.withdraw_withheld_authority) != Some(config) {
+        return Ok(false);
+    }
+    let shape_ok = |t: &TransferFee| {
+        u16::from(t.transfer_fee_basis_points) <= BAGWORK_MAX_TAX_BPS
+            && u64::from(t.maximum_fee) == u64::MAX
+    };
+    // BOTH epochs, pinned to the same rate. `get_epoch_fee` picks between them
+    // by epoch, so checking only one would leave a mint whose rate changes by
+    // itself at a future slot — the raise this whole arm exists to forbid,
+    // arriving without anybody signing anything.
+    Ok(shape_ok(&f.older_transfer_fee)
+        && shape_ok(&f.newer_transfer_fee)
+        && u16::from(f.older_transfer_fee.transfer_fee_basis_points)
+            == u16::from(f.newer_transfer_fee.transfer_fee_basis_points))
 }
 
 /* ── Gold (docs/TOKEN_CONTRACTS_SPEC.md §3) — APPENDED ────────────────────── */
@@ -603,7 +749,19 @@ pub mod sigma_dex {
                 sol_in,
             )?;
         }
-        // Token in: provider → pool token vault.
+        // ── TOKEN IN: MEASURED, NOT ASSUMED ──────────────────────────────
+        // Provider → pool token vault. A Bagwork mint withholds its tax on the
+        // way in, so the vault receives the NET of `token_in` — and this
+        // program's own guard docblock names crediting the requested amount as
+        // the "silent drain that no amount of disclosure fixes". So read the
+        // vault across the transfer and credit what ARRIVED.
+        //
+        // For every mint live today `received == token_in` to the unit (a plain
+        // or hook-only mint withholds nothing), so this is value-identical on
+        // the whole deployed surface — one extra account read, one `reload`,
+        // and the same numbers. It is the fee mints that do not exist yet which
+        // need it, and the guard will not admit one until it does.
+        let vault_before = ctx.accounts.pool_token.amount;
         transfer_pool_token(
             &ctx.accounts.token_program.to_account_info(),
             ctx.accounts.user_token.to_account_info(),
@@ -615,6 +773,28 @@ pub mod sigma_dex {
             ctx.accounts.token_mint.decimals,
             &[],
         )?;
+        ctx.accounts.pool_token.reload()?;
+        let received = ctx
+            .accounts
+            .pool_token
+            .amount
+            .checked_sub(vault_before)
+            .ok_or(DexError::MathOverflow)?;
+        require!(received > 0, DexError::ZeroAmount);
+        // The LP share is what the deposit actually bought. Recomputed only
+        // when the two differ, so the plain-mint path runs the identical
+        // arithmetic it always has and cannot pick up a rounding difference
+        // from being routed through the same expression twice. `min_lp_out` is
+        // re-asserted on the new figure: a taxed deposit buys less LP than the
+        // quote implied, and the provider's slippage bound is the right place
+        // for them to say how much less is acceptable.
+        let lp_out = if received == token_in {
+            lp_out
+        } else {
+            let lp = math::lp_to_mint(sol_in, received, sol_res, token_res, lp_supply, MIN_LIQUIDITY_LOCK)?;
+            require!(lp > 0 && lp >= min_lp_out, DexError::SlippageExceeded);
+            lp
+        };
         // LP out: mint to provider (signed by pool).
         let mint_key = ctx.accounts.token_mint.key();
         let pool_seeds: &[&[u8]] = &[POOL_SEED, mint_key.as_ref(), &[ctx.accounts.pool.bump]];
@@ -633,7 +813,10 @@ pub mod sigma_dex {
 
         let p = &mut ctx.accounts.pool;
         p.sol_reserves = p.sol_reserves.checked_add(sol_in).ok_or(DexError::MathOverflow)?;
-        p.token_reserves = p.token_reserves.checked_add(token_in).ok_or(DexError::MathOverflow)?;
+        // `received`, never `token_in` — the reserve must equal what the vault
+        // can actually pay out. This is the line the guard docblock's "silent
+        // drain" paragraph is about.
+        p.token_reserves = p.token_reserves.checked_add(received).ok_or(DexError::MathOverflow)?;
         // On first deposit, also account the permanently-locked minimum.
         // (checked_add for consistency with the rest of the module — not
         // reachable today since lp_out + lock reconstructs to <= u64::MAX, but
@@ -649,7 +832,15 @@ pub mod sigma_dex {
             provider: ctx.accounts.user.key(),
             is_add: true,
             sol_amount: sol_in,
-            token_amount: token_in,
+            // `received`, to stay consistent with the two fields beside it:
+            // `lp_amount` and `lp_supply` are derived from what arrived, so
+            // reporting the requested amount here would make the event
+            // internally inconsistent and an indexer reconstructing reserves
+            // from the event stream would drift by exactly the tax. Identical
+            // to `token_in` on every mint that exists today. `seed_pool`'s
+            // LiquidityChanged already reports the measured vault balance, so
+            // this is the same convention, not a new one.
+            token_amount: received,
             lp_amount: lp_out,
             lp_supply: p.lp_supply,
         });
@@ -1015,16 +1206,27 @@ pub mod sigma_dex {
             (out, fees, amount_in.checked_sub(gold_waived).ok_or(DexError::MathOverflow)?)
         } else {
             // ── SELL: fee skimmed from the output SOL ──
-            let out_gross = math::swap_out(token_res, sol_res, amount_in, 0)?;
-            require!(out_gross > 0, DexError::ZeroOutput); // reject 0-output (dust / min_out=0)
-            require!(out_gross < sol_res, DexError::SlippageExceeded);
-            let mut fees = compute_fees(out_gross, &split, has_creator, referrer_kind)?;
-            fold_sub_rent_fees(&mut fees, creator_lamports, referrer_lamports, rent_min)?;
-            let trader_net = out_gross.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
-            require!(trader_net >= min_out, DexError::SlippageExceeded);
-
-            // token in: user → pool vault. On a hooked mint the paper-hands
-            // check runs inside this transfer, before any lamport leaves the pool.
+            //
+            // ⚠️ MOVE THE TOKENS FIRST, THEN PRICE WHAT ARRIVED. The transfer
+            // used to happen after the curve had already quoted `amount_in`
+            // and the slippage bound had passed. On a taxed mint that order is
+            // the drain itself, and twice over: the pool would credit a reserve
+            // it never received AND pay the seller for tokens that never came,
+            // so lamports leave faster than tokens arrive on every sale. It
+            // compounds — k inflates, the quoted price falls, and a sell/buy
+            // loop extracts against a vault that cannot cover its own reserve
+            // until `pool_token.amount < out` bricks every buy and every
+            // withdrawal, with the first LPs out paid in full and the last paid
+            // nothing. Measuring is what turns the admitted fee config from a
+            // vulnerability into an accounting detail.
+            //
+            // Reordering costs nothing anywhere else: a slippage or zero-output
+            // failure below now reverts a transaction that had moved tokens,
+            // and a revert unwinds that CPI exactly as it unwinds everything
+            // else. It also strengthens the note that was already here — the
+            // hook's refusal now lands before the curve has committed to a
+            // price, not merely before the lamports move.
+            let vault_before = ctx.accounts.pool_token.amount;
             transfer_pool_token(
                 &ctx.accounts.token_program.to_account_info(),
                 ctx.accounts.user_token.to_account_info(),
@@ -1036,6 +1238,26 @@ pub mod sigma_dex {
                 ctx.accounts.token_mint.decimals,
                 &[],
             )?;
+            ctx.accounts.pool_token.reload()?;
+            let received = ctx
+                .accounts
+                .pool_token
+                .amount
+                .checked_sub(vault_before)
+                .ok_or(DexError::MathOverflow)?;
+            // A mint that delivers nothing at all gets no fill. Dust that
+            // rounds entirely into the tax is a zero-output sale, not a free
+            // one, and `swap_out(…, 0, …)` would quote 0 and trip ZeroOutput
+            // below anyway — this just names the cause.
+            require!(received > 0, DexError::ZeroAmount);
+
+            let out_gross = math::swap_out(token_res, sol_res, received, 0)?;
+            require!(out_gross > 0, DexError::ZeroOutput); // reject 0-output (dust / min_out=0)
+            require!(out_gross < sol_res, DexError::SlippageExceeded);
+            let mut fees = compute_fees(out_gross, &split, has_creator, referrer_kind)?;
+            fold_sub_rent_fees(&mut fees, creator_lamports, referrer_lamports, rent_min)?;
+            let trader_net = out_gross.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
+            require!(trader_net >= min_out, DexError::SlippageExceeded);
             // Gold, in the hour: the creator's OWN leg is paid OUT with the
             // proceeds — the seller receives trader_net + that leg, and nobody
             // else receives it. Decided before the trader's payout so it is one
@@ -1079,9 +1301,19 @@ pub mod sigma_dex {
             // the total leaving the pool is unchanged.
             let sol_out = out_gross.checked_sub(fees.lp).ok_or(DexError::MathOverflow)?;
             let p = &mut ctx.accounts.pool;
-            p.token_reserves = p.token_reserves.checked_add(amount_in).ok_or(DexError::MathOverflow)?;
+            // `received`, which is also what the fill above was priced on — so
+            // the reserve and the price agree with the vault, which is the
+            // whole property. The sentence that used to sit here said "tokens
+            // in are exactly what the seller moved; nothing to net", and that
+            // was true of every mint the guard admitted at the time. It stops
+            // being true the moment a fee config is admitted, so it is gone.
+            p.token_reserves = p.token_reserves.checked_add(received).ok_or(DexError::MathOverflow)?;
             p.sol_reserves = p.sol_reserves.checked_sub(sol_out).ok_or(DexError::MathOverflow)?;
-            // Tokens in are exactly what the seller moved; nothing to net.
+            // The event's `amount_in` stays `amount_in`: the trader really did
+            // move that many tokens out of their wallet, the tax was withheld
+            // in transit, and this field is documented just below as what the
+            // trader MOVED. `received` is what the POOL gained — a different
+            // quantity, and the one the reserve above is credited with.
             (trader_net.checked_add(gold_waived).ok_or(DexError::MathOverflow)?, fees, amount_in)
         };
 
@@ -1157,7 +1389,12 @@ pub mod sigma_dex {
         // TransferFee, TransferHook, PermanentDelegate or Pausable is an
         // authority — they all pass both. `reject_hazardous_mint_extensions` is
         // the replacement, and it runs first.
-        reject_hazardous_mint_extensions(&ctx.accounts.token_mint.to_account_info())?;
+        // `true` — this is the POOL TOKEN mint, the one side where the Bagwork
+        // fee-config shape is admitted. It can only arrive here through the
+        // launchpad's market PDA (the `authority` constraint below), and the
+        // measured reserve writes in `add_liquidity` and `swap` are what make
+        // a taxed mint safe to hold.
+        reject_hazardous_mint_extensions(&ctx.accounts.token_mint.to_account_info(), true)?;
         require!(
             ctx.accounts.token_mint.mint_authority.is_none(),
             DexError::MintAuthorityNotRevoked
@@ -1302,7 +1539,15 @@ pub mod sigma_dex {
             p.lp_supply == 0 && p.sol_reserves == 0 && p.token_reserves == 0,
             DexError::PoolNotEmpty
         );
-        reject_hazardous_mint_extensions(&ctx.accounts.quote_mint.to_account_info())?;
+        // `false` — the QUOTE mint, and the Bagwork fee-config admission does
+        // NOT reach it. A transfer fee stays refused here absolutely, exactly
+        // as it was before Bagwork existed. The quote asset is creator-chosen
+        // with no allowlist on any path (the launchpad says so in its own
+        // `reject_hazardous_quote_mint`, which also refuses a fee config
+        // outright), so a mint admitted here could tax the pool's own quote
+        // transfers — and the measured reserve writes that make a taxed POOL
+        // TOKEN safe cover the token legs only, not the quote vault.
+        reject_hazardous_mint_extensions(&ctx.accounts.quote_mint.to_account_info(), false)?;
 
         let q = &mut ctx.accounts.pool_quote;
         q.token_mint = ctx.accounts.token_mint.key();
@@ -2525,7 +2770,10 @@ mod tests {
     use anchor_lang::solana_program::{program_option::COption, program_pack::Pack};
     use anchor_spl::token_interface::spl_token_2022::{
         self,
-        extension::{transfer_fee::TransferFeeConfig, BaseStateWithExtensionsMut, StateWithExtensionsMut},
+        extension::{
+            permanent_delegate::PermanentDelegate, transfer_fee::TransferFeeConfig,
+            BaseStateWithExtensionsMut, StateWithExtensionsMut,
+        },
         state::Mint as Mint2022,
     };
 
@@ -2539,9 +2787,57 @@ mod tests {
         }
     }
 
-    /// A Token-2022 mint with exactly `exts`; `hook` fills the TransferHook
-    /// as (program, authority).
+    /// The fields of a `TransferFeeConfig` the fixture can build, in the order
+    /// the guard reads them: (config authority, withdraw-withheld authority,
+    /// older (bps, maximum_fee), newer (bps, maximum_fee)).
+    ///
+    /// ⚠️ THIS PARAMETER IS WHY THE FEE TESTS BELOW ARE NEW RATHER THAN EDITED.
+    /// `mint_buf` used to build a fee config with a bare
+    /// `init_extension::<TransferFeeConfig>(true)` and no fields at all, which
+    /// zeroes every byte — both authorities None, both rates 0, both maximums
+    /// 0. Against the widened guard that mint is STILL refused (a zero
+    /// withdraw authority is not the Bagwork config PDA), so the old
+    /// `guard_refuses_transfer_fee` would have stayed green while proving
+    /// nothing about the admission it was supposed to be guarding: the fixture
+    /// could not express the admitted shape, so no test could have failed if
+    /// the shape check were deleted outright. A green test that cannot go red
+    /// is the failure mode the whole block below exists to close.
+    #[derive(Clone, Copy)]
+    struct Fee {
+        config_authority: Option<Pubkey>,
+        withdraw_authority: Option<Pubkey>,
+        older: (u16, u64),
+        newer: (u16, u64),
+    }
+
+    /// Exactly the fee config a Bagwork launch mint for `mint` carries: both
+    /// authorities as `sigma_bagwork::initialize` demands, `maximum_fee`
+    /// uncapped, and one rate on both epochs.
+    fn bagwork_fee(mint: &Pubkey, bps: u16) -> Fee {
+        let (config, _) =
+            Pubkey::find_program_address(&[BAGWORK_CONFIG_SEED, mint.as_ref()], &BAGWORK_PROGRAM_ID);
+        Fee {
+            config_authority: None,
+            withdraw_authority: Some(config),
+            older: (bps, u64::MAX),
+            newer: (bps, u64::MAX),
+        }
+    }
+
+    /// A Token-2022 mint with exactly `exts`; `hook` fills the TransferHook as
+    /// (program, authority) and nothing fills the TransferFeeConfig, so it is
+    /// all zeroes — the fixture every test above the Bagwork block uses, and
+    /// the shape it has always built.
     fn mint_buf(exts: &[ExtensionType], hook: Option<(Pubkey, Option<Pubkey>)>) -> Vec<u8> {
+        mint_buf_with_fee(exts, hook, None)
+    }
+
+    /// The same, with the TransferFeeConfig's fields spelled out.
+    fn mint_buf_with_fee(
+        exts: &[ExtensionType],
+        hook: Option<(Pubkey, Option<Pubkey>)>,
+        fee: Option<Fee>,
+    ) -> Vec<u8> {
         let len = ExtensionType::try_calculate_account_len::<Mint2022>(exts).unwrap();
         let mut buf = vec![0u8; len];
         {
@@ -2555,7 +2851,30 @@ mod tests {
                         h.authority = auth.try_into().unwrap();
                     }
                     ExtensionType::TransferFeeConfig => {
-                        st.init_extension::<TransferFeeConfig>(true).unwrap();
+                        let f = st.init_extension::<TransferFeeConfig>(true).unwrap();
+                        // `None` keeps the all-zero config the fixture built
+                        // before this parameter existed, so the pre-Bagwork
+                        // callers below are unchanged in meaning.
+                        if let Some(spec) = fee {
+                            f.transfer_fee_config_authority =
+                                spec.config_authority.try_into().unwrap();
+                            f.withdraw_withheld_authority =
+                                spec.withdraw_authority.try_into().unwrap();
+                            f.older_transfer_fee.transfer_fee_basis_points = spec.older.0.into();
+                            f.older_transfer_fee.maximum_fee = spec.older.1.into();
+                            f.newer_transfer_fee.transfer_fee_basis_points = spec.newer.0.into();
+                            f.newer_transfer_fee.maximum_fee = spec.newer.1.into();
+                        }
+                    }
+                    // Built only so the exact-extension-set clause can be
+                    // falsified: it is an extension the guard's `_ => {}` arm
+                    // admits on its own and must keep admitting (the founder's
+                    // 2026-09-21 decision — STRCx carries it), which makes it
+                    // the right third extension to try smuggling in beside the
+                    // Bagwork pair. Its delegate is left zeroed; no clause of
+                    // the guard reads it.
+                    ExtensionType::PermanentDelegate => {
+                        st.init_extension::<PermanentDelegate>(true).unwrap();
                     }
                     other => unreachable!("not built here: {other:?}"),
                 }
@@ -2567,11 +2886,25 @@ mod tests {
         buf
     }
 
-    fn guard(owner: &Pubkey, buf: &mut [u8]) -> Result<()> {
-        let key = Pubkey::new_unique();
+    /// The POOL TOKEN path — `seed_pool`'s call, the one side the Bagwork
+    /// fee-config shape is admitted on. Takes the mint's own key because the
+    /// admitted shape is keyed to it (the withdraw authority is a PDA of it),
+    /// which is exactly why `guard` cannot keep inventing a fresh key.
+    fn guard_at(owner: &Pubkey, key: &Pubkey, buf: &mut [u8]) -> Result<()> {
         let mut lamports = 1u64;
-        let ai = AccountInfo::new(&key, false, false, &mut lamports, buf, owner, false, 0);
-        reject_hazardous_mint_extensions(&ai)
+        let ai = AccountInfo::new(key, false, false, &mut lamports, buf, owner, false, 0);
+        reject_hazardous_mint_extensions(&ai, true)
+    }
+
+    fn guard(owner: &Pubkey, buf: &mut [u8]) -> Result<()> {
+        guard_at(owner, &Pubkey::new_unique(), buf)
+    }
+
+    /// The QUOTE path — `init_pool_quote`'s call, where nothing was widened.
+    fn guard_quote(owner: &Pubkey, key: &Pubkey, buf: &mut [u8]) -> Result<()> {
+        let mut lamports = 1u64;
+        let ai = AccountInfo::new(key, false, false, &mut lamports, buf, owner, false, 0);
+        reject_hazardous_mint_extensions(&ai, false)
     }
 
     fn code(r: Result<()>) -> Option<u32> {
@@ -2619,10 +2952,320 @@ mod tests {
         assert_eq!(code(guard(&spl_token_2022::ID, &mut b)), Some(HOOK));
     }
 
+    /// A fee config ON ITS OWN is still refused, whatever its fields say —
+    /// the admission pairs it with the Bagwork hook, so no fee mint is
+    /// admitted without one. Three shapes, one verdict: the all-zero config
+    /// this test checked before Bagwork existed, a conforming Bagwork fee
+    /// config with no hook beside it, and a config pointed at a wallet.
     #[test]
     fn guard_refuses_transfer_fee() {
-        let mut b = mint_buf(&[ExtensionType::TransferFeeConfig], None);
-        assert_eq!(code(guard(&spl_token_2022::ID, &mut b)), Some(FEE));
+        let mint = Pubkey::new_unique();
+        let mut zeroed = mint_buf(&[ExtensionType::TransferFeeConfig], None);
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut zeroed)),
+            Some(FEE),
+            "a fee config with every field zeroed is not a Bagwork mint"
+        );
+        let mut unpaired = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig],
+            None,
+            Some(bagwork_fee(&mint, 300)),
+        );
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut unpaired)),
+            Some(FEE),
+            "Bagwork's exact fee config, but no Bagwork hook to make it one — \
+             the tax would be withheld and nothing would account for it"
+        );
+        let mut to_a_wallet = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig],
+            None,
+            Some(Fee {
+                config_authority: None,
+                withdraw_authority: Some(Pubkey::new_unique()),
+                older: (100, u64::MAX),
+                newer: (100, u64::MAX),
+            }),
+        );
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut to_a_wallet)),
+            Some(FEE)
+        );
+    }
+
+    /* ── Bagwork (BAGWORK_CONTRACT_SPEC.md §7): the third admitted hook, and
+     *    the FIRST transfer-fee config this guard has ever admitted.
+     *
+     *    The one admission and nine refusals below are the whole predicate.
+     *    Every refusal names the single clause it removes from the admitted
+     *    shape, so deleting any clause of `is_bagwork_mint_shape` turns
+     *    exactly one of them red — which is the property the old
+     *    `guard_refuses_transfer_fee` could not have, since its fixture could
+     *    not build an admitted mint in the first place. ───────────────────── */
+
+    /// The shape, admitted. Three rates: the ceiling, a middling one, and
+    /// zero — a Bagwork launch may set no tax at all, and a 0 bps fee config
+    /// is still a fee config the guard has to decide about.
+    #[test]
+    fn guard_admits_the_bagwork_shape() {
+        for bps in [BAGWORK_MAX_TAX_BPS, 100, 0] {
+            let mint = Pubkey::new_unique();
+            let mut b = mint_buf_with_fee(
+                &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+                Some((BAGWORK_PROGRAM_ID, None)),
+                Some(bagwork_fee(&mint, bps)),
+            );
+            assert!(
+                guard_at(&spl_token_2022::ID, &mint, &mut b).is_ok(),
+                "Sigma's own hook and Sigma's own fee, both unrepointable, at {bps} bps"
+            );
+        }
+    }
+
+    /// Order-independence: Token-2022 stores extensions in the order they were
+    /// initialized, and a mint built hook-first is the same mint. `exts.len()
+    /// == 2` plus two `contains` is what makes this hold; an implementation
+    /// that pattern-matched positionally would pass the test above and fail
+    /// here.
+    #[test]
+    fn guard_admits_the_bagwork_shape_with_the_extensions_in_either_order() {
+        let mint = Pubkey::new_unique();
+        let mut b = mint_buf_with_fee(
+            &[ExtensionType::TransferHook, ExtensionType::TransferFeeConfig],
+            Some((BAGWORK_PROGRAM_ID, None)),
+            Some(bagwork_fee(&mint, 250)),
+        );
+        assert!(guard_at(&spl_token_2022::ID, &mint, &mut b).is_ok());
+    }
+
+    /// A LIVE fee authority — the vulnerability the admission would be if this
+    /// clause were missing. `set_transfer_fee` would have a signer, so the
+    /// rate could be raised after the pool was live and the pool's own
+    /// transfers taxed at the new rate.
+    #[test]
+    fn guard_refuses_a_bagwork_mint_whose_fee_authority_is_live() {
+        let mint = Pubkey::new_unique();
+        let mut fee = bagwork_fee(&mint, 300);
+        fee.config_authority = Some(Pubkey::new_unique());
+        let mut b = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((BAGWORK_PROGRAM_ID, None)),
+            Some(fee),
+        );
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut b)),
+            Some(FEE),
+            "a rate that can be raised later is the hazard, whoever holds the pen"
+        );
+    }
+
+    /// The rate, bounded. 301 bps is one step over sigma-bagwork's own
+    /// `MAX_TAX_BPS`, and 10_000 is the shape the Bagwork branch's guard would
+    /// have admitted: a 100% tax, with both authorities exactly as the spec
+    /// wants them.
+    #[test]
+    fn guard_refuses_a_bagwork_mint_whose_rate_is_above_the_ceiling() {
+        for bps in [BAGWORK_MAX_TAX_BPS + 1, 1_000, 10_000] {
+            let mint = Pubkey::new_unique();
+            let mut b = mint_buf_with_fee(
+                &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+                Some((BAGWORK_PROGRAM_ID, None)),
+                Some(bagwork_fee(&mint, bps)),
+            );
+            assert_eq!(
+                code(guard_at(&spl_token_2022::ID, &mint, &mut b)),
+                Some(FEE),
+                "{bps} bps is past the ceiling sigma-bagwork itself enforces"
+            );
+        }
+    }
+
+    /// The two epochs, pinned equal. `get_epoch_fee` picks between them by
+    /// epoch, so a mint with different rates on older and newer raises its own
+    /// tax at a future slot with nobody signing anything — the same hazard as
+    /// a live authority, arriving by the clock instead.
+    #[test]
+    fn guard_refuses_a_bagwork_mint_whose_two_epochs_disagree() {
+        let mint = Pubkey::new_unique();
+        let mut fee = bagwork_fee(&mint, 100);
+        fee.newer = (300, u64::MAX);
+        let mut b = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((BAGWORK_PROGRAM_ID, None)),
+            Some(fee),
+        );
+        assert_eq!(code(guard_at(&spl_token_2022::ID, &mint, &mut b)), Some(FEE));
+    }
+
+    /// `maximum_fee` uncapped. A capped maximum makes the tax a flat skim
+    /// above the cap instead of a proportional rate, which is not the
+    /// mechanism sigma-bagwork's `initialize` accepts and not what the
+    /// accumulator's arithmetic assumes.
+    #[test]
+    fn guard_refuses_a_bagwork_mint_whose_maximum_fee_is_capped() {
+        let mint = Pubkey::new_unique();
+        let mut fee = bagwork_fee(&mint, 100);
+        fee.older = (100, 1_000_000);
+        fee.newer = (100, 1_000_000);
+        let mut b = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((BAGWORK_PROGRAM_ID, None)),
+            Some(fee),
+        );
+        assert_eq!(code(guard_at(&spl_token_2022::ID, &mint, &mut b)), Some(FEE));
+    }
+
+    /// The withheld tax must be collectable only by the launch's own config
+    /// PDA. Two misses: a wallet, and the RIGHT PDA derived for a DIFFERENT
+    /// mint — which is the one a copy-paste launch script would produce.
+    #[test]
+    fn guard_refuses_a_bagwork_mint_whose_withdraw_authority_is_wrong() {
+        let mint = Pubkey::new_unique();
+        let mut to_wallet = bagwork_fee(&mint, 100);
+        to_wallet.withdraw_authority = Some(Pubkey::new_unique());
+        let mut b = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((BAGWORK_PROGRAM_ID, None)),
+            Some(to_wallet),
+        );
+        assert_eq!(code(guard_at(&spl_token_2022::ID, &mint, &mut b)), Some(FEE));
+
+        let other = bagwork_fee(&Pubkey::new_unique(), 100);
+        let mut b = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((BAGWORK_PROGRAM_ID, None)),
+            Some(other),
+        );
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut b)),
+            Some(FEE),
+            "another launch's config PDA collects nothing for this one"
+        );
+    }
+
+    /// The hook half of the pair: Bagwork's fee config with a live hook
+    /// authority, and with somebody else's hook program.
+    #[test]
+    fn guard_refuses_a_bagwork_fee_config_behind_the_wrong_hook() {
+        let mint = Pubkey::new_unique();
+        let mut live = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((BAGWORK_PROGRAM_ID, Some(Pubkey::new_unique()))),
+            Some(bagwork_fee(&mint, 100)),
+        );
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut live)),
+            Some(FEE),
+            "a repointable hook unmakes the pair, and the fee arm is reached first"
+        );
+        let mut foreign = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((Pubkey::new_unique(), None)),
+            Some(bagwork_fee(&mint, 100)),
+        );
+        assert_eq!(code(guard_at(&spl_token_2022::ID, &mint, &mut foreign)), Some(FEE));
+    }
+
+    /// The Bagwork HOOK on its own, with no fee config: refused. Pairing runs
+    /// in both directions. sigma-bagwork's accumulator is funded by the
+    /// withheld tax, so a hooked mint with no fee is a hook that will refuse
+    /// and throttle transfers while crediting reflections nothing ever funds.
+    #[test]
+    fn guard_refuses_the_bagwork_hook_without_its_fee_config() {
+        let mint = Pubkey::new_unique();
+        let mut b = mint_buf(&[ExtensionType::TransferHook], Some((BAGWORK_PROGRAM_ID, None)));
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut b)),
+            Some(HOOK),
+            "paper-hands and Gold are admitted alone; Bagwork is not"
+        );
+    }
+
+    /// THE QUOTE PATH IS NOT WIDENED. The same mint the admission test above
+    /// accepts as a pool token is refused as a quote asset — the quote mint is
+    /// creator-chosen with no allowlist, and the measured reserve writes that
+    /// make a taxed pool token safe cover the token legs, not the quote vault.
+    #[test]
+    fn guard_refuses_the_bagwork_shape_on_the_quote_mint() {
+        let mint = Pubkey::new_unique();
+        let exts = [ExtensionType::TransferFeeConfig, ExtensionType::TransferHook];
+        let hook = Some((BAGWORK_PROGRAM_ID, None));
+        let fee = Some(bagwork_fee(&mint, 100));
+        let mut as_pool_token = mint_buf_with_fee(&exts, hook, fee);
+        assert!(guard_at(&spl_token_2022::ID, &mint, &mut as_pool_token).is_ok());
+        let mut as_quote = mint_buf_with_fee(&exts, hook, fee);
+        assert_eq!(
+            code(guard_quote(&spl_token_2022::ID, &mint, &mut as_quote)),
+            Some(FEE),
+            "admitted as a pool token, refused as a quote asset — the same bytes"
+        );
+    }
+
+    /// EXACTLY two extensions. A third one beside the admitted pair is a mint
+    /// this program has never reasoned about, and a Bagwork mint never has
+    /// one. `PermanentDelegate` is the sharpest case available: it is admitted
+    /// on its own (asserted below, so this test cannot be read as narrowing
+    /// it), and a permanent delegate can move the pool's tokens out of the
+    /// pool's own vault — which the measured reserve writes do NOT see, since
+    /// they only bracket this program's own transfers.
+    #[test]
+    fn guard_refuses_the_bagwork_shape_with_a_third_extension() {
+        let mint = Pubkey::new_unique();
+        let mut b = mint_buf_with_fee(
+            &[
+                ExtensionType::TransferFeeConfig,
+                ExtensionType::TransferHook,
+                ExtensionType::PermanentDelegate,
+            ],
+            Some((BAGWORK_PROGRAM_ID, None)),
+            Some(bagwork_fee(&mint, 100)),
+        );
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut b)),
+            Some(FEE),
+            "the pair is admitted as a set of two, not as two things that are present"
+        );
+    }
+
+    /// The `_ => {}` arm is UNCHANGED, which the test above must not be
+    /// allowed to obscure. Permanent-delegate on its own still passes, on both
+    /// paths — the founder's 2026-09-21 decision, and the reason the
+    /// tokenized-equity class (STRCx carries permanent-delegate and pausable)
+    /// can graduate and be quoted against at all. The exact-set clause is
+    /// scoped to the Bagwork admission and reaches nothing else.
+    #[test]
+    fn widening_for_bagwork_did_not_narrow_the_permissive_arm() {
+        let mint = Pubkey::new_unique();
+        let mut b = mint_buf(&[ExtensionType::PermanentDelegate], None);
+        assert!(guard_at(&spl_token_2022::ID, &mint, &mut b).is_ok());
+        let mut q = mint_buf(&[ExtensionType::PermanentDelegate], None);
+        assert!(
+            guard_quote(&spl_token_2022::ID, &mint, &mut q).is_ok(),
+            "a stock-paired quote asset is still quotable"
+        );
+    }
+
+    /// The marketing and Gold hooks keep working on BOTH paths, which is the
+    /// regression the Bagwork branch's own guard would have shipped: its hook
+    /// arm admitted Bagwork and nothing else, so every paper-hands and every
+    /// sigma-gold mint — both live on devnet — would have been refused
+    /// `MintHasTransferHook` on `seed_pool`, a one-shot path, with the market
+    /// already finalized.
+    #[test]
+    fn widening_for_bagwork_did_not_un_admit_paperhands_or_gold() {
+        for pid in [PAPERHANDS_PROGRAM_ID, GOLD_PROGRAM_ID] {
+            let mint = Pubkey::new_unique();
+            let mut b = mint_buf(&[ExtensionType::TransferHook], Some((pid, None)));
+            assert!(
+                guard_at(&spl_token_2022::ID, &mint, &mut b).is_ok(),
+                "{pid} is still admitted as a pool token"
+            );
+            let mut q = mint_buf(&[ExtensionType::TransferHook], Some((pid, None)));
+            assert!(
+                guard_quote(&spl_token_2022::ID, &mint, &mut q).is_ok(),
+                "{pid} is still admitted as a quote mint"
+            );
+        }
     }
 
     /* ── Gold (spec §3): the second admitted hook, and the pieces the DEX

@@ -59,6 +59,28 @@ interface ISigmaGoldLaunch {
     function setPool(address pool_) external;
 }
 
+/// Deploys Bagwork launch tokens (BAGWORK_CONTRACT_SPEC.md). Behind an
+/// interface for the same reason the Big Red and Gold factories are: the
+/// token's creation bytecode must not ride inside the contract every trade
+/// touches.
+interface ISigmaBagworkFactory {
+    function create(
+        string calldata name,
+        string calldata symbol,
+        uint256 totalSupply,
+        address creator,
+        uint16 taxBps
+    ) external returns (address);
+}
+
+/// The two one-shot introductions a Bagwork token takes from its venue (spec
+/// §4.5, reading A9): the venue's reserves and its buyback vault are
+/// counterparties, not holders, and the token has to be told which they are.
+interface ISigmaBagworkToken {
+    function setPool(address pool) external;
+    function setBigRed(address bigRed) external;
+}
+
 /// @title SigmaBondingCurve
 /// @notice The EVM twin of `programs/sigma-launchpad` (Solana). One contract
 ///         holds many markets, exactly as the Solana program holds many Market
@@ -369,6 +391,39 @@ contract SigmaBondingCurve {
     /// `isGold(token)` is its own getter.
     mapping(address => bool) public isGold;
 
+    // ── Bagwork (BAGWORK_CONTRACT_SPEC.md) ──────────────────────────────────
+    /// @notice Deploys Bagwork launch tokens for `createBagworkLaunch`. Venue
+    ///         plumbing, set by the authority like `treasury`: it decides which
+    ///         token bytecode FUTURE Bagwork launches get and nothing about a
+    ///         token already created, whose rules are immutable.
+    ///
+    /// ⚠️ UNLIKE `goldFactory`, THIS IS RE-POINTABLE, and `setBagworkConfig`
+    /// deliberately has no AlreadySet guard. It is written together with
+    /// `quoteUsdPool`, which every live Bagwork token reads on every walled
+    /// outflow — a one-shot write would make the stable pool unrotatable and
+    /// strand every existing launch's dollar read the day that pool is retired.
+    /// The two cannot be split into a one-shot factory and a rotatable pool
+    /// without letting a caller rotate one while leaving the other stale, so
+    /// they move as a pair.
+    address public bagworkFactory;
+
+    /// @notice The venue's own dollar-stable pool — a SigmaPool whose `token`
+    ///         is the dollar stable — read LIVE by every Bagwork token to value
+    ///         a bag against the $1,000 floor (spec §4.6). No external oracle.
+    ///         Read live rather than pinned per token so that retiring a stable
+    ///         or moving to a deeper pool re-points every token's dollar read
+    ///         at once instead of stranding old launches on a dead pool.
+    address public quoteUsdPool;
+
+    /// @notice Which markets are Bagwork launches — the tokens `_migrateInto`
+    ///         must introduce the pool to BEFORE the seed moves (A9).
+    ///
+    /// A mapping rather than a `Market` field for exactly the reason recorded
+    /// on `isGold` above: the struct's tuple arity is destructured by suites
+    /// under test/evm and read positionally by both ethereumjs harnesses, and
+    /// `isBagwork(token)` is its own getter.
+    mapping(address => bool) public isBagwork;
+
     /// @notice The launch referral partner for a market, or address(0) when the
     ///         creator named none. While the token trades on this curve, 10 bps
     ///         of every trade's fee — a SLICE of the creator's own 70, never an
@@ -533,6 +588,12 @@ contract SigmaBondingCurve {
     ///         Solana `LaunchReferralSet` event field for field, so one indexer
     ///         shape serves both chains.
     event LaunchReferralSet(address indexed token, address indexed creator, address indexed wallet);
+    /// @notice Emitted ALONGSIDE MarketCreated for a Bagwork launch, exactly as
+    ///         GoldLaunched is: the plain event still fires so every existing
+    ///         indexer sees the market, and this one carries the one choice the
+    ///         creator made.
+    event BagworkLaunch(address indexed token, uint16 taxBps);
+    event BagworkConfigUpdated(address bagworkFactory, address quoteUsdPool);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentrancy();
@@ -840,6 +901,86 @@ contract SigmaBondingCurve {
         emit GoldLaunched(token, msg.sender, hourUtc);
     }
 
+    /// @notice Create a BAGWORK market: the same curve, the same open-time rule
+    ///         and the same fee model, with a token whose own transfer path
+    ///         carries the Bagwork rules (BAGWORK_CONTRACT_SPEC.md). `taxBps`
+    ///         is the creator's one choice, 0-300, immutable from here on; the
+    ///         throttle is not a choice and is on at every rate, zero included.
+    ///
+    /// The venue's introductions (A9) happen here and in `_migrateInto`: the
+    /// token learns the curve at construction (the curve is the factory's
+    /// caller and receives the supply), the Big Red vault just below, and the
+    /// pool at graduation. Nothing else about the launch differs, and
+    /// `createLaunch` stays exactly as it was for plain tokens.
+    ///
+    /// ⚠️ `delaySeconds` IS NOT ON THE SOURCE BRANCH'S VERSION OF THIS
+    /// FUNCTION, AND IS NOT OPTIONAL HERE. `_openMarket` sets
+    /// `Market.tradingStartsAt` from it and both `buy` and `sell` gate on that
+    /// field; a Bagwork launch that passed a hard-coded 0 would be the one
+    /// launch kind whose creator cannot close the pre-open window, which is a
+    /// snipe surface the other three do not have. Same position and same bound
+    /// as on `createGoldLaunch`.
+    ///
+    /// ⚠️ THE FEE LEGS ARE THE PLAIN ONES. A Bagwork token's `taxBps` is the
+    /// TOKEN's own tax on movement, paid in the token to its own holders; it is
+    /// not a fifth leg of TRADE_FEE_BPS and it does not touch the 60/10/20/40
+    /// above. The trader still pays 1.30% in the quote asset, Sigma still takes
+    /// 40 bps of it, and a Bagwork market with a launch referral partner splits
+    /// the creator's 70 exactly as a plain one does.
+    function createBagworkLaunch(
+        string calldata name_,
+        string calldata symbol_,
+        uint16 bigRedBuybackBps,
+        uint256 bigRedAutoTriggerMcap,
+        uint16 taxBps,
+        uint32 delaySeconds
+    ) external nonReentrant returns (address token) {
+        if (paused) revert Paused();
+        if (delaySeconds > MAX_LAUNCH_DELAY) revert DelayTooLong();
+        // Refuse rather than create a token that cannot value a bag: the floor
+        // reads the venue's dollar-stable pool on every walled outflow, so a
+        // launch created before that pool is named would have an unpriceable
+        // floor for its whole life and no way to be told so.
+        if (bagworkFactory == address(0) || quoteUsdPool == address(0)) revert ZeroAddress();
+
+        token = ISigmaBagworkFactory(bagworkFactory).create(name_, symbol_, TOTAL_SUPPLY, msg.sender, taxBps);
+        // The factory mints the supply to its caller, so this contract is the
+        // curve's reserve exactly as for a plain token — verified, not assumed,
+        // for the same reason _createGoldLaunch verifies it.
+        //
+        // `<` rather than `!=`, unlike Gold: this contract is counterparty #1
+        // on a Bagwork token and the mint to it is untaxed, so the balance is
+        // TOTAL_SUPPLY here — but it is the accumulator's destination too, and
+        // an equality check would make this launch the one place a future
+        // credit to the venue turns a correct mint into a revert.
+        if (IERC20(token).balanceOf(address(this)) < TOTAL_SUPPLY) revert TransferFailed();
+
+        Market storage m = _openMarket(token, delaySeconds);
+        isBagwork[token] = true;
+
+        // A vault is attached only when the creator actually asked for one —
+        // the same request shape and the same refusals as `_createLaunch`.
+        if (bigRedBuybackBps > 0) {
+            if (bigRedBuybackBps > BPS_DENOMINATOR) revert FeeTooHigh();
+            if (bigRedFactory == address(0)) revert ZeroAddress();
+            m.bigRed = ISigmaBigRedFactory(bigRedFactory).create(
+                msg.sender, token, address(this), bigRedBuybackBps, bigRedAutoTriggerMcap
+            );
+            // A9, introduction #2: the vault is a counterparty, not a holder.
+            // Told now, before any trade can move tokens through it, so its
+            // buybacks are never taxed and it never accrues reflections it
+            // cannot claim.
+            ISigmaBagworkToken(token).setBigRed(m.bigRed);
+        }
+
+        allMarkets.push(token);
+        unchecked {
+            launchCount += 1;
+        }
+        emit MarketCreated(token, msg.sender, m.virtualQuote, m.virtualToken, m.bigRed);
+        emit BagworkLaunch(token, taxBps);
+    }
+
     /// @notice Name the ONE launch referral partner for this market. Creator
     ///         only, once, and it delegates 10 bps of every curve trade — a
     ///         slice of the creator's own 70, not an extra charge on anyone.
@@ -1068,7 +1209,33 @@ contract SigmaBondingCurve {
         if (block.timestamp < m.tradingStartsAt) revert TradingNotOpen();
         if (tokensIn == 0) revert TradeTooSmall();
 
-        uint256 quoteOutGross = sellQuoteOut(m.virtualQuote, m.virtualToken, tokensIn);
+        // ── MEASURE WHAT ARRIVES, THEN PRICE IT ──
+        // A Bagwork token carves its tax from the amount moved (spec §2), so
+        // the curve receives the NET of `tokensIn`. The transfer therefore
+        // comes FIRST and the quote is computed on what actually landed —
+        // otherwise the reserve is credited with tokens that went to the
+        // accumulator and every later trade is priced against tokens the curve
+        // does not hold, which is the drain SigmaPool.swapTokenForQuote and
+        // programs/sigma-dex's mint-extension guard name in the same words.
+        //
+        // For a plain SigmaLaunchToken or a Gold token `received == tokensIn`
+        // and the arithmetic below is byte-for-byte what it was. This is not
+        // Bagwork code and it exempts nothing: it is the curve declining to
+        // believe a number it did not measure.
+        //
+        // It is also where a Bagwork token's 20% wall reverts a sale: inside
+        // this transferFrom, before anything here has moved.
+        //
+        // ⚠️ THE SLIPPAGE CHECK NOW SITS AFTER THE TRANSFER, where it used to
+        // sit before it. Harmless and unavoidable: the floor cannot be checked
+        // against a figure that is not known until the tokens land, and a
+        // revert below unwinds the transfer with it.
+        uint256 held = IERC20(token).balanceOf(address(this));
+        if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
+        uint256 received = IERC20(token).balanceOf(address(this)) - held;
+        if (received == 0) revert TradeTooSmall();
+
+        uint256 quoteOutGross = sellQuoteOut(m.virtualQuote, m.virtualToken, received);
         // CLAMP, do not revert. buyTokensOut floors in the buyer's favour, so k
         // shrinks a little on every buy and the curve can owe the last holder
         // one wei more than was ever paid in. Reverting on that made "sell
@@ -1080,18 +1247,16 @@ contract SigmaBondingCurve {
         uint256 quoteOut = quoteOutGross - fee;
         if (quoteOut < minQuoteOut) revert SlippageExceeded();
 
-        if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
-
         // Gold, inside the hour: the seller is paid the creator leg together with
         // the net quote — the leg was taken out of THEIR gross, and in the hour
         // nobody keeps it. The slippage floor above was checked on the net
         // figure, so the waiver can only ever pay more than was promised.
         uint256 goldRefund = _routeFee(m, fee, 0);
 
-        m.virtualToken += tokensIn;
+        m.virtualToken += received;
         m.virtualQuote -= quoteOutGross;
         m.realQuoteReserves -= quoteOutGross;
-        m.realTokenReserves += tokensIn;
+        m.realTokenReserves += received;
         // Reset the stall clock. sweepStalledReserve measures staleness, not
         // age, so every trade has to push it forward or a live market
         // eventually looks abandoned.
@@ -1104,7 +1269,10 @@ contract SigmaBondingCurve {
             msg.sender,
             false,
             quoteOut + goldRefund,
-            tokensIn,
+            // What the curve absorbed. Equal to tokensIn for a plain or Gold
+            // token; net of the Bagwork tax for a Bagwork one, so quote/token
+            // from this event is the price the curve actually traded at.
+            received,
             fee - goldRefund,
             0,
             m.virtualQuote,
@@ -1234,6 +1402,19 @@ contract SigmaBondingCurve {
             ISigmaPool(pool).setGoldToken(token);
         }
 
+        // BAGWORK, A9: the token is told its pool BEFORE the seed moves, so the
+        // move is the venue's own tokens between the venue's own accounts —
+        // untaxed, unmeasured, outside the throttle — and not a sale by the
+        // curve to a stranger. Introduction #3 and the last one; the curve and
+        // the vault were named at creation.
+        //
+        // No pool-side counterpart, unlike Gold: the pool needs to know a Gold
+        // token is reflecting so seed() can override the creator-leg recipient,
+        // and a Bagwork token changes nothing about where the creator leg goes.
+        // The pool's own protection against the tax is `received`, which it
+        // measures for every token without being told which kind it holds.
+        if (isBagwork[token]) ISigmaBagworkToken(token).setPool(pool);
+
         if (!IERC20(token).transfer(pool, lpTokens)) revert TransferFailed();
         _send(pool, lpQuote);
         // CALL the pool, do not merely fund it. Assets sitting in a pool that
@@ -1352,10 +1533,40 @@ contract SigmaBondingCurve {
         emit GoldFactorySet(factory);
     }
 
+    /// @notice Name the venue's Bagwork factory and its dollar-stable pool.
+    ///         Venue plumbing for FUTURE Bagwork launches, not a Bagwork rule:
+    ///         no tax, wall, line or floor moves, and no token already created
+    ///         changes — except that every Bagwork token reads `quoteUsdPool`
+    ///         live, so rotating it re-points the floor's dollar read for all
+    ///         of them at once. See the field's docblock for why that is right,
+    ///         and `bagworkFactory`'s for why this is NOT one-shot the way
+    ///         `setGoldFactory` is.
+    function setBagworkConfig(address bagworkFactory_, address quoteUsdPool_) external onlyAuthority {
+        if (bagworkFactory_ == address(0) || quoteUsdPool_ == address(0)) revert ZeroAddress();
+        // Both must be CONTRACTS, the same check setGoldFactory makes and for
+        // the same reason: an EOA typo passes a non-zero check, and the failure
+        // surfaces as every Bagwork launch reverting (the factory) or every
+        // walled outflow being unpriceable (the pool), neither at this call.
+        if (bagworkFactory_.code.length == 0 || quoteUsdPool_.code.length == 0) revert ZeroAddress();
+        bagworkFactory = bagworkFactory_;
+        quoteUsdPool = quoteUsdPool_;
+        emit BagworkConfigUpdated(bagworkFactory_, quoteUsdPool_);
+    }
+
     // ── Views ───────────────────────────────────────────────────────────────
 
     function marketCount() external view returns (uint256) {
         return allMarkets.length;
+    }
+
+    /// @notice The curve's virtual reserves: a Bagwork token's spot price
+    ///         before graduation (spec §4.6, "the token's price from its
+    ///         pool" — the curve IS the pool until the AMM exists). Read by
+    ///         SigmaBagworkToken._spot through IBagworkVenue.
+    function curveSpot(address token) external view returns (uint256 virtualQuote, uint256 virtualToken) {
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        return (m.virtualQuote, m.virtualToken);
     }
 
     /// @notice Quote a buy without sending value. The UI prices from this so the

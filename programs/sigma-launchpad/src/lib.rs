@@ -56,13 +56,15 @@ use anchor_spl::token_interface::spl_token_2022::instruction::AuthorityType;
 // that mint with exactly one extension, and the program verifies it is the
 // paper-hands hook and nothing else before it mints a single unit.
 use anchor_spl::token_interface::spl_token_2022::extension::{
-    transfer_hook::TransferHook, BaseStateWithExtensions, ExtensionType, StateWithExtensions,
+    transfer_fee::TransferFeeConfig, transfer_hook::TransferHook, BaseStateWithExtensions,
+    ExtensionType, StateWithExtensions,
 };
 use anchor_lang::solana_program::program_option::COption;
 use sigma_dex::program::SigmaDex;
 use sigma_marketing::program::SigmaMarketing;
 use sigma_paperhands::program::SigmaPaperhands;
 use sigma_gold::program::SigmaGold;
+use sigma_bagwork::program::SigmaBagwork;
 
 
 
@@ -418,6 +420,123 @@ fn find_launch_referral<'a, 'info>(
     // names the referral rather than failing inside a CPI.
     require!(dest.is_writable, LaunchpadError::ReferralWalletMismatch);
     Ok(Some(dest))
+}
+
+/* ── Bagwork (BAGWORK_CONTRACT_SPEC.md) — APPENDED ────────────────────────── */
+
+/// The ONE thing the venue must check about a Bagwork mint that nothing else
+/// can: that it carries EXACTLY the two extensions, and no third.
+///
+/// ── WHY ONLY THE CARDINALITY, WHEN THE SHAPE HAS SEVEN CLAUSES ──
+/// Everything else about the mint — the hook points at sigma_bagwork with its
+/// authority burned, the fee config's authority is burned, the withheld tax is
+/// collectable only by the launch's own config PDA, and BOTH fee epochs carry
+/// `tax_bps` at `maximum_fee = u64::MAX` — is verified by
+/// `sigma_bagwork::initialize`, which this instruction CPIs before a unit is
+/// minted. Restating those here would be two writers for one rule, and the
+/// copy that drifts is the one that stops being read.
+///
+/// The cardinality is different: the hook program checks its own two
+/// extensions are PRESENT and never that nothing else is, because a hook has
+/// no opinion about extensions it does not own. The DEX does have one —
+/// `is_bagwork_mint_shape` admits `exts.len() == 2` and nothing else — and
+/// that check runs at `seed_pool`, which is GRADUATION: one-shot, on a
+/// finalized market, with no second attempt. A mint created with a third
+/// extension would therefore trade its whole curve and then be unable to
+/// graduate, permanently. This is the only place that failure can be moved to
+/// creation, where it costs the creator a transaction instead of a launch.
+///
+/// ⚠️ SO THIS LIST AND `is_bagwork_mint_shape`'s MOVE TOGETHER. The day a
+/// Bagwork mint wants a MetadataPointer, both grow or neither does; growing
+/// only this one re-opens exactly the brick described above.
+fn require_bagwork_extension_set(mint: &AccountInfo) -> Result<()> {
+    require!(
+        *mint.owner == anchor_spl::token_2022::ID,
+        LaunchpadError::BagworkMintExtensions
+    );
+    let data = mint.try_borrow_data()?;
+    let st = StateWithExtensions::<anchor_spl::token_interface::spl_token_2022::state::Mint>::unpack(
+        &data,
+    )?;
+    let exts = st.get_extension_types()?;
+    require!(
+        exts.len() == 2
+            && exts.contains(&ExtensionType::TransferFeeConfig)
+            && exts.contains(&ExtensionType::TransferHook),
+        LaunchpadError::BagworkMintExtensions
+    );
+    Ok(())
+}
+
+/// The sigma-bagwork program and this launch's config, found in the
+/// instruction's REMAINING accounts, or None for a market that is not Bagwork.
+///
+/// ── WHY REMAINING ACCOUNTS, NOT TWO NEW OPTIONAL SLOTS ON `migrate` ──
+/// The Bagwork branch appended `Option<Program<SigmaBagwork>>` and
+/// `Option<UncheckedAccount>` to `Migrate` and that cannot ship here. This
+/// crate deliberately dropped `allow-missing-optionals` (Cargo.toml), so a
+/// trailing optional is NOT optional on the wire: an omitted one is
+/// AccountNotEnoughKeys, so every deployed client and keeper that calls
+/// `migrate` today would break on a plain launch. It would also fail
+/// verify-deployed-idl-parity §B, which compares `migrate`'s account list
+/// against the deployed IDL and permits appends to the PROGRAM, not to an
+/// instruction already on chain. Gold reached the same conclusion for the same
+/// reason — see `find_gold_route`.
+///
+/// ── WHY OMISSION IS NOT A BYPASS ──
+/// Nothing here is a permission. `is Bagwork` comes from the MINT's hook
+/// extension (`mint_hooked_by`), which the caller cannot leave out, and a
+/// Bagwork mint whose accounts are absent is refused BagworkAccountsMissing
+/// rather than silently taking the plain path. The accounts are present by
+/// construction anyway: the token movement in `migrate` is a HOOKED transfer,
+/// so Token-2022 requires the hook program, its validation account and every
+/// resolved extra in the remaining accounts or the transfer itself fails — and
+/// the config PDA is extra meta #5 on every Bagwork transfer. A forged config
+/// is refused by owner, discriminator, its `mint` field and seeds re-derived
+/// from its own stored bump.
+fn find_bagwork_route<'a, 'info>(
+    mint: &AccountInfo<'info>,
+    market_mint: &Pubkey,
+    remaining: &'a [AccountInfo<'info>],
+) -> Result<Option<(&'a AccountInfo<'info>, &'a AccountInfo<'info>)>> {
+    if !mint_hooked_by(mint, &BAGWORK_PROGRAM_ID)? {
+        return Ok(None);
+    }
+    let mut config: Option<&AccountInfo<'info>> = None;
+    for ai in remaining {
+        if ai.owner != &BAGWORK_PROGRAM_ID || ai.data_is_empty() {
+            continue;
+        }
+        let cfg: sigma_bagwork::state::BagworkConfig = {
+            let data = ai.try_borrow_data()?;
+            let mut slice: &[u8] = &data;
+            match sigma_bagwork::state::BagworkConfig::try_deserialize(&mut slice) {
+                Ok(c) => c,
+                Err(_) => continue, // a holder row or the validation account
+            }
+        };
+        if cfg.mint != *market_mint {
+            continue;
+        }
+        let expected = Pubkey::create_program_address(
+            &[sigma_bagwork::constants::BAGWORK_SEED, market_mint.as_ref(), &[cfg.bump]],
+            &BAGWORK_PROGRAM_ID,
+        )
+        .map_err(|_| LaunchpadError::BagworkAccountsMissing)?;
+        require_keys_eq!(*ai.key, expected, LaunchpadError::BagworkAccountsMissing);
+        // The CPI writes withheld fees into a token account it names; a
+        // read-only config cannot sign for them.
+        require!(ai.is_writable, LaunchpadError::BagworkAccountsMissing);
+        config = Some(ai);
+        break;
+    }
+    let config = config.ok_or(LaunchpadError::BagworkAccountsMissing)?;
+    let program = remaining
+        .iter()
+        .find(|ai| *ai.key == BAGWORK_PROGRAM_ID)
+        .ok_or(LaunchpadError::BagworkAccountsMissing)?;
+    require!(program.executable, LaunchpadError::BagworkAccountsMissing);
+    Ok(Some((program, config)))
 }
 
 /// Everything a launch writes into its Market and BigRedState. ONE writer,
@@ -964,6 +1083,283 @@ pub mod sigma_launchpad {
         Ok(())
     }
 
+    /// Create a BAGWORK launch (BAGWORK_CONTRACT_SPEC.md): the same curve, the
+    /// same 1.3% total fee and the same supply as `create_launch`, on a
+    /// Token-2022 mint that carries Sigma's own transfer hook AND a
+    /// transfer-fee config. The creator's reflection tax — `tax_bps`, bounded
+    /// at BAGWORK_MAX_TAX_BPS — is withheld by the extension on every transfer
+    /// and reflects to enrolled holders through the accumulator this
+    /// instruction creates. It is NOT charged on top of the platform fee: the
+    /// 1.3% split is untouched by any of it (§2).
+    ///
+    /// Same shape as `create_launch_gold`, for the same reasons. Extensions
+    /// must be initialized before a mint is and Anchor's `init` cannot express
+    /// them, so the CLIENT creates the mint in this transaction with exactly:
+    ///   • TransferFeeConfig — rate `tax_bps` in BOTH epochs, maximum fee
+    ///     u64::MAX, config authority NONE (burned: the rate can never be
+    ///     raised, because no signer for `set_transfer_fee` will ever exist),
+    ///     withdraw authority = the Bagwork config PDA;
+    ///   • TransferHook — program sigma_bagwork, authority NONE;
+    ///   • the base mint — TOKEN_DECIMALS, authority = this market PDA, no
+    ///     freeze authority, supply 0.
+    ///
+    /// ⚠️ ORDER: THE CPI RUNS BEFORE A SINGLE UNIT IS MINTED, as it does for
+    /// Gold and Marketing. `sigma_bagwork::initialize` is what verifies both
+    /// extensions and records the counterparties (A9) — the curve's vault
+    /// authority, the DEX pool, Big Red and the accumulator, all derived from
+    /// the venue's own seeds rather than passed in — and it refuses a mint that
+    /// is not shaped right. Failing before any supply exists is the difference
+    /// between a refused transaction and a half-built launch.
+    ///
+    /// Mint-to is not a transfer, so neither the hook nor the fee runs on it;
+    /// the authority is revoked after, and no second mint authority ever
+    /// exists.
+    ///
+    /// ⚠️ THE CREATOR SUPPLIES NOTHING THE $1,000 FLOOR READS, AND THAT IS A
+    /// DELIBERATE REMOVAL FROM AN EARLIER REVISION OF THIS INSTRUCTION.
+    /// It used to take `stable_decimals: u8` and a `quote_usd_pool` account,
+    /// pass both to `sigma_bagwork::initialize`, and have them stored verbatim
+    /// as the dollar leg of §4.6's valuation. Neither was checked against
+    /// anything a creator did not control, so either one — a wrong `u8`, a
+    /// pool of their own naming — priced every bag on the launch at
+    /// approximately nothing, put it below the floor, and SWITCHED THE HARD
+    /// WALL OFF for the life of the launch with no error and no visible state.
+    /// The floor now reads this launch's OWN pool reserves, the launch's own
+    /// quote descriptor and the venue's authority-written dollar-stable set —
+    /// all PDAs, none of them nameable here. See `valuation_usd_e6`.
+    ///
+    /// Dropping the argument and the account is a WIRE CHANGE to this
+    /// instruction, which is permitted because `create_launch_bagwork` is an
+    /// APPEND relative to the deployed baseline and has never shipped. Every
+    /// pre-existing instruction is untouched.
+    pub fn create_launch_bagwork(
+        ctx: Context<CreateLaunchBagwork>,
+        mode: LaunchMode,
+        whitelist_root: [u8; 32],
+        delay_seconds: u32,
+        tax_bps: u16,
+    ) -> Result<()> {
+        require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        require!(
+            (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
+            LaunchpadError::DelayTooLong
+        );
+        // Checked here as well as in the hook program: refusing at creation
+        // keeps an over-taxed mint from existing at all, and the DEX would
+        // refuse to seed its pool anyway (`is_bagwork_mint_shape`).
+        require!(tax_bps <= BAGWORK_MAX_TAX_BPS, LaunchpadError::BagworkTaxTooHigh);
+        // ⚠️ FIXED-RAISE PRESALES ARE REFUSED, AND NOT FOR GOLD'S REASON.
+        // Gold and Big Red refuse PresaleFixed because it charges no trade fee,
+        // so there is no creator leg to redirect. That argument does NOT apply
+        // here: a Bagwork tax is a property of the MINT, not a slice of the
+        // trade fee, so it would be collected on a presale launch just the same.
+        //
+        // The real defect is the payout. A fixed-raise settles through
+        // `claim_presale`, which transfers each contributor's pro-rata
+        // allocation out of the curve vault — on a Bagwork mint that is a TAXED
+        // transfer, and `claim_presale` does not gross it up the way
+        // `claim_reflections` does. Every contributor would silently receive
+        // their allocation minus the tax, with no instruction able to make them
+        // whole afterwards. Refused here rather than shipped short: grossing up
+        // `claim_presale` is a change to a DEPLOYED instruction's arithmetic and
+        // is not this port's to make.
+        require!(
+            !matches!(mode, LaunchMode::PresaleFixed),
+            LaunchpadError::BagworkPresaleFixedUnsupported
+        );
+        let mint_key = ctx.accounts.mint.key();
+        {
+            let mint = &ctx.accounts.mint;
+            require!(
+                mint.supply == 0
+                    && mint.decimals == TOKEN_DECIMALS
+                    && mint.mint_authority == COption::Some(ctx.accounts.market.key())
+                    && mint.freeze_authority.is_none(),
+                LaunchpadError::BagworkMintNotFresh
+            );
+        }
+        // Exactly two extensions, and no third — see the function's docblock
+        // for why this clause lives here and the other six live in the hook.
+        require_bagwork_extension_set(&ctx.accounts.mint.to_account_info())?;
+
+        let market_seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[ctx.bumps.market]];
+
+        // 1. The venue tells the token who its counterparties are (A9), and the
+        //    token refuses a mint it does not recognise. The market PDA signs —
+        //    the Bagwork program accepts no other opener — and the creator pays.
+        sigma_bagwork::cpi::initialize(
+            CpiContext::new_with_signer(
+                ctx.accounts.bagwork_program.to_account_info(),
+                sigma_bagwork::cpi::accounts::Initialize {
+                    authority: ctx.accounts.market.to_account_info(),
+                    payer: ctx.accounts.creator.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    config: ctx.accounts.bagwork_config.to_account_info(),
+                    extra_account_meta_list: ctx.accounts.extra_account_meta_list.to_account_info(),
+                    accumulator_authority: ctx.accounts.accumulator_authority.to_account_info(),
+                    accumulator_vault: ctx.accounts.accumulator_vault.to_account_info(),
+                    system_program: ctx.accounts.system_program.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            tax_bps,
+        )?;
+
+        // 2. The curve's supply, exactly as `create_launch` mints it.
+        token_interface::mint_to(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                MintTo {
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.vault_token.to_account_info(),
+                    authority: ctx.accounts.market.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            TOTAL_SUPPLY,
+        )?;
+        // 3. Revoke mint authority → fixed supply forever.
+        token_interface::set_authority(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                SetAuthority {
+                    current_authority: ctx.accounts.market.to_account_info(),
+                    account_or_mint: ctx.accounts.mint.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            AuthorityType::MintTokens,
+            None,
+        )?;
+
+        open_market(
+            &mut ctx.accounts.market,
+            &mut ctx.accounts.big_red_state,
+            &ctx.accounts.config,
+            mint_key,
+            ctx.accounts.creator.key(),
+            mode,
+            whitelist_root,
+            delay_seconds,
+            ctx.bumps.vault,
+            ctx.bumps.market,
+            ctx.bumps.big_red_state,
+        )?;
+
+        let cfg_mut = &mut ctx.accounts.config;
+        cfg_mut.launch_count = cfg_mut.launch_count.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
+
+        let m = &ctx.accounts.market;
+        emit!(MarketCreated {
+            mint: mint_key,
+            creator: m.creator,
+            launch_mode: mode,
+            virtual_sol: m.virtual_sol,
+            virtual_token: m.virtual_token,
+        });
+        emit!(BagworkLaunched { mint: mint_key, creator: m.creator, tax_bps });
+        Ok(())
+    }
+
+    /// Pay a wallet its reflections in the launch token (spec §3).
+    ///
+    /// TWO PROGRAMS, ONE CLAIM, and the split is forced by Solana rather than
+    /// chosen: the hook program SETTLES the amount — it keeps the accumulator's
+    /// index and each wallet's row — but it cannot PAY, because a transfer hook
+    /// cannot transfer the mint it hooks (the runtime refuses the
+    /// A→Token-2022→A re-entry). So the venue owns the accumulator vault and
+    /// pays what the hook settles.
+    ///
+    /// ⚠️ THE PAYOUT IS GROSSED UP, AND THE EVENT REPORTS THE NET.
+    /// The mint taxes its own claim: a payout of `due` would land `due` minus
+    /// the rate in the wallet, so every claim would silently underpay by the
+    /// tax (A10 (d)). This pays the smallest gross whose net is at least `due`,
+    /// computed on the MINT'S OWN fee schedule for the CURRENT epoch rather
+    /// than from `tax_bps`, so it stays correct whatever the extension says.
+    /// The withheld slice is not income — the hook sees the vault, a
+    /// counterparty, as the source and counts nothing — and it returns to the
+    /// vault on the next harvest. A claim's payout is the tax's destination
+    /// (A6), not an outflow: it is neither taxed as one nor measured by the
+    /// window.
+    pub fn claim_reflections<'info>(
+        ctx: Context<'_, '_, '_, 'info, ClaimReflections<'info>>,
+    ) -> Result<()> {
+        let due = sigma_bagwork::cpi::settle_claim(CpiContext::new(
+            ctx.accounts.bagwork_program.to_account_info(),
+            sigma_bagwork::cpi::accounts::SettleClaim {
+                owner: ctx.accounts.owner.to_account_info(),
+                config: ctx.accounts.bagwork_config.to_account_info(),
+                holder: ctx.accounts.holder.to_account_info(),
+            },
+        ))?
+        .get();
+        require!(due > 0, LaunchpadError::BagworkNothingToClaim);
+
+        // Gross up on the mint's own fee schedule: the smallest payout whose
+        // net after the withheld fee is at least `due`. The closed form can
+        // land one unit short through the extension's own rounding, so it is
+        // CORRECTED against `calculate_epoch_fee` rather than trusted — and
+        // the correction is bounded (the fee is monotone in the amount and the
+        // rate is at most 3%, so at most a couple of steps), never a search.
+        let (gross, netted) = {
+            let mint_ai = ctx.accounts.mint.to_account_info();
+            let data = mint_ai.try_borrow_data()?;
+            let st = StateWithExtensions::<
+                anchor_spl::token_interface::spl_token_2022::state::Mint,
+            >::unpack(&data)?;
+            match st.get_extension::<TransferFeeConfig>() {
+                Ok(fee_cfg) => {
+                    let epoch = Clock::get()?.epoch;
+                    let bps =
+                        u16::from(fee_cfg.get_epoch_fee(epoch).transfer_fee_basis_points) as u128;
+                    // A 100% rate has no finite gross-up. Unreachable on a mint
+                    // this program created (tax_bps <= 300, both epochs, and the
+                    // config authority is burned) but the arithmetic below
+                    // divides by (10_000 - bps), so it is refused rather than
+                    // divided by zero.
+                    require!(bps < 10_000, LaunchpadError::BagworkMintExtensions);
+                    let denom = 10_000u128 - bps;
+                    let seed = ((due as u128) * 10_000 + denom - 1) / denom;
+                    let mut g = u64::try_from(seed).map_err(|_| LaunchpadError::MathOverflow)?;
+                    let mut fee = fee_cfg
+                        .calculate_epoch_fee(epoch, g)
+                        .ok_or(LaunchpadError::MathOverflow)?;
+                    while g.saturating_sub(fee) < due {
+                        g = g.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
+                        fee = fee_cfg
+                            .calculate_epoch_fee(epoch, g)
+                            .ok_or(LaunchpadError::MathOverflow)?;
+                    }
+                    (g, g.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?)
+                }
+                // No fee config: nothing is withheld, so the gross IS the net.
+                // Not reachable through `create_launch_bagwork`, which refuses
+                // a mint without one; kept so the handler is total.
+                Err(_) => (due, due),
+            }
+        };
+        let mint_key = ctx.accounts.mint.key();
+        let seeds: &[&[u8]] =
+            &[BAGWORK_VAULT_SEED, mint_key.as_ref(), &[ctx.bumps.accumulator_authority]];
+        transfer_launch_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.accumulator_vault.to_account_info(),
+            ctx.accounts.mint.to_account_info(),
+            ctx.accounts.owner_token.to_account_info(),
+            ctx.accounts.accumulator_authority.to_account_info(),
+            ctx.remaining_accounts,
+            gross,
+            ctx.accounts.mint.decimals,
+            &[seeds],
+        )?;
+        emit!(ReflectionsClaimed {
+            mint: mint_key,
+            owner: ctx.accounts.owner.key(),
+            amount: netted,
+        });
+        Ok(())
+    }
+
     /// Buy: curve buy (FairLaunch / PresaleWhitelist) OR a fixed-raise
     /// contribution (PresaleFixed). `proof` is required for PresaleWhitelist.
     pub fn buy<'info>(
@@ -1424,6 +1820,67 @@ pub mod sigma_launchpad {
         }
         require!(tokens_in > 0, LaunchpadError::TradeTooSmall);
 
+        // ── MEASURE WHAT ARRIVES, THEN PRICE IT ──
+        // ⚠️ THIS MOVE USED TO HAPPEN AFTER THE PRICING, AND ON A BAGWORK MINT
+        // THAT IS A DRAIN. A Bagwork mint's transfer-fee extension WITHHOLDS
+        // its tax on the way in (spec §2), so the vault receives
+        // `tokens_in - tax` while the old order priced, credited
+        // `real_token_reserves` and paid lamports out on the full `tokens_in`.
+        // Every sell would have taken SOL for up to 3% of tokens the curve
+        // never received, and `real_token_reserves` would have claimed a
+        // balance the vault does not hold — the launchpad's half of exactly the
+        // defect the DEX's `swap` had, and the reason the guard widening and
+        // this fix are ONE DEPLOY. Admitting Bagwork mints without this
+        // bricks pools; shipping this without the guard changes nothing.
+        //
+        // Measuring the DELTA rather than computing `tokens_in - fee` is
+        // deliberate: the extension's rounding, its maximum-fee cap and any
+        // future fee shape are then facts we read instead of arithmetic we
+        // mirror. For a plain mint `received == tokens_in` and nothing below
+        // changes.
+        //
+        // It is also the right ORDER for the hook: a Bagwork wall or a
+        // paper-hands excess refuses the sale inside this transfer, before any
+        // lamport has moved. The seller's slippage floor is still checked
+        // against what they will actually receive — `min_sol_out` is applied to
+        // `sol_out` below, which is now derived from `received`.
+        //
+        // THE ONE OBSERVABLE DIFFERENCE FOR A PLAIN MINT is which error a
+        // doomed sell reports, not whether it is refused: a seller who is both
+        // short of tokens and past their slippage floor used to see
+        // SlippageExceeded and now sees the token program's insufficient-funds
+        // error. Either way the transaction reverts atomically and nothing
+        // moves — the transfer cannot be "already done" when a later line
+        // fails. The client reads better for it, not worse:
+        // describeTxError.ts gives SPL code 1 the sentence "this wallet does
+        // not hold enough of the token", while SlippageExceeded is not in its
+        // launchpad map at all and falls through to the generic sentence.
+        let vault_before = ctx.accounts.vault_token.amount;
+        transfer_launch_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.user_token.to_account_info(),
+            ctx.accounts.mint.to_account_info(),
+            ctx.accounts.vault_token.to_account_info(),
+            ctx.accounts.user.to_account_info(),
+            ctx.remaining_accounts,
+            tokens_in,
+            ctx.accounts.mint.decimals,
+            &[],
+        )?;
+        // `.amount` is a snapshot taken at deserialization; without this it
+        // still reads `vault_before` and `received` is always 0.
+        ctx.accounts.vault_token.reload()?;
+        let received = ctx
+            .accounts
+            .vault_token
+            .amount
+            .checked_sub(vault_before)
+            .ok_or(LaunchpadError::MathOverflow)?;
+        // A transfer whose entire amount was withheld buys nothing. Refused
+        // rather than priced at zero, so a dust sell cannot rewrite
+        // `last_activity_at` and hold a dead market off the 90-day sweep.
+        require!(received > 0, LaunchpadError::TradeTooSmall);
+
         let (virtual_sol, virtual_token) = {
             let m = &ctx.accounts.market;
             (m.virtual_sol, m.virtual_token)
@@ -1452,7 +1909,8 @@ pub mod sigma_launchpad {
         // The fee is cut from the CLAMPED gross, and min_sol_out is checked
         // AFTER, so the legs still sum and the caller's slippage floor is
         // applied to what they will actually receive.
-        let mut sol_out_gross = curve::sell_sol_out(virtual_sol, virtual_token, tokens_in)?;
+        // `received`, NOT `tokens_in` — see the measurement above.
+        let mut sol_out_gross = curve::sell_sol_out(virtual_sol, virtual_token, received)?;
         {
             let m = &ctx.accounts.market;
             if sol_out_gross > m.real_sol_reserves {
@@ -1462,21 +1920,6 @@ pub mod sigma_launchpad {
         let fee = curve::fee_cut(sol_out_gross, trade_fee_bps)?;
         let sol_out = sol_out_gross.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
         require!(sol_out >= min_sol_out, LaunchpadError::SlippageExceeded);
-
-        // Tokens in: user → vault_token (signed by user). On a hooked mint this
-        // is where the paper-hands hook judges the seller's outflow and refuses
-        // an unpaid excess — before any lamport has moved.
-        transfer_launch_token(
-            &ctx.accounts.token_program.to_account_info(),
-            ctx.accounts.user_token.to_account_info(),
-            ctx.accounts.mint.to_account_info(),
-            ctx.accounts.vault_token.to_account_info(),
-            ctx.accounts.user.to_account_info(),
-            ctx.remaining_accounts,
-            tokens_in,
-            ctx.accounts.mint.decimals,
-            &[],
-        )?;
 
         // SOL out: market PDA → user, fee → treasury (direct lamport debit).
         debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), sol_out)?;
@@ -1558,10 +2001,10 @@ pub mod sigma_launchpad {
         }
 
         let m = &mut ctx.accounts.market;
-        m.virtual_token = m.virtual_token.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
+        m.virtual_token = m.virtual_token.checked_add(received).ok_or(LaunchpadError::MathOverflow)?;
         m.virtual_sol = m.virtual_sol.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_sol_reserves = m.real_sol_reserves.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
-        m.real_token_reserves = m.real_token_reserves.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
+        m.real_token_reserves = m.real_token_reserves.checked_add(received).ok_or(LaunchpadError::MathOverflow)?;
         m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
         // Every trade resets the stall clock — that is what makes the
         // sweep measure staleness rather than age.
@@ -1579,7 +2022,10 @@ pub mod sigma_launchpad {
             sol_amount: sol_out
                 .checked_add(creator_leg_waived)
                 .ok_or(LaunchpadError::MathOverflow)?,
-            token_amount: tokens_in,
+            // What the curve ABSORBED — equal to tokens_in for a plain mint,
+            // net of the Bagwork tax for a Bagwork one. Reporting tokens_in
+            // would publish a volume the reserves never saw.
+            token_amount: received,
             virtual_sol: m.virtual_sol,
             virtual_token: m.virtual_token,
             real_sol_reserves: m.real_sol_reserves,
@@ -1738,6 +2184,39 @@ pub mod sigma_launchpad {
             ctx.accounts.mint.decimals,
             &[vault_seeds],
         )?;
+        // 1a. ── MAKE THE SEED WHOLE ON A BAGWORK MINT ────────────────────────
+        // A Bagwork mint's fee extension just withheld its tax on that move,
+        // inside the DESTINATION — the pool's own vault. That is the venue's
+        // own tokens moving between the venue's own accounts, which is not a
+        // taxed movement (A9's corollary, I38), and the hook counted no income
+        // on it. So the withheld slice goes straight back into the account it
+        // was taken from, and it must happen HERE: `seed_pool` does not
+        // receive, it SNAPSHOTS whatever the vault already holds, and `migrate`
+        // is ONE-SHOT on a finalized market. A pool seeded short is seeded
+        // short forever, with up to 3% of the launch's liquidity stranded as
+        // withheld fees and the locked-liquidity figure overstating the vault.
+        //
+        // None on a plain launch — `find_bagwork_route` reads the MINT, so this
+        // is unreachable for a mint that is not hooked by sigma_bagwork, and no
+        // pre-existing caller passes anything new.
+        if let Some((bagwork_program, bagwork_config)) = find_bagwork_route(
+            &ctx.accounts.mint.to_account_info(),
+            &mint_key,
+            ctx.remaining_accounts,
+        )? {
+            let market_seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[market_bump]];
+            sigma_bagwork::cpi::restore_venue_transfer(CpiContext::new_with_signer(
+                bagwork_program.clone(),
+                sigma_bagwork::cpi::accounts::RestoreVenueTransfer {
+                    authority: ctx.accounts.market.to_account_info(),
+                    config: bagwork_config.clone(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    token_account: ctx.accounts.pool_token.to_account_info(),
+                    token_program: ctx.accounts.token_program.to_account_info(),
+                },
+                &[market_seeds],
+            ))?;
+        }
 
         // 2. Move LP SOL: market PDA → DEX pool PDA (direct lamport transfer;
         //    the launchpad owns the market PDA, crediting the pool is allowed).
@@ -3000,6 +3479,32 @@ pub mod sigma_launchpad {
         );
         require!(tokens_in > 0, LaunchpadError::TradeTooSmall);
 
+        // ── MEASURE WHAT ARRIVES, THEN PRICE IT — exactly as `sell` does, and
+        // for exactly the same reason. See the long note there: a Bagwork
+        // mint withholds its tax on the way in, so pricing `tokens_in` pays
+        // the seller for tokens the curve never received. The two directions
+        // must agree or the quote path becomes the cheaper drain.
+        let vault_before = ctx.accounts.vault_token.amount;
+        transfer_launch_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.user_token.to_account_info(),
+            ctx.accounts.mint.to_account_info(),
+            ctx.accounts.vault_token.to_account_info(),
+            ctx.accounts.user.to_account_info(),
+            ctx.remaining_accounts,
+            tokens_in,
+            ctx.accounts.mint.decimals,
+            &[],
+        )?;
+        ctx.accounts.vault_token.reload()?;
+        let received = ctx
+            .accounts
+            .vault_token
+            .amount
+            .checked_sub(vault_before)
+            .ok_or(LaunchpadError::MathOverflow)?;
+        require!(received > 0, LaunchpadError::TradeTooSmall);
+
         let (virtual_quote, virtual_token, reserves) = {
             let m = &ctx.accounts.market;
             (m.virtual_sol, m.virtual_token, m.real_sol_reserves)
@@ -3007,7 +3512,8 @@ pub mod sigma_launchpad {
         // CLAMP, DO NOT REVERT — and re-derive the fee on the clamped gross,
         // exactly as `sell` does. Deriving the legs from the clamped figure is
         // what stops a second base drifting away from the fee.
-        let mut quote_out_gross = curve::sell_sol_out(virtual_quote, virtual_token, tokens_in)?;
+        // `received`, NOT `tokens_in` — see the measurement above.
+        let mut quote_out_gross = curve::sell_sol_out(virtual_quote, virtual_token, received)?;
         if quote_out_gross > reserves {
             quote_out_gross = reserves;
         }
@@ -3020,20 +3526,6 @@ pub mod sigma_launchpad {
         let creator_slice = legs.creator;
         // Sigma's leg alone — see `buy`. Identical with and without a partner.
         let treasury_cut = legs.treasury;
-
-        // Tokens in: seller -> curve vault. Signed by the seller. The hooked
-        // mint's paper-hands check runs inside this transfer, as in `sell`.
-        transfer_launch_token(
-            &ctx.accounts.token_program.to_account_info(),
-            ctx.accounts.user_token.to_account_info(),
-            ctx.accounts.mint.to_account_info(),
-            ctx.accounts.vault_token.to_account_info(),
-            ctx.accounts.user.to_account_info(),
-            ctx.remaining_accounts,
-            tokens_in,
-            ctx.accounts.mint.decimals,
-            &[],
-        )?;
 
         let mint_key = ctx.accounts.market.mint;
         let market_bump = ctx.accounts.market.bump;
@@ -3119,10 +3611,10 @@ pub mod sigma_launchpad {
         }
 
         let m = &mut ctx.accounts.market;
-        m.virtual_token = m.virtual_token.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
+        m.virtual_token = m.virtual_token.checked_add(received).ok_or(LaunchpadError::MathOverflow)?;
         m.virtual_sol = m.virtual_sol.checked_sub(quote_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_sol_reserves = m.real_sol_reserves.checked_sub(quote_out_gross).ok_or(LaunchpadError::MathOverflow)?;
-        m.real_token_reserves = m.real_token_reserves.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
+        m.real_token_reserves = m.real_token_reserves.checked_add(received).ok_or(LaunchpadError::MathOverflow)?;
         m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
         m.protocol_fee_reserve = m.protocol_fee_reserve.checked_add(treasury_cut).ok_or(LaunchpadError::MathOverflow)?;
         m.last_activity_at = Clock::get()?.unix_timestamp;
@@ -3131,7 +3623,8 @@ pub mod sigma_launchpad {
             trader: ctx.accounts.user.key(),
             is_buy: false,
             sol_amount: quote_out_gross,
-            token_amount: tokens_in,
+            // What the curve ABSORBED — see `sell`.
+            token_amount: received,
             virtual_sol: m.virtual_sol,
             virtual_token: m.virtual_token,
             real_sol_reserves: m.real_sol_reserves,
@@ -3743,6 +4236,145 @@ pub struct CreateLaunchGold<'info> {
     pub token_program: Interface<'info, TokenInterface>,
     pub system_program: Program<'info, System>,
     pub rent: Sysvar<'info, Rent>,
+}
+
+/* ── Bagwork accounts (BAGWORK_CONTRACT_SPEC.md) — APPENDED ───────────────── */
+
+#[derive(Accounts)]
+pub struct CreateLaunchBagwork<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, Config>>,
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + Market::INIT_SPACE,
+        seeds = [MARKET_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub market: Box<Account<'info, Market>>,
+    /// The Token-2022 mint the client initialized in this transaction with
+    /// Sigma's TWO extensions — the transfer hook and the transfer-fee config.
+    /// Authority = the market PDA, revoked in the handler after the mint. Not
+    /// `init`: Anchor cannot express either extension.
+    #[account(mut)]
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    /// Vault token account holding the curve's supply. Authority = Vault PDA.
+    /// Created under the MINT'S token program, so anchor-spl sizes it for the
+    /// account extensions the mint's extensions require — TransferFeeAmount,
+    /// without which this account could not hold a taxed transfer at all.
+    #[account(
+        init,
+        payer = creator,
+        seeds = [VAULT_SEED, mint.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = vault,
+        token::token_program = token_program,
+    )]
+    pub vault_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: Vault PDA — token-account authority + signer seed only (no data).
+    /// Its address is also what the hook program records as the curve
+    /// counterparty, derived from these same seeds on its side.
+    #[account(seeds = [VAULT_SEED, mint.key().as_ref(), b"auth"], bump)]
+    pub vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    /// Big Red config + latch, created for every launch — see CreateLaunch.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + BigRedState::INIT_SPACE,
+        seeds = [BIG_RED_STATE_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
+    /// CHECK: ["bagwork", mint] on sigma_bagwork — created by the CPI, which
+    /// is also the withdraw-withheld authority the mint's fee config names.
+    /// Unchecked so the Bagwork program's types stay out of this IDL (the
+    /// CreateLaunchGold / CreateLaunchMarketing precedent).
+    #[account(
+        mut,
+        seeds = [sigma_bagwork::constants::BAGWORK_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_bagwork::ID,
+    )]
+    pub bagwork_config: UncheckedAccount<'info>,
+    /// CHECK: ["extra-account-metas", mint] on sigma_bagwork — the hook's
+    /// validation account, created by the CPI. Every Bagwork transfer resolves
+    /// its extra accounts from this.
+    #[account(
+        mut,
+        seeds = [sigma_bagwork::constants::EXTRA_ACCOUNT_METAS_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_bagwork::ID,
+    )]
+    pub extra_account_meta_list: UncheckedAccount<'info>,
+    /// CHECK: ["bagwork_vault", mint] — a PDA of THIS program that owns the
+    /// accumulator vault and signs claim payouts. It is the venue, not the
+    /// hook, that holds the tax: a hook cannot transfer the mint it hooks.
+    #[account(seeds = [BAGWORK_VAULT_SEED, mint.key().as_ref()], bump)]
+    pub accumulator_authority: UncheckedAccount<'info>,
+    /// The accumulator: every unit of tax the extension withholds is harvested
+    /// into this ATA and paid out of it by `claim_reflections`. An ATA rather
+    /// than a seeded account because the ATA program sizes it for the mint's
+    /// extensions without this program restating them.
+    #[account(
+        init,
+        payer = creator,
+        associated_token::mint = mint,
+        associated_token::authority = accumulator_authority,
+        associated_token::token_program = token_program,
+    )]
+    pub accumulator_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+    // ⚠️ THERE IS NO `quote_usd_pool` HERE ANY MORE. It was a creator-named
+    // account that became the dollar leg of §4.6's valuation, and naming a
+    // pool of their own switched the hard wall off. The floor reads this
+    // launch's own pool instead — see the handler's docblock.
+    pub bagwork_program: Program<'info, SigmaBagwork>,
+    pub token_program: Interface<'info, TokenInterface>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
+}
+
+#[derive(Accounts)]
+pub struct ClaimReflections<'info> {
+    /// The claimant. A signer because the holder row is theirs to settle; the
+    /// payout can only reach `owner_token`, whose authority is this key.
+    pub owner: Signer<'info>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    /// CHECK: ["bagwork", mint] on sigma_bagwork — settled by the CPI.
+    #[account(
+        mut,
+        seeds = [sigma_bagwork::constants::BAGWORK_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_bagwork::ID,
+    )]
+    pub bagwork_config: UncheckedAccount<'info>,
+    /// CHECK: ["holder", mint, owner] on sigma_bagwork — the claimant's row.
+    /// Seeds bind it to THIS owner, so no wallet can settle another's.
+    #[account(
+        mut,
+        seeds = [sigma_bagwork::constants::HOLDER_SEED, mint.key().as_ref(), owner.key().as_ref()],
+        bump,
+        seeds::program = sigma_bagwork::ID,
+    )]
+    pub holder: UncheckedAccount<'info>,
+    /// CHECK: ["bagwork_vault", mint] — the accumulator vault's authority, and
+    /// the signer for the payout below.
+    #[account(seeds = [BAGWORK_VAULT_SEED, mint.key().as_ref()], bump)]
+    pub accumulator_authority: UncheckedAccount<'info>,
+    #[account(
+        mut,
+        associated_token::mint = mint,
+        associated_token::authority = accumulator_authority,
+        associated_token::token_program = token_program,
+    )]
+    pub accumulator_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(mut, token::mint = mint, token::authority = owner)]
+    pub owner_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    pub bagwork_program: Program<'info, SigmaBagwork>,
+    pub token_program: Interface<'info, TokenInterface>,
 }
 
 #[derive(Accounts)]

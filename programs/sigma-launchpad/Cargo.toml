@@ -38,3 +38,9 @@ sigma-paperhands = { path = "../sigma-paperhands", features = ["cpi"] }
 # deserialize its `GoldConfig` out of the remaining accounts — one source of
 # truth for the hour rule rather than a mirrored copy here.
 sigma-gold = { path = "../sigma-gold", features = ["cpi"] }
+# Bagwork: `create_launch_bagwork` CPIs `initialize` (the market PDA signs),
+# `claim_reflections` CPIs `settle_claim` and then pays it, and `migrate` CPIs
+# `restore_venue_transfer` so the graduation seed arrives whole. The crate is
+# also here for its seeds and `Program<SigmaBagwork>` type; the launchpad never
+# invokes the hook itself — Token-2022 does that.
+sigma-bagwork = { path = "../sigma-bagwork", features = ["cpi"] }

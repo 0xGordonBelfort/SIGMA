@@ -261,13 +261,57 @@ system (§6.1) and the spec wording check is re-run.
 ### 1.5 Bagwork — separate branch, not merged
 `claude/bagwork-spec` at d564d3e0 holds the full build (1,032-line hook program,
 two Solidity contracts, 38 bound specs, nothing deployed). Not touched here.
-Merge cautions, recorded: (a) 28 commits behind HEAD incl. the vanity-id switch;
-sigma-bagwork hardcodes the superseded launchpad/DEX ids with no gate; (b) all
-three `docs/bagwork/*.patch` fail `git apply --check` against HEAD; (c) the DEX
+Merge cautions, recorded: (a) **31** commits behind HEAD (measured
+`git rev-list --count claude/bagwork-spec..claude/referral-pass`; this line said
+28 and was itself stale) incl. the vanity-id switch; sigma-bagwork hardcodes the
+superseded launchpad/DEX ids with no gate; (b) all three `docs/bagwork/*.patch`
+fail `git apply --check` against HEAD; (c) the DEX
 guard on HEAD refuses every `TransferFeeConfig` and admits only the paper-hands
 hook (after this pass: paper-hands and sigma-gold) — a Bagwork mint carries a
 fee config by construction, so the guard must learn a third hook and one
 fee-config shape, and `guard_refuses_transfer_fee` must be rewritten.
+
+#### 1.5a The merge, prepared and NOT merged — `claude/bagwork-merge-prep`
+Branched from `claude/referral-pass` at db20ca2f, uncommitted, for the lead to
+merge. The three cautions above are closed as follows, and one of them turned
+out to be the wrong shape entirely.
+
+**(a) CLOSED.** Both drifted constants in `programs/sigma-bagwork/src/constants.rs`
+now hold the live vanity ids. The missing gate is the substance of the fix, not
+the two-line edit: `scripts/verify-launchpad-id-parity.ts` gained §B coverage of
+sigma-bagwork's `LAUNCHPAD_PROGRAM_ID`, a new **§H** cross-pinning the DEX's and
+Bagwork's own ids across every reader (bagwork's `DEX_PROGRAM_ID`, the DEX's
+`BAGWORK_PROGRAM_ID`, both `Anchor.toml` rows), and a new **§I** sweeping all of
+`programs/` for superseded ids with **no exemption list**. §I is the one that
+matters: §D only ever swept `scripts/` and `src/`, so a stale id pasted into a
+program crate was invisible to every gate in the repo — which is exactly where
+this drift sat for 31 commits, in a constant whose own comment named that gate.
+Re-introducing both ids makes the gate fail three independent ways.
+
+**(b) NOT A CAUTION — A FALSE ALARM.** All three patches **reverse**-apply
+cleanly on their own branch (`git apply --check -R`), which is proof they are
+ALREADY APPLIED: they are a serialized duplicate of the branch's own committed
+work, and one of them edits `BAGWORK_CONTRACT_SPEC.md`, a file HEAD does not
+have. They fail forward only from context drift. **Delete them; never apply
+them.** Applying them is the one action that would actually corrupt the merge.
+This prep branch simply does not carry `docs/bagwork/`.
+
+**(c) CLOSED, AND IT COST MORE THAN THE GUARD.** Bagwork's fee authority is
+BURNED (`sigma_bagwork::initialize` requires
+`transfer_fee_config_authority == None`), so the worst case — a rate that can be
+raised after a pool is live — does not arise and the shape is admissible in
+principle. But admitting it on HEAD as it stood would have been a guaranteed
+drain, because `swap`'s sell leg priced the fill on `amount_in` and credited
+`token_reserves` with `amount_in`, and `add_liquidity` credited `token_in` —
+all three being what was SENT, not what arrived. The pool would have paid out
+SOL for tokens it never received, on every sale, repeatably. So **"credit what
+arrived" is a precondition of the guard change, not a companion to it**, and
+`MARKETING_ALLOCATION_SPEC.md` §2.4's "**Do NOT port** 'credit what arrived'"
+is correct exactly while the fee arm refuses everything and INVERTS the moment
+it does not. Both changes are on this branch; neither may ship without the
+other. `seed_pool` needed nothing — it already snapshots the vault balance.
+
+The shipped predicate, the id gate and the measured sites are listed in §10c.
 
 ## 2. Chain matrix
 
@@ -3205,3 +3249,188 @@ launchpad's convention rather than either AMM's.**
      kept `contracts/` and `programs/` out of §8d's corpus — widening it is now
      the cheapest way to stop this class recurring in the trees where the rule
      actually lives.
+
+## 10c. As prepared — the Bagwork merge (2026-10-04, `claude/bagwork-merge-prep`)
+
+**NOT MERGED. NOT COMMITTED. NOT DEPLOYED.** A prep branch off db20ca2f for the
+lead to merge, per the founder's instruction that the conflict be closed and
+verified first. Everything below is uncommitted working-tree state.
+
+### 10c.1 The guard predicate, exactly as shipped
+
+`reject_hazardous_mint_extensions` now takes `is_pool_token_mint: bool` and
+ADMITS a mint iff:
+
+```
+owner == spl_token::ID                                       (legacy SPL, unread)
+OR  for every extension present:
+      TransferFeeConfig  → admitted ONLY under BAGWORK below
+      TransferHook       → program ∈ {PAPERHANDS, GOLD} ∧ authority == None
+                           OR admitted under BAGWORK below
+      anything else      → admitted, unchanged (`_ => {}`)
+
+BAGWORK  ≡  is_pool_token_mint
+         ∧  extension set == EXACTLY {TransferFeeConfig, TransferHook}   (len 2, either order)
+         ∧  hook.program_id == BAGWORK_PROGRAM_ID
+         ∧  hook.authority  == None
+         ∧  fee.transfer_fee_config_authority == None
+         ∧  fee.withdraw_withheld_authority  == PDA(["bagwork", mint], BAGWORK_PROGRAM_ID)
+         ∧  older.transfer_fee_basis_points == newer.transfer_fee_basis_points
+         ∧  both ≤ BAGWORK_MAX_TAX_BPS (300)
+         ∧  older.maximum_fee == newer.maximum_fee == u64::MAX
+```
+
+Four things it does that the Bagwork branch's own version did not, and each is
+load-bearing rather than belt-and-braces:
+1. **The rate is bounded by a literal.** The branch checked only the two
+   authorities, so a mint with a FIXED 10_000 bps (100%) fee and a burned
+   authority satisfied it. The clause that looks like proof of a Bagwork launch
+   — withdraw-withheld == the config PDA — is **not a security property**: that
+   address derives from any mint for anybody, and nobody has to call
+   `initialize` for it to derive. The literal `≤ 300` is the real margin.
+2. **`maximum_fee == u64::MAX`**, so the tax stays proportional and cannot
+   degenerate into a flat skim. Note this is the one field pinned to the EXACT
+   value rather than the SAFE direction — a lower cap would be strictly safer
+   for the pool, and is rejected only because it is not the mechanism.
+3. **Fee and hook are paired in both directions, as an exact set of two.**
+   Neither half is admitted alone and no third extension rides in beside them.
+4. **Scoped to the pool token mint.** The function also guards
+   `init_pool_quote`'s QUOTE mint, which the launchpad documents as
+   creator-supplied with no allowlist on any path; that side keeps the absolute
+   `MintHasTransferFee` refusal it has always had.
+
+**What was NOT narrowed:** the `_ => {}` arm. Permanent-delegate, pausable and
+scaled-ui-amount still pass alone, per the founder's 2026-09-21 decision —
+narrowing it would make the tokenized-equity class ungraduatable (STRCx carries
+both), and `widening_for_bagwork_did_not_narrow_the_permissive_arm` pins that.
+
+**The available next narrowing, deliberately not taken:** pin the rate EXACTLY
+by requiring the real `BagworkConfig` in remaining accounts and checking owner +
+discriminator + stored mint + `tax_bps` against the fee — the shape
+`read_gold_config` already uses, which would also turn "this PDA address
+derives" into "this launch exists". Not taken because it changes what
+`seed_pool` requires on the wire and only the launchpad's `migrate` CPI could
+supply it: a bigger, deployed-program-shaped change than the guard itself.
+
+### 10c.2 `guard_refuses_transfer_fee`, rewritten — and why the old one was worse than failing
+
+The old fixture built its fee config with a bare
+`init_extension::<TransferFeeConfig>(true)` and **no fields at all**, so every
+byte was zero. Against the widened guard that mint is still refused (a zero
+withdraw authority is not the config PDA) — so the test would have stayed
+**green while proving nothing**, and no test could have failed if the whole
+shape check were deleted. A green test that cannot go red is the failure mode
+the rewrite exists to close. `mint_buf` gained a `Fee` parameter so the fixture
+can express the admitted shape at all.
+
+12 tests (sigma-dex: 57 unit tests total, all green). One admission ×3 rates +
+order-independence; refusals for a live fee authority, a rate above the ceiling
+(×3, incl. 10_000), disagreeing epochs, a capped maximum, a wrong withdraw
+authority (wallet, and another mint's PDA), the wrong hook behind a good fee,
+the Bagwork hook with no fee, a third extension beside the pair, and the whole
+shape on the quote path; plus
+`widening_for_bagwork_did_not_un_admit_paperhands_or_gold`, which is the
+regression the branch's own guard would have shipped (its hook arm admitted
+Bagwork and **nothing else**, refusing every live paper-hands and Gold mint on
+`seed_pool` — a one-shot path, market already finalized).
+
+**Each clause was mutation-tested.** Ten mutations, ten reds: drop the rate
+bound, the exact-set clause, the pool-token scoping, the `maximum_fee` pin, the
+withdraw-authority clause, the epoch equality, the hook arm, the burned-fee-
+authority clause, or the bagwork hook-identity clause — exactly one test (or a
+named few) goes red for each. The exact-set clause was initially unproven and
+the mutation run is what caught it; the test closing it was added afterwards.
+
+### 10c.3 "Credit what arrived" — required, not optional
+
+Two sites on Solana, both in `programs/sigma-dex/src/lib.rs`:
+* `add_liquidity` — brackets the inbound transfer with `pool_token.amount` and a
+  `reload()`, credits `received`, and RE-DERIVES `lp_out` on it (re-asserting
+  `min_lp_out`, because a taxed deposit buys less LP than the quote implied).
+* `swap`'s SELL leg — the transfer MOVED AHEAD of the pricing, so the fill is
+  quoted on `received` and the reserve credited with it. The old order was the
+  drain twice over: it credited a reserve the pool never received AND paid the
+  seller for tokens that never came.
+* `seed_pool` — **no change needed, and this is a proof not an omission**: it
+  already sets `p.token_reserves = ctx.accounts.pool_token.amount`, the measured
+  vault balance, treating the caller's figure as a claimed upper bound only.
+
+One site on EVM, `contracts/evm/SigmaPool.sol` — `sell` (price and reserve) and
+`addLiquidity` (shares re-derived on what arrived). This is the EVM twin of the
+Solana change, it is not Bagwork-specific, and it exempts nothing: it is the
+pool declining to believe a number it did not measure. The view quote is
+deliberately NOT changed — a quote prices the amount the caller asks about.
+
+**Value-identical on every mint and token live today** (`received == amount_in`
+on anything that withholds nothing), which is what makes it safe to land. All
+133 EVM forge tests pass unchanged, and the localnet Anchor suite passes, which
+is the evidence for that claim rather than the claim itself.
+
+### 10c.4 The cost, stated plainly
+
+Changing the guard **and** the reserve arithmetic is the FOURTH deliberate
+behaviour change to a deployed program in this pass, and the most expensive:
+`verify:deployed-idl-parity` reports `sigma_dex` **instructions 9/9
+pre-existing identical, nothing added** (so hard rule 2 holds — the wire and
+`create_launch` are untouched, the only IDL delta is docs/msg text), but §C
+fails on bytecode: 557,288 → 561,072 B. **`sigma_dex` needs a fresh devnet
+redeploy** at `dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma`, followed by
+re-recording the fingerprint. The fingerprint was deliberately NOT re-recorded
+here — doing so would record a deploy that has not happened.
+
+**Sequencing the lead should consider:** land "credit what arrived" FIRST, as
+its own change with its own redeploy and the localnet suite green, and widen the
+guard second. It is behaviour-identical on every mint that exists, so it carries
+almost no risk alone; that turns two coupled changes to a live AMM into one
+one-function diff against a DEX whose accounting is already correct.
+
+### 10c.5 What is on the branch, and what is NOT
+
+ON: `programs/sigma-bagwork/` (the whole crate, both ids corrected, 15 unit
+tests green, `anchor build` clean, IDL + `.so` produced); the DEX guard,
+constants and measured reserve writes; `contracts/evm/SigmaBagworkToken.sol` and
+`SigmaBagworkFactory.sol` (compile clean); `SigmaPool.sol`'s measurement;
+`Anchor.toml`'s `sigma_bagwork` row; the id gate's §B/§H/§I; and
+`verify:rust-units` extended to `-p sigma-bagwork`, which otherwise would never
+have run those 15 tests in CI.
+
+NOT ON, and each is a deliberate stop rather than an oversight:
+* **The launchpad's two appended instructions** (`create_launch_bagwork`,
+  `claim_reflections`) and their structs/errors/events. The branch's versions
+  predate the Gold, referral and team-wallet passes and its
+  `constants.rs` carries the SUPERSEDED four-leg fee model
+  (`TREASURY_FEE_BPS = 50`, `CREATOR + REFERRAL + LP + TREASURY` const_assert)
+  which will not compile against HEAD's 60 — **take HEAD's `constants.rs`
+  whole**. The lifetime plumbing on buy/sell/claim_presale/migrate/
+  reclaim_big_red/buy_v2/sell_v2 is a merge NO-OP: HEAD converged on the same
+  `'info` shape independently. Until this lands the guard widening is **inert**
+  — `seed_pool` admits only the launchpad's market PDA, so no Bagwork pool can
+  be seeded by anyone — which makes this a safe place to stop.
+* **The Bagwork appends to `SigmaBondingCurve.sol` / `SigmaBigRed.sol`** and the
+  four Bagwork forge specs, which import them. Measured divergence from the
+  branch: curve 1,145 diff lines, pool 618 — a real merge, not a copy.
+* **`tests/bagwork.ts`** (38 specs, 33 executing). Needs the launchpad
+  instruction to run at all. Its 5 validator-clock pendings name Rust unit tests
+  that DO exist and pass: `hard_wall_resets_after_24h_not_before`,
+  `window_runs_24h_from_the_last_outflow`,
+  `any_outflow_reanchors_the_clock_not_only_a_cap_hit`,
+  `disqualification_is_permanent_and_the_wall_still_holds`.
+
+### 10c.6 Two findings for the lead, outside the merge
+
+1. **The withheld slice inside the pool's own token account needs a written
+   policy.** On a user→pool sell the hook credits the accumulator while the tax
+   sits withheld in the POOL's token account. `restore_venue_transfer` would
+   push it back, but it is gated to the launchpad market PDA and is not atomic
+   with the swap, so the DEX cannot call it. Harvest and the pool is
+   permanently short; restore and the accumulator owes claims nothing funded.
+   Choose harvest, and gate `restore_venue_transfer` so it cannot target the
+   pool after graduation.
+2. **The Bagwork hook refuses instructions on a rule the DEX cannot see.** It
+   requires an ENROLLED source whenever the source is not a venue counterparty,
+   and applies the 20%/24h wall to it. So an un-enrolled wallet cannot
+   `add_liquidity` at all, and any deposit or sale over the wall reverts the
+   whole swap. Intentional for Bagwork, but it makes arbitrage and liquidation
+   against a Bagwork pool unreliable BY DESIGN — and the paper-hands precedent
+   recorded in the DEX docblock ("the hook only ever refuses, never skims")
+   does **not** transfer: this hook refuses AND skims.

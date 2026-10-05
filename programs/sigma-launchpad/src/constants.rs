@@ -331,3 +331,66 @@ const _: () = assert!(
 /// the same trick BigRedState and QuoteConfig use for the same reason.
 pub const REFERRAL_SEED: &[u8] = b"referral";
 
+// ──────────────────────────────────────────────────────────────────────────
+// Bagwork — BAGWORK_CONTRACT_SPEC.md. The rules live in programs/sigma-bagwork;
+// what is here is only what the VENUE needs to open the launch and pay a claim.
+// APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// PDA seed for the reflection accumulator's vault authority —
+/// ["bagwork_vault", mint], a PDA of THIS program that owns the ATA holding
+/// every collected tax and signs claim payouts. Here and not in the hook
+/// program because a transfer hook cannot itself transfer the mint it hooks
+/// (Solana refuses A→Token-2022→A re-entry), so the venue pays claims after
+/// the hook program settles them. Mirrored in sigma-bagwork's constants as
+/// LAUNCHPAD_BAGWORK_VAULT_SEED, and pinned equal below.
+pub const BAGWORK_VAULT_SEED: &[u8] = b"bagwork_vault";
+
+/// The spec's ceiling on the creator's reflection tax (§2). Three programs
+/// restate this bound — the hook enforces it at `initialize`, the DEX's
+/// `is_bagwork_mint_shape` pins it before admitting a pool, and refusing here
+/// keeps the mint from being created at all — so all three are asserted equal
+/// at compile time below rather than merely documented as equal.
+pub const BAGWORK_MAX_TAX_BPS: u16 = 300;
+
+/// The Bagwork hook program. Not a pasted literal: it IS the crate's id, so a
+/// drift fails `cargo check` instead of a graduation.
+pub const BAGWORK_PROGRAM_ID: anchor_lang::prelude::Pubkey = sigma_bagwork::ID;
+
+/// Byte-slice equality for a const assert. `same_key` above takes a fixed
+/// [u8; 32] and a PDA seed is a slice of any length, so it cannot be reused.
+const fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// ⚠️ THREE COPIES OF ONE BOUND, PINNED RATHER THAN TRUSTED.
+// A launchpad ceiling ABOVE the DEX's would mint a token whose pool can never
+// be seeded — bricking the launch at graduation, one-shot, long after the
+// edit. One below would refuse a mint the rest of the system accepts. Both are
+// silent until a real launch hits them, which is why these are const asserts.
+const _: () = assert!(
+    BAGWORK_MAX_TAX_BPS == sigma_bagwork::constants::MAX_TAX_BPS,
+    "BAGWORK_MAX_TAX_BPS must equal sigma_bagwork::constants::MAX_TAX_BPS"
+);
+const _: () = assert!(
+    same_key(&BAGWORK_PROGRAM_ID.to_bytes(), &sigma_bagwork::ID.to_bytes()),
+    "BAGWORK_PROGRAM_ID must equal sigma_bagwork::ID"
+);
+// The accumulator vault's authority is derived under THIS program's seed by
+// the venue and restated by the hook program, which stores it as a
+// counterparty and refuses to tax it. Two spellings of one seed is the
+// two-writers shape; this makes them one.
+const _: () = assert!(
+    same_bytes(BAGWORK_VAULT_SEED, sigma_bagwork::constants::LAUNCHPAD_BAGWORK_VAULT_SEED),
+    "BAGWORK_VAULT_SEED must equal sigma_bagwork's LAUNCHPAD_BAGWORK_VAULT_SEED"
+);

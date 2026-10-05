@@ -302,3 +302,40 @@ pub const LAUNCH_REFERRAL_LEN: usize = 73;
 pub const LAUNCH_REFERRAL_MINT_OFFSET: usize = 8;
 pub const LAUNCH_REFERRAL_WALLET_OFFSET: usize = 8 + 32;
 pub const LAUNCH_REFERRAL_BUMP_OFFSET: usize = 8 + 32 + 32;
+
+// ──────────────────────────────────────────────────────────────────────────
+// Bagwork — BAGWORK_CONTRACT_SPEC.md §7. APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// The Sigma Bagwork program — the THIRD transfer hook a pool's mint may carry
+/// (after paper-hands and Gold), and the ONLY program whose mint may carry a
+/// transfer-fee config at all. Pinned as a constant for the same reason the
+/// other three ids are: the DEX must not depend on the crate it guards, and a
+/// compromised `Config.authority` must not be able to repoint what it trusts.
+/// ⚠️ MUST MATCH programs/sigma-bagwork's `declare_id!` and Anchor.toml's
+/// `sigma_bagwork`; scripts/verify-launchpad-id-parity.ts asserts all three.
+/// NOT DEPLOYED — sigma_bagwork has never shipped, so unlike the other four
+/// pins this id is still free to move, and the gate pins the copies to each
+/// other rather than to a live cluster address.
+pub const BAGWORK_PROGRAM_ID: Pubkey = pubkey!("6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm");
+/// Mirror of sigma-bagwork's `BAGWORK_SEED`: the config PDA ["bagwork", mint],
+/// which is also the mint's withdraw-withheld authority. Keep in lockstep with
+/// programs/sigma-bagwork/src/constants.rs, exactly like the Gold seeds above.
+pub const BAGWORK_CONFIG_SEED: &[u8] = b"bagwork";
+
+/// Mirror of sigma-bagwork's `MAX_TAX_BPS` (3.00%) — the ceiling its
+/// `initialize` enforces on `tax_bps` before it will accept a mint.
+///
+/// ⚠️ THIS IS NOT DECORATION, IT IS THE WHOLE SECURITY MARGIN OF THE FEE ARM.
+/// The other clauses of the Bagwork admission are *shape* checks, and the one
+/// that looks strongest is the weakest: the withdraw-withheld authority must
+/// equal PDA(["bagwork", mint], BAGWORK_PROGRAM_ID), and that address is
+/// derivable from any mint by anybody, with nobody having to call
+/// sigma_bagwork::initialize for it to derive. So "the withdraw authority is
+/// the Bagwork config PDA" does not prove a Bagwork launch — it proves only
+/// that whoever built the mint could run `find_program_address`. A literal
+/// bound on the rate is what makes that gap survivable: without it, a mint
+/// with a burned fee authority, that PDA as withdraw authority and a 9_999 bps
+/// fee satisfies every other clause, and every pool transfer of it would be
+/// taxed 99.99% into an account nobody can sign for.
+pub const BAGWORK_MAX_TAX_BPS: u16 = 300;

@@ -67,7 +67,9 @@ const DEPLOYED_COMMIT = "8d86e23b65d9ae2907c00286da8bf4612a827a20";
  *  must fit inside them or needs `solana program extend` first — §10a's "the
  *  new .so sizes fit" is this check. */
 const PROGRAMDATA: Record<string, number> = {
-  sigma_launchpad: 1_100_784,
+  // Raised on devnet 2026-10-04 via `solana program extend` (+250_000) so the
+  // Bagwork port fits; the old 1_100_784 would now fail a build that is fine.
+  sigma_launchpad: 1_350_784,
   sigma_dex: 759_344,
 };
 const PROGRAMS = Object.keys(PROGRAMDATA);

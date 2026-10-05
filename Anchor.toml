@@ -51,6 +51,13 @@ sigma_marketing = "Aj6URzsSQHM5HtYfQBSBphPHs1SD4UphTgJzKdFEa7mQ"
 sigma_paperhands = "NJYbRMyadkjMGdns2kpKqub7eUdkT3xw3Jc74uT7Fi2"
 # Gold transfer hook on Gold launch mints (holder reflections + the creator's hour). MUST EQUAL `declare_id!` in programs/sigma-gold/src/lib.rs.
 sigma_gold = "9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz"
+# Bagwork: the Token-2022 transfer hook for Bagwork launch mints (BAGWORK_CONTRACT_SPEC.md).
+# MUST EQUAL `declare_id!` in programs/sigma-bagwork/src/lib.rs, and sigma-dex's
+# `BAGWORK_PROGRAM_ID` must equal it too. NOT DEPLOYED anywhere — unlike the five
+# live ids above, this is a fresh generation the branch made and never shipped, so
+# it is still free to change. scripts/verify-launchpad-id-parity.ts pins all three
+# copies to each other; it does NOT assert this one is live, because it is not.
+sigma_bagwork = "6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm"
 
 [programs.devnet]
 prediction_escrow = "j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma"

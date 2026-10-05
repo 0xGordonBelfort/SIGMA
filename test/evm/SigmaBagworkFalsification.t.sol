@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {Test} from "forge-std/Test.sol";
+import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
+import {SigmaBagworkFactory} from "../../contracts/evm/SigmaBagworkFactory.sol";
+import {SigmaBagworkToken} from "../../contracts/evm/SigmaBagworkToken.sol";
+import {MockStable} from "./SigmaBagworkSpec.t.sol";
+
+/// What BagworkSpec.t.sol does NOT pin, and an implementation could still get
+/// wrong: the accumulator's solvency, the eligibility bookkeeping the O(1)
+/// index depends on, the venue's reserve accounting under a tax carved from
+/// every movement, and the shape of the venue's two introductions. Each test
+/// here states the invariant it tries to break and the way a wrong build
+/// would break it.
+///
+/// Fixtures are the binding's (see SigmaBagworkSpec.t.sol) — the Solana 30/85
+/// curve shape in ETH units and a $3,000-per-ETH dollar-stable pool.
+contract SigmaBagworkFalsificationTest is Test {
+    uint256 internal constant BPS = 10_000;
+    uint256 internal constant WINDOW = 24 hours;
+    uint256 internal constant INIT_VQ = 30 ether;
+    uint256 internal constant STABLE_QUOTE_SEED = 100 ether;
+    uint256 internal constant STABLE_USD_SEED = 300_000e6;
+
+    address internal constant AUTHORITY_TREASURY = address(0x7EEA);
+    address internal constant CREATOR = address(0xC0FFEE);
+
+    SigmaBondingCurve internal curve;
+    SigmaBagworkFactory internal factory;
+    SigmaPool internal stablePool;
+    SigmaBagworkToken internal token;
+    SigmaPool internal pool;
+
+    address[] internal actors;
+
+    function setUp() public {
+        curve = new SigmaBondingCurve(
+            address(this), AUTHORITY_TREASURY, INIT_VQ, 1 wei, 0, false, address(0), address(0)
+        );
+        factory = new SigmaBagworkFactory();
+        MockStable stable = new MockStable();
+        stablePool = new SigmaPool(address(this), address(stable), address(this), AUTHORITY_TREASURY);
+        stable.mint(address(stablePool), STABLE_USD_SEED);
+        vm.deal(address(stablePool), STABLE_QUOTE_SEED);
+        stablePool.seed(STABLE_QUOTE_SEED, STABLE_USD_SEED, address(this));
+        curve.setBagworkConfig(address(factory), address(stablePool));
+        for (uint160 i = 1; i <= 4; i++) {
+            actors.push(address(uint160(0xA0000) + i));
+        }
+    }
+
+    function _launch(uint16 taxBps) internal {
+        vm.prank(CREATOR);
+        token = SigmaBagworkToken(curve.createBagworkLaunch("Bagwork", "BAG", 0, 0, taxBps, 0));
+        vm.warp(vm.getBlockTimestamp() + 3);
+        pool = SigmaPool(payable(address(0)));
+    }
+
+    function _buy(address w, uint256 q) internal {
+        vm.deal(w, w.balance + q);
+        vm.prank(w);
+        if (address(pool) != address(0)) pool.swapQuoteForToken{value: q}(0, address(0));
+        else curve.buy{value: q}(address(token), 0, address(0));
+    }
+
+    function _sell(address w, uint256 t) internal {
+        address venue = address(pool) != address(0) ? address(pool) : address(curve);
+        vm.prank(w);
+        token.approve(venue, t);
+        vm.prank(w);
+        if (venue == address(pool)) pool.swapTokenForQuote(t, 0, address(0));
+        else curve.sell(address(token), t, 0, address(0));
+    }
+
+    function _graduate() internal {
+        pool = new SigmaPool(address(curve), address(token), CREATOR, AUTHORITY_TREASURY);
+        (,,, uint256 refund) = curve.quoteBuy(address(token), 1_000 ether);
+        uint256 crossing = 1_000 ether - refund;
+        vm.deal(address(curve), address(curve).balance + crossing);
+        vm.prank(address(curve));
+        curve.buy{value: crossing}(address(token), 0, address(0));
+        curve.graduate(address(token));
+        curve.migrate(address(token), address(pool));
+    }
+
+    /// An outflow the wall cannot refuse: what is left of 20% of the live
+    /// window's base, or 20% of the balance if no window is live. The wall
+    /// itself is the spec's; the harness only has to stay inside it.
+    function _safeOutflow(address w, uint256 seed) internal view returns (uint256) {
+        uint256 bal = token.balanceOf(w);
+        if (bal == 0) return 0;
+        (uint256 base, uint256 out, uint64 last,) = token.windowOf(w);
+        uint256 room;
+        if (last == 0 || vm.getBlockTimestamp() >= uint256(last) + WINDOW) {
+            room = (bal * 2_000) / BPS;
+        } else {
+            uint256 cap = (base * 2_000) / BPS;
+            room = cap > out ? cap - out : 0;
+        }
+        if (room > bal) room = bal;
+        if (room == 0) return 0;
+        return (room * ((seed % BPS) + 1)) / BPS;
+    }
+
+    /* ── F1/F2: solvency and the eligibility ledger under random activity ── */
+
+    /// The accumulator must always be able to pay every claim, and the index
+    /// must be over exactly the balances that can still earn. A build that
+    /// double-counted eligibleSupply on a same-movement disqualification, or
+    /// forgot to retire a wallet's bag when the line struck, would fail one of
+    /// the two; a build that distributed a tax the contract does not hold
+    /// would fail the first.
+    function testFuzz_solvencyAndEligibilityLedger(uint256 seed, uint16 taxBps) public {
+        taxBps = uint16(bound(taxBps, 0, 300));
+        _launch(taxBps);
+        uint256 rng = seed;
+        for (uint256 step = 0; step < 24; step++) {
+            rng = uint256(keccak256(abi.encode(rng, step)));
+            address w = actors[rng % actors.length];
+            uint256 op = (rng >> 8) % 6;
+            if (op == 0) {
+                _buy(w, ((rng >> 16) % 2 ether) + 0.01 ether);
+            } else if (op == 1) {
+                uint256 t = _safeOutflow(w, rng >> 24);
+                if (t > 0) _sell(w, t);
+            } else if (op == 2) {
+                address to = actors[(rng >> 32) % actors.length];
+                uint256 t = _safeOutflow(w, rng >> 40);
+                if (t > 0 && to != w) {
+                    vm.prank(w);
+                    token.transfer(to, t);
+                }
+            } else if (op == 3) {
+                if (token.claimable(w) > 0) {
+                    vm.prank(w);
+                    token.claim();
+                }
+            } else if (op == 4) {
+                vm.warp(vm.getBlockTimestamp() + ((rng >> 48) % (2 * WINDOW)));
+            } else if (address(pool) == address(0) && step > 12) {
+                _graduate();
+            }
+            _assertLedger();
+        }
+        // Every open claim is payable, in full, right now.
+        uint256 owed;
+        for (uint256 i = 0; i < actors.length; i++) {
+            owed += token.claimable(actors[i]);
+        }
+        assertLe(owed, token.accumulatorBalance(), "claims exceed what the accumulator holds");
+        for (uint256 i = 0; i < actors.length; i++) {
+            uint256 c = token.claimable(actors[i]);
+            if (c == 0) continue;
+            uint256 before = token.balanceOf(actors[i]);
+            vm.prank(actors[i]);
+            uint256 paid = token.claim();
+            assertEq(paid, c, "a claim must pay exactly what was claimable");
+            assertEq(token.balanceOf(actors[i]) - before, paid, "paid in launch tokens, untaxed");
+        }
+    }
+
+    function _assertLedger() internal view {
+        uint256 eligible;
+        for (uint256 i = 0; i < actors.length; i++) {
+            if (!token.disqualified(actors[i])) eligible += token.balanceOf(actors[i]);
+        }
+        assertEq(token.eligibleSupply(), eligible, "eligibleSupply is not the sum of eligible wallets' balances");
+        // Everything ever collected is either still held or was paid out; the
+        // contract never holds less than it owes.
+        uint256 owed;
+        for (uint256 i = 0; i < actors.length; i++) {
+            owed += token.claimable(actors[i]);
+        }
+        assertLe(owed, token.accumulatorBalance(), "the accumulator owes more than it holds");
+        // The venue holds exactly what it accounts for: measured arrivals.
+        if (address(pool) != address(0)) {
+            assertEq(pool.reserveToken(), token.balanceOf(address(pool)), "the pool's reserve drifted from what it holds");
+        } else {
+            (,,,,, uint256 realTok, uint256 lpTok,,,,,,,,,,,) = curve.markets(address(token));
+            assertEq(realTok + lpTok, token.balanceOf(address(curve)), "the curve's reserve drifted from what it holds");
+        }
+    }
+
+    /* ── F3: the tax, exactly, at every rate and every size ─────────────── */
+
+    /// The sender parts with exactly the amount; the receiver gets the amount
+    /// less floor(amount × tax / 10,000); the accumulator grows by exactly the
+    /// difference. A build that taxed on top, or rounded the other way, or
+    /// leaked a wei, fails here at some rate or size.
+    function testFuzz_transferTaxIsExact(uint16 taxBps, uint256 slice) public {
+        taxBps = uint16(bound(taxBps, 0, 300));
+        _launch(taxBps);
+        address a = actors[0];
+        address b = actors[1];
+        _buy(a, 1 ether);
+        uint256 bal = token.balanceOf(a);
+        // Inside the wall of a fresh window: at most 20% of the base.
+        uint256 amount = bound(slice, 1, (bal * 2_000) / BPS);
+        uint256 acc0 = token.totalTaxCollected();
+        uint256 held0 = token.accumulatorBalance();
+        vm.prank(a);
+        token.transfer(b, amount);
+        uint256 tax = (amount * taxBps) / BPS;
+        assertEq(bal - token.balanceOf(a), amount, "sender must part with exactly the amount");
+        assertEq(token.balanceOf(b), amount - tax, "receiver gets the net");
+        assertEq(token.totalTaxCollected() - acc0, tax, "the accumulator's intake is exactly the tax");
+        assertEq(token.accumulatorBalance() - held0, tax, "and the contract actually holds it");
+    }
+
+    /* ── F4: the wall, over every partition of a window's 20% ───────────── */
+
+    /// Any sequence of outflows that sums to at most 20% of the base inside one
+    /// window goes through, by either route; the outflow that carries the
+    /// total past 20% is refused, and refused outflows leave no trace.
+    function testFuzz_wallHoldsOverAnyPartition(uint256 seed) public {
+        _launch(300);
+        address a = actors[0];
+        address b = actors[1];
+        _buy(a, 2 ether);
+        uint256 base = token.balanceOf(a);
+        assertGe(token.holdingsUsd(a), 1_000e6, "precondition: walled");
+        uint256 cap = (base * 2_000) / BPS;
+        uint256 spent;
+        uint256 rng = seed;
+        for (uint256 i = 0; i < 6 && spent < cap; i++) {
+            rng = uint256(keccak256(abi.encode(rng, i)));
+            uint256 piece = (rng % (cap - spent)) + 1;
+            if (rng % 2 == 0) _sell(a, piece);
+            else {
+                vm.prank(a);
+                token.transfer(b, piece);
+            }
+            spent += piece;
+            vm.warp(vm.getBlockTimestamp() + (rng % 3 hours));
+        }
+        // Whatever is left of the 20% fits; one wei more does not.
+        if (cap > spent) {
+            vm.prank(a);
+            token.transfer(b, cap - spent);
+        }
+        (, uint256 out,,) = token.windowOf(a);
+        assertEq(out, cap, "the window's total must be exactly the cap");
+        uint256 balBefore = token.balanceOf(a);
+        vm.prank(a);
+        vm.expectRevert(abi.encodeWithSelector(SigmaBagworkToken.HardWall.selector, a, cap + 1, base));
+        token.transfer(b, 1);
+        assertEq(token.balanceOf(a), balBefore, "a refused outflow must move nothing");
+        (, uint256 outAfter,,) = token.windowOf(a);
+        assertEq(outAfter, cap, "a refused outflow must not be counted");
+    }
+
+    /* ── F5: the two introductions are one-shot and the venue's alone ───── */
+
+    function test_introductions_areLaunchpadOnlyAndOneShot() public {
+        _launch(100);
+        vm.expectRevert(SigmaBagworkToken.NotLaunchpad.selector);
+        token.setPool(address(0xBEEF));
+        vm.expectRevert(SigmaBagworkToken.NotLaunchpad.selector);
+        token.setBigRed(address(0xBEEF));
+
+        vm.prank(address(curve));
+        token.setBigRed(address(0xB16));
+        vm.prank(address(curve));
+        vm.expectRevert(SigmaBagworkToken.AlreadySet.selector);
+        token.setBigRed(address(0xB17));
+
+        _graduate();
+        assertEq(token.pool(), address(pool), "migrate introduced the pool");
+        vm.prank(address(curve));
+        vm.expectRevert(SigmaBagworkToken.AlreadySet.selector);
+        token.setPool(address(0xBEEF));
+    }
+
+    /* ── F6: a counterparty named while holding tokens leaves eligibility ── */
+
+    /// Nothing stops a transfer to an address the venue will later name. The
+    /// index must not keep counting that bag: eligibleSupply drops by exactly
+    /// its balance, its future accrual stops, and nothing else moves.
+    function test_counterpartyIntroduction_retiresItsBag() public {
+        _launch(300);
+        address a = actors[0];
+        address vault = address(0xB16);
+        _buy(a, 1 ether);
+        uint256 slice = (token.balanceOf(a) * 400) / BPS; // inside the line
+        vm.prank(a);
+        token.transfer(vault, slice);
+        uint256 vaultBag = token.balanceOf(vault);
+        uint256 eligibleBefore = token.eligibleSupply();
+        assertGt(vaultBag, 0);
+
+        vm.prank(address(curve));
+        token.setBigRed(vault);
+        assertEq(token.eligibleSupply(), eligibleBefore - vaultBag, "the named counterparty's bag must leave eligibility");
+        uint256 frozen = token.claimable(vault);
+        _buy(actors[1], 1 ether);
+        assertEq(token.claimable(vault), frozen, "a counterparty accrues nothing new");
+        assertFalse(token.disqualified(vault), "a counterparty is not a disqualified wallet");
+    }
+
+    /* ── F7: a self-transfer moves nothing and is measured as nothing ────── */
+
+    function test_selfTransfer_isNotAMovement() public {
+        _launch(300);
+        address a = actors[0];
+        _buy(a, 1 ether);
+        uint256 bal = token.balanceOf(a);
+        uint256 acc0 = token.totalTaxCollected();
+        vm.prank(a);
+        token.transfer(a, bal); // 100% "out" — to itself
+        assertEq(token.balanceOf(a), bal, "a self-transfer must not tax");
+        assertEq(token.totalTaxCollected(), acc0);
+        assertFalse(token.disqualified(a), "a self-transfer is not an outflow");
+        (,, uint64 last,) = token.windowOf(a);
+        assertEq(last, 0, "and opens no window");
+    }
+
+    /* ── F8: prospective disqualification, to the wei ───────────────────── */
+
+    /// The pending balance folded at the breaching movement is paid in full
+    /// and is the LAST thing the wallet earns; its bag is out of the index
+    /// from the same movement, so the tax of that very movement goes to the
+    /// others only.
+    function test_disqualification_freezesExactlyAtTheBreach() public {
+        _launch(300);
+        address a = actors[0];
+        address b = actors[1];
+        _buy(a, 1 ether);
+        _buy(b, 1 ether);
+        uint256 owedBefore = token.claimable(a);
+        uint256 eligibleBefore = token.eligibleSupply();
+        uint256 balA = token.balanceOf(a);
+        uint256 balB = token.balanceOf(b);
+        uint256 ownedByOthers = token.claimable(b);
+
+        _sell(a, (balA * 1_000) / BPS); // over the line
+        assertTrue(token.disqualified(a));
+        assertEq(token.eligibleSupply(), eligibleBefore - balA, "the whole bag leaves eligibility at the breach");
+        // What a earned up to the breach is what it can claim, no more.
+        uint256 frozen = token.claimable(a);
+        assertGe(frozen, owedBefore);
+        // The breaching sale's own tax went to b alone: b's claimable grew by
+        // exactly tax × (balB / eligibleSupply after), within index rounding.
+        uint256 tax = (((balA * 1_000) / BPS) * 300) / BPS;
+        uint256 expectedGain = (tax * balB) / (eligibleBefore - balA);
+        // The index is scaled by 1e18: its one-unit floor costs a holder at
+        // most balance / 1e18 of a distribution, and no more.
+        assertApproxEqAbs(
+            token.claimable(b) - ownedByOthers, expectedGain, balB / 1e18 + 2, "the breach's tax went to the remaining holders"
+        );
+        _buy(b, 1 ether);
+        assertEq(token.claimable(a), frozen, "nothing accrues after the breach");
+        vm.prank(a);
+        uint256 paid = token.claim();
+        assertEq(paid, frozen);
+    }
+
+    /* ── F9: tax with nobody eligible waits, and is not lost ────────────── */
+
+    function test_undistributedTax_reachesTheNextEligibleHolder() public {
+        _launch(300);
+        address a = actors[0];
+        address b = actors[1];
+        _buy(a, 1 ether);
+        // The only holder disqualifies itself: from here no wallet is eligible.
+        _sell(a, (token.balanceOf(a) * 1_000) / BPS);
+        assertEq(token.eligibleSupply(), 0, "precondition: nobody is eligible");
+        uint256 frozen = token.claimable(a);
+        _sell(a, (token.balanceOf(a) * 500) / BPS); // still inside the wall: 10% + 4.5%
+        assertGt(token.undistributedTax(), 0, "a tax with no eligible recipient waits");
+        assertEq(token.claimable(a), frozen, "and does not go to the disqualified wallet");
+        uint256 waiting = token.undistributedTax();
+        _buy(b, 1 ether);
+        assertEq(token.undistributedTax(), 0, "the next distribution folds it in");
+        // b, the only eligible holder, is owed the waiting tax plus its own buy's tax.
+        uint256 ownTax = (((token.balanceOf(b) * BPS) / (BPS - 300)) * 300) / BPS;
+        assertApproxEqAbs(token.claimable(b), waiting + ownTax, ownTax / 100 + 2, "the waiting tax reached the next eligible holder");
+    }
+
+    /* ── F10: the venue's LP path measures arrivals too ─────────────────── */
+
+    /// addLiquidity with a tax-on-movement token: the pool credits what
+    /// arrived and mints shares for it, so a later removal is paid from
+    /// tokens the pool actually holds.
+    function test_addLiquidity_creditsWhatArrived() public {
+        _launch(300);
+        address lp = actors[0];
+        _graduate();
+        _buy(lp, 1 ether);
+        uint256 tokens = (token.balanceOf(lp) * 1_500) / BPS; // inside the wall
+        vm.prank(lp);
+        token.approve(address(pool), tokens);
+        vm.deal(lp, lp.balance + 10 ether);
+        vm.prank(lp);
+        uint256 minted = pool.addLiquidity{value: 10 ether}(tokens, 1);
+        assertGt(minted, 0);
+        assertEq(pool.reserveToken(), token.balanceOf(address(pool)), "the reserve is what the pool holds");
+        // Removing the whole position pays out of what is held, never more.
+        vm.prank(lp);
+        (, uint256 tokensOut) = pool.removeLiquidity(minted, 0, 0);
+        assertLe(tokensOut, tokens - (tokens * 300) / BPS, "shares were minted for what arrived, not what was sent");
+        assertEq(pool.reserveToken(), token.balanceOf(address(pool)));
+    }
+
+    /* ── F11: no claim on nothing; no tax rate above the ceiling ────────── */
+
+    function test_claim_onNothing_reverts() public {
+        _launch(300);
+        vm.prank(actors[0]);
+        vm.expectRevert(SigmaBagworkToken.NothingToClaim.selector);
+        token.claim();
+    }
+
+    function test_factory_refusesAboveTheCeiling() public {
+        vm.expectRevert(abi.encodeWithSelector(SigmaBagworkToken.TaxTooHigh.selector, uint16(301)));
+        factory.create("x", "x", 1e27, CREATOR, 301);
+        address t = factory.create("x", "x", 1e27, CREATOR, 300);
+        assertEq(SigmaBagworkToken(t).taxBps(), 300);
+        assertEq(SigmaBagworkToken(t).launchpad(), address(this), "the factory's caller is the venue");
+    }
+
+    /* ── F12: a plain launch is untouched by all of this ────────────────── */
+
+    function test_plainLaunch_hasNoBagworkBehaviour() public {
+        vm.prank(CREATOR);
+        address plain = curve.createLaunch("Plain", "PLN", 0, 0, 0);
+        vm.warp(vm.getBlockTimestamp() + 3);
+        assertFalse(curve.isBagwork(plain));
+        address a = actors[0];
+        vm.deal(a, 1 ether);
+        vm.prank(a);
+        curve.buy{value: 1 ether}(plain, 0, address(0));
+        uint256 bal = SigmaBagworkToken(plain).balanceOf(a);
+        // 100% out, by transfer then by sale, with no wall, no tax, no line.
+        vm.prank(a);
+        SigmaBagworkToken(plain).transfer(actors[1], bal / 2);
+        assertEq(SigmaBagworkToken(plain).balanceOf(actors[1]), bal / 2, "a plain token carves no tax");
+        vm.prank(a);
+        SigmaBagworkToken(plain).approve(address(curve), bal - bal / 2);
+        vm.prank(a);
+        curve.sell(plain, bal - bal / 2, 0, address(0));
+        assertEq(SigmaBagworkToken(plain).balanceOf(a), 0, "and has no wall");
+    }
+}
