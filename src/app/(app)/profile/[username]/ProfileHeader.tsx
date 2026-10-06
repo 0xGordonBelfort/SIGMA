@@ -617,34 +617,46 @@ export function ProfileHeader({
               />
             )}
 
-            {/* SEND — money to this profile: the WORD, not an arrow (founder
-                2026-10-06), green, immediately left of the primary. Opens the
-                REAL withdraw flow
-                pre-addressed to this account's Solana wallet: same signer,
+            {/* SEND — the WORD, not an arrow (founder 2026-10-06), green,
+                immediately left of the primary, and on EVERY profile
+                including your own (it was gated to visitors and went missing
+                on the owner view, which is the one the founder was looking
+                at). Opens the REAL withdraw flow — on someone else's profile
+                pre-addressed to their Solana wallet: same signer,
                 same validation, same review step, with the recipient filled
                 in. An account with no published Solana address has nothing
                 to send to, so the button says so in the row's own error slot
                 instead of opening a form that cannot be completed. */}
-            {!isOwner && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (!user.walletAddress) {
-                    setSendError(
-                      `@${user.username} hasn't published a Solana address to send to.`
-                    );
-                    return;
-                  }
+            <button
+              type="button"
+              onClick={() => {
+                // Your OWN profile has no recipient to pre-fill — the send
+                // flow opens unaddressed, which is the plain "send money"
+                // it already is everywhere else in the app. Pre-filling it
+                // would hand WithdrawModal your own wallet, which it
+                // refuses by design ("that's this wallet's own address").
+                if (isOwner) {
                   setSendError(null);
                   setSendOpen(true);
-                }}
-                title="Send this user money."
-                aria-label={`Send money to @${user.username}`}
-                className="h-8 px-3.5 rounded-lg inline-flex items-center justify-center bg-green-500 text-[13px] font-extrabold text-black transition hover:bg-green-400 active:scale-[0.97]"
-              >
-                Send
-              </button>
-            )}
+                  return;
+                }
+                if (!user.walletAddress) {
+                  setSendError(
+                    `@${user.username} hasn't published a Solana address to send to.`
+                  );
+                  return;
+                }
+                setSendError(null);
+                setSendOpen(true);
+              }}
+              title="Send this user money."
+              aria-label={
+                isOwner ? "Send money" : `Send money to @${user.username}`
+              }
+              className="h-8 px-3.5 rounded-lg inline-flex items-center justify-center bg-green-500 text-[13px] font-extrabold text-black transition hover:bg-green-400 active:scale-[0.97]"
+            >
+              Send
+            </button>
 
             {/* PRIMARY — one button, three faces:
                   owner                       → Edit profile
@@ -1032,11 +1044,13 @@ export function ProfileHeader({
           same validation, same review step), pre-addressed to their wallet.
           Mounted only while open: it opens RPC connections and a balance
           read of its own. */}
-      {sendOpen && user.walletAddress && (
+      {sendOpen && (isOwner || user.walletAddress) && (
         <WithdrawModal
           onClose={() => setSendOpen(false)}
-          recipient={user.walletAddress}
-          recipientLabel={user.username}
+          // Unaddressed on your own profile; pre-addressed on anybody
+          // else's. Both are the same real flow.
+          recipient={isOwner ? null : user.walletAddress}
+          recipientLabel={isOwner ? null : user.username}
         />
       )}
 
