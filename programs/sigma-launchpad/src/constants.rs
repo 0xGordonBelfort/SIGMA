@@ -265,6 +265,16 @@ pub const QUOTE_SEED: &[u8] = b"quote";
 /// PDA seed for the CURVE's quote token account — ["quote_vault", mint], a
 /// token account whose authority is the Market PDA. This is the account whose
 /// absence the picker reports as "the curve has no quote vault".
+///
+/// ⚠️ ALSO THE NATIVE-SOL QUOTE LOCK, AND THAT SECOND USE IS LOAD-BEARING.
+/// On a BAGWORK launch this address holds no token account at all: it holds a
+/// `NativeQuoteLock`, which `create_launch_bagwork` creates so that
+/// `init_quote_config` — which is Anchor `init` on this very address — can
+/// never succeed on that market. Nothing reads this address's existence as a
+/// signal (every slot that names it is an `Option<InterfaceAccount<..>>`
+/// consulted only inside the `!quote_config.data_is_empty()` branch), which is
+/// exactly why it is safe to squat and why ["quote", mint] is not. See the
+/// `quote_lock` slot on `CreateLaunchBagwork`.
 pub const QUOTE_VAULT_SEED: &[u8] = b"quote_vault";
 
 /// PDA seed for BIG RED's quote token account — ["bigred_vault", mint].
@@ -401,4 +411,70 @@ const _: () = assert!(
 const _: () = assert!(
     same_bytes(BAGWORK_VAULT_SEED, sigma_bagwork::constants::LAUNCHPAD_BAGWORK_VAULT_SEED),
     "BAGWORK_VAULT_SEED must equal sigma_bagwork's LAUNCHPAD_BAGWORK_VAULT_SEED"
+);
+
+// ──────────────────────────────────────────────────────────────────────────
+// The 9-decimal quote allowlist — the MACHINE-VISIBLE half of the
+// unfloored-Bagwork-quote refusal. BAGWORK_CONTRACT_SPEC.md §4.6.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// EVERY non-native mint this venue admits as a quote asset for a launch that
+/// must stay FLOORED. It is EMPTY, and empty is the DECISION — not a TODO and
+/// not an oversight.
+///
+/// ⚠️ WHY AN EMPTY LIST IS THE COMPLETE ANSWER, AND WHY IT NAMES NO ADDRESS.
+/// `sigma_bagwork::floor_for_quote` has exactly one arm, `NATIVE_QUOTE`, and
+/// NATIVE_QUOTE is the all-zero pubkey — the ABSENCE of a quote descriptor,
+/// not a mint. Native SOL therefore needs no entry here: it is not an address
+/// this program could list, because the thing that makes a launch SOL-quoted
+/// is having no `QuoteConfig` at all. And every other asset that could
+/// plausibly be listed is already refused one gate earlier: every registered
+/// dollar stable is 6 decimals and every tokenised equity is 8, and
+/// `QUOTE_DECIMALS_SUPPORTED` below admits 9 alone. So the set of mints that
+/// would need naming — 9-decimal, non-native, floored — is empty, and this
+/// constant says so in a shape a script can read.
+///
+/// Three consequences worth stating, because each one is a question that
+/// otherwise gets asked again:
+///   · NO test-fixture keypairs are needed. A list with no entries cannot be
+///     tested against a mint, so no spec has to mint one.
+///   · NO per-cluster configuration is needed. An empty list is the same on
+///     localnet, devnet and mainnet, so the "a random localnet mint is not the
+///     devnet mint" problem does not arise.
+///   · The pool-type matrix needs no new constant. SOL-quoted → the 10 SOL
+///     floor, compared in lamports with no conversion. USDC-quoted (6 dp) and
+///     equity (8 dp) → refused by QUOTE_DECIMALS_SUPPORTED, so that branch is
+///     dead code whose failure mode is the wall STANDING. Stock-paired → the
+///     wall always stands; no floor, no feed. Any other 9-decimal mint →
+///     refused at creation, and this list is the only path in.
+///
+/// ⚠️ IF A SCALE ROUND EVER ADMITS A FLOORED NON-NATIVE ASSET, THE ASSERT
+/// BELOW MUST FAIL UNTIL THIS CODE IS REVISITED. That is the point of
+/// asserting a value that is already visible on this line: adding an entry
+/// here, or widening the decimals gate, stops the crate COMPILING rather than
+/// silently re-opening the trap `refuse_unfloored_bagwork_quote` and the
+/// native-SOL quote lock exist to close. Whoever lifts the assert is thereby
+/// forced to read both.
+pub const QUOTE_ALLOWLIST_9DP: [anchor_lang::prelude::Pubkey; 0] = [];
+
+/// NATIVE-SOL-ONLY, asserted rather than merely written. A future edit that
+/// gives this list an entry changes its TYPE (`[Pubkey; 0]` → `[Pubkey; 1]`),
+/// so this assert cannot even be left stale — it stops compiling on the
+/// length, and the message is where the reader is sent.
+const _: () = assert!(
+    QUOTE_ALLOWLIST_9DP.is_empty(),
+    "the 9-decimal quote allowlist is EMPTY by decision (native SOL is the absence of a quote \
+     descriptor, not a mint). Adding an entry admits a quote asset sigma-bagwork has no §4.6 \
+     floor for: revisit refuse_unfloored_bagwork_quote, the native-SOL quote lock on \
+     create_launch_bagwork, and the buy_v2/sell_v2 refusal before lifting this"
+);
+
+/// The decimals gate is the OTHER half of why the list can be empty, so it is
+/// pinned here too. Widening it re-admits the 6- and 8-decimal assets whose
+/// refusal is what keeps the list from needing to name them.
+const _: () = assert!(
+    QUOTE_DECIMALS_SUPPORTED == 9,
+    "QUOTE_DECIMALS_SUPPORTED is the gate that already refuses every 6-dp stable and 8-dp \
+     equity, which is why QUOTE_ALLOWLIST_9DP can be empty. Widening it without giving \
+     sigma_bagwork::floor_for_quote a matching arm re-opens the unfloored-quote trap"
 );

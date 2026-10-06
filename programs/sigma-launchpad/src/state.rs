@@ -246,6 +246,20 @@ pub struct Contribution {
 /// The curve MATH needs no change at all: `buy_tokens_out(virtual_sol, ...)` is
 /// constant-product arithmetic that does not care whether the number counts
 /// lamports or USDC base units. Only the names are SOL-flavoured.
+///
+/// ⚠️ A BAGWORK LAUNCH CAN NEVER HAVE ONE OF THESE, AND THAT IS ENFORCED, NOT
+/// MERELY CONVENTIONAL. `sigma_bagwork::floor_for_quote` has a §4.6 floor for
+/// native SOL and for nothing else, and on this venue "native SOL" means
+/// exactly "no QuoteConfig" — so a Bagwork launch that acquired one would be
+/// walled at 20% at every bag size for every holder, for life. To make that
+/// unreachable rather than discouraged, `create_launch_bagwork` creates a
+/// `NativeQuoteLock` at ["quote_vault", mint]; `init_quote_config` is `init` on
+/// that same address, so it can never run on a Bagwork market again. There is
+/// deliberately NO native-SOL "sentinel" QuoteConfig: this account's EXISTENCE
+/// is what six call sites read as "this market is quote-denominated" (`buy`,
+/// `sell`, `migrate`, `top_up_big_red`, `execute_big_red`, `reclaim_big_red`),
+/// and a sentinel would send every one of them down a quote path whose vaults
+/// a SOL launch does not have.
 #[account]
 #[derive(InitSpace)]
 pub struct QuoteConfig {
@@ -267,6 +281,42 @@ pub struct QuoteConfig {
     /// this config so a quote market can never exist with Big Red unable to
     /// accrue the creator's fee leg.
     pub big_red_vault_bump: u8,
+    pub bump: u8,
+}
+
+/// THE NATIVE-SOL QUOTE LOCK — PDA ["quote_vault", mint], created by
+/// `create_launch_bagwork` and by nothing else. It holds no value and has no
+/// reader: its EXISTENCE AT THAT ADDRESS is the entire mechanism.
+///
+/// ⚠️ IT SQUATS THE ADDRESS `init_quote_config` MUST CREATE. That instruction's
+/// `quote_vault` slot is Anchor `init` on ["quote_vault", mint]. An `init` on an
+/// address that already holds DATA under a NON-SYSTEM OWNER fails inside the
+/// system program's `allocate` with `AccountAlreadyInUse`, during
+/// `try_accounts`, before the handler runs. So once this account exists, no
+/// `init_quote_config` can ever land on that market again — and a Bagwork
+/// launch therefore keeps the native-SOL quote that is the only quote
+/// `sigma_bagwork::floor_for_quote` has a §4.6 floor for.
+///
+/// ⚠️ WHY DATA AND NOT MERELY LAMPORTS. Anchor 0.31's generated `init` does NOT
+/// simply call `create_account`: when the target already has lamports it
+/// REFUNDS nothing, tops the account up to rent exemption and then calls
+/// `allocate` + `assign`. A lamport-funded, system-owned, DATALESS squat is
+/// therefore converted into the very account it was meant to block. Only
+/// non-empty data under a non-system owner trips `allocate`. This account is
+/// both — the same property that makes `set_launch_referral` one-shot.
+///
+/// ⚠️ WHY THIS SEED AND EMPHATICALLY NOT ["quote", mint]. See the `quote_lock`
+/// slot on `CreateLaunchBagwork`: occupying the QuoteConfig address itself
+/// would make six call sites read the market as quote-denominated and brick
+/// every Bagwork launch. ["quote_vault", mint] has no such reader.
+#[account]
+#[derive(InitSpace)]
+pub struct NativeQuoteLock {
+    /// The launch mint this locks. Redundant with the seed and kept so a
+    /// decoded account is self-describing — the same reason BigRedState,
+    /// QuoteConfig and LaunchReferral carry it. It is also what tells whoever
+    /// finds an unexpected account at a "quote_vault" address what it is.
+    pub mint: Pubkey,
     pub bump: u8,
 }
 

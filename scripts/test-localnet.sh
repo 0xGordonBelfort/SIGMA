@@ -274,6 +274,21 @@ TARGET=("$@")
 FULL_RUN=0
 [ ${#TARGET[@]} -eq 0 ] && { TARGET=('tests/**/*.ts'); FULL_RUN=1; }
 [ "${BIGRED_FIRING:-0}" = "1" ] && say "   BIGRED_FIRING=1 — firing suites ENABLED (graduate → migrate → execute_big_red)"
+# ⚠️ THERE ARE TWO SPEC GATES, NOT ONE, AND ONLY ONE USED TO BE ANNOUNCED OR
+#    STAMPED. `MARKETING_GRADUATION=1` gates nine specs: the hooked
+#    graduate → init_pool → migrate path, an AMM buy carrying the hook's
+#    accounts, the free-20% sell on the AMM (the rule follows the wallet, not
+#    the venue), and Big Red firing on a hooked pool. For three consecutive
+#    rounds a full run was read as complete because `firingSuites` said true
+#    while those nine never ran, and they were repeatedly mis-reported as
+#    "clock-dependent" — they are not. Both gates are announced here and both
+#    are recorded in the stamp, so total coverage can never again be inferred
+#    from one of them.
+[ "${MARKETING_GRADUATION:-0}" = "1" ] && say "   MARKETING_GRADUATION=1 — graduation suites ENABLED (hooked graduate → migrate → AMM)"
+for _gate in BIGRED_FIRING MARKETING_GRADUATION; do
+  eval "_gate_val=\${$_gate:-0}"
+  [ "$_gate_val" = "1" ] || say "   ${_gate}=0 — the specs behind it report PENDING, not pass"
+done
 # MOCHA_GREP narrows a run to matching specs (mocha --grep) — for driving one
 # new spec red, then green, without paying for the whole suite each time. A
 # narrowed run is a PARTIAL run whatever the target list says, so it can never
@@ -348,6 +363,10 @@ if [ "$RC" = "0" ] && [ "$FULL_RUN" = "1" ]; then
     # freshness gate, can now see it.
     printf '  "fullSuite": true,\n'
     printf '  "firingSuites": %s,\n' "$([ "${BIGRED_FIRING:-0}" = "1" ] && echo true || echo false)"
+    # Recorded alongside firingSuites because these are two INDEPENDENT gates:
+    # a stamp carrying firingSuites:true told three rounds of readers the run
+    # was complete while the nine MARKETING_GRADUATION specs sat pending.
+    printf '  "graduationSuites": %s,\n' "$([ "${MARKETING_GRADUATION:-0}" = "1" ] && echo true || echo false)"
     printf '  "passingSpecs": %s,\n' "$PASSING"
     printf '  "pendingSpecs": %s,\n' "$PENDING"
     printf '  "programs": {\n'
@@ -364,8 +383,24 @@ if [ "$RC" = "0" ] && [ "$FULL_RUN" = "1" ]; then
     say "   ✓ stamped scripts/localnet-validated.json ($PASSING passing, 0 pending)"
   else
     say "   ✓ stamped scripts/localnet-validated.json ($PASSING passing, $PENDING PENDING)"
-    say "     • $PENDING spec(s) did NOT run. BIGRED_FIRING=${BIGRED_FIRING:-0} — set it to 1 to"
-    say "       include the graduate → migrate → execute_big_red path."
+    # Name only the gates actually OFF. The old line read
+    # "BIGRED_FIRING=1 — set it to 1 to ..." when the flag was already 1,
+    # which reads as a diagnosis and is not one: it is printed for ANY pending
+    # count, including the clock-bound specs no flag can reach. That wording
+    # is how nine MARKETING_GRADUATION specs were taken for clock-bound ones
+    # across three rounds.
+    _off=""
+    [ "${BIGRED_FIRING:-0}" = "1" ] || _off="BIGRED_FIRING=1"
+    if [ "${MARKETING_GRADUATION:-0}" != "1" ]; then
+      [ -n "$_off" ] && _off="$_off MARKETING_GRADUATION=1" || _off="MARKETING_GRADUATION=1"
+    fi
+    if [ -n "$_off" ]; then
+      say "     • $PENDING pending. Some are gated OFF — re-run with: $_off"
+    else
+      say "     • $PENDING pending with BOTH gates ON, so these are the specs no"
+      say "       validator can reach (clock-dependent, or a state now unconstructible)."
+      say "       Each names its reason in its own title and where it is pinned."
+    fi
   fi
 elif [ "$RC" = "0" ]; then
   say "   ····  partial run — NOT stamping (verify:localnet-freshness still reads the last full run)"

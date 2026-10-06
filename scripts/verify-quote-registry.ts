@@ -20,6 +20,10 @@
 
 import fs from "node:fs";
 import path from "node:path";
+// §13d reads the parity baseline's own source out of git rather than from
+// target/idl-baseline/, which is gitignored and therefore absent in a fresh
+// worktree. See that sub-section's docblock.
+import { execFileSync } from "node:child_process";
 import {
   QUOTE_ASSETS,
   QUOTE_DECIMALS_SUPPORTED,
@@ -1579,6 +1583,961 @@ console.log("\n── 8. Registry keys reconcile with the catalogue by ASSET IDE
           "the branch disagree, which means this gate is reading something it does not " +
           "understand. Fix the parser."
       );
+    }
+  }
+
+  console.log(
+    "\n── 13. THE UNFLOORED-BAGWORK-QUOTE TRAP IS STRUCTURALLY CLOSED, IN EVERY LAYER ──"
+  );
+  {
+    // ⚠️ WHY THIS SECTION EXISTS WHEN SECTION 11 IS RIGHT ABOVE IT.
+    // Section 11 found the trap and asserted the two couplings that make it
+    // VISIBLE: the launchpad must not admit a quote SCALE bagwork cannot floor,
+    // and it must NAME A REFUSAL for a quote IDENTITY bagwork cannot floor.
+    // "Names a refusal" was the right assertion for the state of the code at
+    // the time and it is not enough now, because the refusal that existed when
+    // §11 was written READ THE LAUNCH MINT OUT OF THE REMAINING ACCOUNTS and
+    // every caller omitted it. §11 printed OK for a door that refused nobody,
+    // and printed the qualifier underneath. THE SPEC THAT PASSED BY ASSERTING
+    // THE TRAP STAYED OPEN IS THIS SUITE'S OWN RECORDED FAILURE, so this
+    // section asserts the MECHANISM rather than the intention:
+    //
+    //   LAYER 1  creation is refused by the RUNTIME ACCOUNT MODEL — a
+    //            `NativeQuoteLock` squatting the address `init_quote_config`
+    //            must `init` on, so that instruction cannot land on a Bagwork
+    //            market at all.
+    //   LAYER 2  trading is refused in `buy_v2` and `sell_v2`, off a REQUIRED
+    //            mint slot, so the fact cannot be omitted.
+    //   LAYER 3  the admitted set is a COMPILED CONSTANT with a compile-time
+    //            assert on it, which is the founder's requirement in terms: "a
+    //            compile-time or build-time assertion, not a runtime branch
+    //            that can be skipped".
+    //
+    // ⚠️ AND WHY THE RUST COMPILER CANNOT DO THIS SECTION'S JOB. The
+    // compile-time assert in programs/sigma-launchpad/src/constants.rs pins the
+    // allowlist's own length and nothing more. The other half of the coupling —
+    // `floor_for_quote` — is a PRIVATE `fn` in a different crate: it is not
+    // exported, not `const`, and not reachable from a `const _: () = assert!`
+    // in the launchpad. No assert in either crate can compare the two sets. A
+    // build-time script is the only place the comparison can live, which is why
+    // this is layer 3's other half rather than a convenience.
+    //
+    // EVERY FACT BELOW IS PARSED FROM SOURCE, AND EVERY FILE IS RE-READ HERE
+    // rather than inherited from §10/§11/§12 — a parse failure in another
+    // section must not silently skip this one. That is this file's standing
+    // rule and it has already paid for itself twice.
+    const lpConstants13 = fs.readFileSync(
+      path.join(__dirname, "..", "programs/sigma-launchpad/src/constants.rs"),
+      "utf8"
+    );
+    const lpLib13 = fs.readFileSync(
+      path.join(__dirname, "..", "programs/sigma-launchpad/src/lib.rs"),
+      "utf8"
+    );
+    const bwLib13 = fs.readFileSync(
+      path.join(__dirname, "..", "programs/sigma-bagwork/src/lib.rs"),
+      "utf8"
+    );
+    const bwConstants13 = fs.readFileSync(
+      path.join(__dirname, "..", "programs/sigma-bagwork/src/constants.rs"),
+      "utf8"
+    );
+
+    /** Comments out. NON-NEGOTIABLE for every parse in this section: the three
+     *  docblocks this change added say `init`, `QUOTE_ALLOWLIST_9DP`,
+     *  `refuse_unfloored_bagwork_trade` and `["quote_vault", mint]` repeatedly,
+     *  in prose, while EXPLAINING the mechanism. A gate that reads those as the
+     *  mechanism would stay green after the mechanism was deleted and only the
+     *  prose left — which is §11's historical failure mode exactly, one axis
+     *  over. Newlines are kept; whitespace is collapsed per use. */
+    const strip13 = (s: string) =>
+      s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
+    /** Brace-matched body after a REGEX-anchored locator. Anchored on what
+     *  FOLLOWS the name (`\(` for a fn, `\s*<` for a lifetime-generic struct)
+     *  so a rename is UNFOUND rather than prefix-matched: `fn floor_reading_v2`
+     *  satisfying an `indexOf("fn floor_reading")` is a bug this file has
+     *  already shipped and reverted twice. */
+    const bodyAfter13 = (src: string, locator: RegExp): string | null => {
+      const m = locator.exec(src);
+      if (!m) return null;
+      const open = src.indexOf("{", m.index);
+      if (open < 0) return null;
+      let depth = 0;
+      for (let i = open; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}") {
+          depth--;
+          if (depth === 0) return src.slice(open + 1, i);
+        }
+      }
+      return null;
+    };
+    /** Paren-matched argument text after a regex-anchored locator — for
+     *  `assert!( … )`, whose message may contain anything including a `;`. A
+     *  `[^;]+` capture here would truncate on the first semicolon in a future
+     *  message and the check would then fail for a parsing reason. */
+    const parenAfter13 = (src: string, locator: RegExp): string | null => {
+      const m = locator.exec(src);
+      if (!m) return null;
+      const open = src.indexOf("(", m.index);
+      if (open < 0) return null;
+      let depth = 0;
+      for (let i = open; i < src.length; i++) {
+        if (src[i] === "(") depth++;
+        else if (src[i] === ")") {
+          depth--;
+          if (depth === 0) return src.slice(open + 1, i);
+        }
+      }
+      return null;
+    };
+
+    /** An Anchor account context's slots, IN ORDER, each with its own
+     *  `#[account(..)]` attribute and its declared type.
+     *
+     *  ⚠️ THE ATTRIBUTE IS ATTRIBUTED BY SEGMENT, NOT BY `lastIndexOf`. §12's
+     *  `attrBefore` walks backwards from a field to the nearest `#[account(`,
+     *  which is correct for the field it was written for and WRONG in general:
+     *  a slot with NO attribute of its own inherits the PREVIOUS slot's, so an
+     *  unannotated field reads as `mut` because its neighbour was. Several
+     *  slots on these three structs carry no attribute at all
+     *  (`quote_mint`, `system_program`, …), and reading a stale `init` onto one
+     *  of them is exactly the kind of false fact this section is here to stop.
+     *  So the body is cut into one segment per `pub <name>:` declaration and
+     *  each slot gets only the attribute text that precedes IT. */
+    type Slot13 = { name: string; attr: string; ty: string };
+    const slotsOf13 = (structBody: string | null): Slot13[] | null => {
+      if (structBody === null) return null;
+      const src = strip13(structBody);
+      const heads: { name: string; start: number; declEnd: number }[] = [];
+      for (const m of src.matchAll(/\bpub\s+([A-Za-z_]\w*)\s*:/g))
+        heads.push({ name: m[1], start: m.index, declEnd: m.index + m[0].length });
+      return heads.map((h, i) => {
+        const between = src.slice(i === 0 ? 0 : heads[i - 1].declEnd, h.start);
+        const attrAt = between.indexOf("#[");
+        const tyRegion = src.slice(h.declEnd, i + 1 < heads.length ? heads[i + 1].start : src.length);
+        return {
+          name: h.name,
+          attr: attrAt < 0 ? "" : between.slice(attrAt).replace(/\s+/g, " ").trim(),
+          ty: tyRegion
+            .replace(/#\[[\s\S]*$/, "")
+            .replace(/\s+/g, " ")
+            .replace(/,\s*$/, "")
+            .trim(),
+        };
+      });
+    };
+    /** `seeds = [FIRST_SEED, …]` → `FIRST_SEED`. The seed PREFIX is what makes
+     *  two slots collide at one address, so it is the thing layer 1 depends on
+     *  and the thing a one-sided rename breaks. */
+    const seedHead13 = (attr: string): string | null => {
+      const m = /seeds\s*=\s*\[\s*([A-Za-z_]\w*)\s*,/.exec(attr);
+      return m ? m[1] : null;
+    };
+    /** Anchor `init` — the real constraint, not the word. `\binit\b` alone also
+     *  matches `init_if_needed` (which does NOT fail on an occupied address and
+     *  would therefore silently void layer 1) and the `init_` prefix of any
+     *  future constraint. */
+    const isInit13 = (attr: string) =>
+      /(^|[(,\s])init\s*(,|\))/.test(attr) && !/init_if_needed/.test(attr);
+
+    // ════════════════════════════════════════════════════════════════════════
+    // 13a · LAYER 3 — THE ADMITTED SET IS A COMPILED CONSTANT, AND IT EQUALS
+    //        THE SET BAGWORK HAS A FLOOR FOR
+    // ════════════════════════════════════════════════════════════════════════
+    // ⚠️ THIS IS THE COUPLING NOTHING ELSE IN THE REPO MAKES. §11 asserts
+    // bagwork floors native SOL AND NOTHING ELSE, off bagwork's source alone;
+    // it never opens the launchpad's allowlist, because when §11 was written
+    // there was no allowlist to open. §13a is the other direction: whatever the
+    // launchpad ADMITS at creation must be a set bagwork can FLOOR, with
+    // set EQUALITY rather than containment, so the two can never drift apart in
+    // either direction.
+    //
+    // THE SETS ARE COMPARED BY COUNT ON THE NON-NATIVE AXIS, AND THAT IS THE
+    // WHOLE OF THE COMPARISON, FOR THE REASON THE CONSTANT'S OWN DOCBLOCK
+    // GIVES: native SOL is `Pubkey::default()` — the ABSENCE of a quote
+    // descriptor, not a mint — so it is not an address the allowlist could
+    // list. Admission of native SOL is admission BY ABSENCE. Every OTHER
+    // floored identity would have to be a real mint and would have to be
+    // listed. So:
+    //        |QUOTE_ALLOWLIST_9DP|  ===  (bagwork's NON-NATIVE floor arms)
+    // Today that is 0 === 0, and the empty list is the DECISION — native SOL
+    // only. Widen either side alone and this fails.
+    //
+    // ⚠️ THE INITIALIZER IS BRACKET-MATCHED, NOT CAPTURED UP TO THE FIRST `;`,
+    //    AND THIS FILE ALREADY HAD THE SCAR BEFORE I RE-OPENED IT.
+    // §11's `bwPubkeyExpr` carries the same warning for the same reason: the
+    // value these constants hold IS `Pubkey::new_from_array([0u8; 32])`, and
+    // there is a SEMICOLON INSIDE the array literal. A lazy `([\s\S]*?);`
+    // capture stops at `…new_from_array([0u8` — so the entry count still came
+    // out as 1 and looked right, while the identity reducer below was handed a
+    // truncated expression it could not reduce. The mutation run caught it on
+    // the case where BOTH sides named the same mint and the gate still went
+    // red. Terminate on the matching `]` instead.
+    const allowlistHead =
+      /pub const QUOTE_ALLOWLIST_9DP\s*:\s*\[\s*([\w:]*\bPubkey)\s*;\s*(\d+)\s*\]\s*=\s*/.exec(
+        strip13(lpConstants13)
+      );
+    const allowlistDecl = allowlistHead
+      ? (() => {
+          const src = strip13(lpConstants13);
+          const open = src.indexOf("[", allowlistHead.index + allowlistHead[0].length - 1);
+          if (open < 0) return null;
+          let depth = 0;
+          for (let i = open; i < src.length; i++) {
+            if (src[i] === "[") depth++;
+            else if (src[i] === "]") {
+              depth--;
+              if (depth === 0)
+                return [allowlistHead[0], allowlistHead[1], allowlistHead[2], src.slice(open, i + 1)];
+            }
+          }
+          return null;
+        })()
+      : null;
+    const allowlistLen = allowlistDecl ? Number(allowlistDecl[2]) : null;
+    /** The initializer's entries, split at DEPTH ZERO. A plain `split(",")`
+     *  would shred `Pubkey::new_from_array([1, 2, 3, …])` into thirty-two
+     *  "entries" and the count check below would then fail on a correct list —
+     *  a gate that cannot be gone green against honestly is one somebody
+     *  deletes. */
+    const allowlistItems = allowlistDecl
+      ? (() => {
+          const body = allowlistDecl[3].trim().replace(/^\[/, "").replace(/\]$/, "");
+          const out: string[] = [];
+          let depth = 0;
+          let cur = "";
+          for (const ch of body) {
+            if (ch === "(" || ch === "[") depth++;
+            else if (ch === ")" || ch === "]") depth--;
+            if (ch === "," && depth === 0) {
+              out.push(cur);
+              cur = "";
+            } else cur += ch;
+          }
+          out.push(cur);
+          return out.map((s) => s.replace(/\s+/g, "")).filter((s) => s.length > 0);
+        })()
+      : null;
+    /** The initializer's own entry count, independent of the declared length.
+     *  Rust would refuse a mismatch, so agreement is expected — which is
+     *  exactly why it is worth asserting: a DISAGREEMENT means this gate's
+     *  parser is wrong about one of the two, and every count below it is then
+     *  untrustworthy. */
+    const allowlistEntries = allowlistItems ? allowlistItems.length : null;
+    check(
+      allowlistDecl !== null && allowlistLen !== null && allowlistEntries !== null,
+      allowlistLen !== null
+        ? `the launchpad's admitted non-native quote set is a COMPILED CONSTANT — ` +
+          `QUOTE_ALLOWLIST_9DP: [Pubkey; ${allowlistLen}]`
+        : "the launchpad's admitted non-native quote set is a compiled constant — " +
+          "QUOTE_ALLOWLIST_9DP NOT FOUND",
+      "no `pub const QUOTE_ALLOWLIST_9DP: [Pubkey; N] = …;` in " +
+        "programs/sigma-launchpad/src/constants.rs. THE FOUNDER'S REQUIREMENT NAMES THIS " +
+        "SHAPE: \"the allowlist check must be a compile-time or build-time assertion, not a " +
+        "runtime branch that can be skipped\". A set that exists only as a runtime `if` is " +
+        "not machine-visible and this gate cannot read it. Either the constant was renamed " +
+        "— teach this parser the new name in the same change — or it was DELETED, in which " +
+        "case the admitted set is once again whatever the code happens to do."
+    );
+    check(
+      allowlistLen !== null && allowlistEntries !== null && allowlistLen === allowlistEntries,
+      `and its declared length and its initializer agree — ${allowlistLen} === ${allowlistEntries}`,
+      `the type says [Pubkey; ${allowlistLen}] and the initializer holds ${allowlistEntries} ` +
+        "entr(ies). Rust would not compile that, so the disagreement is THIS GATE'S PARSE " +
+        "being wrong about one of the two — and the coupling below is counted off those " +
+        "numbers. Fix the parser before trusting anything under this line."
+    );
+
+    // ── SIDE B — bagwork's floor arms, classified NATIVE vs NON-NATIVE ──
+    // Re-parsed here, not borrowed from §11, per this file's standing rule.
+    // §13 needs only the NON-NATIVE COUNT; §11 keeps ownership of the richer
+    // "native SOL and nothing else" assertion and is not repeated.
+    const floorBody13 = bodyAfter13(bwLib13, /\bfn floor_for_quote\s*\(/);
+    const floorSrc13 = strip13(floorBody13 ?? "").replace(/\s+/g, " ");
+    const guards13: string[] = [];
+    for (const re of [
+      /\bif\s+([^{}]+?)\s*\{\s*Some\(\(/g,
+      /(?:^|[{,;]|=>)\s*([A-Za-z_][\w:]*(?:\s*\|\s*[A-Za-z_][\w:]*)*)\s*=>\s*\{?\s*Some\(\(/g,
+    ]) {
+      for (const m of floorSrc13.matchAll(re)) {
+        const id =
+          /^(?:[*&\s]*quote_mint\s*==\s*[*&\s]*([A-Za-z_][\w:]*)|[*&\s]*([A-Za-z_][\w:]*)\s*==\s*[*&\s]*quote_mint)$/.exec(
+            m[1].trim()
+          );
+        const name = id ? (id[1] ?? id[2]) : /^[A-Za-z_][\w:]*$/.test(m[1].trim()) ? m[1].trim() : null;
+        if (name && !guards13.includes(name)) guards13.push(name);
+      }
+    }
+    const payloads13 = [...floorSrc13.matchAll(/Some\(\(/g)].length;
+    // Resolved in bagwork's own constants.rs and classified BY VALUE. Anchored
+    // on end-of-line, not on the first `;`: the value IS
+    // `Pubkey::new_from_array([0u8; 32])` and there is a semicolon INSIDE the
+    // array literal. §11 shipped that bug and the mutation run caught it.
+    const bwPubkey13 = (name: string): string | null => {
+      const m = new RegExp(`pub const ${name}\\s*:\\s*Pubkey\\s*=\\s*([^\\n]+?);[ \\t]*(?:\\n|$)`).exec(
+        strip13(bwConstants13)
+      );
+      return m ? m[1].replace(/\s+/g, "") : null;
+    };
+    const NATIVE13 = /^Pubkey::(?:new_from_array\(\[0u8;32\]\)|default\(\))$/;
+    const resolved13 = guards13.map((g) => ({ name: g, value: bwPubkey13(g) }));
+    const nativeArms13 = resolved13.filter((r) => r.value !== null && NATIVE13.test(r.value));
+    const nonNativeArms13 = resolved13.filter((r) => r.value !== null && !NATIVE13.test(r.value));
+    const unresolved13 = resolved13.filter((r) => r.value === null);
+
+    // ⚠️ NON-VACUITY BEFORE THE COUPLING. An empty arm set would make
+    // `0 === allowlistLen` true by having nothing to disagree with — which is
+    // the precise shape of the dead check this whole file keeps deleting.
+    check(
+      floorBody13 !== null && payloads13 > 0 && guards13.length === payloads13,
+      `and bagwork's floor_for_quote was re-read independently — ${payloads13} payload(s), ` +
+        `all attributed to a guard: {${guards13.join(", ")}}`,
+      floorBody13 === null
+        ? "no `fn floor_for_quote` in programs/sigma-bagwork/src/lib.rs. The arm count below " +
+          "would be 0 for a PARSING reason, and `0 === 0` would then pass against an " +
+          "allowlist nobody checked. Fix this parser before trusting the coupling."
+        : `${guards13.length} of ${payloads13} payload(s) carry a guard this gate can reduce to ` +
+          "ONE named constant. An arm it cannot see is an arm it counts as absent, and the " +
+          "coupling below would then be asserted over a short set — understating the floored " +
+          "side is the direction that goes GREEN while the trap reopens. Two shapes are read: " +
+          "`if *quote_mint == X { Some((..)) }` and `X => Some((..))`. TEACH THIS PARSER any " +
+          "new shape; do not relax the count."
+    );
+    check(
+      resolved13.length > 0 && unresolved13.length === 0,
+      `and every floor guard MUST resolve to a \`pub const … : Pubkey\` in bagwork's own constants.rs`,
+      `unresolved: ${unresolved13.map((r) => r.name).join(", ") || "<nothing parsed at all>"} — ` +
+        "no matching `pub const <NAME>: Pubkey = …;` in " +
+        "programs/sigma-bagwork/src/constants.rs. An unresolved guard is classified NEITHER " +
+        "native NOR non-native, so it drops out of the count and the coupling below silently " +
+        "stops seeing it. Classification is BY VALUE, so a rename applied to both files is " +
+        "legitimate; this failure is the ONE-SIDED rename."
+    );
+    // ⚠️ AND THE EMPTY ALLOWLIST IS ONLY CORRECT BECAUSE ADMISSION-BY-ABSENCE
+    // EXISTS. If bagwork lost its native arm, "admitted = {native SOL}" would
+    // couple to "floored = {}" and every Bagwork launch on this venue would be
+    // permanently walled — the exact safe-but-silent regression §11 describes,
+    // arrived at from the other end. An empty list would still equal zero
+    // non-native arms, so the count coupling alone cannot see it.
+    check(
+      nativeArms13.length >= 1,
+      `and bagwork still floors the identity the launchpad admits BY ABSENCE — ` +
+        `${nativeArms13.map((r) => `${r.name} = ${r.value}`).join(", ") || "<none>"}`,
+      "bagwork has no native-sentinel floor arm left, so NOTHING the launchpad admits has a " +
+        "§4.6 floor.\n" +
+        "        An empty QUOTE_ALLOWLIST_9DP means 'no non-native mint is admitted', not 'no " +
+        "quote asset is admitted': a launch with no QuoteConfig is admitted by ABSENCE and is " +
+        "the common case — every Bagwork launch is one. With no native arm, every one of them " +
+        "reads FloorStatus::QuoteHasNoFloor, walled() is true, and §4.6's sub-floor relief is " +
+        "off for every holder on the venue. Nothing reverts and no other test fails.\n" +
+        "        The COUNT COUPLING BELOW CANNOT SEE THIS — an empty allowlist still equals " +
+        "zero non-native arms — which is why it is asserted separately."
+    );
+
+    // ── THE COUPLING, BY IDENTITY AND NOT MERELY BY COUNT ──
+    // ⚠️ COUNT EQUALITY IS NOT SET EQUALITY, AND THIS SECTION'S WHOLE REASON
+    //    FOR EXISTING IS THAT A PROOF ON THE WRONG AXIS ALREADY COST THIS
+    //    SUITE ITS CREDIBILITY ONCE. "One allowlisted mint and one non-native
+    // floor arm" is satisfied by an allowlist naming mint A while bagwork
+    // floors mint B — admitted-but-unfloored and floored-but-inadmissible at
+    // the same time, which is the original trap wearing a matching pair of
+    // numbers. So the two sides are reduced to a comparable IDENTITY and the
+    // SETS are compared.
+    //
+    // Both sides are normalised to a canonical token. Where a spelling cannot
+    // be reduced the gate says so and FAILS, rather than comparing two strings
+    // it does not understand and reporting whatever falls out.
+    /** A Pubkey expression reduced to a comparable token, or null when this
+     *  gate cannot reduce it. The two crates may legitimately spell the same
+     *  mint differently — a byte array here, a base58 literal there — so the
+     *  comparison cannot be textual. */
+    const pubkeyToken13 = (expr: string): string | null => {
+      const e = expr.replace(/\s+/g, "");
+      if (/^(?:[\w:]*Pubkey::)?default\(\)$/.test(e)) return "bytes:" + "0,".repeat(32);
+      const fill = /^(?:[\w:]*Pubkey::)?new_from_array\(\[(\d+)u8;32\]\)$/.exec(e);
+      if (fill) return "bytes:" + `${fill[1]},`.repeat(32);
+      const arr = /^(?:[\w:]*Pubkey::)?new_from_array\(\[([\d,]+)\]\)$/.exec(e);
+      if (arr) {
+        const bytes = arr[1].split(",").filter((s) => s.length > 0);
+        return bytes.length === 32 ? "bytes:" + bytes.map((b) => `${b},`).join("") : null;
+      }
+      const b58 = /^(?:pubkey!|[\w:]*Pubkey::from_str_const)\("([1-9A-HJ-NP-Za-km-z]+)"\)$/.exec(e);
+      if (b58) return `b58:${b58[1]}`;
+      return null;
+    };
+    const admittedTokens13 = (allowlistItems ?? []).map((e) => ({ expr: e, token: pubkeyToken13(e) }));
+    const flooredTokens13 = nonNativeArms13.map((r) => ({
+      expr: `${r.name} = ${r.value}`,
+      token: pubkeyToken13(r.value!),
+    }));
+    const unreducible13 = [...admittedTokens13, ...flooredTokens13].filter((x) => x.token === null);
+    // ⚠️ GUARDED SO AN EMPTY-SET PASS CANNOT BE MISREAD. "Every entry reduces"
+    // is TRUE OF THE EMPTY SET, which is today's state — so on the empty set
+    // this line reports the fact rather than asserting one, exactly as §11 and
+    // §12 print their branch choices instead of calling check(true, …).
+    if (admittedTokens13.length + flooredTokens13.length === 0) {
+      console.log(
+        "        ·  both sides are EMPTY, so the identity comparison below is the empty-set " +
+          "identity — native SOL only, admitted by ABSENCE. The count check is what carries " +
+          "the weight today; the identity reduction below starts asserting the moment either " +
+          "side names a mint."
+      );
+    } else {
+      check(
+        unreducible13.length === 0,
+        `and every named quote identity reduces to a comparable value — ` +
+          `${admittedTokens13.length} admitted, ${flooredTokens13.length} floored`,
+        `unreducible: ${unreducible13.map((x) => x.expr).join("  |  ")}\n` +
+          "        This gate reduces `Pubkey::default()`, `Pubkey::new_from_array([Nu8; 32])`, " +
+          "a literal 32-byte array, `pubkey!(\"…\")` and `Pubkey::from_str_const(\"…\")`. An " +
+          "expression outside that set cannot be compared against the other crate's spelling " +
+          "of the same mint, and this gate will NOT compare two strings it does not " +
+          "understand and report whatever falls out — that is how a proof lands on the wrong " +
+          "axis. TEACH THIS REDUCER the new spelling in the same change that introduces it."
+      );
+      const admittedSet13 = new Set(admittedTokens13.map((x) => x.token));
+      const flooredSet13 = new Set(flooredTokens13.map((x) => x.token));
+      const admittedUnfloored13 = admittedTokens13.filter((x) => !flooredSet13.has(x.token));
+      const flooredInadmissible13 = flooredTokens13.filter((x) => !admittedSet13.has(x.token));
+      check(
+        unreducible13.length === 0 &&
+          admittedUnfloored13.length === 0 &&
+          flooredInadmissible13.length === 0,
+        // Phrased as the REQUIREMENT, not as the happy-path fact: prefixed
+        // with this gate's FAIL marker a bare "the two sets hold …" asserts
+        // the very thing that just went red, and a red line that reads like a
+        // green one is how a drift gets skimmed past. Same reason the branch
+        // headlines below print their negative arm.
+        "and the two sets MUST HOLD THE SAME IDENTITIES, not merely the same count",
+        `admitted but UNFLOORED: ${admittedUnfloored13.map((x) => x.expr).join(", ") || "none"}\n` +
+          `        floored but INADMISSIBLE: ${
+            flooredInadmissible13.map((x) => x.expr).join(", ") || "none"
+          }\n` +
+          "        THE COUNTS CAN MATCH WHILE THE SETS DO NOT, AND THAT IS THE ORIGINAL TRAP " +
+          "WITH ITS BOOKS BALANCED: an allowlist naming mint A beside a floor arm for mint B " +
+          "means launches are created in an asset with no §4.6 floor while the floor that " +
+          "exists is for an asset nobody can launch. Every 'admitted but unfloored' entry is " +
+          "a live trap; every 'floored but inadmissible' arm is dead code that reads as a " +
+          "capability. See the count check's failure text for which way to fix it."
+      );
+    }
+    if (allowlistLen !== null) {
+      check(
+        allowlistLen === nonNativeArms13.length,
+        `and THE SET THE LAUNCHPAD ADMITS EQUALS THE SET BAGWORK CAN FLOOR — ` +
+          `${allowlistLen} allowlisted mint(s), ${nonNativeArms13.length} non-native floor arm(s)` +
+          // The parenthetical is the PASSING reading, so it is gated on the
+          // check's own predicate rather than on `allowlistLen === 0` alone:
+          // the mutation run printed "native SOL only, the recorded decision"
+          // on a FAIL line where the allowlist was empty and bagwork had grown
+          // a second arm, which is the one state where that sentence is false.
+          (allowlistLen === 0 && nonNativeArms13.length === 0
+            ? " (native SOL only, by absence — the recorded decision)"
+            : ""),
+        `THE ADMITTED SET AND THE FLOORED SET HAVE DRIFTED APART.\n` +
+          `        programs/sigma-launchpad/src/constants.rs — QUOTE_ALLOWLIST_9DP admits ` +
+          `${allowlistLen} non-native mint(s).\n` +
+          `        programs/sigma-bagwork/src/lib.rs — floor_for_quote has ` +
+          `${nonNativeArms13.length} non-native arm(s): ` +
+          `{${nonNativeArms13.map((r) => `${r.name} = ${r.value}`).join(", ") || "none"}}.\n` +
+          `        WHICHEVER SIDE MOVED, THE DECISION TO MAKE IS THE SAME ONE AND IT IS NOT A ` +
+          `DECISION THIS GATE CAN MAKE FOR YOU:\n` +
+          `          · ALLOWLIST WIDER THAN THE FLOOR — the launchpad now admits a quote asset ` +
+          `bagwork answers None for. That is the ORIGINAL TRAP, re-opened: the launch is ` +
+          `created, it trades, and FloorStatus::QuoteHasNoFloor walls every holder at every bag ` +
+          `size for life. Either give floor_for_quote an arm for that mint — a POLICY number in ` +
+          `that asset's OWN base units, never a frozen price reading, and a dollar floor is ` +
+          `UNAVAILABLE on this path (the hook's accounts come from an ExtraAccountMetaList ` +
+          `written once at initialize, so no caller can deliver an oracle update) — or take the ` +
+          `entry back out.\n` +
+          `          · FLOOR WIDER THAN THE ALLOWLIST — bagwork can floor an asset creation ` +
+          `will not admit. Harmless today and a LIE in the code: the arm is unreachable, and the ` +
+          `next reader will budget for a capability that does not exist. Add the mint here, or ` +
+          `delete the arm.\n` +
+          `        THREE THINGS MOVE TOGETHER IF A SCALE ROUND REALLY DOES ADMIT A FLOORED ` +
+          `NON-NATIVE ASSET — §11's own failure text has the full list, and this gate's share of ` +
+          `it is: the allowlist entry, the floor arm, and the compile-time assert below, IN ONE ` +
+          `CHANGE. Do not widen one and leave the gate red "until the rest lands": a red gate ` +
+          `nobody can go green against is a gate somebody deletes.`
+      );
+    }
+
+    // ── AND THE MACHINE-VISIBLE HALF, WHICH IS THE FOUNDER'S REQUIREMENT ──
+    // ⚠️ MATCHED ON THE CONSTANT BEING *NAMED BY AN ASSERT*, NOT ON THE
+    // ASSERT'S TEXT. Today it reads `QUOTE_ALLOWLIST_9DP.is_empty()`. If a
+    // SCALE round legitimately admits one mint, that assert must become
+    // `len() == 1` — and a gate pinned to `is_empty` would then be a red line
+    // somebody has to delete to land a correct change, which is how checks
+    // stop being trusted. What must never happen is the constant losing its
+    // compile-time assert ALTOGETHER, because that is the line that forces
+    // whoever widens the set to read the three layers. So: an assert must name
+    // it, in any form.
+    const constAsserts13 = (() => {
+      const found: string[] = [];
+      const src = strip13(lpConstants13);
+      const re = /const\s+_\s*:\s*\(\s*\)\s*=\s*assert!/g;
+      for (const m of src.matchAll(re)) {
+        const args = parenAfter13(src.slice(m.index), /assert!/);
+        if (args !== null) found.push(args.replace(/\s+/g, " "));
+      }
+      return found;
+    })();
+    const allowlistAsserted = constAsserts13.some((a) => /\bQUOTE_ALLOWLIST_9DP\b/.test(a));
+    const decimalsAsserted = constAsserts13.some((a) => /\bQUOTE_DECIMALS_SUPPORTED\b/.test(a));
+    check(
+      constAsserts13.length > 0 && allowlistAsserted && decimalsAsserted,
+      `and BOTH halves of the admitted set carry a COMPILE-TIME assert — ` +
+        `${constAsserts13.length} \`const _: () = assert!\` in constants.rs, naming ` +
+        `QUOTE_ALLOWLIST_9DP${allowlistAsserted ? "" : " (MISSING)"} and ` +
+        `QUOTE_DECIMALS_SUPPORTED${decimalsAsserted ? "" : " (MISSING)"}`,
+      `THE MACHINE-VISIBLE GATE IS GONE, AND IT IS A NAMED REQUIREMENT: "the allowlist ` +
+        `check must be a compile-time or build-time assertion, not a runtime branch that can ` +
+        `be skipped".\n` +
+        `        parsed ${constAsserts13.length} \`const _: () = assert!(…)\` in ` +
+        `programs/sigma-launchpad/src/constants.rs; QUOTE_ALLOWLIST_9DP named: ` +
+        `${allowlistAsserted}; QUOTE_DECIMALS_SUPPORTED named: ${decimalsAsserted}.\n` +
+        `        THE TWO ARE ONE FACT. The allowlist can be EMPTY only because the decimals ` +
+        `gate already refuses every asset that would otherwise need naming — every registered ` +
+        `dollar stable is 6 dp and every tokenised equity 8 dp, and the gate admits 9 alone. ` +
+        `Widen the decimals gate and the empty list stops being the complete answer, silently. ` +
+        `So both constants are pinned, and the asserts are what make a widening STOP THE CRATE ` +
+        `COMPILING instead of quietly re-opening the trap.\n` +
+        `        This check does NOT require the assert's text, only that an assert NAMES each ` +
+        `constant — a SCALE round that legitimately admits one mint rewrites \`is_empty()\` as ` +
+        `\`len() == 1\` and stays green. Deleting the assert is the failure.`
+    );
+
+    // ════════════════════════════════════════════════════════════════════════
+    // 13b · LAYER 1 — CREATION IS REFUSED BY THE RUNTIME ACCOUNT MODEL
+    // ════════════════════════════════════════════════════════════════════════
+    // ⚠️ THE MECHANISM IS AN ADDRESS COLLISION, SO BOTH ENDS OF IT ARE PARSED.
+    // `create_launch_bagwork` creates a typed, program-owned account at
+    // ["quote_vault", mint]. `InitQuoteConfig.quote_vault` is Anchor `init` on
+    // THAT SAME ADDRESS. An `init` onto an address already holding DATA under a
+    // NON-SYSTEM OWNER fails inside the system program's `allocate`, during
+    // `try_accounts`, before any handler in the launchpad runs. That is a
+    // refusal no caller can skip and no omitted account can soften — which is
+    // the whole reason it is the layer that closes the trap, and the reason §11
+    // only ever managed to assert the intention.
+    //
+    // FOUR INDEPENDENT PROPERTIES HOLD IT UP, and dropping ANY ONE of them
+    // re-opens creation silently:
+    //   1. the lock slot EXISTS on CreateLaunchBagwork and is `init`;
+    //   2. it has DATA and a non-system OWNER — a typed Anchor `Account<_, T>`
+    //      with a `space`. A lamport-funded dataless PDA does NOT work:
+    //      Anchor 0.31's generated `init` tops an existing lamport balance up
+    //      to rent exemption and then calls `allocate` + `assign`, converting
+    //      the squat into the very account it was meant to block;
+    //   3. its seed PREFIX is the SAME CONSTANT as the InitQuoteConfig slot it
+    //      blocks — a one-sided rename moves the squat off the address and
+    //      nothing else notices;
+    //   4. and the slot it blocks is still `init`. An `init_if_needed` there
+    //      would stop failing on an occupied address.
+    const clbStruct13 = bodyAfter13(lpLib13, /\bpub struct CreateLaunchBagwork\s*</);
+    const iqcStruct13 = bodyAfter13(lpLib13, /\bpub struct InitQuoteConfig\s*</);
+    const clbSlots13 = slotsOf13(clbStruct13);
+    const iqcSlots13 = slotsOf13(iqcStruct13);
+    check(
+      clbSlots13 !== null && clbSlots13.length > 0 && iqcSlots13 !== null && iqcSlots13.length > 0,
+      `this gate MUST be able to LOCATE the two account contexts behind layer 1 — ` +
+        `CreateLaunchBagwork (${clbSlots13?.length ?? 0} slots) and ` +
+        `InitQuoteConfig (${iqcSlots13?.length ?? 0} slots)`,
+      `unlocated or empty: ${[
+        (clbSlots13?.length ?? 0) === 0 && "CreateLaunchBagwork",
+        (iqcSlots13?.length ?? 0) === 0 && "InitQuoteConfig",
+      ]
+        .filter(Boolean)
+        .join(", ")} in programs/sigma-launchpad/src/lib.rs. Layer 1 cannot be evaluated at ` +
+        "all, and §13b below would pass or fail for a PARSING reason. Fix this gate's parser " +
+        "before trusting its verdict."
+    );
+    /** The lock slot, found BY ITS TYPE rather than by its field name. The
+     *  field could reasonably be renamed; what cannot change without a
+     *  decision is that a `NativeQuoteLock` is created here. */
+    const lockSlot13 = (clbSlots13 ?? []).find((s) => /\bNativeQuoteLock\b/.test(s.ty)) ?? null;
+    const lockSeed13 = lockSlot13 ? seedHead13(lockSlot13.attr) : null;
+    /** The InitQuoteConfig slot the lock BLOCKS: the one whose seed prefix is
+     *  the same constant. Found by collision, not by name — which is what
+     *  makes a one-sided seed rename fail here instead of passing. */
+    const blockedSlot13 =
+      lockSeed13 === null
+        ? null
+        : (iqcSlots13 ?? []).find((s) => seedHead13(s.attr) === lockSeed13) ?? null;
+    check(
+      lockSlot13 !== null,
+      // The headline must not ASSERT the fact when the check is red — the
+      // mutation run printed "CreateLaunchBagwork.? creates a NativeQuoteLock"
+      // next to a FAIL, and a gate whose failing line still reads like the
+      // happy path is how a red gets skimmed past.
+      lockSlot13 !== null
+        ? `and CREATION IS CLOSED BY AN ACCOUNT, NOT BY A BRANCH — ` +
+          `CreateLaunchBagwork.${lockSlot13.name} creates a NativeQuoteLock`
+        : "and creation is closed by an account, not by a branch — NO NativeQuoteLock SLOT " +
+          "ON CreateLaunchBagwork",
+      "NO SLOT ON CreateLaunchBagwork DECLARES A `NativeQuoteLock`, SO NOTHING OCCUPIES THE " +
+        "ADDRESS `init_quote_config` MUST CREATE.\n" +
+        "        THE TRAP IS RE-OPENED AT CREATION TIME. A creator ships a Bagwork launch, " +
+        "then calls init_quote_config naming any 9-decimal mint: the scale gate passes, the " +
+        "mint is not NATIVE_QUOTE, floor_for_quote answers None, and every holder is walled at " +
+        "20% at every bag size for the life of the launch. Nothing reverts; no other test " +
+        "fails. §11's 'the launchpad NAMES A REFUSAL' check STAYS GREEN throughout, because " +
+        "the belt-and-braces clause it reads still names its error — and that clause reads the " +
+        "launch mint from the REMAINING ACCOUNTS, so a caller who omits it is not read at all. " +
+        "THAT IS NOT A HYPOTHETICAL: it is what this suite shipped, and this check is the one " +
+        "that was missing.\n" +
+        "        DO NOT 'fix' it by appending an account to InitQuoteConfig. That instruction " +
+        "is LIVE at the deployed commit and §13d below freezes its account list; an appended " +
+        "slot breaks every deployed caller at runtime. The lock lives on " +
+        "create_launch_bagwork, which post-dates the parity baseline and is free to change.\n" +
+        "        AND NOT BY SQUATTING [\"quote\", mint] either — see the slot's own docblock: " +
+        "six call sites read a QuoteConfig's mere EXISTENCE as 'this market is " +
+        "quote-denominated', so occupying that address bricks every Bagwork launch instead of " +
+        "protecting it."
+    );
+    if (lockSlot13) {
+      check(
+        isInit13(lockSlot13.attr),
+        `and that slot MUST be Anchor \`init\` — created once, at creation, or not at all`,
+        `CreateLaunchBagwork.${lockSlot13.name} is no longer a plain \`init\`:\n` +
+          `        ${lockSlot13.attr || "<no #[account(..)] attribute at all>"}\n` +
+          "        `init_if_needed` is the dangerous one and the easy mistake: it SUCCEEDS on " +
+          "an address that already holds the account, so the lock stops being the thing that " +
+          "makes a second creation fail. Without `init` at all, the account is never created " +
+          "and layer 1 does not exist. Note the attribute text is read COMMENT-STRIPPED: the " +
+          "docblocks around this slot discuss `init` at length, and prose is not a constraint."
+      );
+      check(
+        /\bspace\s*=/.test(lockSlot13.attr) && /\bAccount\s*<'/.test(lockSlot13.ty),
+        `and it is a TYPED, PROGRAM-OWNED account with DATA — ${lockSlot13.ty}`,
+        `CreateLaunchBagwork.${lockSlot13.name} is ${lockSlot13.ty}, attribute ` +
+          `${lockSlot13.attr || "<none>"}.\n` +
+          "        A LAMPORT-FUNDED, SYSTEM-OWNED, DATALESS PDA DOES NOT BLOCK AN `init` — THIS " +
+          "IS THE TRAP INSIDE THE FIX, AND IT WAS CAUGHT ONCE ALREADY.\n" +
+          "        Anchor 0.31's generated `init` does not blindly call `create_account`: on a " +
+          "target that already holds lamports it tops the balance up to rent exemption and then " +
+          "calls `allocate` + `assign` (anchor-syn codegen/accounts/constraints.rs). `allocate` " +
+          "refuses ONLY on non-empty data or a non-system owner. So a squat in the BIG_RED_SEED " +
+          "/ GOLD_VAULT_SEED shape — SystemAccount, no data — is CONVERTED into the very " +
+          "account it was meant to block, and layer 1 silently stops existing while still " +
+          "looking exactly like itself in a diff.\n" +
+          "        The lock must therefore keep BOTH properties: non-empty data (`space =`) and " +
+          "a non-system owner (a typed `Account<'info, _>`, which Anchor assigns to this " +
+          "program). The same mechanism that makes set_launch_referral one-shot."
+      );
+      check(
+        !/\bclose\s*=/.test(lockSlot13.attr),
+        "and NOTHING MAY CLOSE IT — the lock must be MONOTONE, like the descriptors §12 rests on",
+        `CreateLaunchBagwork.${lockSlot13.name} carries a close constraint:\n` +
+          `        ${lockSlot13.attr}\n` +
+          "        A closable lock makes the refusal TEMPORARY: close it and init_quote_config " +
+          "lands. §12 asserts the same monotonicity for the quote descriptors themselves and " +
+          "for the same reason — 'absent' must mean 'never existed', not 'somebody closed it'."
+      );
+      check(
+        lockSeed13 !== null && blockedSlot13 !== null,
+        blockedSlot13 !== null
+          ? `and IT SQUATS THE RIGHT ADDRESS — [${lockSeed13}, mint], which is also ` +
+            `InitQuoteConfig.${blockedSlot13.name}'s address`
+          : `and it squats the right address — NO InitQuoteConfig SLOT DERIVES FROM ` +
+            `[${lockSeed13 ?? "<unparsed seed>"}, …]`,
+        `the lock's seed prefix is ${lockSeed13 ?? "<unparsed>"} and NO slot on ` +
+          "InitQuoteConfig derives from that constant.\n" +
+          "        THE COLLISION IS THE ENTIRE MECHANISM. The lock blocks init_quote_config " +
+          "only while the two PDAs are the SAME ADDRESS; a seed renamed or repointed on ONE " +
+          "side moves the squat somewhere harmless and creation re-opens, with both files " +
+          "still reading exactly as intended in isolation. That is why both ends are parsed " +
+          "here and matched to each other rather than compared against a constant written " +
+          "into this gate.\n" +
+          "        If the seed was deliberately renamed on BOTH sides, note that " +
+          "InitQuoteConfig's PDA is in the deployed IDL: §13d below and " +
+          "verify-deployed-idl-parity §B will both fail, and they are right to."
+      );
+      if (blockedSlot13) {
+        check(
+          isInit13(blockedSlot13.attr),
+          `and the slot it blocks MUST still be \`init\` — InitQuoteConfig.${blockedSlot13.name}`,
+          `InitQuoteConfig.${blockedSlot13.name} is no longer a plain \`init\`:\n` +
+            `        ${blockedSlot13.attr || "<no #[account(..)] attribute>"}\n` +
+            "        Layer 1 works because an `init` onto an occupied address FAILS. An " +
+            "`init_if_needed` there would find the lock already present and carry on, so the " +
+            "squat would stop refusing anything — and because the refusal happens in " +
+            "`try_accounts` rather than in a handler, NO LaunchpadError would change and no " +
+            "test asserting an error code would notice."
+        );
+      }
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // 13c · LAYER 2 — TRADING IS REFUSED, OFF A SLOT THAT CANNOT BE OMITTED
+    // ════════════════════════════════════════════════════════════════════════
+    // ⚠️ THE PROPERTY THAT MATTERS IS *NON-OMITTABILITY*, NOT THE CALL. §11's
+    // creation-time refusal is real code that returns a real error and refuses
+    // nobody, because the fact it needs arrives in `ctx.remaining_accounts` and
+    // every caller leaves it out. `buy_v2` / `sell_v2` are different in exactly
+    // the way that matters: they NAME the launch mint in a required slot, so
+    // "is this a Bagwork launch" is readable with no new account and no change
+    // to either frozen account list. So this sub-section asserts the call AND
+    // the requiredness of the slot it reads.
+    const buyV2Body13 = bodyAfter13(lpLib13, /\bpub fn buy_v2\s*</);
+    const sellV2Body13 = bodyAfter13(lpLib13, /\bpub fn sell_v2\s*</);
+    const tradeGuard13 = bodyAfter13(lpLib13, /\bfn refuse_unfloored_bagwork_trade\s*\(/);
+    check(
+      buyV2Body13 !== null && sellV2Body13 !== null && tradeGuard13 !== null,
+      "this gate MUST be able to LOCATE the trade surface and its guard — buy_v2, sell_v2 " +
+        "and refuse_unfloored_bagwork_trade",
+      `unlocated: ${[
+        buyV2Body13 === null && "pub fn buy_v2",
+        sellV2Body13 === null && "pub fn sell_v2",
+        tradeGuard13 === null && "fn refuse_unfloored_bagwork_trade",
+      ]
+        .filter(Boolean)
+        .join(", ")} in programs/sigma-launchpad/src/lib.rs. Layer 2 cannot be evaluated — ` +
+        "fix this parser, in the same change as the rename."
+    );
+    const guardErrors13 = [
+      ...new Set([...(strip13(tradeGuard13 ?? "")).matchAll(/LaunchpadError::(\w+)/g)].map((m) => m[1])),
+    ];
+    check(
+      tradeGuard13 !== null && guardErrors13.length > 0,
+      `and the guard REFUSES by naming an error of its own — ${guardErrors13.join(", ") || "<none>"}`,
+      "refuse_unfloored_bagwork_trade names no `LaunchpadError::` in its own body " +
+        "(comment-stripped). A guard that returns Ok on every path is a no-op with a " +
+        "reassuring name, which is worse than no guard at all: §11's creation-time clause is " +
+        "already one qualified OK line and this suite does not need a second."
+    );
+    const callsGuard13 = (body: string | null) =>
+      /\brefuse_unfloored_bagwork_trade\s*\(/.test(strip13(body ?? ""));
+    const buyCalls13 = callsGuard13(buyV2Body13);
+    const sellCalls13 = callsGuard13(sellV2Body13);
+    check(
+      buyCalls13 && sellCalls13,
+      // The two booleans are IN the headline, not only in the detail: the
+      // requirement reads true next to a FAIL, and the line names which leg
+      // lost its call without the reader having to drop into the body.
+      `and BOTH DIRECTIONS MUST CALL IT — buy_v2 ${buyCalls13 ? "does" : "DOES NOT"}, ` +
+        `sell_v2 ${sellCalls13 ? "does" : "DOES NOT"}`,
+      `buy_v2 calls it: ${buyCalls13}; sell_v2 calls it: ${sellCalls13}.\n` +
+        "        BOTH, NOT EITHER. A gate on the buy alone still lets an existing bag be SOLD " +
+        "into a market whose floor cannot be read — and the exit is what the §4.6 wall is " +
+        "about, so the sell leg is the one that matters MORE. A gate on the sell alone lets new " +
+        "money into the trap.\n" +
+        "        buy_v2 and sell_v2 are the COMPLETE trade surface for an unfloored launch: " +
+        "their quote_config is a REQUIRED Account<QuoteConfig>, so they are reachable only on a " +
+        "market that has one, and the lamport path (buy/sell) refuses such a market outright " +
+        "with QuoteMarketUseV2. Both legs here therefore means every leg.\n" +
+        "        The call is matched COMMENT-STRIPPED. The docblocks on " +
+        "refuse_unfloored_bagwork_quote name this function and these two instructions " +
+        "repeatedly while explaining the layering; prose is not a call."
+    );
+    // ⚠️ AND THE FACT IT READS IS NOT OMITTABLE. This is the difference between
+    // layer 2 and the creation-time clause §11 reads, stated as an assertion
+    // rather than as a sentence in a docblock — because a sentence in a
+    // docblock is precisely what the last round got wrong.
+    const v2MintSlots13 = (["BuyV2", "SellV2"] as const).map((n) => {
+      const slots = slotsOf13(bodyAfter13(lpLib13, new RegExp(`\\bpub struct ${n}\\s*<`)));
+      return { struct: n, slot: (slots ?? []).find((s) => s.name === "mint") ?? null };
+    });
+    const omittableV2 = v2MintSlots13.filter(
+      (x) => x.slot === null || /\bOption\s*</.test(x.slot.ty)
+    );
+    check(
+      omittableV2.length === 0,
+      "and the mint it reads MUST BE a REQUIRED slot on both — or the Bagwork fact becomes " +
+        "omittable, the way the creation-time clause's already is",
+      `omittable or absent: ${omittableV2
+        .map((x) => `${x.struct}.mint ${x.slot ? `= ${x.slot.ty}` : "— NO SUCH SLOT"}`)
+        .join("; ")}\n` +
+        "        THIS IS THE WHOLE REASON LAYER 2 IS WORTH HAVING. The creation-time clause " +
+        "reads the launch mint out of ctx.remaining_accounts, so a caller who omits it is not " +
+        "read and is not refused — measured, not assumed: nothing under src/ builds an " +
+        "init_quote_config transaction at all. An `Option<>` mint here would make layer 2 " +
+        "exactly as skippable, and this crate DROPPED allow-missing-optionals, so a trailing " +
+        "Option<> account is not even optional on the wire — the slot would be required and " +
+        "the GUARD would still be skippable, which is the worst of both.\n" +
+        "        Keep the mint a plain, required InterfaceAccount<Mint>. It is the same slot " +
+        "GoldQuoteMarketUnsupported already reads, two lines earlier, in both instructions."
+    );
+
+    // ════════════════════════════════════════════════════════════════════════
+    // 13d · THE WIRE BOUNDARY — THE FROZEN INSTRUCTIONS ARE STILL FROZEN
+    // ════════════════════════════════════════════════════════════════════════
+    // ⚠️ READ THIS BEFORE ADDING TO IT: verify-deployed-idl-parity §B IS THE
+    //    AUTHORITY ON THIS QUESTION AND IS STRICTLY MORE COMPLETE THAN WHAT
+    //    FOLLOWS. It rebuilds the baseline IDL from the deployed commit's own
+    //    source with cargo and compares EVERY baseline instruction, account,
+    //    type, event and error — args, discriminators, PDA seeds, layouts,
+    //    error codes — dropping only `docs` and `msg`. Nothing here improves on
+    //    that and nothing here should try.
+    //
+    // THIS SUB-SECTION EXISTS FOR TWO REASONS THAT ARE ABOUT *WHEN* §B RUNS,
+    // NOT ABOUT WHAT IT CHECKS:
+    //   · verify-deployed-idl-parity IS NOT IN `npm run verify:all`. Read
+    //     package.json: verify:all runs forty-odd gates and that is not one of
+    //     them, because it needs a Solana toolchain and a cargo rebuild of the
+    //     baseline. verify:quote-registry IS in verify:all. So for anyone whose
+    //     loop is `verify:all`, §B is not running at all.
+    //   · §B compares the BUILT IDL in target/idl. An account appended to a
+    //     frozen instruction in SOURCE, without a rebuild, is invisible to it;
+    //     this reads source, needs no build, and runs in 0.3s.
+    // The axes are therefore different (source-to-source here, artifact-to-
+    // artifact there) and the overlap is deliberate. If §B is ever added to
+    // verify:all, DELETE THIS SUB-SECTION rather than keeping two.
+    //
+    // ⚠️ AND THE BASELINE IS READ FROM GIT, NOT FROM target/idl-baseline/.
+    // That directory is gitignored — §A of the parity gate regenerates it — so
+    // it is ABSENT in a fresh worktree, and a check that silently skipped on a
+    // missing file would be a dead check in exactly the environment where a new
+    // agent is most likely to be editing these structs. `git show <sha>:<path>`
+    // always works: the commit is in history and the comparison is source to
+    // source.
+    //
+    // WHAT IT IS FOR. The founder's fix is layered, and the obvious wrong way
+    // to build layer 1 is to append an account to InitQuoteConfig — it reads
+    // better than squatting a vault seed and it BRICKS EVERY DEPLOYED CALLER,
+    // because this crate dropped allow-missing-optionals so even a trailing
+    // Option<> account is required on the wire. The five instructions added
+    // since the baseline (claim_reflections, create_launch_bagwork,
+    // create_launch_gold, create_launch_marketing, set_launch_referral) are NOT
+    // compared by §B and their account lists are free to change — which is
+    // precisely why layer 1 was built on create_launch_bagwork.
+    const BASELINE_SHA_13 = "8d86e23b65d9ae2907c00286da8bf4612a827a20";
+    const FROZEN_13 = ["InitQuoteConfig", "BuyV2", "SellV2"] as const;
+    const baseLib13 = (() => {
+      try {
+        return execFileSync("git", ["show", `${BASELINE_SHA_13}:programs/sigma-launchpad/src/lib.rs`], {
+          cwd: path.join(__dirname, ".."),
+          encoding: "utf8",
+          maxBuffer: 64 * 1024 * 1024,
+        });
+      } catch {
+        return null;
+      }
+    })();
+    check(
+      baseLib13 !== null,
+      `the parity baseline's own source was read from git — ${BASELINE_SHA_13.slice(0, 8)}:` +
+        `programs/sigma-launchpad/src/lib.rs`,
+      `\`git show ${BASELINE_SHA_13.slice(0, 8)}:programs/sigma-launchpad/src/lib.rs\` failed.\n` +
+        "        THIS IS NOT SKIPPED, DELIBERATELY. The frozen account lists are the one thing " +
+        "in this change that can break software already running on devnet, and a check that " +
+        "went quiet when it could not find its baseline would be absent exactly when a shallow " +
+        "clone or a detached tree made it most needed.\n" +
+        "        If the commit is genuinely unreachable (a shallow clone), fetch it: " +
+        `\`git fetch origin ${BASELINE_SHA_13}\`. Do not replace the baseline with a nearer ` +
+        "commit to go green — the point of the comparison is the DEPLOYED wire, and " +
+        "verify-deployed-idl-parity pins the same sha."
+    );
+    if (baseLib13 !== null) {
+      /** The wire-visible facts of one slot, in one string, matching the
+       *  fields Anchor actually emits per account into the IDL: NAME and ORDER
+       *  are the account list itself, `writable`/`signer`/`optional` are its
+       *  flags, and the seed PREFIX stands in for the `pda`. Formatting and
+       *  docs are excluded — a reflow must not read as a wire break, and §B
+       *  already reports docs-only drift for the record.
+       *
+       *  ⚠️ `optional` IS IN HERE FOR A SPECIFIC REASON. Turning an account
+       *  into `Option<..>` looks like the safe, additive way to name a new fact
+       *  on a frozen instruction. IT IS NOT: this crate dropped
+       *  allow-missing-optionals, so an `Option<>` account is still REQUIRED on
+       *  the wire — and the flag change alone is a §B diff.
+       *
+       *  ⚠️ AND WHAT THIS DELIBERATELY DOES NOT COVER, SAID RATHER THAN
+       *  IMPLIED: only the FIRST seed is read, so repointing a later seed
+       *  (`market.mint` → `creator.key()`) changes the PDA and passes here.
+       *  Instruction ARGS, discriminators and account TYPES are not read at
+       *  all. verify-deployed-idl-parity §B compares every one of those off the
+       *  built IDL and is the authority; this is the source-axis subset that
+       *  runs inside verify:all. Do not read a green §13d as "the wire is
+       *  safe" — read it as "the account LISTS did not move". */
+      const wireOf13 = (s: Slot13) =>
+        [
+          s.name,
+          /(^|[(,\s])mut\s*(,|\))/.test(s.attr) ? "mut" : "-",
+          /\bSigner\s*</.test(s.ty) ? "signer" : "-",
+          /\bOption\s*</.test(s.ty) ? "optional" : "-",
+          seedHead13(s.attr) ?? "-",
+        ].join(":");
+      const broken13: string[] = [];
+      const soft13: string[] = [];
+      let compared13 = 0;
+      for (const name of FROZEN_13) {
+        const re = new RegExp(`\\bpub struct ${name}\\s*<`);
+        const was = slotsOf13(bodyAfter13(baseLib13, re));
+        const now = slotsOf13(bodyAfter13(lpLib13, re));
+        if (!was || !now || was.length === 0 || now.length === 0) {
+          broken13.push(
+            `${name}: UNPARSEABLE — baseline ${was?.length ?? "null"} slot(s), current ` +
+              `${now?.length ?? "null"}. A struct this gate cannot read on BOTH sides is a ` +
+              `struct it cannot vouch for; it is reported as a FAILURE, never skipped.`
+          );
+          continue;
+        }
+        compared13 += 1;
+        const a = was.map(wireOf13);
+        const b = now.map(wireOf13);
+        if (a.join(" | ") !== b.join(" | ")) {
+          broken13.push(
+            `${name} (${was.length} → ${now.length} accounts)\n` +
+              `          baseline: ${a.join(" | ")}\n` +
+              `          current:  ${b.join(" | ")}\n` +
+              `          added:   ${b.filter((x) => !a.includes(x)).join(", ") || "none"}\n` +
+              `          removed: ${a.filter((x) => !b.includes(x)).join(", ") || "none"}`
+          );
+        } else if (was.map((s) => s.attr).join("|") !== now.map((s) => s.attr).join("|")) {
+          soft13.push(name);
+        }
+      }
+      // ⚠️ NON-VACUITY, AND IT IS THE WHOLE RISK OF A PARSE-BASED COMPARISON.
+      // Both sides are parsed by the SAME parser, so a parser that returns an
+      // empty list for both compares `[] === []` and prints OK. The count is
+      // asserted, not printed.
+      check(
+        compared13 === FROZEN_13.length,
+        `and all ${FROZEN_13.length} frozen instructions were parsed on BOTH sides — ` +
+          FROZEN_13.join(", "),
+        `${compared13} of ${FROZEN_13.length} compared. The unparsed ones are listed in the ` +
+          "next failure. Both sides go through the SAME parser, so `[] === []` would print OK " +
+          "for a struct neither side could read — which is why this count is an assertion."
+      );
+      check(
+        broken13.length === 0,
+        `and THE FROZEN ACCOUNT LISTS ARE UNCHANGED since ${BASELINE_SHA_13.slice(0, 8)} — ` +
+          FROZEN_13.map((n) => {
+            const s = slotsOf13(bodyAfter13(lpLib13, new RegExp(`\\bpub struct ${n}\\s*<`)));
+            return `${n} ${s?.length ?? "?"}`;
+          }).join(", ") +
+          " accounts, same names, order, writable/signer/optional flags and PDA seed prefixes",
+        `A DEPLOYED INSTRUCTION'S ACCOUNT LIST MOVED. THIS BRICKS EVERY CALLER ALREADY ` +
+          `RUNNING.\n        ` +
+          broken13.join("\n        ") +
+          `\n        init_quote_config, buy_v2 and sell_v2 are LIVE at ` +
+          `${BASELINE_SHA_13.slice(0, 8)}. An account added, removed or reordered changes the ` +
+          `instruction's wire format: every existing client builds a transaction the program no ` +
+          `longer accepts, and it fails in try_accounts at RUNTIME. A trailing \`Option<>\` is ` +
+          `NOT an escape — this crate dropped allow-missing-optionals, so an optional account ` +
+          `is still required on the wire.\n` +
+          `        IF YOU GOT HERE TRYING TO CLOSE THE UNFLOORED-QUOTE TRAP, THIS IS THE WRONG ` +
+          `DOOR, AND IT IS THE PREDICTABLE WRONG DOOR. Naming the launch mint in ` +
+          `InitQuoteConfig is the version that reads best and it is unshippable. The working ` +
+          `answer is §13b's: squat the PDA that instruction must create, from ` +
+          `create_launch_bagwork — which POST-DATES this baseline, is not compared by ` +
+          `verify-deployed-idl-parity §B, and whose account list is therefore free to change. ` +
+          `The other four post-baseline instructions (claim_reflections, create_launch_gold, ` +
+          `create_launch_marketing, set_launch_referral) are equally free.\n` +
+          `        THIS CHECK READS SOURCE AND NEEDS NO BUILD. verify-deployed-idl-parity §B is ` +
+          `the authority and compares args, discriminators and layouts too — run it before you ` +
+          `trust any judgement about the wire — but it is NOT in verify:all and it compares the ` +
+          `BUILT IDL, so it cannot see an un-rebuilt source edit. Do not relax either.`
+      );
+      if (soft13.length > 0) {
+        console.log(
+          `        ·  constraint text (not the account list) differs from ` +
+            `${BASELINE_SHA_13.slice(0, 8)} on ${soft13.join(", ")} — names, order, mut/signer ` +
+            `and PDA seeds all match, so this is NOT a wire break. Reported for the record; ` +
+            `verify-deployed-idl-parity §B is the check that compares the built IDL in full.`
+        );
+      }
     }
   }
 

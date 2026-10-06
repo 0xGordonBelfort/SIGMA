@@ -53,10 +53,33 @@ sigma_paperhands = "NJYbRMyadkjMGdns2kpKqub7eUdkT3xw3Jc74uT7Fi2"
 sigma_gold = "9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz"
 # Bagwork: the Token-2022 transfer hook for Bagwork launch mints (BAGWORK_CONTRACT_SPEC.md).
 # MUST EQUAL `declare_id!` in programs/sigma-bagwork/src/lib.rs, and sigma-dex's
-# `BAGWORK_PROGRAM_ID` must equal it too. NOT DEPLOYED anywhere — unlike the five
-# live ids above, this is a fresh generation the branch made and never shipped, so
-# it is still free to change. scripts/verify-launchpad-id-parity.ts pins all three
-# copies to each other; it does NOT assert this one is live, because it is not.
+# `BAGWORK_PROGRAM_ID` must equal it too. scripts/verify-launchpad-id-parity.ts
+# pins all three copies to each other.
+#
+# ⚠️ THIS IS DEPLOYED. The line above used to say "NOT DEPLOYED anywhere … still
+# free to change", and that is FALSE as of the 2026-10-04 devnet deploy:
+#   program      6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm
+#   programdata  2fcvGoU91HqcsVjwmy3pT9iQR1giERYHBc8z79CTf1Ex
+#   last deployed in slot 507831141
+# So the ID IS NOT FREE TO CHANGE: moving it orphans the deployed program and
+# breaks every client and every hooked mint that will ever name it.
+#
+# ⚠️ AND THE ACCOUNT LAYOUT IS ONLY *INERT*, WHICH IS WEAKER THAN "FREE" AND
+# EXPIRES. `getProgramAccounts` for this id on devnet returns [] (measured
+# 2026-10-05): no BagworkConfig, and no per-mint ExtraAccountMetaList, because
+# no Bagwork mint exists yet. A layout change is therefore harmless TODAY and
+# stops being harmless the moment the first Bagwork launch is created — the hook
+# resolves its accounts off a stored list that a redeploy cannot rewrite.
+#
+# ⚠️ AND A REDEPLOY NEEDS `solana program extend` FIRST, WITH NO GATE TO WARN.
+# The deployed programdata is 363,144 B usable; the current build
+# (target/deploy/sigma_bagwork.so) is 363,504 B — 360 B OVER. sigma_bagwork is
+# ABSENT from the PROGRAMDATA capacity table in
+# scripts/verify-deployed-idl-parity.ts (that table holds sigma_launchpad and
+# sigma_dex only, and PROGRAMS is derived from its keys), so the "fits the devnet
+# programdata" check never runs for this program and a redeploy fails at the
+# loader instead of failing a gate. Add it to that table in the same change that
+# makes this program's deploys routine.
 sigma_bagwork = "6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm"
 
 [programs.devnet]
