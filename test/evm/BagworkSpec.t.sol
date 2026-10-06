@@ -193,6 +193,17 @@ abstract contract BagworkSpec is Test {
     /// launch tokens. Monotone non-decreasing; unchanged by claims.
     function _accumulator() internal view virtual returns (uint256);
 
+    /// The accumulator's ACTUAL HOLDINGS — the pot a claim is paid out of, not
+    /// the cumulative tax ever routed into it.
+    ///
+    /// ⚠️ DISTINCT FROM `_accumulator()` ON PURPOSE, and conflating them makes a
+    /// solvency assertion inert. `_accumulator()` is monotone non-decreasing and
+    /// unchanged by claims by design, so `assertEq(_accumulator(), before)`
+    /// after a claim CANNOT FAIL — not for a refused claim, a successful one, or
+    /// one that drains the pot. A spec written that way reads as a solvency
+    /// check and asserts nothing. This hook is the balance that actually moves.
+    function _pot() internal view virtual returns (uint256);
+
     /// Everything Bagwork has ever paid the CREATOR as creator. Must stay 0.
     function _creatorProceedsFromBagwork() internal view virtual returns (uint256);
 
@@ -266,6 +277,24 @@ abstract contract BagworkSpec is Test {
     function _tryDeploy(uint16 taxBps) internal returns (bool ok) {
         try this.__spec_deploy(taxBps) {
             ok = true;
+        } catch {
+            ok = false;
+        }
+    }
+
+    function __spec_claim(address wallet) external returns (uint256) {
+        require(msg.sender == address(this), "spec: internal");
+        return _claim(wallet);
+    }
+
+    /// `_claim` for a wallet the spec expects to be REFUSED. Same external
+    /// re-entry as `_trySell`, and for the same reason: a refusal may come from
+    /// the token, from a gate, or from the ledger running out, and all three are
+    /// one outcome here — nothing was paid.
+    function _tryClaim(address wallet) internal returns (bool ok, uint256 paid) {
+        try this.__spec_claim(wallet) returns (uint256 p) {
+            ok = true;
+            paid = p;
         } catch {
             ok = false;
         }
@@ -556,6 +585,7 @@ abstract contract BagworkSpec is Test {
         assertGt(_claimable(ALICE), 0, "precondition: a holder accrued");
         assertEq(_claimable(_venue()), 0, "the curve's reserve is not a holder: it earns nothing");
         assertFalse(_disqualified(_venue()), "and its outflows are buys: never measured");
+        _assertAReserveCannotClaim();
         uint256 acc0 = _accumulator();
         uint256 owed0 = _claimable(ALICE);
         _graduate();
@@ -565,6 +595,48 @@ abstract contract BagworkSpec is Test {
         _sell(ALICE, _pct(_balance(ALICE), 100));
         assertEq(_claimable(_venue()), 0, "nor is the pool's reserve a holder");
         assertFalse(_disqualified(_venue()), "nor is it measured");
+        _assertAReserveCannotClaim();
+    }
+
+    /// "Earns nothing" has to hold of the CLAIM PATH and not only of the view —
+    /// a reserve holds most of the supply, so an implementation whose claim and
+    /// whose `claimable` disagree about it does not short-change anyone by a
+    /// rounding error, it empties the accumulator and leaves the real holders'
+    /// claims unpayable.
+    ///
+    /// ⚠️ THIS ASSERTION PASSED ON THE BUILD THAT HAD EXACTLY THAT BUG, and it
+    /// is recorded here so nobody reads it as the proof. In this fixture the
+    /// reserve's bag dwarfs the eligible supply, so the bogus credit exceeded
+    /// the pot and the ledger refused it — a refusal for the wrong reason, and
+    /// indistinguishable from the right one here. The drain is only visible
+    /// where the bogus credit is small enough to be payable, which takes a
+    /// chosen fixture: SigmaBagworkFalsification's F16, which went red on that
+    /// build. What this one does rule out is a build that cheerfully pays a
+    /// reserve whatever the pot can cover.
+    /// ⚠️ WHY THERE IS NO "STATE DID NOT MOVE" ASSERTION HERE, THOUGH ONE READS
+    /// AS THE OBVIOUS THING TO WRITE. Once `assertFalse(ok)` holds, the claim
+    /// REVERTED, and an EVM revert rolls every state change back atomically —
+    /// so `assertEq(_balance(reserve), bag)`, `assertEq(_accumulator(), acc0)`
+    /// and `assertEq(_pot(), pot0)` are all TRUE BY CONSTRUCTION after it and
+    /// cannot fail for any build. This helper carried one such line
+    /// (`_accumulator()`, which is `totalTaxCollected()` and never moves on a
+    /// claim at all, so it was doubly inert) and it read as a solvency check
+    /// while asserting nothing. Solvency on a SUCCESSFUL claim is I30's
+    /// `pot0 - _pot() == paid`, and the drain itself is F16/F17.
+    ///
+    /// What IS falsifiable here, and is not implied by the revert, is that the
+    /// VIEW AGREES WITH THE REFUSAL. The defect this guards against diverged
+    /// exactly there: `claimable()` gated counterparties and returned 0 while
+    /// `claim()` had no gate and paid out — the view said "owed nothing" about
+    /// an address the ledger would pay. One of those two had to be wrong, and
+    /// a spec that only checks the refusal would not notice the disagreement.
+    function _assertAReserveCannotClaim() internal {
+        address reserve = _venue();
+        assertEq(_claimable(reserve), 0, "a venue reserve must be owed nothing by the view");
+        (bool ok, uint256 paid) = _tryClaim(reserve);
+        assertFalse(ok, "a venue reserve's claim must be refused outright");
+        assertEq(paid, 0, "and pay it nothing");
+        assertEq(_claimable(reserve), 0, "and the view must still agree after the refusal");
     }
 
     /* ── §4.3 Gate 2, the soft line ──────────────────────────────────────── */
@@ -954,11 +1026,20 @@ abstract contract BagworkSpec is Test {
         assertGt(owed, 0, "precondition: ALICE accrued reflections");
         uint256 bal0 = _balance(ALICE);
         uint256 acc0 = _accumulator();
+        uint256 pot0 = _pot();
 
         uint256 paid = _claim(ALICE);
         assertEq(paid, owed, "a claim pays everything claimable");
         assertEq(_balance(ALICE) - bal0, paid, "in LAUNCH TOKENS: the balance grows by exactly the amount paid");
         assertEq(_accumulator(), acc0, "a payout is the tax's destination, not a taxed movement");
+        // SOLVENCY, on the path where it can actually fail. The pot must fund
+        // the payout exactly — no more, no less. This is the assertion the
+        // reserve-refusal helper cannot make: after a reverted claim EVM rolls
+        // all state back, so every post-revert state check there is true by
+        // construction. Here the claim SUCCEEDS, so the arithmetic is live, and
+        // a build paying out of the wrong balance or debiting the wrong amount
+        // goes red.
+        assertEq(pot0 - _pot(), paid, "and the pot it is paid from falls by exactly that much");
         assertEq(_claimable(ALICE), 0, "and drains the balance");
         assertFalse(_disqualified(ALICE), "claiming is not a sell");
     }

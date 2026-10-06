@@ -612,6 +612,216 @@ contract SigmaBagworkFalsificationTest is Test {
         t.transfer(actors[1], outflow);
         assertEq(t.balanceOf(whale), bag, "zero worth must NOT be read as 'under the floor, clip out'");
     }
+
+    /* ── F16: a counterparty cannot claim, and the pot stays solvent ─────── */
+
+    /// `claim()` AND `claimable()` MUST BE ONE STATEMENT, NOT TWO. The view has
+    /// always gated counterparties (SigmaBagworkToken.claimable, the
+    /// `!_isCounterparty` arm); the state-changing path did not, and the gap
+    /// was a drain rather than a cosmetic divergence.
+    ///
+    /// ⚠️ WHY THE FOLD WAS UNBOUNDED, WHICH IS THE PART THAT IS NOT OBVIOUS.
+    /// `_update` skips `_checkpoint` for a counterparty — correctly: it earns
+    /// nothing. So a counterparty's `accPaid` FREEZES at whatever it was when
+    /// it was named and never moves again, while `accPerShare` keeps climbing
+    /// with every tax. `_checkpoint` gates on `disqualified`, not on
+    /// counterparty status, so a counterparty reaching it was credited
+    /// `balance × (accPerShare − accPaid)` — the whole index growth since
+    /// launch — out of a pot holding only what the eligible holders are owed.
+    ///
+    /// Both shapes below start from `accPaid == 0`, by two different routes,
+    /// and both are reachable without any privileged action:
+    ///   (a) THE LAUNCHPAD, which is never retired at all: `_isCounterparty`
+    ///       hardcodes it, so `_retireFromEligibility` never runs on it, and
+    ///       the constructor's mint early-returns out of `_update` before any
+    ///       checkpoint. Measured on the old code: paid 11.45% of the pot.
+    ///   (b) A COUNTERPARTY NAMED WHILE EMPTY, FUNDED AFTERWARDS — the POOL's
+    ///       real shape, since `setPool` is called at graduation BEFORE the
+    ///       seed moves. `_retireFromEligibility` returns early on a zero
+    ///       balance without stamping `accPaid`, so the bag that arrives next
+    ///       carries the full index. Measured on the old code: 3.88% of the pot.
+    /// In both cases the holder's own claim then reverted with
+    /// ERC20InsufficientBalance — a solvency failure, not a rounding one.
+    ///
+    /// ⚠️ THIS IS NOT THE SOLANA GROSS-UP BUG AND THE SOLANA FIX IS NOT THE
+    /// FIX. `claim_reflections` there withdrew `owed/(1-rate)` because
+    /// Token-2022's fee config lives on the MINT and taxes the payout
+    /// physically; the hold-back in `take_income` exists to cover that. On EVM
+    /// the tax lives in this token's own `_update` OVERRIDE and `claim` pays
+    /// through `super._update`, so a payout is never taxed and there is
+    /// nothing to gross up: the EVM claim pays FLAT and that IS exact (F17).
+    /// The defect here is an access gate, and the fix is one.
+    function test_counterparty_cannotClaim_andTheAccumulatorStaysSolvent() public {
+        ClaimingVenue venue = new ClaimingVenue();
+        SigmaBagworkToken t = venue.launch(300);
+        address whale = actors[0];
+        uint256 supply = t.totalSupply();
+
+        // ── (a) the launchpad: holds 10%, accPaid never stamped ──
+        venue.handOut(whale, (supply * 90) / 100);
+        uint256 pot = t.accumulatorBalance();
+        assertGt(t.claimable(whale), 0, "precondition: the eligible holder accrued");
+        assertGt(t.balanceOf(address(venue)), 0, "precondition: the launchpad still holds a bag");
+        assertEq(t.claimable(address(venue)), 0, "the VIEW says a counterparty is owed nothing");
+
+        uint256 venueBag = t.balanceOf(address(venue));
+        uint256 acc0 = t.accPerShare();
+        vm.expectRevert(SigmaBagworkToken.NothingToClaim.selector);
+        venue.claimAsLaunchpad();
+        assertEq(t.balanceOf(address(venue)), venueBag, "a refused claim must move nothing");
+        assertEq(t.accumulatorBalance(), pot, "nor take anything out of the pot");
+        assertEq(t.accPerShare(), acc0, "nor move the index");
+
+        // ── (b) the pool's shape: named while empty, funded afterwards ──
+        Counterparty cp = new Counterparty(t);
+        venue.nameBigRed(address(cp));
+        // Hoisted: a `balanceOf` between the prank and the transfer would eat
+        // the prank, and the transfer would run as the test contract.
+        uint256 slice = (t.balanceOf(whale) * 400) / BPS; // 4%: inside both gates
+        vm.prank(whale);
+        t.transfer(address(cp), slice);
+        uint256 cpBag = t.balanceOf(address(cp));
+        assertGt(cpBag, 0, "precondition: the named counterparty holds a bag");
+        assertEq(t.claimable(address(cp)), 0, "the VIEW says it too is owed nothing");
+
+        uint256 potAfterFunding = t.accumulatorBalance();
+        vm.expectRevert(SigmaBagworkToken.NothingToClaim.selector);
+        cp.claim();
+        assertEq(t.balanceOf(address(cp)), cpBag, "a counterparty named while empty must not claim either");
+        assertEq(t.accumulatorBalance(), potAfterFunding, "and the pot is untouched");
+
+        // THE INVARIANT THE UNGATED PATH BROKE: an eligible holder is paid in
+        // full, from a pot that still covers what it owes.
+        uint256 owed = t.claimable(whale);
+        assertLe(owed, t.accumulatorBalance(), "the accumulator must still cover every open claim");
+        uint256 bal0 = t.balanceOf(whale);
+        vm.prank(whale);
+        uint256 paid = t.claim();
+        assertEq(paid, owed, "the eligible holder is paid in full after both refusals");
+        assertEq(t.balanceOf(whale) - bal0, paid, "in launch tokens, untaxed");
+    }
+
+    /* ── F17: the near-sole holder's FIRST claim — the Solana shape ──────── */
+
+    /// THE SHAPE THAT BROKE SOLANA, PINNED HERE DETERMINISTICALLY. There,
+    /// `claim_reflections` withdrew `owed/(1-rate)` from an accumulator holding
+    /// exactly `total owed`, so it overdrew whenever `owed_share > 1 - rate`:
+    /// at 300 bps a near-sole holder's FIRST claim failed with a bare
+    /// Token-2022 0x1 — measured failing at 97.4032% of the pot and succeeding
+    /// at 96.6696%.
+    ///
+    /// EVM has no such bracket, and this test is the proof rather than the
+    /// claim: `claim` pays `h.pending` FLAT through `super._update`, which
+    /// bypasses this token's taxing `_update` override entirely, so there is no
+    /// fee on a payout to gross up and no shortfall to protect against. Swept
+    /// from half the eligible supply to ALL of it — straight through Solana's
+    /// failure region and past it to the 100% limit, where one wallet is owed
+    /// the whole pot — every claim is paid in full.
+    ///
+    /// ⚠️ ADDING A SOLANA-STYLE GROSS-UP HERE WOULD GO RED AT EVERY POINT IN
+    /// THE SWEEP ABOVE ~97%, and holding back a tax-on-the-tax instead would go
+    /// red at ALL of them by short-paying 3%. Both are mutations this test
+    /// exists to refuse: FLAT IS EXACT on this chain.
+    ///
+    /// Also pins the half of Solana's `is_claim_payout` that EVM does need to
+    /// be true: the payout must not re-enter the index as income. It cannot,
+    /// for the same `super._update` reason — asserted, not assumed.
+    function test_nearSoleHolder_firstClaimIsPaidInFull_atEveryShare() public {
+        // No spot is set: nothing here reads the valuation. The whale never
+        // sends, and a hand-out is a counterparty's outflow, so no wall and no
+        // window is ever reached — only the accumulator's arithmetic is.
+        MockFloorVenue venue = new MockFloorVenue();
+        SigmaBagworkToken t = venue.launch(300);
+        address whale = actors[0];
+        address minnow = actors[1];
+        uint256 budget = t.totalSupply() / 2;
+
+        uint256[11] memory sharesBps =
+            [uint256(5_000), 8_000, 9_000, 9_500, 9_700, 9_800, 9_900, 9_950, 9_990, 9_999, 10_000];
+        for (uint256 i = 0; i < sharesBps.length; i++) {
+            uint256 snap = vm.snapshotState();
+            uint256 cut = (budget * sharesBps[i]) / BPS;
+            venue.handOut(whale, cut);
+            if (sharesBps[i] < BPS) venue.handOut(minnow, budget - cut);
+
+            uint256 pot = t.accumulatorBalance();
+            uint256 owed = t.claimable(whale);
+            uint256 acc0 = t.accPerShare();
+            uint256 intake0 = t.totalTaxCollected();
+            uint256 bal0 = t.balanceOf(whale);
+            assertLe(owed, pot, "a holder must never be owed more than the accumulator holds");
+
+            vm.prank(whale);
+            uint256 paid = t.claim();
+            emit log_named_uint("share of eligible supply (bps)", sharesBps[i]);
+            emit log_named_uint("  owed as a share of the pot (bps)", (owed * BPS) / pot);
+            emit log_named_uint("  dust the vault keeps (wei)", pot - owed);
+            assertEq(paid, owed, "the first claim must pay exactly what is owed, at every share");
+            assertEq(t.balanceOf(whale) - bal0, paid, "FLAT and untaxed: no gross-up, no haircut");
+            assertEq(t.accumulatorBalance(), pot - paid, "the pot gives up exactly what it paid");
+            assertEq(t.accPerShare(), acc0, "a payout is not a distribution: the index must not move");
+            assertEq(t.totalTaxCollected(), intake0, "nor re-enter the accumulator as income");
+            vm.revertToState(snap);
+        }
+
+        // And the region Solana failed in is genuinely reached, not stepped
+        // around: at the sole-eligible-holder limit one wallet is owed
+        // essentially the whole pot, far past `1 - rate`.
+        venue.handOut(whale, budget);
+        uint256 solePot = t.accumulatorBalance();
+        uint256 soleOwed = t.claimable(whale);
+        assertGt((soleOwed * BPS) / solePot, BPS - 300, "precondition: inside Solana's failure region");
+        vm.prank(whale);
+        assertEq(t.claim(), soleOwed, "and paid in full on the first claim");
+    }
+
+    /* ── F18: credit-what-arrived on both SELL paths, deterministically ──── */
+
+    /// F10 pins the LP path. These two pin the SELL paths, which are the ones a
+    /// Bagwork token's carve actually reaches on every trade: the venue must
+    /// credit what LANDED, never the `tokensIn` the caller named. Covered until
+    /// now only as a reserve-drift invariant inside the fuzz — which does fire,
+    /// but names nothing and would not say which of the three sites broke.
+    ///
+    /// A build crediting `tokensIn` fails the first assertion by exactly the
+    /// tax, and then holds less than it claims to hold — the drain the comment
+    /// at SigmaPool.sol's sell path describes.
+    function test_poolSell_creditsWhatArrived_notWhatWasSent() public {
+        _launch(300);
+        address seller = actors[0];
+        _graduate();
+        _buy(seller, 1 ether);
+        uint256 tokens = (token.balanceOf(seller) * 1_500) / BPS; // inside the wall
+        uint256 tax = (tokens * 300) / BPS;
+        assertGt(tax, 0, "precondition: the carve is non-zero");
+
+        uint256 res0 = pool.reserveToken();
+        uint256 held0 = token.balanceOf(address(pool));
+        _sell(seller, tokens);
+
+        assertEq(pool.reserveToken() - res0, tokens - tax, "the pool credited what ARRIVED, not what was sent");
+        assertEq(token.balanceOf(address(pool)) - held0, tokens - tax, "and that is exactly what arrived");
+        assertEq(pool.reserveToken(), token.balanceOf(address(pool)), "so the reserve never drifts from the holdings");
+    }
+
+    function test_curveSell_creditsWhatArrived_notWhatWasSent() public {
+        _launch(300);
+        address seller = actors[0];
+        _buy(seller, 1 ether);
+        uint256 tokens = (token.balanceOf(seller) * 1_500) / BPS; // inside the wall
+        uint256 tax = (tokens * 300) / BPS;
+        assertGt(tax, 0, "precondition: the carve is non-zero");
+
+        (,,,,, uint256 realTok0, uint256 lpTok0,,,,,,,,,,,) = curve.markets(address(token));
+        uint256 held0 = token.balanceOf(address(curve));
+        _sell(seller, tokens);
+        (,,,,, uint256 realTok1, uint256 lpTok1,,,,,,,,,,,) = curve.markets(address(token));
+
+        assertEq(realTok1 - realTok0, tokens - tax, "the curve credited what ARRIVED, not what was sent");
+        assertEq(lpTok1, lpTok0, "a sell does not touch the LP reserve");
+        assertEq(token.balanceOf(address(curve)) - held0, tokens - tax, "and that is exactly what arrived");
+        assertEq(realTok1 + lpTok1, token.balanceOf(address(curve)), "so the reserve never drifts from the holdings");
+    }
 }
 
 /// A venue whose only job is to answer `curveSpot` with figures a test chose,
@@ -641,5 +851,34 @@ contract MockFloorVenue {
 
     function handOut(address to, uint256 amount) external {
         token.transfer(to, amount);
+    }
+}
+
+/// MockFloorVenue plus the two things F16 needs and the floor tests must not
+/// have: a launchpad that can CALL the token's own `claim()`, and one that can
+/// name a Big Red vault. Kept as a subclass on purpose — the retired-design
+/// attack demonstrations above drive MockFloorVenue, and nothing about them
+/// should move to make room for a claim test.
+contract ClaimingVenue is MockFloorVenue {
+    function claimAsLaunchpad() external returns (uint256) {
+        return token.claim();
+    }
+
+    function nameBigRed(address a) external {
+        token.setBigRed(a);
+    }
+}
+
+/// A named counterparty that holds a bag and can call `claim()` — the pool's
+/// shape, reduced to the one capability that matters.
+contract Counterparty {
+    SigmaBagworkToken private immutable _token;
+
+    constructor(SigmaBagworkToken token_) {
+        _token = token_;
+    }
+
+    function claim() external returns (uint256) {
+        return _token.claim();
     }
 }

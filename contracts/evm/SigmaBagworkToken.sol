@@ -220,8 +220,37 @@ contract SigmaBagworkToken is ERC20 {
     /// @notice Pay the caller everything it can claim, in this token. The
     ///         payout is the tax's destination, not a taxed movement (A6): no
     ///         tax, no window, and it does not touch eligibility.
+    ///
+    /// ⚠️ IT PAYS `pending` FLAT, AND FLAT IS EXACT. No gross-up, deliberately:
+    /// `super._update` is ERC20's ledger, NOT this contract's taxing `_update`
+    /// override, so a payout never reaches the tax line in `_update` and there
+    /// is no fee on it to compensate for. This is where the EVM and Solana
+    /// shapes genuinely differ — Token-2022's fee config lives on the MINT, so
+    /// a Solana payout IS taxed physically and `claim_reflections` has to
+    /// withdraw `owed/(1-rate)` and hold back a tax-on-the-tax to stay solvent.
+    /// Porting either half of that here would short-pay every holder by the tax
+    /// rate. F17 sweeps the claim to the 100% limit to keep it that way.
     function claim() external returns (uint256 paid) {
         address who = msg.sender;
+        // ⚠️ THE VENUE'S OWN ACCOUNTS CLAIM NOTHING, AND THIS IS THE GATE THAT
+        // SAYS SO. The `claimable` view has always refused them (A9: they earn
+        // nothing); this path did not, and the gap was a drain, not a cosmetic
+        // divergence. `_update` skips `_checkpoint` for a counterparty —
+        // correctly, it earns nothing — so its `accPaid` FREEZES when it is
+        // named and never moves again while `accPerShare` keeps climbing. The
+        // checkpoint below gates on `disqualified`, not on counterparty status,
+        // so a counterparty reaching it was credited `balance × the whole index
+        // growth since launch` out of a pot holding only what the eligible
+        // holders are owed. Measured on the ungated code: the launchpad (never
+        // retired at all — `_isCounterparty` hardcodes it, so
+        // `_retireFromEligibility` never runs on it) took 11.45% of the pot,
+        // and a vault named while empty took 3.88%, after which a real holder's
+        // claim reverted for insufficient balance.
+        //
+        // NothingToClaim, not an error of its own: `claimable` reports 0 for
+        // these addresses, and a claim on nothing is what that reverts with
+        // already (F11). One rule, one revert — F16 pins the agreement.
+        if (_isCounterparty(who, pool, bigRed)) revert NothingToClaim();
         _checkpoint(who, balanceOf(who));
         Holder storage h = _holders[who];
         paid = h.pending;
@@ -230,7 +259,9 @@ contract SigmaBagworkToken is ERC20 {
         // Straight to ERC20's ledger: this contract's own `_update` is the
         // rule path, and a payout is not a movement the rules apply to.
         super._update(address(this), who, paid);
-        if (!h.disqualified && !_isCounterparty(who, pool, bigRed)) eligibleSupply += paid;
+        // The gate above already established `who` is no counterparty, so
+        // eligibility turns on the line alone.
+        if (!h.disqualified) eligibleSupply += paid;
         emit Claimed(who, paid);
     }
 
@@ -409,7 +440,20 @@ contract SigmaBagworkToken is ERC20 {
     /// @dev An address the venue is about to name a counterparty may already
     ///      hold tokens as a wallet (nothing stops a transfer to it). Its bag
     ///      leaves eligibility so the index stays exact; anything it had
-    ///      earned stays pending, which it can never claim.
+    ///      earned stays pending, which it can never claim — and it is `claim`'s
+    ///      counterparty gate, not this function, that makes that last clause
+    ///      true. Without it this sentence was false: the pending stayed, and
+    ///      the address could walk up and take it along with the whole index
+    ///      growth since (F16).
+    ///
+    ///      ⚠️ THE EARLY RETURN LEAVES `accPaid` UNSTAMPED, which is why the
+    ///      gate and not a stamp here is the fix. Retiring an address holding
+    ///      NOTHING is the pool's own shape — `setPool` runs at graduation
+    ///      before the seed moves — so the bag that arrives afterwards carries
+    ///      an `accPaid` of 0 and would fold the entire index if anything ever
+    ///      folded for it again. Stamping here would close that one route;
+    ///      refusing the claim closes every route, including the launchpad,
+    ///      which this function never sees at all.
     function _retireFromEligibility(address a) private {
         uint256 bal = balanceOf(a);
         if (bal == 0) return;

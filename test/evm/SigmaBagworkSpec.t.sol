@@ -253,6 +253,14 @@ contract SigmaBagworkSpecTest is BagworkSpec {
         return token.totalTaxCollected();
     }
 
+    /// The pot a claim is actually paid out of — the token's own balance of
+    /// itself. Deliberately NOT totalTaxCollected(), which never moves on a
+    /// claim; see `_pot`'s declaration in BagworkSpec for why conflating the
+    /// two turns a solvency assertion into a tautology.
+    function _pot() internal view override returns (uint256) {
+        return token.accumulatorBalance();
+    }
+
     /// The token has no path that pays the creator as creator, so anything
     /// Bagwork ever handed CREATOR would show up as launch tokens it holds.
     /// CREATOR never buys in these specs.

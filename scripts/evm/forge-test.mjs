@@ -85,6 +85,33 @@ if (!forge) {
     console.error("  test/evm so the Gold contracts actually run. See docs/TOKEN_CONTRACTS_SPEC.md §4.\n");
     process.exit(1);
   }
+
+  // ── THE BAGWORK BINDING GUARD, WHICH BagworkSpec.t.sol ALREADY PROMISES ────
+  // test/evm/BagworkSpec.t.sol is ABSTRACT: forge compiles it but cannot
+  // deploy it, so its thirty-eight specs run ONLY through a concrete
+  // `contract … is BagworkSpec` binding. Delete that one binding and every
+  // spec stops running while `forge test` stays green and the suite count
+  // barely moves — the exact failure mode the Gold guard above exists for, and
+  // worse here, because the file that would be left behind still reads like
+  // coverage.
+  //
+  // That file's own docblock states this gate exists ("scripts/evm/forge-test.mjs
+  // refuses to run while a Bagwork contract exists under contracts/evm with no
+  // such binding, so this file cannot be left silently dormant"). It did not,
+  // on this branch — the guard was written on claude/bagwork-spec and only its
+  // mention travelled, in the comment above. A spec docblock describing a gate
+  // that is not there is worse than no claim at all, so here it is.
+  const bagworkContracts = walk("contracts/evm").filter(({ src }) => /\bcontract\s+SigmaBagwork\w*\b/.test(src));
+  const bagworkBindings = walk("test/evm").filter(({ src }) => /\bcontract\s+\w+\s+is\s+[^{]*\bBagworkSpec\b/.test(src));
+  if (bagworkContracts.length > 0 && bagworkBindings.length === 0) {
+    console.error("\n✗ a Bagwork contract exists but no Foundry suite binds BagworkSpec.\n");
+    console.error(`  contract(s): ${bagworkContracts.map((c) => c.file).join(", ")}`);
+    console.error("  test/evm/BagworkSpec.t.sol is ABSTRACT — its specs run only through a");
+    console.error("  concrete `contract … is BagworkSpec` binding (test/evm/SigmaBagworkSpec.t.sol).");
+    console.error("  Without one, every Bagwork spec is dormant and forge test stays green.");
+    console.error("  Restore the binding, or write its replacement, under test/evm.\n");
+    process.exit(1);
+  }
 }
 
 // foundry.toml lives at the repo root and its `src`/`test`/`remappings` are all
