@@ -78,6 +78,30 @@ Generated 2026-09-13 with `solana-keygen new --no-bip39-passphrase --silent`.
 All six deployed to **devnet** on 2026-09-13, upgrade authority
 `2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp` on every one.
 
+> ⚠️ **"ON EVERY ONE" IS A STATEMENT ABOUT THIS 2026-09-13 DEPLOY, NOT ABOUT
+> CURRENT STATE, AND IT IS NO LONGER TRUE OF THE LIVE PROGRAMS.** On 2026-10-06
+> the upgrade authority was rotated off the deploy wallet for two of them:
+>
+> | program | upgrade authority (now) | config authority (now) |
+> |---|---|---|
+> | `sigma_launchpad` `NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma` | `78YMDpTzUHzR6XkmEM63Dj58vnJCk5bBguU1Zt29LjJo` | `2hBKiR6…G8Jp` |
+> | `sigma_dex` `dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma` | `ECPSLxWhgkyZrWW9fCnwM1vTtQRYt7Z4w1kKEDJgRCVX` | `2hBKiR6…G8Jp` |
+>
+> `sigma_marketing`, `sigma_bagwork`, `sigma_gold` and `sigma_paperhands` keep
+> `2hBKiR6…G8Jp` as upgrade authority. Config authority is unchanged everywhere —
+> `2hBKiR6…G8Jp` on launchpad and dex, `EgwwmnCSanfeM8rW1UfNNyTnx2tbnP9dpHcKEdtdNGyP`
+> on marketing. **Deploying launchpad or dex now requires
+> `--upgrade-authority <keeper keypair>`**; the deploy wallet can no longer
+> upgrade either. See `docs/ops-secrets.md` for the signatures, the key paths,
+> and why the upgrade half moved rather than the config half.
+>
+> ⚠️ AND NOTE WHICH PROGRAMS THIS TABLE IS ABOUT. The IDs below are the
+> 2026-09-13 set, since superseded by the vanity-id switch: its `sigma_launchpad`
+> row is `Fzxqunrgot…`, which is the key now filed as
+> `sigma_launchpad_v1-keypair.json`, and its `sigma_dex` row is `3bEepHPctbuJ…`,
+> which is the TEST-ONLY twin today. Neither current id appears anywhere in this
+> document. Read the table as a migration record, not as a map of what is live.
+
 | Program | Old ID (stranded) | New ID | Slot | sha256 (on-chain == local) |
 |---|---|---|---|---|
 | `diamonds_settlement` | `6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT` | `7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J` | 497853560 | `ea181414987dc4a5…` |
