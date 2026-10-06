@@ -1,9 +1,9 @@
 {
-  "validatedAt": "2026-10-06T01:15:14Z",
+  "validatedAt": "2026-10-06T08:35:18Z",
   "fullSuite": true,
   "firingSuites": true,
   "graduationSuites": true,
-  "passingSpecs": 253,
+  "passingSpecs": 254,
   "pendingSpecs": 10,
   "programs": {
     "sigma_launchpad": "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma",

@@ -205,6 +205,23 @@ pub mod sigma_marketing {
             root != [0u8; 32] && total_points > 0 && participant_count > 0,
             MarketingError::InvalidSnapshot
         );
+        // A REPLACEMENT SNAPSHOT MAY NOT SHRINK `total_points`.
+        //
+        // It is not verified against the tree — nothing on chain can count a
+        // merkle tree's leaves — so it arrives as an assertion by the snapshot
+        // authority, and it is the DENOMINATOR of every entitlement below. A
+        // smaller one enlarges every surviving leaf's share and re-cuts a pie
+        // wallets have already claimed against.
+        //
+        // `participant_count` is deliberately NOT gated: it feeds only the
+        // latch on the next line and is never read by claim, sweep or
+        // entitlement, so a thinner count cannot close claims or move a payout.
+        // The reasoning, and why this is monotonic rather than frozen, is in
+        // `math::snapshot_monotonic` beside `snapshot_open` and `sweep_allowed`.
+        require!(
+            math::snapshot_monotonic(a.snapshot_version, total_points, a.total_points),
+            MarketingError::SnapshotNotMonotonic
+        );
 
         a.snapshot_root = root;
         a.total_points = total_points;

@@ -1092,11 +1092,20 @@ describe("sigma-marketing v2 — minted allocation, paper-hands hook", () => {
     });
 
     it("points above the published total are refused with InvalidPoints even under a valid proof", async () => {
-      // v4: a deliberately inconsistent snapshot — c4's leaf says 800 but the
-      // authority published total 500. The proof verifies; the math refuses.
-      const treeD = buildTree([leaf(c4.publicKey, 800n), leaf(c1.publicKey, 30n)]);
-      await publishIx({ mint, root: treeD.root, totalPoints: 500n, participantCount: DEFAULT_THRESHOLD_WALLETS }).rpc();
-      await expectFail(claimTx({ mint, claimant: c4, points: 800n, proof: treeD.proofs[0] }), "InvalidPoints");
+      // v4: a deliberately inconsistent snapshot — c4's leaf claims more points
+      // than the published total. The proof verifies; the math refuses.
+      //
+      // ⚠️ THE INCONSISTENCY IS BUILT BY GROWING THE LEAF, NOT BY SHRINKING THE
+      // TOTAL, and that is deliberate. This spec used to publish total 500
+      // against an 800-point leaf, which is a SHRINK from POINTS_TOTAL and is
+      // now refused by `math::snapshot_monotonic` — a smaller denominator
+      // enlarges every surviving leaf's share, so replacements may not shrink
+      // it. The property under test is unchanged: a leaf whose points exceed
+      // the published total is refused by `entitlement` with InvalidPoints even
+      // though its merkle proof is valid. Only the machinery moved.
+      const treeD = buildTree([leaf(c4.publicKey, POINTS_TOTAL + 1n), leaf(c1.publicKey, 30n)]);
+      await publishIx({ mint, root: treeD.root, totalPoints: POINTS_TOTAL, participantCount: DEFAULT_THRESHOLD_WALLETS }).rpc();
+      await expectFail(claimTx({ mint, claimant: c4, points: POINTS_TOTAL + 1n, proof: treeD.proofs[0] }), "InvalidPoints");
       const a = await fetchAllocation(mint);
       assert.equal(a.snapshotVersion, 4);
       assert.equal(a.claimantCount, 3, "nothing was paid");
@@ -1111,6 +1120,66 @@ describe("sigma-marketing v2 — minted allocation, paper-hands hook", () => {
       const a = await fetchAllocation(mint);
       assert.equal(a.participantCount, 1);
       assert.isTrue(a.thresholdMet, "latched — a later thinner snapshot cannot turn claims off");
+    });
+
+    /**
+     * total_points is the DENOMINATOR of every entitlement, and nothing on
+     * chain can verify it against the tree, so a replacement that SHRINKS it
+     * enlarges every surviving leaf's share and re-cuts a pie wallets have
+     * already claimed against. Refused from version 1 onward.
+     *
+     * ⚠️ Placed LAST in the snapshot sequence on purpose: a successful publish
+     * increments snapshot_version, and the specs above assert versions 2, 3, 4
+     * and 5 exactly. A spec inserted earlier that published anything would
+     * shift all four.
+     *
+     * ⚠️ participant_count is NOT gated, and the spec immediately above is why:
+     * it publishes a count of 1 over a latched 100 deliberately, because the
+     * count feeds only `threshold_met |= …` and is never read by claim, sweep
+     * or entitlement. Gating it would have made that passing spec fail and
+     * deleted a real capability. The refusal below therefore holds the count
+     * CONSTANT and moves only the total, so it cannot pass for the wrong reason.
+     */
+    it("a replacement snapshot cannot shrink total_points, but may grow it", async () => {
+      const before = await fetchAllocation(mint);
+      const v0 = before.snapshotVersion;
+      const total0 = BigInt(before.totalPoints.toString());
+      const count0 = before.participantCount;
+      assert.isAbove(v0, 0, "precondition: a snapshot already exists, so this is a REPLACEMENT");
+      assert.isAbove(Number(total0), 1, "precondition: there is room to shrink");
+
+      // One point smaller, count held constant, same root — only the
+      // denominator moves, so nothing else can explain a refusal.
+      await expectFail(
+        publishIx({ mint, root: treeC.root, totalPoints: total0 - 1n, participantCount: count0 }).rpc(),
+        "SnapshotNotMonotonic",
+      );
+      const after = await fetchAllocation(mint);
+      assert.equal(after.snapshotVersion, v0, "a refused publish must not bump the version");
+      assert.equal(after.totalPoints.toString(), total0.toString(), "nor move the stored total");
+
+      // Equal is allowed: republishing the same total under a corrected root is
+      // a real operation.
+      await publishIx({ mint, root: treeC.root, totalPoints: total0, participantCount: count0 }).rpc();
+      assert.equal((await fetchAllocation(mint)).snapshotVersion, v0 + 1, "equal accepted");
+
+      // And larger is allowed, which is the ordinary case: the board grows as
+      // marketers join, and `claim` pays the delta.
+      await publishIx({ mint, root: treeC.root, totalPoints: total0 + 1n, participantCount: count0 }).rpc();
+      const grown = await fetchAllocation(mint);
+      assert.equal(grown.snapshotVersion, v0 + 2, "larger accepted");
+      assert.equal(grown.totalPoints.toString(), (total0 + 1n).toString());
+
+      // ⚠️ THE GROWN TOTAL IS LEFT IN PLACE, and it has to be: restoring it
+      // would mean publishing a SMALLER total, which is precisely what this
+      // spec just proved is refused. A spec cannot tidy up through a door it
+      // closed. That is safe here for two checked reasons — the next publish on
+      // this allocation is tree E's POINTS_TOTAL + FOUNDER_POINTS, which is
+      // larger still and so passes; and nothing between here and there claims
+      // against `total_points` (the paper-hands specs read rows that are
+      // already claimed). One extra point out of a thousand also moves no
+      // assertion: every downstream figure is a claimed balance, not an
+      // entitlement recomputed now.
     });
 
     it("claim pins `mint` to the allocation's mint", async () => {

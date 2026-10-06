@@ -72,6 +72,38 @@ pub fn sweep_allowed(now: i64, claim_end: i64, threshold_met: bool) -> bool {
     (now >= claim_end && !threshold_met) || now >= claim_end.saturating_add(CLAIM_GRACE_SECONDS)
 }
 
+/// A REPLACEMENT snapshot may not shrink `total_points`. Version 0 has nothing
+/// to compare against, so the first publish always passes here.
+///
+/// `total_points` is the DENOMINATOR in `entitlement`, and it is not verifiable
+/// on chain — nothing can count a merkle tree's leaves — so it arrives as an
+/// assertion by the snapshot authority. Publishing a SMALLER one enlarges every
+/// surviving leaf's share, which re-cuts a pie wallets have already claimed
+/// against. That is the one move here that moves money, and this closes it.
+///
+/// ⚠️ `participant_count` IS DELIBERATELY NOT GATED, and the reason is worth
+/// keeping: it feeds exactly one line, `threshold_met |= count >= threshold`,
+/// and that `|=` LATCHES. It is never read by `claim`, `sweep` or
+/// `entitlement`. So a thinner later count cannot turn claims off and cannot
+/// move a single payout — the latch already closes the only harm, and
+/// `tests/marketing-allocation.test.ts` proves it by publishing a count of 1
+/// over a latched 100. Gating it would delete that tested capability (an
+/// authority correcting a board downward) and buy nothing.
+///
+/// MONOTONIC, NOT FROZEN: a board legitimately grows as marketers join, and
+/// `claim` pays the delta when a re-snapshot raises a share. Equal passes too —
+/// republishing the same total under a corrected root is a real operation.
+///
+/// ⚠️ THIS DOES NOT MAKE A FIRST SNAPSHOT HONEST. What bounds a dishonest
+/// first publish is elsewhere: `entitlement` refuses `points > total_points`,
+/// every wallet is capped at `cap_bps` of `reserved`, and `claim` re-checks the
+/// book and the vault — so no snapshot can pull more than `reserved` out. What
+/// none of it bounds is WHO receives it; that is key custody, the cap, and
+/// publishing the leaf set.
+pub fn snapshot_monotonic(version: u32, total_points: u64, prior_total_points: u64) -> bool {
+    version == 0 || total_points >= prior_total_points
+}
+
 /* ── Unit tests: product values, not restated formulas ──────────────────────
  *
  * Each expected figure below is the NUMBER the product promises (20% of a
@@ -207,5 +239,62 @@ mod tests {
                 "excess={excess}"
             );
         }
+    }
+
+    /* ── Snapshot monotonicity ───────────────────────────────────────────── */
+
+    /// The move this closes: republish with a SMALLER denominator so every
+    /// surviving leaf's share grows and a settled pie is re-cut.
+    #[test]
+    fn a_replacement_snapshot_cannot_shrink_total_points() {
+        assert!(!snapshot_monotonic(1, 9_999, 10_000), "one point smaller must be refused");
+        assert!(!snapshot_monotonic(1, 1, 10_000), "and far smaller");
+        assert!(
+            !snapshot_monotonic(7, 10_000, 10_001),
+            "the version number does not matter, only that it is a replacement"
+        );
+    }
+
+    #[test]
+    fn a_larger_replacement_snapshot_is_accepted() {
+        assert!(snapshot_monotonic(1, 10_001, 10_000), "one point larger");
+        assert!(snapshot_monotonic(1, u64::MAX, 10_000), "and far larger");
+    }
+
+    /// Equal passes: republishing the same total under a corrected root is a
+    /// real operation and must not be refused.
+    #[test]
+    fn republishing_an_identical_total_is_allowed() {
+        assert!(snapshot_monotonic(1, 10_000, 10_000));
+        assert!(snapshot_monotonic(42, u64::MAX, u64::MAX), "at the limit");
+    }
+
+    /// ⚠️ THE FIRST SNAPSHOT IS NOT GATED BY THIS, said out loud so nobody
+    /// reads monotonicity as making the first publish honest. On version 0 the
+    /// stored total is the account's zero-initialised default, so comparing
+    /// against it would be meaningless.
+    #[test]
+    fn version_zero_is_never_gated_whatever_it_claims() {
+        assert!(snapshot_monotonic(0, 1, 0), "the ordinary first publish");
+        assert!(
+            snapshot_monotonic(0, 1, u64::MAX),
+            "version 0 ignores the stored value entirely"
+        );
+    }
+
+    /// ⚠️ participant_count IS NOT GATED, BY DECISION, and this test pins the
+    /// reason so a future reader does not "complete" the check and silently
+    /// delete a tested capability. The count feeds only
+    /// `threshold_met |= count >= threshold`, which LATCHES, and is never read
+    /// by claim, sweep or entitlement — so a thinner later count cannot turn
+    /// claims off or move a payout. The predicate therefore takes no count
+    /// argument at all: there is nothing for a caller to get wrong.
+    #[test]
+    fn the_predicate_does_not_consider_participant_count() {
+        // Same totals, and the verdict is ACCEPT regardless of any count the
+        // caller might publish — which is only expressible because the count
+        // is not a parameter.
+        assert!(snapshot_monotonic(1, 10_000, 10_000));
+        assert!(snapshot_monotonic(9, 10_000, 9_999), "a grown total still passes");
     }
 }
