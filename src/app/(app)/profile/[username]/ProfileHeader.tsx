@@ -4,7 +4,6 @@ import { useCallback, useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Button } from "@/components/ui/Button";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { Avatar } from "@/components/ui/Avatar";
 import { CreatorSubscribeModal } from "@/components/profile/CreatorSubscribeModal";
@@ -126,6 +125,30 @@ interface UserSummary {
    *  is ever rendered as a zero. */
   trading: { avgHoldSeconds: number; tradeCount: number } | null;
 }
+
+/* ── THE ACTION ROW'S GEOMETRY, IN ONE PLACE ─────────────────────────────
+ *
+ * Every control on the banner row — the icon tiles, Send, and all five faces
+ * of the primary — is built from these, so the row cannot drift out of
+ * alignment as its STATE changes. It used to take its height from five
+ * separate places, including the shared Button component's own size scale
+ * (`sm: h-8 px-3 text-sm rounded-full`), which meant a face that only
+ * appears in one state (Subscribe, Subscribed, Follow, Edit profile) could
+ * differ from its neighbours and nobody would see it until that state showed
+ * up on a real account.
+ *
+ * EVERY control carries `border` — transparent where the design has no
+ * visible edge. Tailwind's border-box keeps a bordered and an unbordered
+ * button the same 32px either way, but spelling it out means the box model
+ * is identical rather than coincidentally equal.
+ */
+/** Height, radius, border box and centring — on every control in the row. */
+const ROW_CONTROL =
+  "h-8 rounded-lg border inline-flex items-center justify-center transition";
+/** The square icon tiles. */
+const ROW_ICON = `${ROW_CONTROL} w-8`;
+/** The text controls (Send and the primary): one padding, one type size. */
+const ROW_TEXT = `${ROW_CONTROL} px-3.5 gap-1.5 text-[13px] font-extrabold`;
 
 /** "3d 23h" / "7h 20m" / "14m" — two units, biggest first, the way a hold
  *  time reads on a trading surface. */
@@ -523,7 +546,7 @@ export function ProfileHeader({
               title="Authorize X to participate in Sigma airdrops."
               aria-label="Authorize X to participate in Sigma airdrops"
               className={cn(
-                "h-8 w-8 rounded-lg border inline-flex items-center justify-center transition",
+                ROW_ICON,
                 xAuthOpen
                   ? "border-green-300 bg-green-400/20 text-green-300"
                   : "border-white/10 bg-white/[0.06] text-white hover:bg-white/10 " +
@@ -544,7 +567,7 @@ export function ProfileHeader({
                 title="Direct messages"
                 aria-label="Direct messages"
                 className={cn(
-                  "h-8 w-8 rounded-lg border inline-flex items-center justify-center transition",
+                  ROW_ICON,
                   chatEngaged
                     ? "border-green-300 bg-green-400/20 text-green-300"
                     : "border-white/10 bg-white/[0.06] text-white hover:bg-white/10 " +
@@ -561,7 +584,8 @@ export function ProfileHeader({
                 title="Direct message"
                 aria-label="Direct message"
                 className={cn(
-                  "h-8 w-8 rounded-lg border inline-flex items-center justify-center transition disabled:opacity-60",
+                  ROW_ICON,
+                "disabled:opacity-60",
                   startingDm
                     ? "border-green-300 bg-green-400/20 text-green-300"
                     : "border-white/10 bg-white/[0.06] text-white hover:bg-white/10 " +
@@ -591,7 +615,8 @@ export function ProfileHeader({
                 aria-haspopup="dialog"
                 aria-expanded={pinCommunitiesOpen}
                 className={cn(
-                  "h-8 w-8 rounded-lg border inline-flex items-center justify-center transition active:scale-95",
+                  ROW_ICON,
+                  "active:scale-95",
                   pinCommunitiesOpen
                     ? // Held green for as long as the picker is open, so the
                       // control that opened it stays visibly the active one.
@@ -653,7 +678,10 @@ export function ProfileHeader({
               aria-label={
                 isOwner ? "Send money" : `Send money to @${user.username}`
               }
-              className="h-8 px-3.5 rounded-lg inline-flex items-center justify-center bg-green-500 text-[13px] font-extrabold text-black transition hover:bg-green-400 active:scale-[0.97]"
+              className={cn(
+                ROW_TEXT,
+                "border-transparent bg-green-500 text-black hover:bg-green-400 active:scale-[0.97]"
+              )}
             >
               Send
             </button>
@@ -671,21 +699,28 @@ export function ProfileHeader({
                 can travel into it without it closing; clicking the button
                 also toggles it, which is the touch path to the same menu. */}
             {isOwner ? (
-              <Button
-                variant="secondary"
-                size="sm"
+              // A plain button on the row's own geometry, wearing the
+              // secondary variant's colours. It used to be <Button size="sm">,
+              // whose scale (h-8 px-3 text-sm rounded-full) is the shared
+              // component's business and not this row's.
+              <button
+                type="button"
                 onClick={() => setEditOpen(true)}
-                // Round 32 (item 1): rounded-square (house tile idiom) —
-                // not the Button default pill.
-                className="rounded-lg"
+                className={cn(
+                  ROW_TEXT,
+                  "border-ink-600 bg-ink-700 text-white hover:bg-ink-600"
+                )}
               >
                 Edit profile
-              </Button>
+              </button>
             ) : !following && !hasSubscription ? (
               <button
                 onClick={toggleFollow}
                 disabled={followLoading}
-                className="h-8 px-4 rounded-lg text-sm font-semibold bg-white text-black hover:bg-ink-200 transition disabled:opacity-60"
+                className={cn(
+                  ROW_TEXT,
+                  "border-transparent bg-white text-black hover:bg-ink-200 disabled:opacity-60"
+                )}
                 style={{ minWidth: 96 }}
               >
                 {followLoading ? "…" : "Follow"}
@@ -717,7 +752,8 @@ export function ProfileHeader({
                         : `Following @${user.username}`
                   }
                   className={cn(
-                    "h-8 px-4 rounded-lg text-[13px] font-extrabold inline-flex items-center justify-center gap-1.5 transition active:scale-[0.97] disabled:opacity-60 border",
+                    ROW_TEXT,
+                    "active:scale-[0.97] disabled:opacity-60",
                     hasSubscription
                       ? "border-green-400/60 bg-green-400/10 text-green-300 hover:bg-green-400/20"
                       : advertiseSubscribe
@@ -1182,7 +1218,7 @@ function InlineBellMenu({
           // Ghost tile — same translucent rounded-square treatment as the
           // chat + ＋ buttons it now sits beside, sized h-8 to share the
           // primary button's eye-line.
-          "h-8 w-8 rounded-lg border inline-flex items-center justify-center transition",
+          ROW_ICON,
           !following
             ? "border-white/10 bg-white/[0.03] text-ink-500 cursor-not-allowed opacity-60"
             : engaged
