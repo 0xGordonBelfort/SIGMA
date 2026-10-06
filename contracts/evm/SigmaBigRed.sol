@@ -131,9 +131,13 @@ contract SigmaBigRed {
     /// paid for. Anyone could burn the feature for the price of the gas.
     ///
     /// The Anchor program has stopped this since it was written
-    /// (MIN_BIGRED_POT_LAMPORTS, sigma-launchpad-bigred/src/constants.rs:127,
-    /// checked BEFORE the latch — the old citation said :103, which is the doc
-    /// comment for an unrelated slippage constant, and named no file);
+    /// (MIN_BIGRED_POT_LAMPORTS, programs/sigma-launchpad/src/constants.rs,
+    /// checked in `execute_big_red` BEFORE the AUTO latch write — the citation
+    /// before this one named sigma-launchpad-bigred, the Big Red fork crate
+    /// merged into sigma_launchpad and retired in 5768bf17, and the one before
+    /// THAT said :103, the doc comment for an unrelated slippage constant,
+    /// naming no file at all. Named by symbol rather than line this time,
+    /// because both earlier citations rotted as a line number);
     /// the Solidity port carried the mechanism across and left the rail behind.
     ///
     /// AUTHORSHIP OF THE NUMBER, since the two chains do not share one: Solana
@@ -354,25 +358,55 @@ contract SigmaBigRed {
 
     function _swap(address p, uint256 quoteIn, uint256 floor_) private returns (uint256 out) {
         // address(0) — the buyback names no team wallet, which is the honest
-        // declaration: there is no partner to pay on a vault's own trade.
+        // declaration: there is no partner to pay on a vault's own trade. It
+        // is also, since D8, the only thing this argument can be: inert.
         //
-        // ⚠️ THIS SAID THE 0.10% SLICE "FOLDS TO HOUSE" AND THAT address(0)
-        // "is what actually sends it to house". INVERTED. SigmaPool._routeFee
-        // folds BOTH unpayable arms — msg.sender and address(0) — into the
-        // CREATOR cut, because the slice is carved out of the creator's 70 and
-        // never out of Sigma's 40, so when it cannot be paid it belongs back
-        // in the leg it came from. address(0) therefore credits
-        // creatorLegRecipient, which on a vault market is Big Red itself. The
-        // vault already receives the whole 70 bps leg here, and
-        // test_CreatorLegAccruesToVault_AndPull pins exactly that against
-        // _wholeLeg. Nothing is sent to house by this argument; house takes
-        // its own 40 and no more.
+        // ⚠️ THIS SAID address(0) "THEREFORE CREDITS creatorLegRecipient" AND
+        // THAT THE VAULT "ALREADY RECEIVES THE WHOLE 70 BPS LEG HERE". Both
+        // were true of the pool that honoured a per-swap referrer, and D8
+        // retired that argument in the same change that wrote these lines:
+        // swapQuoteForToken leaves the slot UNNAMED (SigmaPool.sol:495) and
+        // resolves the payee itself — _resolvedReferrer -> _launchTeamWallet ->
+        // a staticcall to `referralWallet(token)` on the curve
+        // (SigmaPool.sol:516, :1034, :985; SigmaBondingCurve.sol:447). Nothing
+        // this vault passes reaches _routeFee, so address(0) causes nothing.
         //
-        // So the choice between address(0) and Big Red's own address is no
-        // longer a choice about money — both arms fold the same way, to the
-        // same recipient, to the wei. address(0) stays because it states the
-        // fact (no referrer) rather than relying on a self-referral being
-        // caught, and it is the arm every ordinary client takes.
+        // The fold itself is unchanged and still correct: _routeFee folds BOTH
+        // unpayable arms — msg.sender and address(0) — into the CREATOR cut,
+        // because the slice is carved out of the creator's 70 and never out of
+        // Sigma's 40, so when it cannot be paid it belongs back in the leg it
+        // came from. What changed is WHAT TRIPS IT: the market's own record,
+        // not this call.
+        //
+        // So what the vault takes depends on the curve, not on this argument:
+        //   · no launch referral recorded — every market whose creator has not
+        //     delegated — the resolved payee is address(0), the fold fires, and
+        //     the vault takes the whole 70 as creatorLegRecipient, which
+        //     migrate() set to this contract when it seeded the pool
+        //     (SigmaBondingCurve.sol:1438).
+        //   · a partner recorded through setLaunchReferral — no fold: the
+        //     partner takes its 10 bps and the vault takes the creator's 60.
+        //     The slice is delegated out of the creator's leg BEFORE the leg's
+        //     destination rule applies, so the vault is a redirect of the
+        //     creator's own share and never a claim on the partner's.
+        //
+        // Nothing is sent to house by this argument, and nothing by the other
+        // branch either: house takes its own 40 and no more, and the trader
+        // pays 1.30%, in both states. address(0) stays because it states the
+        // fact — this buyback names no team wallet — in a slot that is now
+        // inert; Big Red's own address would be discarded just the same.
+        //
+        // WHERE EACH HALF IS PINNED, AND WHERE IT IS NOT.
+        // test_CreatorLegAccruesToVault_AndPull pins the undelegated whole leg
+        // against _wholeLeg and test_PoolLegAccruesToVault_AndClaimFromPool
+        // pins the redirect surviving into the pool;
+        // test_BigRedWithPartner_VaultTakesRemainder_PartnerTakesSlice pins the
+        // 60/10 split and both sweeps; and ReferralSurvivesGraduation's
+        // test_TeamWallet_SurvivesGraduation pins a POOL swap paying the
+        // recorded wallet while discarding the one the swapper supplied. The
+        // three Big Red cases are all CURVE-side, and the pool case carries no
+        // vault — so no test yet drives a vault market that ALSO has a partner
+        // through a pool swap, which is precisely the arm this function takes.
         //
         // The settled model, for the reader who got here from the old text:
         // 1.3% total, never on top. EVM pool — creator 70 · LP 20 · Sigma 40,

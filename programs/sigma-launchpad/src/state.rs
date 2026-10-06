@@ -22,16 +22,30 @@ pub enum MarketStatus {
 ///
 /// ⚠️ NOT A MULTISIG TODAY — FUTURE WORK, NOT A CURRENT CONTROL.
 /// This said "Authority is a Squads multisig". It is not: the recorded
-/// authority is System-Program-owned with zero data (a plain keypair), and the
-/// same key is the BPF upgrade authority on every program. Multisig is deferred
-/// by founder decision (solo operator); see docs/custom-pairs.md §5.7e-f.
+/// authority is System-Program-owned with zero data (a plain keypair).
+/// Multisig is deferred by founder decision (solo operator); see
+/// docs/custom-pairs.md §5.7e-f.
 ///
 /// ⚠️ AND THE SECOND HALF NEEDED THE SAME TREATMENT. "It can NEVER move
 /// user/curve funds" is true of the ROLE and false of the KEYHOLDER: no
-/// instruction here lets the authority move user or curve funds, but the holder
-/// of this key can deploy one, because it is also the upgrade authority. The
-/// guarantee is PROCEDURAL, not structural — it holds exactly as long as that
-/// key is not used to change the program.
+/// instruction here lets the authority move user or curve funds, but whoever
+/// holds the UPGRADE authority can deploy one that does. The guarantee is
+/// PROCEDURAL, not structural — it holds exactly as long as the program is not
+/// changed.
+///
+/// ⚠️ AND THOSE TWO POWERS ARE NO LONGER THE SAME KEY ON THIS PROGRAM. This
+/// said "the same key is the BPF upgrade authority on every program", and that
+/// the holder of THIS key "is also the upgrade authority". True of the
+/// 2026-09-13 deploy; false since 2026-10-06, when the upgrade authority was
+/// rotated off the deploy wallet for sigma_launchpad and sigma_dex. The deploy
+/// wallet still holds THIS field — config authority — on both, and is still the
+/// upgrade authority on sigma_marketing, sigma_bagwork, sigma_gold and
+/// sigma_paperhands; it can no longer upgrade this one. So the procedural
+/// guarantee above now rests on a SECOND keyholder, and the concentration is
+/// reduced rather than eliminated: config authority alone still repoints
+/// `platform_treasury`, moves `graduation_fee_bps` and pauses the venue. See
+/// docs/ops-secrets.md, "Upgrade authority rotated off the deploy wallet
+/// (2026-10-06, devnet)".
 #[account]
 #[derive(InitSpace)]
 pub struct Config {
@@ -240,8 +254,17 @@ pub struct Contribution {
 /// TO IT. On a market that has a QuoteConfig, `virtual_sol`, `real_sol_reserves`,
 /// `lp_reserved_sol` and `lp_fee_reserve` count QUOTE BASE UNITS rather than
 /// lamports. A u64 is a u64; only the unit changes, and this account names the
-/// unit. `Market` keeps all 190 of its bytes, marketDecode.ts keeps working, and
-/// the four live devnet markets keep decoding.
+/// unit. `Market` keeps every byte it had and none of its fields move, so
+/// marketDecode.ts keeps working and anything already on chain keeps decoding.
+///
+/// ⚠️ THIS USED TO NAME A BYTE COUNT, AND THE COUNT MOVED UNDER IT. It read
+/// "`Market` keeps all 190 of its bytes" and "the four live devnet markets keep
+/// decoding" — both true when the quote layer landed, neither true now. 190 is
+/// the size through `protocol_fee_reserve`; `created_at` and `trading_starts_at`
+/// were appended behind it, so the payload is 206 and the account 214 with its
+/// discriminator — which is what `MARKET_ACCOUNT_LEN` pins in marketDecode.ts.
+/// The INVARIANT is what this docblock is for and it is untouched. Recompute a
+/// size from the field list rather than trusting a number written in prose.
 ///
 /// The curve MATH needs no change at all: `buy_tokens_out(virtual_sol, ...)` is
 /// constant-product arithmetic that does not care whether the number counts
@@ -324,9 +347,30 @@ pub struct NativeQuoteLock {
 /// and absent is the overwhelmingly common case.
 ///
 /// docs/TOKEN_CONTRACTS_SPEC.md §1.6. At creation the creator may delegate
-/// REFERRAL_FEE_BPS of their OWN CREATOR_FEE_BPS to one wallet for the life of
-/// the bonding curve. Sigma's leg and the LP leg are not involved; neither is
-/// the DEX, which keeps its separate per-trade referral (§1.6 D8).
+/// REFERRAL_FEE_BPS of their OWN CREATOR_FEE_BPS to one wallet. Sigma's leg and
+/// the LP leg are not involved.
+///
+/// ⚠️ AND THE DELEGATION NO LONGER STOPS AT GRADUATION. This said the wallet
+/// was delegated "for the life of the bonding curve" and that "neither is the
+/// DEX, which keeps its separate per-trade referral (§1.6 D8)". Both were true
+/// until D8 was closed on 2026-10-04; neither is now. On a pool that HAS a
+/// creator — every Sigma-launched market — `sigma_dex::swap` honours only the
+/// wallet recorded HERE: a nominee in the caller's `referrer` slot that is not
+/// this wallet is discarded, and that slot survives only as one of the two
+/// places THIS wallet's own AccountInfo may ride. If it rides nowhere the slice
+/// folds to the CREATOR — never to the nominee, never to House. The per-trade
+/// `Referrer` enum survives only on creatorless Tier 2 pools. See
+/// `find_launch_team_wallet` and the rule docblock above it in
+/// sigma-dex/src/lib.rs, and the "LAUNCH TEAM WALLET on the AMM" block in
+/// sigma-dex/src/constants.rs. The spec's own copy of the retired sentence is
+/// annotated in place, in §1.6.
+///
+/// ⚠️ SO THIS STRUCT HAS A SECOND READER, AND IT READS BY RAW OFFSET. The DEX
+/// cannot depend on this crate — sigma-launchpad depends on sigma-dex for the
+/// graduation CPIs, so the reverse is a cycle cargo will not build — and it
+/// therefore mirrors this layout as `LAUNCH_REFERRAL_LEN = 73` with
+/// `LAUNCH_REFERRAL_{MINT,WALLET,BUMP}_OFFSET`. Reordering or inserting a field
+/// here silently repoints the AMM's referral read. APPEND ONLY.
 ///
 /// ⚠️ WHAT THIS ACCOUNT DOES NOT CARRY, AND WHY.
 /// There is no badge, no username and no verification state here. Who may be
