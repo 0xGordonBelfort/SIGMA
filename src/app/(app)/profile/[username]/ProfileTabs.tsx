@@ -20,24 +20,23 @@
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 
-export type ProfileTab =
-  | "positions"
-  | "callouts"
-  | "posts"
-  | "holdings"
-  | "launches";
+// The type, the default and the table live in ./profileTabs — a module with
+// NO "use client" — because the server page needs the DEFAULT as a real
+// string. Re-exported here so every existing import of `ProfileTab` /
+// `DEFAULT_PROFILE_TAB` from this file keeps working.
+// ⚠️ ONLY THE TYPE is re-exported. Re-exporting the VALUES from this
+// "use client" module turned them back into client references — the exact
+// thing that 500'd every profile on beta — so a server component importing
+// `DEFAULT_PROFILE_TAB` from here would have reintroduced the bug with the
+// fix already in place. Values come from ./profile-tabs, by every consumer.
+export { type ProfileTab } from "./profile-tabs";
+import {
+  PROFILE_TABS,
+  DEFAULT_PROFILE_TAB,
+  type ProfileTab,
+} from "./profile-tabs";
 
-/** The default tab — the one a bare /profile/<handle> URL lands on, and the
- *  one whose Link carries no ?tab= param. */
-export const DEFAULT_PROFILE_TAB: ProfileTab = "positions";
-
-const TABS: { id: ProfileTab; label: string }[] = [
-  { id: "positions", label: "Positions" },
-  { id: "callouts", label: "Call Outs" },
-  { id: "posts", label: "Posts" },
-  { id: "holdings", label: "Holdings" },
-  { id: "launches", label: "Launches" },
-];
+const TABS = PROFILE_TABS;
 
 export function ProfileTabs({
   username,

@@ -5,11 +5,12 @@ import { getBadgesForUser } from "@/lib/badges";
 import { shapePosts, type ShapedPost } from "@/lib/posts";
 import { computePointsForUser } from "@/lib/points";
 import { ProfileHeader } from "./ProfileHeader";
-import {
-  ProfileTabs,
-  DEFAULT_PROFILE_TAB,
-  type ProfileTab,
-} from "./ProfileTabs";
+import { ProfileTabs } from "./ProfileTabs";
+// VALUES come from the neutral module, never from the "use client" one:
+// across that boundary a production build hands back a client reference
+// instead of the string, and `.toLowerCase()` on it 500'd every profile on
+// beta. See the note at the top of ./profile-tabs.
+import { DEFAULT_PROFILE_TAB, type ProfileTab } from "./profile-tabs";
 import { ProfileCalloutsList } from "@/components/profile/ProfileCalloutsList";
 import { ProfileHoldings } from "@/components/profile/ProfileHoldings";
 import { ProfileLaunches } from "@/components/profile/ProfileLaunches";
@@ -84,8 +85,20 @@ export default async function ProfilePage({
   // @johndoe instead of 404ing.
   const username = rawUsername.toLowerCase();
   const sp = await searchParams;
-  const rawTab = (sp?.tab ?? DEFAULT_PROFILE_TAB).toLowerCase() as ProfileTab;
-  const tab: ProfileTab = VALID_TABS.includes(rawTab) ? rawTab : "posts";
+  // `?tab=` is `string | string[] | undefined` — a repeated param ("?tab=a&
+  // tab=b") makes it an ARRAY, and .toLowerCase() on that throws the same way
+  // the client-reference did. Take the first entry and fall back to the
+  // default, so this line cannot crash the page whatever the URL carries.
+  const rawTabParam = Array.isArray(sp?.tab) ? sp?.tab[0] : sp?.tab;
+  const rawTab = (
+    typeof rawTabParam === "string" ? rawTabParam : DEFAULT_PROFILE_TAB
+  ).toLowerCase() as ProfileTab;
+  // An unrecognised ?tab= lands on the DEFAULT, not on Posts — the two
+  // were the same value before Positions took the lead and this one was
+  // left behind.
+  const tab: ProfileTab = VALID_TABS.includes(rawTab)
+    ? rawTab
+    : DEFAULT_PROFILE_TAB;
 
   const [me, user] = await Promise.all([
     getCurrentUser(),

@@ -11,11 +11,12 @@ import { useState } from "react";
 import { AppShell } from "@/components/nav/AppShell";
 import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import { ProfileHeader } from "@/app/(app)/profile/[username]/ProfileHeader";
+import { ProfileTabs } from "@/app/(app)/profile/[username]/ProfileTabs";
+// The VALUE comes from the neutral module, never from the "use client" one.
 import {
-  ProfileTabs,
   DEFAULT_PROFILE_TAB,
   type ProfileTab,
-} from "@/app/(app)/profile/[username]/ProfileTabs";
+} from "@/app/(app)/profile/[username]/profile-tabs";
 import { ProfileCalloutsList } from "@/components/profile/ProfileCalloutsList";
 import { ProfileHoldings } from "@/components/profile/ProfileHoldings";
 import { ProfileLaunches } from "@/components/profile/ProfileLaunches";
