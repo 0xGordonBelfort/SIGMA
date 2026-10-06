@@ -120,3 +120,52 @@ Presence in local `.env` says nothing about the deploy env. Confirm in Vercel:
 - [ ] `EGRESS_S3_*` set (bucket, region, access key, secret, HLS public base) — egress silently no-ops without the full set
 - [ ] `STRIPE_WEBHOOK_SECRET` = a `whsec_…` value
 - [ ] `CRON_SECRET` set, and `vercel.json` cron entries send it as `Authorization: Bearer`
+
+## On-chain authorities: config vs upgrade (verified 2026-10-06, devnet)
+
+Two DISTINCT roles, and they are not held by the same key everywhere. Read from
+chain, not from source: the config PDA's stored `authority` field versus
+`solana program show <id>`'s `Authority` (the BPF upgrade authority).
+
+| program | config authority | upgrade authority | separate? |
+|---|---|---|---|
+| `sigma_marketing` | `EgwwmnCSanfeM8rW1UfNNyTnx2tbnP9dpHcKEdtdNGyP` | `2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp` | **yes** |
+| `sigma_launchpad` | `2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp` | `2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp` | no |
+| `sigma_dex` | `2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp` | `2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp` | no |
+
+Config PDAs (seed `b"config"`): marketing `2pSsbdPw1AXNRojbvDb465qFJdfSwwwTCbVct8cL2mst`,
+launchpad `DhL76oJShmNhB5ehDt39mSFc4kUxdUPiDymnK7YNsrxo`,
+dex `CiTkiTmoKZhYbpRnjAneL5ZcmoMkhWiu5UoBTqkhg57i`.
+`sigma_gold` seeds its config on `b"gold"` and has no `authority` field;
+`sigma_paperhands` and `sigma_bagwork` have no config authority at all — their
+privileged callers are seeds-pinned PDAs, not a key.
+
+### `sigma_marketing` is the one that is already separated
+
+Its config authority is the SNAPSHOT key, set by `initialize_config` from
+`MARKETING_AUTHORITY_SECRET_KEY`, and the deploy wallet holds no config
+authority on it. ⚠️ ROTATING IT IS A COUPLED CHANGE, NOT A ONE-STEP ONE:
+`set_authority` takes `AdminConfig`, which is `has_one = authority` + `authority:
+Signer`, so the CURRENT authority must sign — the deploy wallet cannot authorise
+it. And `PublishSnapshot` carries the SAME `has_one = authority`, so the moment
+`config.authority` moves, every `publish_snapshot` fails `Unauthorized` until
+`MARKETING_AUTHORITY_SECRET_KEY` is replaced with the new secret. The on-chain
+rotation and the env replacement have to land together.
+
+### ⚠️ Where the concentration actually is: launchpad and dex
+
+On both, ONE key is both config authority and upgrade authority. That key can
+change money-path config AND replace the bytecode:
+
+- `sigma_launchpad::update_config` — `platform_treasury` (the treasury payout
+  address), `graduation_fee_bps`, `paused`. `trade_fee_bps` is pinned by
+  `require!(c.trade_fee_bps == TRADE_FEE_BPS)`, so that one cannot drift.
+- `sigma_dex::update_config` — `treasury` (the payout address),
+  `default_fee_bps`, `paused`. Plus `set_pool_tier`, which flips a graduated
+  pool's fee tier.
+
+So a compromised deploy wallet could redirect both treasuries and pause both
+venues. Separating these is the rotation worth doing; marketing already has the
+property. Each is the same coupled shape — whoever signs today must sign the
+handover, and anything that signs as that authority afterwards needs the new
+secret. Nothing was rotated in this pass: it was an audit, by instruction.
