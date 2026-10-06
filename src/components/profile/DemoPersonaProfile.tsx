@@ -33,6 +33,7 @@ import {
 } from "@/app/(app)/profile/[username]/ProfileTabs";
 import { ProfileCalloutsList } from "@/components/profile/ProfileCalloutsList";
 import { ProfileHoldings } from "@/components/profile/ProfileHoldings";
+import { ProfileLaunches } from "@/components/profile/ProfileLaunches";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import { FullMainBleed } from "@/components/feed/FeedTabs";
 import { PostCard } from "@/components/post/PostCard";
@@ -40,8 +41,12 @@ import { buildFakeEndedPosts } from "@/lib/fake-ended-spaces";
 import {
   demoMutualFollowers,
   demoProfileCallouts,
+  demoProfileClosedPositions,
   demoProfileHoldings,
+  demoProfileLaunches,
+  demoProfilePortfolio,
   demoProfilePosts,
+  demoProfileTrading,
   type DemoProfileIdentity,
 } from "@/lib/profile-demo";
 
@@ -71,10 +76,7 @@ export function DemoPersonaProfile({
   // this profile exactly as it is on a real user's. Posts tab only, same
   // as the database-backed page.
   const endedPosts = tab === "posts" ? buildFakeEndedPosts(author) : [];
-  const posts =
-    tab === "posts" || tab === "replies" || tab === "media"
-      ? demoProfilePosts(author, tab)
-      : [];
+  const posts = tab === "posts" ? demoProfilePosts(author, "posts") : [];
 
   // The newest post doubles as the pinned one, so the "Pinned post" header
   // is on screen without inventing a second copy of a card.
@@ -117,7 +119,6 @@ export function DemoPersonaProfile({
             streamCount: stats.streamCount,
             postCount: stats.postCount,
             subscriberCount: stats.subscriberCount,
-            heartsCount: stats.heartsCount,
             badges: identity.badges,
             followersCount: stats.followersCount,
             followingCount: stats.followingCount,
@@ -127,6 +128,8 @@ export function DemoPersonaProfile({
             mutualCount,
             points: stats.points,
             communities: identity.communities,
+            portfolio: demoProfilePortfolio(identity.username),
+            trading: demoProfileTrading(identity.username),
           }}
           isOwner={false}
         />
@@ -140,8 +143,23 @@ export function DemoPersonaProfile({
           {tab === "callouts" && (
             <ProfileCalloutsList rows={demoProfileCallouts(identity.username)} />
           )}
-          {tab === "holdings" && (
+          {/* Positions — the live book. Holdings — the same rows plus the
+              closed archive. Launches — what this persona created. Same
+              bodies the database-backed page renders. */}
+          {tab === "positions" && (
             <ProfileHoldings rows={demoProfileHoldings(identity.username)} />
+          )}
+          {tab === "holdings" && (
+            <ProfileHoldings
+              rows={demoProfileHoldings(identity.username)}
+              closedRows={demoProfileClosedPositions(identity.username)}
+            />
+          )}
+          {tab === "launches" && (
+            <ProfileLaunches
+              rows={demoProfileLaunches(identity.username)}
+              username={identity.username}
+            />
           )}
 
           {tab === "posts" && pinned && (

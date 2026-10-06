@@ -12,7 +12,7 @@
 import type { ComponentType, ReactNode } from "react";
 import { createElement } from "react";
 import dynamic from "next/dynamic";
-import { Coins, Film, Flame, Mic, Radio, Target, TrendingUp } from "lucide-react";
+import { ArrowLeftRight, Coins, Film, Flame, Mic, Radio, Target, TrendingUp } from "lucide-react";
 import { LiveTokensModule } from "./LiveTokensModule";
 import { TrendingModule } from "./TrendingModule";
 import { LiveSpacesModule } from "./LiveSpacesModule";
@@ -37,6 +37,11 @@ export const ClipsModule = dynamic(
 import { TokensModule } from "./TokensModule";
 import { PresalesModule } from "./PresalesModule";
 import { PredictionsModule } from "./PredictionsModule";
+// The default dock on profiles AND on For You (constants.ts's
+// SWAPS_DEFAULT_DOCK): the swaps of the account whose profile you are on, or
+// your own on the feed. Static like the rest — it is a default somewhere, so
+// it is never the module nobody loads.
+import { SwapsModule } from "./SwapsModule";
 
 export type DockModuleId =
   | "live-tokens"
@@ -45,7 +50,8 @@ export type DockModuleId =
   | "clips"
   | "tokens"
   | "presales"
-  | "predictions";
+  | "predictions"
+  | "swaps";
 
 export interface DockModuleDef {
   id: DockModuleId;
@@ -55,6 +61,12 @@ export interface DockModuleDef {
   /** Client component with no required props, rendering content sized
    *  for a 520px-wide dock column. */
   Component: ComponentType;
+  /** False ⇒ the dock renders this view WITHOUT the panel plate (no border,
+   *  no rounded box, no backdrop) and bleeds it to the column's inner
+   *  edges. For views whose content is already a flat surface and reads as
+   *  framed twice inside the plate — the swaps tape (founder 2026-10-06).
+   *  Omitted/true keeps the plate. */
+  plate?: boolean;
 }
 
 export const DOCK_MODULES: DockModuleDef[] = [
@@ -67,5 +79,6 @@ export const DOCK_MODULES: DockModuleDef[] = [
   // Round 29 (ws6): the locked design's cue-card modules.
   { id: "tokens", title: "Creator Tokens", icon: createElement(Coins, { size: 12 }), Component: TokensModule },
   { id: "presales", title: "Pre-Sales", icon: createElement(TrendingUp, { size: 12 }), Component: PresalesModule },
-  { id: "predictions", title: "Predictions", icon: createElement(Target, { size: 12 }), Component: PredictionsModule },
+  { id: "predictions", title: "Thesis Markets", icon: createElement(Target, { size: 12 }), Component: PredictionsModule },
+  { id: "swaps", title: "Swaps", icon: createElement(ArrowLeftRight, { size: 12 }), Component: SwapsModule, plate: false },
 ];

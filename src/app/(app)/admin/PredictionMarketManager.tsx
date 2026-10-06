@@ -220,7 +220,7 @@ export function PredictionMarketManager() {
     <div className="mt-8">
       <div className="flex items-center justify-between mb-3">
         <h2 className="text-sm font-bold uppercase tracking-wide text-ink-300">
-          Prediction Markets
+          Thesis Markets
           {suggestedCount > 0 && (
             <span className="ml-2 inline-flex items-center px-2 h-5 rounded-full bg-amber-500/15 border border-amber-400/45 text-amber-200 text-[10px] font-extrabold tracking-wider">
               {suggestedCount} pending

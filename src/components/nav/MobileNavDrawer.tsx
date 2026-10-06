@@ -301,7 +301,7 @@ export function MobileNavDrawer({
     { href: "/bag-work", label: "Bag Work", icon: MoneyBagIcon },
     {
       href: "/prediction-markets",
-      label: "Predictions",
+      label: "Thesis Markets",
       icon: TrendingUp,
     },
     // Content + community.

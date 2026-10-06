@@ -74,7 +74,7 @@ const BUBBLES: Bubble[] = [
   },
   {
     persona: "junodelta", // Juno
-    message: [{ text: "just created a " }, { text: "prediction market", accent: "green" }],
+    message: [{ text: "just created a " }, { text: "thesis market", accent: "green" }],
     pos: BOTTOM_RIGHT,
     at: 7.5,
   },

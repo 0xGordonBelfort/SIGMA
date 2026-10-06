@@ -1979,7 +1979,7 @@ function TerminalHeader({
                   onClick={() => onTabChange("presale")}
                 />
                 <TabButton
-                  label="Predictions"
+                  label="Thesis Markets"
                   icon={<TrendingUp size={13} />}
                   active={activeTab === "predictions"}
                   onClick={() => onTabChange("predictions")}

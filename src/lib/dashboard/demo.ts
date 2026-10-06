@@ -368,7 +368,7 @@ export function getCreatorRevenueDemo(): CreatorRevenueVM | null {
         { id: "po-1", dateLabel: "31 Jul", source: "Super Chat settlement", amountUsd: 2_140, asset: "USDC", status: "Processing" },
         { id: "po-2", dateLabel: "24 Jul", source: "Creator subscriptions", amountUsd: SUB_NET_MONTHLY_USD, asset: "USDC", status: "Settled" },
         { id: "po-3", dateLabel: "19 Jul", source: "DEX creator fees", amountUsd: 1_884, asset: "USDC", status: "Settled" },
-        { id: "po-4", dateLabel: "12 Jul", source: "Prediction market fees", amountUsd: 612, asset: "USDC", status: "Settled" },
+        { id: "po-4", dateLabel: "12 Jul", source: "Thesis market fees", amountUsd: 612, asset: "USDC", status: "Settled" },
         { id: "po-5", dateLabel: "5 Jul", source: "Referral payout", amountUsd: REF_MONTHLY_USD, asset: "USDC", status: "Settled" },
         { id: "po-6", dateLabel: "28 Jun", source: "Super Chat settlement", amountUsd: 1_760, asset: "USDC", status: "Settled" },
         { id: "po-7", dateLabel: "24 Jun", source: "Creator subscriptions", amountUsd: SUB_NET_MONTHLY_USD, asset: "USDC", status: "Settled" },

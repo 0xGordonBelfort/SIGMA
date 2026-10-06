@@ -63,7 +63,19 @@ import {
   LivePredictionCard,
   type LivePredictionCardData,
 } from "@/components/prediction-markets/LivePredictionCard";
+import dynamic from "next/dynamic";
 import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
+import { CreatorChatSheet } from "@/components/prediction-markets/MarketChatAccess";
+// The token Q-card's comment surface. Lazy for the same reason FeedTabs
+// loads it lazily: it is large, and a timeline must not pay for a modal most
+// sessions never open.
+const LaunchDetailModal = dynamic(
+  () =>
+    import("@/components/launchpad/LaunchDetailModal").then(
+      (m) => m.LaunchDetailModal
+    ),
+  { ssr: false }
+);
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { tunedInFor } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -241,6 +253,8 @@ export const PostCard = memo(function PostCard({
   // Clip Studio in reaction mode over THIS post (repost menu → React).
   // State-held so the source reference stays stable while the studio is
   // open (its reset-on-open keys on the reactionTo reference).
+  /** The token Q-card's comment surface — the launch's own room. */
+  const [tokenChatOpen, setTokenChatOpen] = useState(false);
   const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
     null
   );
@@ -824,8 +838,18 @@ export const PostCard = memo(function PostCard({
                 {quotedLaunch ? (
                   <MarketEngagementRow
                     market={launchToPredictionShape(quotedLaunch)}
-                    onReply={replyHref ? () => router.push(replyHref) : undefined}
-                    hideReply={!replyHref}
+                    // COMMENT — the resolution DiscoveryCard already carries
+                    // (c16901c5, "comments that actually open"), applied here:
+                    // the subject of a token repost is the TOKEN, and a token
+                    // has exactly one real room. So the comment opens that
+                    // room rather than the post thread, and it is drawn on
+                    // every token Q-card — including the fixture ones, which
+                    // have no /posts/[id] behind them and used to lose the
+                    // slot entirely (`hideReply={!replyHref}`). That was the
+                    // regression: six slots on a real post, five on a demo
+                    // one, and the gap sat on the cards pinned to the top of
+                    // the feed.
+                    onReply={() => setTokenChatOpen(true)}
                     getCreatorRect={getCreatorRect}
                   />
                 ) : quotedMarket ? (
@@ -837,6 +861,35 @@ export const PostCard = memo(function PostCard({
                   />
                 ) : null}
               </div>
+              {tokenChatOpen && quotedLaunch && (
+                // PRE-SALE: no fully expanded modal exists, so the 💬 opens
+                // the same branched sheet the pre-sale semi modal mounts —
+                // the `p-<mint>` comments room. (`p-`, not `c-`: c-<mint> is
+                // the TOKEN-GATED community room and 403s a pre-sale buyer,
+                // whose purchase is still escrowed.)
+                //
+                // EVERYTHING ELSE: LaunchDetailModal, whose right column IS
+                // TokenChatHoldersPanel — the launch's community chat. Both
+                // are the real components, loaded on demand.
+                quotedLaunch.phase === "presale" ? (
+                  <CreatorChatSheet
+                    subject={{
+                      creatorHandle: quotedLaunch.creator ?? null,
+                      creatorAvatarUrl: quotedLaunch.mockHost?.avatarUrl ?? null,
+                      commentsRoomKey: `p-${quotedLaunch.mint}`,
+                      commentsRoomName: "Comments",
+                      sheetTitle: quotedLaunch.name,
+                    }}
+                    onClose={() => setTokenChatOpen(false)}
+                  />
+                ) : (
+                  <LaunchDetailModal
+                    open
+                    launch={quotedLaunch}
+                    onClose={() => setTokenChatOpen(false)}
+                  />
+                )
+              )}
             </div>
           )}
 
@@ -912,8 +965,11 @@ export const PostCard = memo(function PostCard({
             />
           )}
 
-          {/* Engagement bar — founder-locked slot order (2026-08-03):
-              heart · repost · comment · callout · ◆ diamonds · ⋮.
+          {/* Engagement bar — slot order (founder 2026-10-06, superseding
+              the 2026-08-03 lock): heart · COMMENT · repost · callout ·
+              ◆ diamonds · ⋮ — the comment moved from third to second, here
+              and in MarketEngagementRow together, so the two bars a reader
+              sees in one scroll can't disagree.
               Bookmark is NOT a slot any more; it lives inside the ⋮
               post-actions menu. Token / prediction-market Q-cards skip
               this entirely — their engagement bar is the
@@ -932,6 +988,19 @@ export const PostCard = memo(function PostCard({
                   onSetReaction={(e, rect) => void setReaction(e, rect)}
                   onClear={() => void clearReaction()}
                 />
+                {/* Reply → the post detail page, EXCEPT on a fixture post,
+                    which has no Post row for /posts/[id] to find: it goes
+                    inert there (same treatment as 📣 below) rather than
+                    handing the seeded feed a link that always 404s. */}
+                <ActionButton
+                  icon={<MessageCircle size={16} />}
+                  count={initialCounts.comments}
+                  hoverClass="hover:text-blue-400"
+                  label="Reply"
+                  href={replyHref ?? undefined}
+                  disabled={!replyHref}
+                  disabledTitle="Replies aren't available on demo posts"
+                />
                 <RepostMenu
                   reposted={reposted}
                   count={repostCount}
@@ -945,19 +1014,6 @@ export const PostCard = memo(function PostCard({
                   // flag; the Reply link already nulls out on it.
                   canQuote={!isFixturePost}
                   onReact={() => setReactSource(reactionSourceFromPost(post))}
-                />
-                {/* Reply → the post detail page, EXCEPT on a fixture post,
-                    which has no Post row for /posts/[id] to find: it goes
-                    inert there (same treatment as 📣 below) rather than
-                    handing the seeded feed a link that always 404s. */}
-                <ActionButton
-                  icon={<MessageCircle size={16} />}
-                  count={initialCounts.comments}
-                  hoverClass="hover:text-blue-400"
-                  label="Reply"
-                  href={replyHref ?? undefined}
-                  disabled={!replyHref}
-                  disabledTitle="Replies aren't available on demo posts"
                 />
                 {/* 📣 Callout — RENDERED on every post so the six-slot
                     rhythm never breaks, but INERT on a regular post: a

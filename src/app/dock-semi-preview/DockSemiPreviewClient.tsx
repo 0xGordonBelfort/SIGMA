@@ -192,7 +192,7 @@ export function DockSemiPreviewClient() {
               {kind === "prediction" && market ? (
                 <DockTakeoverFrame
                   key={`market-${market.id}`}
-                  label="Prediction market"
+                  label="Thesis market"
                   bare
                   seamless
                   onClose={() => {}}

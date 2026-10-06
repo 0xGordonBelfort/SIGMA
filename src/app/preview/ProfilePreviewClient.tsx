@@ -13,10 +13,12 @@ import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import { ProfileHeader } from "@/app/(app)/profile/[username]/ProfileHeader";
 import {
   ProfileTabs,
+  DEFAULT_PROFILE_TAB,
   type ProfileTab,
 } from "@/app/(app)/profile/[username]/ProfileTabs";
 import { ProfileCalloutsList } from "@/components/profile/ProfileCalloutsList";
 import { ProfileHoldings } from "@/components/profile/ProfileHoldings";
+import { ProfileLaunches } from "@/components/profile/ProfileLaunches";
 import { FullMainBleed } from "@/components/feed/FeedTabs";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import { PostCard } from "@/components/post/PostCard";
@@ -59,10 +61,17 @@ const PREVIEW_POSTS = [
   ...DEV_PREVIEW_PROFILE.posts(PREVIEW_AUTHOR, "posts"),
   ...buildFakeEndedPosts(PREVIEW_AUTHOR),
 ];
-const PREVIEW_REPLIES = DEV_PREVIEW_PROFILE.posts(PREVIEW_AUTHOR, "replies");
-const PREVIEW_MEDIA = DEV_PREVIEW_PROFILE.posts(PREVIEW_AUTHOR, "media");
 const PREVIEW_CALLOUTS = DEV_PREVIEW_PROFILE.callouts(PREVIEW_HANDLE);
 const PREVIEW_HOLDINGS = DEV_PREVIEW_PROFILE.holdings(PREVIEW_HANDLE);
+const PREVIEW_CLOSED = DEV_PREVIEW_PROFILE.closedPositions(PREVIEW_HANDLE);
+// LAUNCHES — @tobimakes has launched nothing, and launches are attributed by
+// the launch's OWN creator field, so their tab correctly renders the empty
+// line. The populated state still has to be reviewable somewhere, so the
+// replica reads a handle that IS a creator in the fixture. Same preview-only
+// exception (and the same reason) as the wallet literal above: no real
+// surface can attribute @wifgang's token to anybody else, because every
+// other call site passes the profile's own handle.
+const PREVIEW_LAUNCHES = DEV_PREVIEW_PROFILE.launches("wifgang");
 
 const STUB_USER = {
   ...PREVIEW_IDENTITY,
@@ -80,13 +89,18 @@ const STUB_USER = {
   notifyOn: "POSTS" as const,
   mutualFollowers: PREVIEW_MUTUALS.mutualFollowers,
   mutualCount: PREVIEW_MUTUALS.mutualCount,
+  // The header's portfolio box and its two trading figures, from the same
+  // raw builders the real route's fallback uses — so the replica's book
+  // agrees with the Holdings tab beside it, exactly as the real page's does.
+  portfolio: DEV_PREVIEW_PROFILE.portfolio(PREVIEW_HANDLE),
+  trading: DEV_PREVIEW_PROFILE.trading(PREVIEW_HANDLE),
 };
 
 export function ProfilePreviewClient() {
   const [owner, setOwner] = useState(false);
   // Round 37 (item 3): the replica's tabs switch client state so all
   // five bodies are reviewable without the server round-trip.
-  const [tab, setTab] = useState<ProfileTab>("posts");
+  const [tab, setTab] = useState<ProfileTab>(DEFAULT_PROFILE_TAB);
   return (
     <TerminalModeProvider>
       <AppShell
@@ -127,23 +141,25 @@ export function ProfilePreviewClient() {
                 // Derived from THE CALL LEDGER in mock-content.ts — the same
                 // rows the token's callout header and the callout board read.
                 <ProfileCalloutsList rows={PREVIEW_CALLOUTS} />
-              ) : tab === "holdings" ? (
-                // ProfileHoldings self-labels its demo data; the rows are the
-                // canonical tokens, valued at their own fixture prices.
+              ) : tab === "positions" ? (
+                // The live book: open rows only.
                 <ProfileHoldings rows={PREVIEW_HOLDINGS} />
+              ) : tab === "holdings" ? (
+                // The archive: the same open rows plus the closed ones.
+                <ProfileHoldings
+                  rows={PREVIEW_HOLDINGS}
+                  closedRows={PREVIEW_CLOSED}
+                />
+              ) : tab === "launches" ? (
+                <ProfileLaunches
+                  rows={PREVIEW_LAUNCHES}
+                  username={PREVIEW_IDENTITY.username}
+                />
               ) : (
-                // Posts / Replies / Media all render REAL PostCards now — the
-                // media tab used to be six gradient squares, which is not what
-                // the real page draws (it renders the PHOTO/VIDEO subset of
-                // the timeline as ordinary cards). The three lists come from
-                // the same builder the real route's fallback uses.
+                // Posts renders REAL PostCards from the same builder the real
+                // route's fallback uses.
                 <div data-testid={`profile-${tab}-list`}>
-                  {(tab === "replies"
-                    ? PREVIEW_REPLIES
-                    : tab === "media"
-                      ? PREVIEW_MEDIA
-                      : PREVIEW_POSTS
-                  ).map((p, i) => (
+                  {PREVIEW_POSTS.map((p, i) => (
                     <PostCard
                       key={p.id}
                       post={p}

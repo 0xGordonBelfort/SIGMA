@@ -466,7 +466,7 @@ export function CreatePredictionComposer({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Create prediction market"
+        aria-label="Create thesis market"
         className={cn(
           "fixed inset-x-0 bottom-0 z-[310] rounded-t-[28px] bg-ink-900",
           "flex flex-col max-h-[92dvh] mx-auto max-w-[540px]",

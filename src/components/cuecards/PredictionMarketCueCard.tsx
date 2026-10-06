@@ -348,7 +348,7 @@ export function PredictionMarketCueCard({
           borderless
           share={{
             title: vm.question,
-            subtitle: `${vm.category} prediction market`,
+            subtitle: `${vm.category} thesis market`,
             avatarUrl: vm.imageUrl ?? undefined,
             message: `${vm.question} — trade it on Sigma`,
           }}

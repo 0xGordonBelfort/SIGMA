@@ -5,9 +5,14 @@ import { getBadgesForUser } from "@/lib/badges";
 import { shapePosts, type ShapedPost } from "@/lib/posts";
 import { computePointsForUser } from "@/lib/points";
 import { ProfileHeader } from "./ProfileHeader";
-import { ProfileTabs, type ProfileTab } from "./ProfileTabs";
+import {
+  ProfileTabs,
+  DEFAULT_PROFILE_TAB,
+  type ProfileTab,
+} from "./ProfileTabs";
 import { ProfileCalloutsList } from "@/components/profile/ProfileCalloutsList";
 import { ProfileHoldings } from "@/components/profile/ProfileHoldings";
+import { ProfileLaunches } from "@/components/profile/ProfileLaunches";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import { FullMainBleed } from "@/components/feed/FeedTabs";
 import {
@@ -29,6 +34,10 @@ import {
   demoProfileCommunities,
   demoProfilePosts,
   demoProfileHoldings,
+  demoProfileClosedPositions,
+  demoProfileLaunches,
+  demoProfilePortfolio,
+  demoProfileTrading,
   demoMutualFollowers,
   demoStatsForRealUser,
 } from "@/lib/profile-demo";
@@ -49,14 +58,15 @@ function toPostCardData(p: ShapedPost): PostCardData {
 
 export const dynamic = "force-dynamic";
 
-// Round 37 (item 3): Posts · Replies · Media · Call Outs · Holdings —
-// Media merges the old Videos+Photos filters; Highlights leaves the row.
+// Founder 2026-10-06: Positions · Call Outs · Posts · Holdings · Launches.
+// Replies and Media are retired; Positions leads and is the default (see
+// ProfileTabs for why each one is in the row).
 const VALID_TABS: ProfileTab[] = [
-  "posts",
-  "replies",
-  "media",
+  "positions",
   "callouts",
+  "posts",
   "holdings",
+  "launches",
 ];
 
 const POSTS_PAGE_SIZE = 30;
@@ -74,7 +84,7 @@ export default async function ProfilePage({
   // @johndoe instead of 404ing.
   const username = rawUsername.toLowerCase();
   const sp = await searchParams;
-  const rawTab = (sp?.tab ?? "posts").toLowerCase() as ProfileTab;
+  const rawTab = (sp?.tab ?? DEFAULT_PROFILE_TAB).toLowerCase() as ProfileTab;
   const tab: ProfileTab = VALID_TABS.includes(rawTab) ? rawTab : "posts";
 
   const [me, user] = await Promise.all([
@@ -136,25 +146,10 @@ export default async function ProfilePage({
   // list query over-fetches by one row to keep the page size identical).
   let where: any = { authorId: user.id };
   let orderBy: any = { createdAt: "desc" };
-  switch (tab) {
-    case "replies":
-      where = { authorId: user.id, parentPostId: { not: null } };
-      break;
-    case "media":
-      // Round 37: merged Videos + Photos — every post carrying media.
-      where = {
-        authorId: user.id,
-        parentPostId: null,
-        type: { in: ["VIDEO", "PHOTO", "MIXED"] },
-      };
-      break;
-    case "posts":
-    default:
-      // callouts / holdings render non-post bodies below — the post query
-      // still runs with the default filter but its rows aren't rendered.
-      where = { authorId: user.id, parentPostId: null };
-      break;
-  }
+  // One filter now: the Posts tab. Positions / Call Outs / Holdings /
+  // Launches render non-post bodies below — this query still runs with the
+  // default filter, but its rows aren't rendered on those tabs.
+  where = { authorId: user.id, parentPostId: null };
 
   // Run the parallel queries we need for the page — every lookup that
   // only depends on `user`/`me`/`tab` (pinned post, mutual count,
@@ -172,7 +167,6 @@ export default async function ProfilePage({
     points,
     postCount,
     subscriberCount,
-    heartsCount,
   ] = await Promise.all([
     prisma.follow.count({ where: { followingId: user.id } }),
     prisma.follow.count({ where: { followerId: user.id } }),
@@ -279,10 +273,11 @@ export default async function ProfilePage({
     prisma.creatorSubscription.count({
       where: { creatorId: user.id, status: "ACTIVE" },
     }),
-    // Hearts counter — every reaction this account's posts have received.
-    // Like rows are one-per-(user, post) and any emoji counts as one heart,
-    // which matches how the points engine already treats them.
-    prisma.like.count({ where: { post: { authorId: user.id } } }),
+    // The hearts counter that used to close this list — one like-row count
+    // per profile render — is GONE with the display it fed (founder
+    // 2026-10-06). Nothing else on this page reads a lifetime reaction
+    // total, so the query goes with it rather than being computed and
+    // thrown away.
   ]);
 
   // Round 37 (item 3): the Call Outs tab reads the user's REAL callout
@@ -355,7 +350,6 @@ export default async function ProfilePage({
   const shownFollowing = zeroFill(followingCount, demoStats?.followingCount);
   const shownPostCount = zeroFill(postCount, demoStats?.postCount);
   const shownSubscribers = zeroFill(subscriberCount, demoStats?.subscriberCount);
-  const shownHearts = zeroFill(heartsCount, demoStats?.heartsCount);
   const shownStreams = zeroFill(user._count.ownedStreams, demoStats?.streamCount);
   const shownReferrals = zeroFill(user._count.referrals, demoStats?.referralCount);
   const shownPoints = zeroFill(points, demoStats?.points);
@@ -382,6 +376,20 @@ export default async function ProfilePage({
   const demoHoldings = demoProfileHoldings(user.username);
   const holdingRows = demoHoldings.length > 0 ? demoHoldings : undefined;
 
+  // The header's portfolio box and its two trading figures. No wallet-read or
+  // trade-history layer exists yet (same gap ProfileHoldings documents), so
+  // both are null with the flag off and the header renders neither — never a
+  // $0.00 book or a "0 trades" account. Derived from the SAME holdings
+  // fixture the Holdings tab lists, so the two cannot disagree.
+  const portfolio = demoProfilePortfolio(user.username);
+  const trading = demoProfileTrading(user.username);
+  // The archive's closed half, and the launchpad rows this account created.
+  // Both are [] with the flag off: the Closed section then reads "Nothing
+  // closed yet" and Launches reads its empty line, which is the truth for an
+  // account with no trade history and no launches.
+  const closedPositions = demoProfileClosedPositions(user.username);
+  const launches = demoProfileLaunches(user.username);
+
   // Posts / Replies / Media: authored BY this account so the cards read as
   // their own timeline, not a stranger's. Only when the real query came back
   // empty for that tab.
@@ -389,8 +397,7 @@ export default async function ProfilePage({
     canSeePosts &&
     posts.length === 0 &&
     !shapedPinned &&
-    tab !== "callouts" &&
-    tab !== "holdings"
+    tab === "posts"
       ? demoProfilePosts(
           {
             id: user.id,
@@ -399,7 +406,7 @@ export default async function ProfilePage({
             avatarUrl: user.avatarUrl,
             badges: ownerBadges,
           },
-          tab as "posts" | "replies" | "media"
+          "posts"
         )
       : [];
 
@@ -447,7 +454,6 @@ export default async function ProfilePage({
           streamCount: shownStreams,
           postCount: shownPostCount,
           subscriberCount: shownSubscribers,
-          heartsCount: shownHearts,
           badges: ownerBadges,
           followersCount: shownFollowers,
           followingCount: shownFollowing,
@@ -459,6 +465,8 @@ export default async function ProfilePage({
           mutualCount: hasDemoMutuals ? demoMutuals!.mutualCount : mutualCount,
           points: shownPoints,
           communities: promotedCommunities,
+          portfolio,
+          trading,
         }}
         isOwner={isOwner}
       />
@@ -505,11 +513,21 @@ export default async function ProfilePage({
             }
           />
         )}
+        {/* Positions — the live book, open rows only. Canonical tokens (the
+            same rows the cue cards price) under DEMO_MODE; `undefined` with
+            the flag off, which is ProfileHoldings' own default list. */}
+        {tab === "positions" && <ProfileHoldings rows={holdingRows} />}
+        {/* Holdings — the archive: the same open rows plus the closed ones.
+            Passing `closedRows` at all is what puts the body in archive
+            mode, so an empty array still renders the Closed section with its
+            honest "Nothing closed yet". */}
         {tab === "holdings" && (
-          // Canonical tokens (the same rows the cue cards price) under
-          // DEMO_MODE; `undefined` with the flag off, which is ProfileHoldings'
-          // own default list — i.e. exactly what renders today.
-          <ProfileHoldings rows={holdingRows} />
+          <ProfileHoldings rows={holdingRows} closedRows={closedPositions} />
+        )}
+        {/* Launches — attributed by creator, so most profiles show the
+            empty line rather than someone else's token. */}
+        {tab === "launches" && (
+          <ProfileLaunches rows={launches} username={user.username} />
         )}
         {/* Pinned post — only on the Posts tab, only when one exists. */}
         {tab === "posts" && shapedPinned && (
@@ -535,9 +553,9 @@ export default async function ProfilePage({
                   avatarUrl: user.avatarUrl,
                 })
               : [];
-          // Round 37: callouts/holdings render their own bodies above —
-          // the post list only serves the post-backed tabs.
-          if (tab === "callouts" || tab === "holdings") return null;
+          // Every other tab renders its own body above — the post list
+          // serves the Posts tab alone.
+          if (tab !== "posts") return null;
           // DEMO_MODE-ONLY: `demoPosts` is [] unless the real query for THIS
           // tab came back completely empty and the flag is on (see the
           // overlay block above), so a single real post suppresses all of
@@ -554,11 +572,7 @@ export default async function ProfilePage({
                 {!canSeePosts ? (
                   `This account is private. Only people already following @${user.username} can see their posts.`
                 ) : (
-                  <>
-                    {tab === "posts" && "No posts yet."}
-                    {tab === "replies" && "No replies yet."}
-                    {tab === "media" && "No photos or videos yet."}
-                  </>
+"No posts yet."
                 )}
               </div>
             );

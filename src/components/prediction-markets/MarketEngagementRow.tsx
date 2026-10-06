@@ -4,8 +4,9 @@
 // shown under Bet Yes/No on every cue card AND inside the
 // ExpandedMarketModal.
 //
-// SLOT ORDER (founder-locked 2026-08-03): heart · repost · comment ·
-// callout · ◆ diamonds · ⋮. Bookmark is NOT a slot — it lives inside
+// SLOT ORDER (founder 2026-10-06, superseding the 2026-08-03 lock):
+// heart · COMMENT · repost · callout · ◆ diamonds · ⋮ — the comment moved
+// up one, from third to second. Bookmark is NOT a slot — it lives inside
 // the ⋮ menu.
 //
 //   • Heart      — toggle, fills rose when active. Short click = ❤️,
@@ -927,6 +928,23 @@ export function MarketEngagementRow({
           )}
         </div>
 
+        {/* Comment (Reply) — SECOND slot (founder 2026-10-06: hearts,
+            comments, repost, call, ◆, ⋮ — it used to sit third, after the
+            repost). Still suppressed via `hideReply` on surfaces where a
+            compose input sits directly above the row; the remaining icons
+            then spread evenly via the parent's justify-between. */}
+        {!hideReply && (
+          <EngagementButton
+            icon={<MessageCircle size={iconSize} strokeWidth={2} />}
+            count={counts.replyCount}
+            active={false}
+            activeClass="text-blue-300"
+            label="Reply"
+            onClick={handleReply}
+            compact={compact}
+          />
+        )}
+
         {/* Repost — chevron-down menu with Repost + Quote post */}
         <div ref={repostBtnRef} className="relative">
           <EngagementButton
@@ -992,22 +1010,6 @@ export function MarketEngagementRow({
             </PortalDropdown>
           )}
         </div>
-
-        {/* Comment (Reply) — THIRD slot. Suppressed via `hideReply` on
-            surfaces where a compose input sits directly above the row
-            (Sigma tokens); the remaining icons then spread evenly via
-            the parent's justify-between. */}
-        {!hideReply && (
-          <EngagementButton
-            icon={<MessageCircle size={iconSize} strokeWidth={2} />}
-            count={counts.replyCount}
-            active={false}
-            activeClass="text-blue-300"
-            label="Reply"
-            onClick={handleReply}
-            compact={compact}
-          />
-        )}
 
         {/* Call — 📣 megaphone. On cooldown the button greys out and
             shows the time remaining; otherwise it fires a call. The
@@ -1163,7 +1165,7 @@ export function MarketEngagementRow({
           default header ("Quote market") printed that word over a token —
           the repost menu says "Quote Post", the subject read "$GOAT". Same
           `tokenSubject` discriminator that already keeps a YES/NO readout
-          off a token picks the copy here; a real prediction market keeps
+          off a token picks the copy here; a real thesis market keeps
           the default strings and renders exactly as before. */}
       <MarketQuoteComposer
         open={quoteOpen}

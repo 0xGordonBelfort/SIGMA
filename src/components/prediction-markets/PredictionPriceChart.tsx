@@ -459,7 +459,7 @@ function ChartCanvas({
       viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
       className={cn("block w-full", fill ? "h-full" : spec.heightClass)}
       role="img"
-      aria-label="Prediction market price chart"
+      aria-label="Thesis market price chart"
     >
       {/* Y-axis grid + labels (right-aligned, Polymarket style) */}
       {[0.25, 0.5, 0.75].map((y) => {

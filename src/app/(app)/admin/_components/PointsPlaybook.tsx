@@ -41,7 +41,7 @@ import {
   SELL_DIAMONDS_PER_USD,
 } from "@/lib/points";
 
-type Category = "Engagement" | "Streaming" | "Predictions" | "Creator Tokens";
+type Category = "Engagement" | "Streaming" | "Thesis Markets" | "Creator Tokens";
 
 interface PointAction {
   id: string;
@@ -140,9 +140,9 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
   // ── Predictions ────────────────────────────────────────────
   {
     id: "place_bet",
-    category: "Predictions",
+    category: "Thesis Markets",
     label: "Place a bet",
-    description: "Per $1 traded on a prediction market",
+    description: "Per $1 traded on a thesis market",
     defaultValue: 5,
     unit: "/$",
     icon: <Target size={13} />,
@@ -150,7 +150,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
   },
   {
     id: "win_prediction",
-    category: "Predictions",
+    category: "Thesis Markets",
     label: "Win a prediction",
     description: "Bet resolves in your favor",
     defaultValue: 100,
@@ -159,7 +159,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
   },
   {
     id: "create_market",
-    category: "Predictions",
+    category: "Thesis Markets",
     label: "Create a market",
     description: "Market successfully resolves",
     defaultValue: 200,
@@ -205,7 +205,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
 const CATEGORY_ORDER: Category[] = [
   "Engagement",
   "Streaming",
-  "Predictions",
+  "Thesis Markets",
   "Creator Tokens",
 ];
 

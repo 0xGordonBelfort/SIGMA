@@ -393,32 +393,15 @@ export function SemiDrawer({
   );
 }
 
-/* ── The hollow money glyph (founder 2026-08-24) ─────────────────────── */
+/* ── The hollow money glyph ──────────────────────────────────────────── */
 
-/** The footer's money icon, redesigned after X's Holo money mark: a HEAVY
- *  dollar glyph drawn as OUTLINE ONLY — hollow through the middle. SVG
- *  text stroked with no fill gives the true letterform contour at any
- *  size; currentColor so the seat's own idle/hover tones drive it. */
-export function HollowDollarIcon({ size = 22 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden focusable="false">
-      <text
-        x="12"
-        y="12.5"
-        textAnchor="middle"
-        dominantBaseline="central"
-        fontFamily="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
-        fontSize="23"
-        fontWeight="900"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.35"
-      >
-        $
-      </text>
-    </svg>
-  );
-}
+// Moved to components/icons/HollowDollarIcon so the profile's portfolio
+// widget can use the SAME glyph without dragging this file's liveroom
+// imports into the profile bundle. Re-exported here: every call site that
+// imported it from semiShared still works, and there is one glyph, not two.
+export { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
+// …and imported for this file's own use (a re-export is not a binding).
+import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
 
 /* ── The band countdown (shared 7-seg clock) ────────────────────────── */
 

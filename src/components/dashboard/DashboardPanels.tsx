@@ -873,7 +873,7 @@ const TOOLS: {
   href: string;
 }[] = [
   { icon: Radio, rgb: "251,113,133", title: "Go live", desc: "Start a stream or Space, accept Super Chats", href: "/streams/new" },
-  { icon: TrendingUp, rgb: "74,222,128", title: "Prediction markets", desc: "Create and resolve markets on your token", href: "/prediction-markets" },
+  { icon: TrendingUp, rgb: "74,222,128", title: "Thesis markets", desc: "Create and resolve markets on your token", href: "/prediction-markets" },
   { icon: Bot, rgb: "96,165,250", title: "Tokenized agent", desc: "Configure your token's Max AI agent", href: "/launchpad?create=presale" },
   { icon: Megaphone, rgb: "251,191,36", title: "Callouts", desc: "Broadcast a callout to your holders", href: "/launchpad" },
   { icon: Users, rgb: "167,139,250", title: "Organization", desc: "Manage your org profile and badge", href: "/orgs" },

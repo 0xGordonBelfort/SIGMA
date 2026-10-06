@@ -85,6 +85,7 @@ export const DOCK_MODULE_IDS = [
   "tokens",
   "presales",
   "predictions",
+  "swaps",
 ] as const satisfies readonly DockModuleId[];
 
 export function isDockModuleId(v: unknown): v is DockModuleId {
@@ -104,6 +105,51 @@ export const DEFAULT_DOCK_MODULES: DockModuleId[] = [
   "presales",
   "predictions",
 ];
+
+/** What the dock shows on a PROFILE — and now on FOR YOU — when the viewer
+ *  has not saved a stack of their own (founder 2026-10-06): SWAPS, newest
+ *  first. On a profile those are that account's; on the feed they are the
+ *  viewer's own, because the feed is not about anybody in particular.
+ *
+ *  Unlike the feed-shaped defaults above it has something to say on an empty
+ *  database, which is why it also stands in for the "your dock is empty"
+ *  placeholder on those pages and only those.
+ *
+ *  A SAVED stack always wins, here as everywhere: this is a default, not an
+ *  override. */
+export const SWAPS_DEFAULT_DOCK: DockModuleId[] = ["swaps"];
+
+export function isProfileDockPath(
+  pathname: string,
+  /** `?view=` on the dev-only /preview route, which serves SEVERAL replicas
+   *  from one pathname — only its profile view is a profile. */
+  previewView?: string | null
+): boolean {
+  if (pathname === "/profile" || pathname.startsWith("/profile/")) return true;
+  if (pathname === "/preview") return previewView === "profile";
+  return false;
+}
+
+/** The FOR YOU page, where the dock's subject is the viewer themselves. */
+export function isFeedDockPath(
+  pathname: string,
+  previewView?: string | null
+): boolean {
+  if (pathname === "/feed" || pathname.startsWith("/feed/")) return true;
+  if (pathname === "/preview") return previewView === "foryou";
+  return false;
+}
+
+/** The stack a page starts from before (and absent) a saved config. */
+export function defaultDockModulesFor(
+  pathname: string,
+  previewView?: string | null
+): DockModuleId[] {
+  return isProfileDockPath(pathname, previewView) ||
+    isFeedDockPath(pathname, previewView)
+    ? SWAPS_DEFAULT_DOCK
+    : DEFAULT_DOCK_MODULES;
+}
 
 /** The locked design's Customize library is six modules deep; the old
  *  3-cap predates the internally-scrolling modal-parity shell. */

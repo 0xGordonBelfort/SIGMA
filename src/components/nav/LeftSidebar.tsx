@@ -915,7 +915,7 @@ function NavIconTile({ children }: { children: React.ReactNode }) {
 const CREATE_OPTIONS = [
   { key: "coin", label: "Create Coin", icon: Coins },
   { key: "presale", label: "Create Pre-sale", icon: Flame },
-  { key: "prediction", label: "Create Prediction Market", icon: TrendingUp },
+  { key: "prediction", label: "Create Thesis Market", icon: TrendingUp },
   { key: "callout", label: "Create Callout", icon: Megaphone },
   { key: "collection", label: "Create Collection", icon: Layers },
 ] as const;

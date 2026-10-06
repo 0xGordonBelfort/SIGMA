@@ -7,22 +7,26 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/Button";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { Avatar } from "@/components/ui/Avatar";
-import { WalletMenu } from "@/components/profile/WalletMenu";
 import { CreatorSubscribeModal } from "@/components/profile/CreatorSubscribeModal";
 import {
   ProfileCommunities,
   type ProfileCommunity,
 } from "@/components/profile/ProfileCommunities";
 import {
+  ProfilePortfolioBox,
+  type ProfilePortfolio,
+} from "@/components/profile/ProfilePortfolioBox";
+import {
   CalendarDays,
+  Clock,
   MessageCircle,
   Loader2,
   Link as LinkIcon,
   Bell,
   BellOff,
   Check,
-  Heart,
   Plus,
+  Repeat,
   Lock,
   UserCheck,
   UserMinus,
@@ -33,6 +37,9 @@ import { formatPoints } from "@/lib/points";
 import { formatCount } from "@/lib/streams/format";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { PinCommunitiesModal } from "@/components/profile/PinCommunitiesModal";
+import { XAuthorizeModal } from "@/components/profile/XAuthorizeModal";
+import { XLogo } from "@/components/icons/XLogo";
+import { WithdrawModal } from "@/components/wallet/WithdrawModal";
 import {
   EditProfileModal,
   type EditableProfile,
@@ -98,8 +105,6 @@ interface UserSummary {
   postCount: number;
   /** ACTIVE creator subscriptions to this account — the Subscribers tile. */
   subscriberCount: number;
-  /** Lifetime reactions received across every post this account has authored. */
-  heartsCount: number;
   badges?: UserBadge[];
   followersCount: number;
   followingCount: number;
@@ -113,6 +118,24 @@ interface UserSummary {
    *  style, shown under the bio). Empty until the communities workstream
    *  wires the real source; demo-seeded for design review. */
   communities: ProfileCommunity[];
+  /** The book: headline value, the day's dollar move, cash ⇄ invested and a
+   *  24h series. NULL when there is nothing to show — the box then doesn't
+   *  render at all, rather than drawing a flat line over $0.00. */
+  portfolio: ProfilePortfolio | null;
+  /** The two FOMO-style figures on the join line. NULL hides both; neither
+   *  is ever rendered as a zero. */
+  trading: { avgHoldSeconds: number; tradeCount: number } | null;
+}
+
+/** "3d 23h" / "7h 20m" / "14m" — two units, biggest first, the way a hold
+ *  time reads on a trading surface. */
+function formatHold(seconds: number): string {
+  const d = Math.floor(seconds / 86_400);
+  const h = Math.floor((seconds % 86_400) / 3_600);
+  const m = Math.floor((seconds % 3_600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
 }
 
 /** Why a follow / bell write was refused, in the user's terms. Mirrors the
@@ -168,7 +191,6 @@ export function ProfileHeader({
   const [followError, setFollowError] = useState<string | null>(null);
   const [following, setFollowing] = useState(user.viewerFollows);
   const [followersCount, setFollowersCount] = useState(user.followersCount);
-  const [hoveringFollowing, setHoveringFollowing] = useState(false);
   const [followLoading, setFollowLoading] = useState(false);
   const [notifyOn, setNotifyOn] = useState<NotifyOn>(user.notifyOn);
   // UI-only half of the third bell level. Starts false on EVERY mount
@@ -183,12 +205,19 @@ export function ProfileHeader({
   // figure in it (price, status) comes from the server, never from here.
   const [subs, setSubs] = useState<SubsStatus | null>(null);
   const [subsOpen, setSubsOpen] = useState(false);
+  const [xAuthOpen, setXAuthOpen] = useState(false);
+  const [sendOpen, setSendOpen] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  /** The hover bubble on the primary (Unfollow / Unsubscribe). */
+  const [primaryMenuOpen, setPrimaryMenuOpen] = useState(false);
   /** The status fetch FAILED, as distinct from "this account sells
    *  nothing". Collapsing the two is what hid the cancel control. */
   const [subsError, setSubsError] = useState(false);
   const [points, setPoints] = useState(user.points);
   const router = useRouter();
-  // Wallet copy is now handled inline by <WalletMenu> per-chain.
+  // Wallet addresses are the shell header's widget now — this header shows
+  // none (founder 2026-10-06). The `*Address` fields below stay on the
+  // summary because EditProfileModal still writes them.
 
   // Live points refresh — poll the user's own points every 60s when they're
   // looking at their own profile so the badge updates after activity.
@@ -377,20 +406,23 @@ export function ProfileHeader({
   const hasSubscription =
     !!subs && subs.subscribed && subs.subStatus !== "SELF";
 
-  /** Does the subscription chip own the primary slot? Two reasons it
-   *  can: there is a live sub to MANAGE (always, per above), or there is
-   *  one to BUY.
-   *
-   *  The BUY half is still follow-gated on purpose — a stranger's primary
-   *  slot stays Follow, because that is the header's measured funnel and
-   *  the profile isn't the only till: GatedContentWall in PostCard and the
-   *  gated-room wall in LiveKitAudioWrapper both open the same checkout
-   *  for a non-follower who actually hit locked content. If we ever want
-   *  the profile to sell cold, the change is to drop `following &&` here
-   *  and let sellability alone decide — deliberately NOT done in the same
-   *  pass as the cancel fix. */
-  const subChipPrimary =
-    !isOwner && (hasSubscription || (following && subsSellable));
+  /** The green matrix check — the platform's own verification seal
+   *  (BadgeIcon's GREEN_MATRIX kind). */
+  const matrixVerified = !!user.badges?.some((b) => b.kind === "GREEN_MATRIX");
+
+  /** Does the primary ADVERTISE the subscription instead of saying
+   *  "Following"? (founder 2026-10-06.) Three things have to be true at
+   *  once: you already follow, the creator genuinely sells a subscription
+   *  at a quoted price, and they carry the green matrix check. A creator
+   *  without the seal keeps the plain Following pill — the advert is a
+   *  verified-account privilege, not a default. */
+  const advertiseSubscribe =
+    !isOwner && following && subsSellable && matrixVerified;
+
+  /** Does the subscription chip own the primary slot at all? Either there
+   *  is a live sub to MANAGE (always — this header owns the app's only
+   *  cancel path, see above) or the advert above is on. */
+  const subChipPrimary = !isOwner && (hasSubscription || advertiseSubscribe);
 
   // What the bell menu shows as checked: the persisted enum, promoted to
   // the UI-only third level while the unsaved call bit is on.
@@ -478,57 +510,29 @@ export function ProfileHeader({
               (feature communities) only means something to the owner, so
               neither is rendered as a dead control on the other side. */}
           <div className="pt-3 flex items-center gap-2">
-            {/* Follow ⇄ Following ⇄ Unfollow, compacted to a tile. Whenever
-                the subscription chip takes the PRIMARY slot — to buy OR to
-                manage/cancel — the follow relationship still has to be
-                reachable in BOTH directions, so it keeps the same real
-                endpoint (toggleFollow → /api/users/[username]/follow)
-                rather than disappearing. A subscriber who unfollowed keeps
-                a live Follow control here instead of a dead end; the
-                unsubscribed cases never render this tile, because for them
-                the primary IS the Follow / Following pill. */}
-            {subChipPrimary && (
-              <button
-                type="button"
-                onClick={toggleFollow}
-                onMouseEnter={() => setHoveringFollowing(true)}
-                onMouseLeave={() => setHoveringFollowing(false)}
-                disabled={followLoading}
-                title={
-                  !following
-                    ? `Follow @${user.username}`
-                    : hoveringFollowing
-                      ? "Unfollow"
-                      : "Following"
-                }
-                aria-label={
-                  !following
-                    ? `Follow @${user.username}`
-                    : hoveringFollowing
-                      ? "Unfollow"
-                      : "Following"
-                }
-                aria-pressed={following}
-                className={cn(
-                  "h-8 w-8 rounded-lg border inline-flex items-center justify-center transition disabled:opacity-60",
-                  !following
-                    ? "border-white/10 bg-white/[0.06] text-white hover:bg-white/10 " +
-                        "active:border-green-300 active:bg-green-400/20 active:text-green-300"
-                    : hoveringFollowing
-                      ? "border-red-500/40 bg-red-500/10 text-red-400"
-                      : // Held green — following is an ON state.
-                        "border-green-300 bg-green-400/20 text-green-300"
-                )}
-              >
-                {!following ? (
-                  <UserPlus size={14} />
-                ) : hoveringFollowing ? (
-                  <UserMinus size={14} />
-                ) : (
-                  <UserCheck size={14} />
-                )}
-              </button>
-            )}
+            {/* X — link and authorize Sigma to read your X activity
+                (founder 2026-10-06). Same tile as its neighbours, square
+                corners, immediately LEFT of the DM control. The grant it
+                asks for does not exist yet; the sheet says so on its face
+                rather than opening an OAuth flow that cannot finish. */}
+            <button
+              type="button"
+              onClick={() => setXAuthOpen(true)}
+              aria-haspopup="dialog"
+              aria-expanded={xAuthOpen}
+              title="Authorize X to participate in Sigma airdrops."
+              aria-label="Authorize X to participate in Sigma airdrops"
+              className={cn(
+                "h-8 w-8 rounded-lg border inline-flex items-center justify-center transition",
+                xAuthOpen
+                  ? "border-green-300 bg-green-400/20 text-green-300"
+                  : "border-white/10 bg-white/[0.06] text-white hover:bg-white/10 " +
+                    "active:border-green-300 active:bg-green-400/20 active:text-green-300"
+              )}
+            >
+              {/* The BRAND mark, not lucide's close-cross. */}
+              <XLogo size={13} />
+            </button>
 
             {/* CHAT — moved up from the meta row. Engaged = a conversation
                 is being opened (held green from click until the route
@@ -613,7 +617,47 @@ export function ProfileHeader({
               />
             )}
 
-            {/* PRIMARY */}
+            {/* SEND — money to this profile: the WORD, not an arrow (founder
+                2026-10-06), green, immediately left of the primary. Opens the
+                REAL withdraw flow
+                pre-addressed to this account's Solana wallet: same signer,
+                same validation, same review step, with the recipient filled
+                in. An account with no published Solana address has nothing
+                to send to, so the button says so in the row's own error slot
+                instead of opening a form that cannot be completed. */}
+            {!isOwner && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!user.walletAddress) {
+                    setSendError(
+                      `@${user.username} hasn't published a Solana address to send to.`
+                    );
+                    return;
+                  }
+                  setSendError(null);
+                  setSendOpen(true);
+                }}
+                title="Send this user money."
+                aria-label={`Send money to @${user.username}`}
+                className="h-8 px-3.5 rounded-lg inline-flex items-center justify-center bg-green-500 text-[13px] font-extrabold text-black transition hover:bg-green-400 active:scale-[0.97]"
+              >
+                Send
+              </button>
+            )}
+
+            {/* PRIMARY — one button, three faces:
+                  owner                       → Edit profile
+                  not following               → Follow
+                  following                   → Following
+                  following + sellable + ✓    → Subscribe · $x/mo (the advert)
+                  subscribed                  → Subscribed ✓
+                There is no separate unfollow control any more (founder
+                2026-10-06): HOVERING the button opens a small bubble with
+                Unfollow, plus Unsubscribe when money is actually moving.
+                The bubble is on the WRAPPER, not the button, so the pointer
+                can travel into it without it closing; clicking the button
+                also toggles it, which is the touch path to the same menu. */}
             {isOwner ? (
               <Button
                 variant="secondary"
@@ -625,81 +669,127 @@ export function ProfileHeader({
               >
                 Edit profile
               </Button>
-            ) : subChipPrimary ? (
-              /* Creator subscription. The price is whatever the server
-                 quoted (subs.priceUsd) — this header never invents a
-                 price, a period or a fee, and the modal it opens owns
-                 the whole recurring-USDC flow. Already subscribed → the
-                 chip says so and opens the manage/cancel view of the
-                 SAME sheet, never a second purchase; that branch renders
-                 whether or not you follow and whether or not the creator
-                 still sells subs, because it is the only door to Cancel. */
-              <button
-                type="button"
-                onClick={() => setSubsOpen(true)}
-                aria-haspopup="dialog"
-                aria-expanded={subsOpen}
-                title={
-                  hasSubscription
-                    ? "Manage or cancel your subscription"
-                    : `Subscribe to @${user.username}`
-                }
-                className={cn(
-                  "h-8 px-3 rounded-full text-[12px] font-extrabold inline-flex items-center gap-1.5 transition active:scale-[0.97]",
-                  hasSubscription
-                    ? "border border-green-400/60 bg-green-400/10 text-green-300 hover:bg-green-400/20"
-                    : "bg-green-500 hover:bg-green-400 text-black"
-                )}
-              >
-                {hasSubscription ? (
-                  <>
-                    <Check size={12} strokeWidth={3} />
-                    Subscribed
-                  </>
-                ) : (
-                  <>
-                    <Lock size={12} strokeWidth={2.5} />
-                    Subscribe · ${subs?.priceUsd}/mo
-                  </>
-                )}
-              </button>
-            ) : following ? (
-              <button
-                onClick={toggleFollow}
-                onMouseEnter={() => setHoveringFollowing(true)}
-                onMouseLeave={() => setHoveringFollowing(false)}
-                disabled={followLoading}
-                className={cn(
-                  "h-8 px-4 rounded-full text-sm font-semibold transition border",
-                  hoveringFollowing
-                    ? "bg-red-500/10 text-red-400 border-red-500/40"
-                    : "bg-transparent text-white border-ink-400 hover:bg-ink-700"
-                )}
-                style={{ minWidth: 96 }}
-              >
-                {hoveringFollowing ? "Unfollow" : "Following"}
-              </button>
-            ) : (
+            ) : !following && !hasSubscription ? (
               <button
                 onClick={toggleFollow}
                 disabled={followLoading}
-                className="h-8 px-4 rounded-full text-sm font-semibold bg-white text-black hover:bg-ink-200 transition disabled:opacity-60"
+                className="h-8 px-4 rounded-lg text-sm font-semibold bg-white text-black hover:bg-ink-200 transition disabled:opacity-60"
                 style={{ minWidth: 96 }}
               >
                 {followLoading ? "…" : "Follow"}
               </button>
+            ) : (
+              <div
+                className="relative"
+                onMouseEnter={() => setPrimaryMenuOpen(true)}
+                onMouseLeave={() => setPrimaryMenuOpen(false)}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    // The chip's own job is the sheet (buy, or manage and
+                    // cancel). The plain Following pill has no sheet, so a
+                    // click there just opens the bubble — the touch path to
+                    // Unfollow.
+                    if (subChipPrimary) setSubsOpen(true);
+                    else setPrimaryMenuOpen((v) => !v);
+                  }}
+                  aria-haspopup={subChipPrimary ? "dialog" : "menu"}
+                  aria-expanded={subChipPrimary ? subsOpen : primaryMenuOpen}
+                  disabled={followLoading}
+                  title={
+                    hasSubscription
+                      ? "Manage or cancel your subscription"
+                      : advertiseSubscribe
+                        ? `Subscribe to @${user.username}`
+                        : `Following @${user.username}`
+                  }
+                  className={cn(
+                    "h-8 px-4 rounded-lg text-[13px] font-extrabold inline-flex items-center justify-center gap-1.5 transition active:scale-[0.97] disabled:opacity-60 border",
+                    hasSubscription
+                      ? "border-green-400/60 bg-green-400/10 text-green-300 hover:bg-green-400/20"
+                      : advertiseSubscribe
+                        ? "border-transparent bg-green-500 text-black hover:bg-green-400"
+                        : "border-ink-400 bg-transparent text-white hover:bg-ink-700"
+                  )}
+                  style={{ minWidth: 96 }}
+                >
+                  {hasSubscription ? (
+                    <>
+                      <Check size={12} strokeWidth={3} />
+                      Subscribed
+                    </>
+                  ) : advertiseSubscribe ? (
+                    <>
+                      <Lock size={12} strokeWidth={2.5} />
+                      {subs?.priceUsd != null
+                        ? `Subscribe · $${subs.priceUsd}/mo`
+                        : "Subscribe"}
+                    </>
+                  ) : (
+                    "Following"
+                  )}
+                </button>
+
+                {primaryMenuOpen && (following || hasSubscription) && (
+                  <div
+                    role="menu"
+                    // pt-1.5 keeps a hoverable bridge between the button and
+                    // the bubble, so the pointer can cross the gap.
+                    className="absolute right-0 top-full z-[60] pt-1.5"
+                  >
+                    <div className="min-w-[168px] overflow-hidden rounded-xl border border-ink-700 bg-ink-900 shadow-2xl">
+                      {hasSubscription && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setPrimaryMenuOpen(false);
+                            // The sheet is the only cancel path — it opens on
+                            // its manage/cancel view for a live subscriber.
+                            setSubsOpen(true);
+                          }}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12.5px] font-bold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+                        >
+                          <Lock size={12} strokeWidth={2.5} />
+                          Unsubscribe
+                        </button>
+                      )}
+                      {following && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setPrimaryMenuOpen(false);
+                            void toggleFollow();
+                          }}
+                          disabled={followLoading}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12.5px] font-bold text-rose-300 transition-colors hover:bg-rose-500/10 hover:text-rose-200 disabled:opacity-60"
+                        >
+                          <UserMinus size={12} strokeWidth={2.5} />
+                          Unfollow
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>
 
         {/* Name + handle — beneath the staggered avatar (X order). */}
         <div className="mt-3">
-          <h1 className="text-xl font-bold flex items-center gap-2 flex-wrap">
+          <h1 className="text-xl font-bold flex items-center gap-1.5 flex-wrap">
             <span className="truncate">
               {profile.displayName || user.username}
             </span>
             {user.badges && user.badges.length > 0 && (
-              <BadgeRow badges={user.badges} size={24} />
+              // ONE EM of the name beside it (founder 2026-10-06, X's
+              // proportions): text-xl is 20px, and the check glyphs carry
+              // their own padding, so the drawn mark lands on the name's cap
+              // height. It was 24 — a fifth taller than the text it verified.
+              <BadgeRow badges={user.badges} size={20} />
             )}
           </h1>
           <p className="text-ink-400 mt-0.5">@{user.username}</p>
@@ -708,6 +798,12 @@ export function ProfileHeader({
         {profile.bio && (
           <p className="mt-3 text-white whitespace-pre-wrap">{profile.bio}</p>
         )}
+
+        {/* The book — value, the window's move, the chart, total cash, and
+            the 24H/7D/30D tabs. A 1:1 copy of the FOMO widget (founder,
+            2026-10-06): freestanding, no border. Absent portfolio ⇒ absent
+            widget; it never draws a flat line over $0.00. */}
+        {user.portfolio && <ProfilePortfolioBox portfolio={user.portfolio} />}
 
         {/* Promoted communities — x.com-style chips the user features on
             their profile, directly under the bio and above the wallet
@@ -728,14 +824,30 @@ export function ProfileHeader({
           <span className="inline-flex items-center gap-1">
             <CalendarDays size={14} /> Joined {joined}
           </span>
-          {/* Cumulative posts — moved off the metric tile (its slot is now
-              Subscribers) and onto this line as muted text. It reads as a
-              biographical fact next to the join date rather than a call to
-              action, which is what a lifetime total is. */}
-          <span className="text-ink-500 tabular-nums">
-            {user.postCount.toLocaleString()}{" "}
-            {user.postCount === 1 ? "post" : "posts"} fired off
-          </span>
+          {/* How this account trades, beside when it joined (founder, FOMO
+              reference): average holding period and lifetime fills. These
+              replaced the lifetime post total — on a trading profile the
+              number that sizes someone up is how long they hold, not how
+              much they post. The post total still lives on the Posts tab.
+              Null trading ⇒ neither renders; no zeros. */}
+          {user.trading && (
+            <>
+              <span
+                className="inline-flex items-center gap-1 tabular-nums"
+                title="Average time a position is held"
+              >
+                <Clock size={14} />
+                {formatHold(user.trading.avgHoldSeconds)} avg. hold
+              </span>
+              <span
+                className="inline-flex items-center gap-1 tabular-nums"
+                title={`${user.trading.tradeCount.toLocaleString()} lifetime trades`}
+              >
+                <Repeat size={14} />
+                {user.trading.tradeCount.toLocaleString()} trades
+              </span>
+            </>
+          )}
           {profile.websiteUrl && websiteDisplay && (
             <a
               href={profile.websiteUrl}
@@ -748,53 +860,20 @@ export function ProfileHeader({
             </a>
           )}
 
-          {/* RIGHT — exact order, left to right:
-              1. Wallet dropdown
-              2. Hearts (lifetime reactions received)
-              3. Parachute + glowing green points (links to /leaderboard)
+          {/* RIGHT — the parachute + glowing green points (links to
+              /leaderboard), and nothing else.
+
+              GONE from this cluster, both on 2026-10-06: the hearts total
+              (a lifetime reaction count is a social vanity figure on a
+              surface that now leads with the book) and the WALLET dropdown
+              (the shell header already carries the wallet widget, so the
+              chain-logo trigger here was a second door to the same room).
 
               The bell, the chat button and ＋ used to live here. They have
               moved UP to the action row beside the primary button (one
               eye-line) — they are rendered exactly ONCE, up there. Do not
               re-add copies here. */}
           <div className="ml-auto inline-flex items-center gap-2">
-            {(user.walletAddress ||
-              user.bitcoinAddress ||
-              user.ethereumAddress ||
-              user.dogecoinAddress) && (
-              // Wallet dropdown — chain logo trigger that opens a menu
-              // listing every wallet the user has saved. Every row (legacy
-              // Solana, BTC / ETH / DOGE) only appears when populated, so
-              // the gate has to check ALL of them: post-Privy accounts have
-              // walletAddress = null and would otherwise never surface the
-              // BTC/ETH/DOGE addresses they saved in /settings. Each row is
-              // one tap away from copying that chain's address.
-              <WalletMenu
-                walletAddress={user.walletAddress}
-                bitcoinAddress={user.bitcoinAddress}
-                ethereumAddress={user.ethereumAddress}
-                dogecoinAddress={user.dogecoinAddress}
-              />
-            )}
-            {/* Hearts — total reactions this account's posts have received.
-                Sits immediately left of the PTS diamond so the two lifetime
-                engagement totals read as one pair, matching the app-wide
-                ◆ diamonds / ♥ hearts grammar. Static text, not a control:
-                there is nothing to open for a lifetime total. */}
-            <span
-              title={`${user.heartsCount.toLocaleString()} hearts received`}
-              aria-label={`${user.heartsCount.toLocaleString()} hearts received`}
-              className="inline-flex items-center gap-1.5"
-            >
-              <Heart
-                size={15}
-                className="text-rose-400 fill-rose-400/80"
-                aria-hidden
-              />
-              <span className="font-extrabold tabular-nums text-rose-300">
-                {formatCount(user.heartsCount)}
-              </span>
-            </span>
             <Link
               href="/leaderboard"
               title={`${points.toLocaleString()} PTS`}
@@ -840,6 +919,12 @@ export function ProfileHeader({
         {followError && (
           <p role="alert" className="mt-3 text-[12.5px] text-red-400">
             {followError}
+          </p>
+        )}
+        {/* Send refused before it opened — same slot, same grammar. */}
+        {sendError && (
+          <p role="alert" className="mt-3 text-[12.5px] text-red-400">
+            {sendError}
           </p>
         )}
         {/* Subscription status couldn't be read. Say so and offer a retry
@@ -936,6 +1021,22 @@ export function ProfileHeader({
         <PinCommunitiesModal
           open={pinCommunitiesOpen}
           onClose={() => setPinCommunitiesOpen(false)}
+        />
+      )}
+
+      {/* X linking — the consent sheet. The grant itself isn't wired; the
+          sheet says so rather than opening an OAuth flow that can't land. */}
+      <XAuthorizeModal open={xAuthOpen} onClose={() => setXAuthOpen(false)} />
+
+      {/* Send money to this profile — the REAL withdraw flow (same signer,
+          same validation, same review step), pre-addressed to their wallet.
+          Mounted only while open: it opens RPC connections and a balance
+          read of its own. */}
+      {sendOpen && user.walletAddress && (
+        <WithdrawModal
+          onClose={() => setSendOpen(false)}
+          recipient={user.walletAddress}
+          recipientLabel={user.username}
         />
       )}
 

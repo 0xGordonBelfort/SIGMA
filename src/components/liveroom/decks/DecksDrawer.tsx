@@ -144,7 +144,7 @@ const TABS: { id: Tab; label: string; icon: typeof CandlestickChart }[] = [
   { id: "liquidity", label: "Liquidity Pools", icon: Droplet },
   { id: "creator", label: "Creator Tokens", icon: Rocket },
   { id: "presales", label: "Pre-Sales", icon: Ticket },
-  { id: "predictions", label: "Predictions", icon: TrendingUp },
+  { id: "predictions", label: "Thesis Markets", icon: TrendingUp },
 ];
 
 /* ── Fixtures ─────────────────────────────────────────────────────────── */
@@ -2286,7 +2286,7 @@ function ChangePill({ change }: { change: number }) {
    7-segment LCD + state pill (+ live sparkline), then a text stack — title · ⋮,
    $ticker, a hero metric, a 16px creator chip, and the ◆ / ♥ engagement row.
    The four DEX card types (Creator Tokens · Pre-Sales · Liquidity Pools ·
-   Prediction Markets) all speak this grammar; only the accent + hero differ. The
+   Thesis Markets) all speak this grammar; only the accent + hero differ. The
    Diamond Marketplace cards are intentionally NOT part of this — they keep the
    video-tile design finalized separately. */
 

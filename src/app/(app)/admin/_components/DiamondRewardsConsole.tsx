@@ -84,9 +84,9 @@ export function DiamondRewardsConsole() {
 
   return (
     <div className="space-y-4">
-      {/* ── Prediction Markets ── */}
+      {/* ── Thesis Markets ── */}
       <RuleGroup
-        title="Prediction Markets earning diamonds"
+        title="Thesis Markets earning diamonds"
         subtitle={`Default: all ACTIVE markets · base ${baseTradeRate}💎 per $1 traded`}
       >
         {marketRules.length === 0 ? (

@@ -436,6 +436,10 @@ export const DEV_PREVIEW_PROFILE = {
   mutuals: buildMutualFollowers,
   communities: buildProfileCommunities,
   holdings: buildProfileHoldings,
+  portfolio: buildProfilePortfolio,
+  trading: buildProfileTrading,
+  closedPositions: buildProfileClosedPositions,
+  launches: buildProfileLaunches,
 };
 
 /* ─── Follower / following lists ─────────────────────────────────────── */
@@ -734,6 +738,294 @@ function buildProfileHoldings(handle: string): DemoHoldingRow[] {
   });
 }
 
+/* ─── Portfolio + trading metrics ─────────────────────────────────────
+ *
+ * The header's portfolio box (above the pinned communities) and the two
+ * trading figures on the join line. Both are DERIVED FROM
+ * buildProfileHoldings — rule 5, counts agree: the box cannot say $4.1K
+ * while the Holdings tab directly under it adds up to $3.2K. Nothing here
+ * reads a wallet or a fill; the box carries the same amber "Demo data" chip
+ * ProfileHoldings does, and BOTH return null with the flag off, in which
+ * case the header renders neither (no zeros, no empty box).
+ *
+ * Swap point when the trade-history read layer lands: build these from the
+ * same feed that replaces DEMO_HOLDINGS and drop the two `demo*` call sites
+ * in src/app/(app)/profile/[username]/page.tsx.
+ */
+
+/** The three windows the widget's 24H / 7D / 30D tabs switch between. */
+export type PortfolioRange = "24h" | "7d" | "30d";
+
+export interface DemoPortfolioSeries {
+  /** Oldest → newest samples, ending at valueUsd. */
+  points: number[];
+  /** The window's dollar move — points[last] − points[0], exactly. */
+  changeUsd: number;
+}
+
+export interface DemoProfilePortfolio {
+  /** Liquid cash plus the value of every open position. */
+  valueUsd: number;
+  /** Stable balance: money that is not in a position ("Total cash"). */
+  cashUsd: number;
+  /** Everything that is. Not drawn in the widget (FOMO's doesn't show it);
+   *  kept because the Positions tab's own total is the same number. */
+  investedUsd: number;
+  ranges: Record<PortfolioRange, DemoPortfolioSeries>;
+}
+
+/** Sample counts per window — one point an hour, six-hourly, then daily. */
+const RANGE_SAMPLES: Record<PortfolioRange, number> = {
+  "24h": 24,
+  "7d": 28,
+  "30d": 30,
+};
+
+/** Build one window: a walk that ENDS on today's value, having started
+ *  `changeUsd` below it. Deterministic (tunedInFor, never Math.random) —
+ *  this is rendered by a server component and hydrated by a client one. */
+function buildSeries(
+  handle: string,
+  range: PortfolioRange,
+  valueUsd: number,
+  changeUsd: number
+): DemoPortfolioSeries {
+  const n = RANGE_SAMPLES[range];
+  const opened = valueUsd - changeUsd;
+  const points = Array.from({ length: n }, (_, i) => {
+    if (i === 0) return opened;
+    if (i === n - 1) return valueUsd;
+    // The straight line from open to close, plus a wobble that grows with
+    // the window (a month's chart has bigger swings than an afternoon's).
+    const t = i / (n - 1);
+    const amp = range === "24h" ? 0.018 : range === "7d" ? 0.045 : 0.085;
+    const wobble =
+      (tunedInFor(`pv_${handle}_${range}_${i}`, 0, 2_000) / 1_000 - 1) * amp;
+    return Math.max(0, opened + (valueUsd - opened) * t + valueUsd * wobble);
+  });
+  return { points, changeUsd };
+}
+
+function buildProfilePortfolio(handle: string): DemoProfilePortfolio {
+  const h = handle.toLowerCase();
+  const rows = buildProfileHoldings(h);
+  const investedUsd = rows.reduce((s, r) => s + r.valueUsd, 0);
+  // The day's move is each row's OWN 24h percentage converted back into the
+  // dollars it moved: value − value ÷ (1 + pct). Summing the moves (rather
+  // than applying one blended percentage) is what keeps this honest against
+  // the rows the Positions tab lists.
+  const change24hUsd = rows.reduce(
+    (s, r) => s + (r.valueUsd - r.valueUsd / (1 + r.change24h / 100)),
+    0
+  );
+  // Cash is deliberately small — these are trading wallets and the money is
+  // supposed to read as deployed. $18–$940, to the cent.
+  const cashUsd = tunedInFor(`cash_${h}`, 1_800, 94_000) / 100;
+  const valueUsd = investedUsd + cashUsd;
+  // The longer windows are their own figures, not the day's extrapolated:
+  // a RETURN on where the book opened (−18%…+52% over a week, −34%…+140% over
+  // a month, off the handle hash), converted back into dollars. Stated as a
+  // return rather than as a fraction of TODAY's value on purpose: "+140% of
+  // today" would put the opening balance below zero, and a portfolio that was
+  // never worth less than nothing must never draw a chart that says it was.
+  const r7 = tunedInFor(`p7_${h}`, 0, 700) / 1_000 - 0.18;
+  const r30 = tunedInFor(`p30_${h}`, 0, 1_740) / 1_000 - 0.34;
+  const change7dUsd = valueUsd - valueUsd / (1 + r7);
+  const change30dUsd = valueUsd - valueUsd / (1 + r30);
+  return {
+    valueUsd,
+    cashUsd,
+    investedUsd,
+    ranges: {
+      "24h": buildSeries(h, "24h", valueUsd, change24hUsd),
+      "7d": buildSeries(h, "7d", valueUsd, change7dUsd),
+      "30d": buildSeries(h, "30d", valueUsd, change30dUsd),
+    },
+  };
+}
+
+export function demoProfilePortfolio(
+  handle: string
+): DemoProfilePortfolio | null {
+  return DEMO_MODE ? buildProfilePortfolio(handle) : null;
+}
+
+/* ─── Closed positions (the Holdings archive) + launches ──────────────
+ *
+ * The Holdings tab is the ARCHIVE — open positions AND closed ones (founder
+ * 2026-10-06) — while the Positions tab is the live book alone. The open
+ * rows are buildProfileHoldings above; these are the closed half.
+ *
+ * Rule 2 still holds: the closed rows are drawn from the SAME
+ * FAKE_SIGMA_LAUNCHES cast, and deliberately from the tickers the open book
+ * does NOT hold, so no token is listed as open and closed at once.
+ */
+export interface DemoClosedPositionRow {
+  mint: string;
+  ticker: string;
+  name: string;
+  emoji: string;
+  /** Realized dollars — what the position actually returned. */
+  pnlUsd: number;
+  /** The same, as a percent of what it cost. */
+  pnlPct: number;
+  /** "6d ago" — a static bucket, never Date.now() (rule 3). */
+  closedAgo: string;
+  href: string;
+}
+
+export function demoProfileClosedPositions(
+  handle: string
+): DemoClosedPositionRow[] {
+  return DEMO_MODE ? buildProfileClosedPositions(handle) : [];
+}
+
+function buildProfileClosedPositions(handle: string): DemoClosedPositionRow[] {
+  const h = handle.toLowerCase();
+  const open = new Set(HOLDING_TICKERS);
+  return FAKE_SIGMA_LAUNCHES.filter((l) => !open.has(l.ticker))
+    .slice(0, 4)
+    .map((l, i) => {
+      // A closed book is mostly winners with a loser in it. The MIX is
+      // positional, not hashed: one band wide enough to span both signs
+      // leaves the mix to the hash, and for any given handle the four draws
+      // happily land all red or all green. Every third row is the loser, so
+      // every handle's archive reads like a history.
+      const key = `cl_${h}_${l.ticker}`;
+      const pct =
+        i % 3 === 1
+          ? -(tunedInFor(key, 120, 680) / 10)
+          : tunedInFor(key, 180, 2_600) / 10;
+      const cost = tunedInFor(`cost_${h}_${l.ticker}`, 180, 4_200);
+      return {
+        mint: l.mint,
+        ticker: l.ticker,
+        name: l.name,
+        emoji: l.emoji,
+        pnlUsd: Math.round(cost * (pct / 100) * 100) / 100,
+        pnlPct: Math.round(pct * 10) / 10,
+        closedAgo: `${2 + i * 5}d ago`,
+        href: `/trade-view-v2/${encodeURIComponent(l.mint)}`,
+      };
+    });
+}
+
+/* ─── Launches ────────────────────────────────────────────────────────
+ *
+ * What this account has put through the launchpad. NOT hashed from the
+ * handle: FAKE_SIGMA_LAUNCHES already records a `creator` per token, so a
+ * launch appears on exactly the profile that launched it and on no other.
+ * Most handles therefore have NONE, which is correct — the tab says so
+ * rather than inventing a launch for everybody.
+ */
+export interface DemoLaunchRow {
+  mint: string;
+  ticker: string;
+  name: string;
+  emoji: string;
+  phase: "presale" | "live" | "graduated";
+  priceUsd: number;
+  marketCapUsd: number;
+  change24h: number;
+  holders: number;
+  href: string;
+}
+
+export function demoProfileLaunches(handle: string): DemoLaunchRow[] {
+  return DEMO_MODE ? buildProfileLaunches(handle) : [];
+}
+
+function buildProfileLaunches(handle: string): DemoLaunchRow[] {
+  const h = handle.toLowerCase();
+  return FAKE_SIGMA_LAUNCHES.filter(
+    (l) => l.creator.toLowerCase() === h
+  ).map((l) => ({
+    mint: l.mint,
+    ticker: l.ticker,
+    name: l.name,
+    emoji: l.emoji,
+    phase: l.phase as "presale" | "live" | "graduated",
+    priceUsd: l.priceUsd,
+    marketCapUsd: l.marketCapUsd,
+    change24h: l.change24h,
+    holders: l.holders,
+    href: `/trade-view-v2/${encodeURIComponent(l.mint)}`,
+  }));
+}
+
+export interface DemoProfileTrading {
+  /** Average holding period in SECONDS — the header formats it ("3d 23h"). */
+  avgHoldSeconds: number;
+  /** Lifetime fills, both sides. */
+  tradeCount: number;
+}
+
+function buildProfileTrading(handle: string): DemoProfileTrading {
+  const h = handle.toLowerCase();
+  // 4 hours → 11 days: a scalper's average hold and a swing trader's both
+  // have to be expressible, and the header's formatter prints days+hours or
+  // hours+minutes depending on where in that band the number lands.
+  const avgHoldSeconds = tunedInFor(`hold_secs_${h}`, 4 * 3_600, 11 * 86_400);
+  const tradeCount = tunedInFor(`trades_${h}`, 36, 2_400);
+  return { avgHoldSeconds, tradeCount };
+}
+
+export function demoProfileTrading(handle: string): DemoProfileTrading | null {
+  return DEMO_MODE ? buildProfileTrading(handle) : null;
+}
+
+/* ─── The swap tape (the profile dock) ────────────────────────────────
+ *
+ * What the dock shows beside a profile: that account's swaps, newest first.
+ * The real source answers for the SESSION only, so every profile that is not
+ * the viewer's own falls back here under the panel's amber banner.
+ *
+ * UNGATED by DEMO_MODE, deliberately and unlike every other export in this
+ * file: the dock column must never be a dead panel, which is the whole point
+ * of it defaulting to swaps. The panel says "sample tape" on its face
+ * whenever these rows are what it drew. Rule 2 still holds — the tickers are
+ * FAKE_SIGMA_LAUNCHES rows, never an invented eleventh token.
+ */
+export interface DemoSwapRow {
+  id: string;
+  ticker: string;
+  emoji: string;
+  side: "buy" | "sell";
+  amountUsd: number;
+  /** "4h" / "1d" — a static bucket, never computed from the clock (rule 3). */
+  ago: string;
+}
+
+/** The handle the dev replica renders. Exported so the dock can answer for
+ *  the same profile the replica is showing without importing the replica. */
+export const DEV_PREVIEW_HANDLE = "tobimakes";
+
+const SWAP_AGES = [
+  "1h", "4h", "4h", "9h", "10h", "10h", "10h", "14h",
+  "1d", "1d", "1d", "2d", "2d", "3d", "3d", "4d", "5d", "6d",
+];
+
+export function demoSwapTape(handle: string): DemoSwapRow[] {
+  const h = handle.toLowerCase();
+  const pool = FAKE_SIGMA_LAUNCHES;
+  return SWAP_AGES.map((ago, i) => {
+    const l = pool[(tunedInFor(`swt_${h}_${i}`, 0, 997) + i) % pool.length];
+    // Sells are the minority on a tape that is mostly accumulation, and the
+    // side comes off the same hash as the size so a row is stable.
+    const seed = tunedInFor(`swd_${h}_${i}`, 0, 1_000);
+    return {
+      id: `${h}-swap-${i}`,
+      ticker: l.ticker,
+      emoji: l.emoji,
+      side: seed % 10 < 4 ? ("sell" as const) : ("buy" as const),
+      // $49 → $92,900, the spread a real tape has between a top-up and a
+      // position being opened.
+      amountUsd: Math.round(tunedInFor(`swa_${h}_${i}`, 4_900, 9_290_000)) / 100,
+      ago,
+    };
+  });
+}
+
 /* ─── Posts / Replies / Media ────────────────────────────────────────── */
 
 /** The author shape PostCard renders a byline from. */
@@ -836,7 +1128,7 @@ const SCRIPTS: Record<string, DemoScript> = {
       "Tuesday night office hours, live in a Σ space. Pitch me. Ten minutes each, no deck required, and I'll tell you honestly if I'd write the check.",
       "The best pitch I heard this month was 90 seconds long and had no slides. She just opened the product and used it.",
       "Scout note: a founder who can hold a live room for an hour will not have a distribution problem. That's most of the job.",
-      "Prediction markets are quietly the most interesting thing on this platform. You can price a narrative before the token exists.",
+      "Thesis markets are quietly the most interesting thing on this platform. You can price a narrative before the token exists.",
       "If you pitched me in the last three weeks and I haven't replied, ping me again. That's not a rejection, that's my inbox.",
     ],
     replies: [

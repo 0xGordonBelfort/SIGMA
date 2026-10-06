@@ -1,0 +1,264 @@
+"use client";
+
+// SwapsModule — the DEFAULT dock on profiles and on For You (founder
+// 2026-10-06): swaps, newest at the top.
+//
+// WHOSE swaps is the pathname's business. On /profile/<handle> it is that
+// account — your own trade history when the profile is yours. Anywhere else
+// the dock has no subject but the viewer, so on the feed it is the signed-in
+// account's own tape.
+//
+// SHAPE (FOMO's "All swaps" panel, 1:1): ONE FLAT DARKER TONE, no bubbles,
+// no rules, no rank numbers — four columns of data running down the whole
+// column, and the rows are the panel. Nothing inside a row carries a fill of
+// its own: the token art has no tile, and the action is coloured TEXT rather
+// than a chip. Every row shares ONE column template with the header, so the
+// four columns line up down the list instead of each row sizing its own.
+//
+// "Swaps" is the view name in the panel's top-left dropdown (DockStation
+// renders it) — the default, with the other dock views switchable from the
+// same menu. The only control in the panel body is the BUYS / SELLS toggle
+// in the top right: all swaps is the resting state, no pill lit, and tapping
+// the lit pill returns to it.
+//
+// DATA, and which of the two it is said plainly:
+//
+//   1. REAL — GET /api/portfolio/activity, the signed-in account's indexed
+//      buys and sells, most recent first. That route resolves its subject
+//      from the SESSION (lib/portfolio/owners.ts), never from a parameter,
+//      so it can only ever answer for the viewer — which is why it is called
+//      only when the profile being viewed IS the viewer's.
+//   2. SAMPLE — a deterministic per-handle tape, for every OTHER profile and
+//      whenever the real call is empty or unreachable. It carried an amber
+//      "sample tape" banner until 2026-10-06; the founder cut it as noise, so
+//      the fallback is now silent and the panel reads the same either way.
+//      There is no route that reads another account's swaps yet; when one
+//      lands, swap the fetch and delete branch 2.
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
+import { cn } from "@/lib/utils";
+import { useDockStripControls } from "@/components/dock/DockStripControlsContext";
+import { DEV_PREVIEW_HANDLE, demoSwapTape, type DemoSwapRow } from "@/lib/profile-demo";
+
+/** Which side the panel is filtered to. `null` = all swaps, the default. */
+type SideFilter = "buy" | "sell" | null;
+
+/** Shape of the rows GET /api/portfolio/activity returns (ActivityVM). */
+interface ActivityApiRow {
+  id: string;
+  kind: string;
+  ticker: string;
+  amountLabel?: string | null;
+  valueUsd?: number | null;
+  at: string;
+}
+
+const MAX_ROWS = 40;
+
+/** THE column template, shared by the header and every row so the four
+ *  columns line up down the whole list. Token takes what is left, which puts
+ *  Action around the middle of a 520px dock column; Amount and Time are
+ *  fixed-width and right-aligned beside it. */
+const COLS =
+  "grid grid-cols-[minmax(0,1fr)_68px_104px_40px] items-center gap-x-3";
+
+/** Whose swaps this column is about. A profile names its account; every
+ *  other dock page (For You) means the viewer themselves. */
+type Subject =
+  | { kind: "profile"; handle: string }
+  | { kind: "self" };
+
+function subjectFromPath(
+  pathname: string,
+  previewView: string | null
+): Subject {
+  const m = /^\/profile\/([^/]+)/.exec(pathname);
+  if (m) {
+    return { kind: "profile", handle: decodeURIComponent(m[1]).toLowerCase() };
+  }
+  // The dev replica renders the real profile at its own path (404s in prod).
+  if (pathname === "/preview" && previewView === "profile") {
+    return { kind: "profile", handle: DEV_PREVIEW_HANDLE };
+  }
+  return { kind: "self" };
+}
+
+function usd(n: number): string {
+  return `$${n.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function SwapsModule() {
+  const pathname = usePathname() ?? "";
+  const previewView = useSearchParams()?.get("view") ?? null;
+  const subject = subjectFromPath(pathname, previewView);
+  const subjectKey =
+    subject.kind === "profile" ? `profile:${subject.handle}` : "self";
+
+  const [rows, setRows] = useState<DemoSwapRow[] | null>(null);
+  const [side, setSide] = useState<SideFilter>(null);
+
+  const load = useCallback(
+    async (alive: () => boolean) => {
+      const subj = subjectKey.startsWith("profile:")
+        ? subjectKey.slice("profile:".length)
+        : null;
+      const fallback = (seed: string) => {
+        if (!alive()) return;
+        setRows(demoSwapTape(seed));
+      };
+      try {
+        // The activity route resolves its subject from the SESSION, never
+        // from a parameter — so it is the right answer for the viewer's own
+        // tape (the feed, and their own profile) and the wrong one for
+        // anybody else's profile. Ask who the viewer is before trusting it.
+        const meRes = await fetch("/api/me");
+        if (!meRes.ok) return fallback(subj ?? "sigma");
+        const me = (await meRes.json()) as { user?: { username?: string } };
+        const viewer = (me.user?.username ?? "").toLowerCase();
+        // A profile that is not the viewer's has no route to read yet.
+        if (subj !== null && subj !== viewer) return fallback(subj);
+
+        const res = await fetch("/api/portfolio/activity");
+        if (!res.ok) return fallback(subj ?? (viewer || "sigma"));
+        const json = (await res.json()) as { activity?: ActivityApiRow[] };
+        const live: DemoSwapRow[] = (json.activity ?? [])
+          .filter((a) => a.kind === "buy" || a.kind === "sell")
+          .slice(0, MAX_ROWS)
+          .map((a) => ({
+            id: a.id,
+            ticker: a.ticker,
+            emoji: "",
+            side: a.kind === "buy" ? "buy" : "sell",
+            amountUsd: a.valueUsd ?? 0,
+            ago: a.at,
+          }));
+        if (!alive()) return;
+        if (live.length === 0) return fallback(subj ?? (viewer || "sigma"));
+        setRows(live);
+      } catch {
+        fallback(subj ?? "sigma");
+      }
+    },
+    [subjectKey]
+  );
+
+  useEffect(() => {
+    let on = true;
+    void load(() => on);
+    return () => {
+      on = false;
+    };
+  }, [load]);
+
+  const shown = useMemo(
+    () => (rows ?? []).filter((r) => (side ? r.side === side : true)),
+    [rows, side]
+  );
+
+  // BUYS / SELLS lives in the DOCK STRIP, on the view name's eye line and
+  // just to its right (founder 2026-10-06) — not in the panel. The module
+  // owns the state; the dock owns the line it is drawn on.
+  const setStripControls = useDockStripControls();
+  useEffect(() => {
+    setStripControls(
+      <div className="flex items-center gap-1.5">
+        {(["buy", "sell"] as const).map((s) => (
+          <button
+            key={s}
+            type="button"
+            onClick={() => setSide((cur) => (cur === s ? null : s))}
+            aria-pressed={side === s}
+            className={cn(
+              "rounded-md border px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide transition-colors",
+              side === s
+                ? "border-green-400/40 bg-green-400/10 text-green-300"
+                : "border-transparent text-ink-400 hover:border-white/10 hover:text-ink-200"
+            )}
+          >
+            {s === "buy" ? "Buys" : "Sells"}
+          </button>
+        ))}
+      </div>
+    );
+    return () => setStripControls(null);
+  }, [setStripControls, side]);
+
+  if (rows === null) {
+    return (
+      <div className="space-y-2 bg-ink-950/70 px-4 py-3 animate-pulse" aria-hidden>
+        {Array.from({ length: 8 }).map((_, i) => (
+          <div key={i} className="flex items-center gap-3">
+            <div className="h-2.5 w-20 rounded-full bg-ink-800" />
+            <div className="ml-auto h-2.5 w-16 rounded-full bg-ink-800" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    // ONE flat darker tone, and it IS the surface: the dock renders this
+    // view plateless (plate:false in the registry), so there is no border,
+    // no rounded box and no backdrop between these rows and the column —
+    // the tape sits flush. The two-tone look is gone with the per-element
+    // fills (a tile behind the art, a chip behind the action).
+    <div data-testid="dock-swaps-module" className="bg-ink-950/70 pt-2">
+      {/* Column header, then the tape. ONE template (COLS) for the header
+          and every row — a per-row grid let each row size its own columns,
+          which is what made Action / Amount / Time drift. Nothing is drawn
+          between rows. */}
+      <div
+        className={cn(
+          COLS,
+          "px-4 pb-1 text-[10.5px] font-semibold uppercase tracking-wide text-ink-500"
+        )}
+      >
+        <span>Token</span>
+        <span>Action</span>
+        <span className="text-right">Amount</span>
+        <span className="text-right">Time</span>
+      </div>
+
+      {shown.length === 0 ? (
+        <div className="px-4 py-10 text-center text-[12px] text-ink-400">
+          No {side === "buy" ? "buys" : "sells"} on this account.
+        </div>
+      ) : (
+        <div className="pb-2">
+          {shown.map((r) => (
+            <div key={r.id} className={cn(COLS, "px-4 py-[7px]")}>
+              <span className="flex min-w-0 items-center gap-2">
+                {/* No tile, no ring — the art sits on the same flat tone as
+                    everything else in the panel. */}
+                <span className="w-5 shrink-0 text-center text-[14px] leading-none">
+                  {r.emoji || r.ticker.slice(0, 1)}
+                </span>
+                <span className="truncate text-[12.5px] font-bold text-white">
+                  {r.ticker}
+                </span>
+              </span>
+              <span
+                className={cn(
+                  "text-[11px] font-extrabold uppercase tracking-wide",
+                  r.side === "buy" ? "text-green-400" : "text-rose-400"
+                )}
+              >
+                {r.side}
+              </span>
+              <span className="text-right text-[12.5px] font-bold tabular-nums text-white">
+                {usd(r.amountUsd)}
+              </span>
+              <span className="text-right text-[11.5px] tabular-nums text-ink-400">
+                {r.ago}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

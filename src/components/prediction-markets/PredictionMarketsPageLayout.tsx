@@ -359,7 +359,7 @@ export function PredictionMarketsPageLayout({
       // cross-subject-leak rule).
       <DockTakeoverFrame
         key={`market-${dockSemiMarket.id}`}
-        label="Prediction market"
+        label="Thesis market"
         bare
         seamless
         onClose={() => setDockSemiId(null)}
@@ -755,8 +755,8 @@ export function PredictionMarketsPageLayout({
       {modalSemiMarket && (
         <TakeoverModalShell
           icon={<TrendingUp size={14} />}
-          title="Prediction market"
-          ariaLabel="Prediction market ticket"
+          title="Thesis market"
+          ariaLabel="Thesis market ticket"
           onClose={() => setModalSemiId(null)}
         >
           <DockMarketSemiRedesign
@@ -797,7 +797,7 @@ function PageChrome({
     <div className="sticky top-14 lg:top-0 z-20 -mx-4 border-b border-ink-700/60 bg-ink-800 px-4 pb-3 pt-3">
       <div className="mb-2.5 flex items-center justify-between">
         <h1 className="text-[15px] font-extrabold tracking-tight text-white inline-flex items-center gap-2">
-          Predictions
+          Thesis Markets
           {hasPaperMarkets && <PaperBadge label="Paper trading" />}
         </h1>
       </div>

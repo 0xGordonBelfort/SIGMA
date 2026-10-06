@@ -320,32 +320,32 @@ export const POINTS_PLAYBOOK: { action: string; value: number; description: stri
   // core social actions so the parlor playbook reads
   // "post stuff → react → recruit → ALSO earn on predictions".
   {
-    action: "Heart a prediction market",
+    action: "Heart a thesis market",
     value: POINTS.PREDICTION_HEART,
     description: "Drop a quick like on any market",
   },
   {
-    action: "Reply on a prediction market",
+    action: "Reply on a thesis market",
     value: POINTS.PREDICTION_REPLY,
     description: "Add commentary to the market chat",
   },
   {
-    action: "Repost a prediction market",
+    action: "Repost a thesis market",
     value: POINTS.PREDICTION_REPOST,
     description: "Share a market to your timeline",
   },
   {
-    action: "Quote a prediction market",
+    action: "Quote a thesis market",
     value: POINTS.PREDICTION_QUOTE,
     description: "Share with your own take",
   },
   {
-    action: "Bookmark a prediction market",
+    action: "Bookmark a thesis market",
     value: POINTS.PREDICTION_BOOKMARK,
     description: "Save for later",
   },
   {
-    action: "Share a prediction market",
+    action: "Share a thesis market",
     value: POINTS.PREDICTION_SHARE,
     description: "Send the market outside Sigma",
   },

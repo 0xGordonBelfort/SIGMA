@@ -167,7 +167,7 @@ export const TRENDING_CATEGORIES: TrendingCategoryMeta[] = [
     // Predictions — a separate (non-token) surface; selecting it jumps to the
     // Predictions tab (handled by the dropdown's onChange in the parent).
     id: "predictions",
-    label: "Predictions",
+    label: "Thesis Markets",
     icon: Sparkles,
     accent: {
       text: "text-violet-300",

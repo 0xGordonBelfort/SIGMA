@@ -30,8 +30,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
+  Check,
+  ChevronDown,
   Coins,
   Compass,
+  Globe,
   Loader2,
   Play,
   RotateCw,
@@ -54,6 +57,8 @@ import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { useNavDrawer } from "@/components/nav/NavDrawerContext";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
+import { ThesisMarketsPanel } from "@/components/feed/ThesisMarketsPanel";
+import { ThesisMarketGlyph } from "@/components/icons/ThesisMarketGlyph";
 import type { TerminalColumns } from "@/lib/terminal/useTerminalColumns";
 // Round 32 (item 7): the r30 slot registration (trending dropdown + gold Σ)
 // moved to the SHELL as defaults — no per-page top-bar wiring here anymore.
@@ -116,7 +121,23 @@ import { DEMO_MODE } from "@/lib/demoMode";
 import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 20;
-type Tab = "foryou" | "following" | "creators";
+/** The three SURFACES this page switches between (founder 2026-10-06):
+ *
+ *    Trenches        — "creators", the center docking station. FIRST, and
+ *                      the default: the tokens are what the page is for.
+ *    Feed            — one tab, two modes. "foryou" is the GLOBAL feed and
+ *                      the mode it opens on; "following" is the same column
+ *                      cut to accounts you follow, reached from the small
+ *                      arrow on the tab itself.
+ *    Thesis Markets  — the open markets, in the feed column.
+ *
+ *  The member names are the OLD ones on purpose: every fetch, cursor, seed
+ *  and empty-state below is keyed to them, and renaming the union would have
+ *  touched a hundred lines that have nothing to do with the relabel. */
+type Tab = "creators" | "foryou" | "following" | "thesis";
+
+/** The Feed tab owns two of those members. */
+const FEED_TABS: Tab[] = ["foryou", "following"];
 
 /** Client mirror of the server's ForYouFeedItem union
  *  (src/lib/feed/scoring.ts) — `post` is widened to PostCardData so
@@ -364,7 +385,11 @@ export function FeedTabs({
   railColumns?: TerminalColumns;
 }) {
   const drawer = useNavDrawer();
-  const [tab, setTab] = useState<Tab>("foryou");
+  // Trenches opens the page (founder 2026-10-06).
+  const [tab, setTab] = useState<Tab>("creators");
+  /** The Feed tab's own menu (Global ⇄ Following). */
+  const [feedMenuOpen, setFeedMenuOpen] = useState(false);
+  const onFeed = FEED_TABS.includes(tab);
 
   // Round 32 (item 7): the r30 per-page slot registration is GONE — the
   // trending dropdown + gold Σ boost are SHELL DEFAULTS now (TopBarContext
@@ -593,7 +618,7 @@ export function FeedTabs({
     let startY = 0;
     let dx = 0;
     let dy = 0;
-    const order: Tab[] = ["foryou", "following", "creators"];
+    const order: Tab[] = ["creators", "foryou", "thesis"];
     function onStart(e: TouchEvent) {
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
@@ -672,24 +697,27 @@ export function FeedTabs({
         </button>
         <div className="flex-1 grid grid-cols-3 gap-1.5 px-2 py-1.5">
           <TabButton
-            active={tab === "foryou"}
-            onClick={() => setTab("foryou")}
-            icon={<Sparkles size={13} />}
-            label="For you"
-            dense
-          />
-          <TabButton
-            active={tab === "following"}
-            onClick={() => setTab("following")}
-            icon={<UserCheck size={13} />}
-            label="Following"
-            dense
-          />
-          <TabButton
             active={tab === "creators"}
             onClick={() => setTab("creators")}
             icon={<Coins size={13} />}
-            label="Tokens"
+            label="Trenches"
+            dense
+          />
+          <FeedTabButton
+            active={onFeed}
+            mode={tab === "following" ? "following" : "global"}
+            open={feedMenuOpen}
+            onOpenChange={setFeedMenuOpen}
+            onPick={(m: FeedMode) =>
+              setTab(m === "following" ? "following" : "foryou")
+            }
+            dense
+          />
+          <TabButton
+            active={tab === "thesis"}
+            onClick={() => setTab("thesis")}
+            icon={<ThesisMarketGlyph size={13} />}
+            label="Thesis"
             dense
           />
         </div>
@@ -702,22 +730,25 @@ export function FeedTabs({
           feed surfaces in place. */}
       <div className="hidden lg:grid grid-cols-3 gap-2 px-4 py-2 border-b border-ink-600 -mx-4 lg:shrink-0">
         <TabButton
-          active={tab === "foryou"}
-          onClick={() => setTab("foryou")}
-          icon={<Sparkles size={14} />}
-          label="For you"
-        />
-        <TabButton
-          active={tab === "following"}
-          onClick={() => setTab("following")}
-          icon={<UserCheck size={14} />}
-          label="Following"
-        />
-        <TabButton
           active={tab === "creators"}
           onClick={() => setTab("creators")}
           icon={<Coins size={14} />}
-          label="Live Tokens"
+          label="Trenches"
+        />
+        <FeedTabButton
+          active={onFeed}
+          mode={tab === "following" ? "following" : "global"}
+          open={feedMenuOpen}
+          onOpenChange={setFeedMenuOpen}
+          onPick={(m: FeedMode) =>
+            setTab(m === "following" ? "following" : "foryou")
+          }
+        />
+        <TabButton
+          active={tab === "thesis"}
+          onClick={() => setTab("thesis")}
+          icon={<ThesisMarketGlyph size={14} />}
+          label="Thesis Markets"
         />
       </div>
 
@@ -769,7 +800,10 @@ export function FeedTabs({
         className="lg:relative lg:flex-1 lg:min-h-0 lg:overflow-y-auto no-scrollbar"
         style={{ scrollbarWidth: "none" }}
       >
-      {tab === "creators" ? (
+      {tab === "thesis" ? (
+        // ── THESIS MARKETS ── the open markets, in the feed column.
+        <ThesisMarketsPanel />
+      ) : tab === "creators" ? (
         // ── LIVE TOKENS TAB — THE CENTER DOCKING STATION ──
         // Founder 2026-08-27. This tab used to be the square cue-card
         // grid (<CreatorTokenTimelineList layout="grid" />); it is now a
@@ -1225,6 +1259,146 @@ export function FullMainBleed({ children }: { children: React.ReactNode }) {
  *    · the underline pill, green-400, inside the bottom edge
  *  Inactive tiles stay recessed (bg-ink-950, ink-400 text), so the three
  *  tiles never read as identical. */
+/** Which cut of the feed the Feed tab is showing. */
+type FeedMode = "global" | "following";
+
+/** The FEED tab: one button, two modes, and the arrow that switches them
+ *  (founder 2026-10-06). Clicking the tab body selects the tab in its
+ *  CURRENT mode; clicking the arrow opens the pair. Deliberately the same
+ *  tile chrome as its neighbours — it is a tab that happens to carry a
+ *  menu, not a dropdown pretending to be a tab. */
+function FeedTabButton({
+  active,
+  mode,
+  open,
+  onOpenChange,
+  onPick,
+  dense = false,
+}: {
+  active: boolean;
+  mode: FeedMode;
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  onPick: (mode: FeedMode) => void;
+  dense?: boolean;
+}) {
+  const label = mode === "following" ? "Feed · Following" : "Feed · Global";
+  return (
+    <div className="relative">
+      <div
+        className={cn(
+          "group relative flex w-full items-center justify-center gap-1 rounded-xl border text-center transition-all duration-150 ease-out",
+          dense ? "h-full px-1" : "h-11 px-2",
+          active
+            ? "-translate-y-px border-green-400/70 bg-ink-800 shadow-[0_0_14px_-3px_rgba(74,222,128,0.55)]"
+            : "border-ink-700/70 bg-ink-950 hover:-translate-y-px hover:border-green-400/40 hover:bg-ink-800"
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => onPick(mode)}
+          aria-pressed={active}
+          title={label}
+          className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 focus-visible:outline-none"
+        >
+          <span
+            aria-hidden
+            className={cn(
+              "shrink-0 transition-colors",
+              active ? "text-green-400" : "text-ink-500 group-hover:text-green-300"
+            )}
+          >
+            {mode === "following" ? (
+              <UserCheck size={dense ? 13 : 14} />
+            ) : (
+              <Globe size={dense ? 13 : 14} />
+            )}
+          </span>
+          <span
+            className={cn(
+              "truncate transition-colors",
+              dense ? "text-[11px]" : "text-[13px]",
+              active
+                ? "font-extrabold text-white"
+                : "font-bold text-ink-400 group-hover:text-ink-200"
+            )}
+          >
+            Feed
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpenChange(!open)}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label="Switch feed between global and following"
+          title="Global or Following"
+          className={cn(
+            "shrink-0 rounded-md p-0.5 transition-colors focus-visible:outline-none",
+            active ? "text-ink-300 hover:text-white" : "text-ink-500 hover:text-ink-200"
+          )}
+        >
+          <ChevronDown
+            size={dense ? 12 : 13}
+            className={cn("transition-transform", open && "rotate-180")}
+          />
+        </button>
+      </div>
+
+      {open && (
+        <>
+          <button
+            type="button"
+            aria-label="Close feed menu"
+            onClick={() => onOpenChange(false)}
+            className="fixed inset-0 z-[90] cursor-default"
+          />
+          <div
+            role="menu"
+            className="absolute left-0 top-full z-[100] mt-1.5 w-44 overflow-hidden rounded-xl border border-ink-700 bg-ink-900 shadow-2xl"
+          >
+            {(
+              [
+                { id: "global" as const, label: "Global", icon: <Globe size={12} /> },
+                {
+                  id: "following" as const,
+                  label: "Following",
+                  icon: <UserCheck size={12} />,
+                },
+              ]
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active && mode === m.id}
+                onClick={() => {
+                  onPick(m.id);
+                  onOpenChange(false);
+                }}
+                className={cn(
+                  "flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] font-bold transition-colors",
+                  active && mode === m.id
+                    ? "bg-white/[0.06] text-white"
+                    : "text-ink-300 hover:bg-white/[0.04] hover:text-white"
+                )}
+              >
+                <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-green-400">
+                  {m.icon}
+                </span>
+                {m.label}
+                {active && mode === m.id && (
+                  <Check className="ml-auto h-3.5 w-3.5 shrink-0 text-green-400" />
+                )}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function TabButton({
   active,
   onClick,

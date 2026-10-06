@@ -29,7 +29,7 @@ export function MarketsView({ items }: { items: MarketCueCardVM[] }) {
   return (
     <div className="relative mx-auto max-w-[1440px]">
       <CueCardPageChrome
-        title="Prediction Markets"
+        title="Thesis Markets"
         subtitle="Open YES/NO markets on the locked cue-card grid — the odds LCD wears the winning side's color."
       />
 

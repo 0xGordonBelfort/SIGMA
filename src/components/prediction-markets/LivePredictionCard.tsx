@@ -473,7 +473,7 @@ export function LivePredictionCard({
           dense ? "gap-1.5 p-2" : "gap-2.5 p-2.5",
           pinned && "ring-2 ring-blue-400/55"
         )}
-        aria-label={`Prediction market: ${market.question}.`}
+        aria-label={`Thesis market: ${market.question}.`}
       >
         {/* IMAGE — inset rounded banner, stands on its own. Fixed
             height (not aspect-square) so it stays reasonable in BOTH the
@@ -739,7 +739,7 @@ export function LivePredictionCard({
         // carry the focus affordance for keyboard users.
         pinned && "ring-2 ring-blue-400/55"
       )}
-      aria-label={`Prediction market: ${market.question}. Tap to ${
+      aria-label={`Thesis market: ${market.question}. Tap to ${
         pinned ? "unpin" : "pin"
       } to the live room.`}
     >

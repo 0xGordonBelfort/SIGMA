@@ -45,7 +45,7 @@ const SURFACES: Surface[] = [
     blurb: "Launchpad bonding-curve composer (FAIR_LAUNCH). Full form; submit needs a connected Sigma wallet." },
   { key: "presale", label: "Create Presale", group: "Asked for", mode: "mounted",
     blurb: "The same composer in PUMP_MAX mode — presale is a kind, not a separate surface." },
-  { key: "prediction", label: "Create Prediction Market", group: "Asked for", mode: "mounted",
+  { key: "prediction", label: "Create Thesis Market", group: "Asked for", mode: "mounted",
     blurb: "On-chain parimutuel escrow composer. This is the path a real user's create reaches." },
   { key: "collection", label: "Create NFT Collection", group: "Asked for", mode: "mounted",
     blurb: "NEW. Writes a real Collection row via POST /api/collections. On-chain leg is flag-gated and off." },

@@ -5,26 +5,38 @@
 // the content list; the dev replica passes `onSelect` instead and the
 // tiles render as buttons switching client state.
 //
-// Round 37 (item 3): the set is Posts · Replies · Media · Call Outs ·
-// Holdings — Media merges the old Videos+Photos filters, Call Outs
-// lists the user's callout record (the Callout model), Holdings shows
-// the wallet's token holdings. Highlights retired from the row.
+// Founder 2026-10-06: the set is Positions · Call Outs · Posts ·
+// Holdings · Launches. Replies and Media are RETIRED — this is a
+// trader's profile, and a reply filter was shelf space the book needed.
+//
+//   • Positions  LEADS, and is the default: the live book is what a
+//                visitor actually wants off a trader's profile.
+//   • Call Outs  conviction markets (money behind a thesis) AND calls on
+//                other people's trades — every callout carries one. Also
+//                the diamond-points earner feeding the vault scan.
+//   • Posts      the timeline, pinned post included.
+//   • Holdings   the archive: open AND closed positions.
+//   • Launches   what this account has put through the launchpad.
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 
 export type ProfileTab =
-  | "posts"
-  | "replies"
-  | "media"
+  | "positions"
   | "callouts"
-  | "holdings";
+  | "posts"
+  | "holdings"
+  | "launches";
+
+/** The default tab — the one a bare /profile/<handle> URL lands on, and the
+ *  one whose Link carries no ?tab= param. */
+export const DEFAULT_PROFILE_TAB: ProfileTab = "positions";
 
 const TABS: { id: ProfileTab; label: string }[] = [
-  { id: "posts", label: "Posts" },
-  { id: "replies", label: "Replies" },
-  { id: "media", label: "Media" },
+  { id: "positions", label: "Positions" },
   { id: "callouts", label: "Call Outs" },
+  { id: "posts", label: "Posts" },
   { id: "holdings", label: "Holdings" },
+  { id: "launches", label: "Launches" },
 ];
 
 export function ProfileTabs({
@@ -71,7 +83,9 @@ export function ProfileTabs({
         ) : (
           <Link
             key={t.id}
-            href={`/profile/${username}${t.id === "posts" ? "" : `?tab=${t.id}`}`}
+            href={`/profile/${username}${
+              t.id === DEFAULT_PROFILE_TAB ? "" : `?tab=${t.id}`
+            }`}
             className={tileClass(active === t.id)}
           >
             <span className={labelClass(active === t.id)}>{t.label}</span>

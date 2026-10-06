@@ -70,8 +70,8 @@ export const CATEGORY_META: Record<
       "Specific Pump.Max raises — outcomes, lessons, post-mortems.",
   },
   PREDICTION_MARKET: {
-    label: "Prediction Market",
-    description: "Prediction market outcomes and resolution stories.",
+    label: "Thesis Market",
+    description: "Thesis market outcomes and resolution stories.",
   },
   MEME_COIN: {
     label: "Meme Coin",
