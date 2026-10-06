@@ -63,16 +63,48 @@ const RECORDING = process.argv.includes("--record");
  *  PROGRAMDATA together, then --record. */
 const DEPLOYED_COMMIT = "8d86e23b65d9ae2907c00286da8bf4612a827a20";
 
-/** Devnet programdata lengths from docs/deploy-vanity-devnet.md. An upgrade
- *  must fit inside them or needs `solana program extend` first — §10a's "the
- *  new .so sizes fit" is this check. */
+/** Devnet programdata lengths — the account's Data Length, which is what
+ *  `solana program extend` raises. The programdata ACCOUNT is 45 bytes larger
+ *  (the BPF upgradeable header), so `solana account <programdata>` reports
+ *  Data Length + 45; compare .so sizes against the figures here, not against
+ *  that. An upgrade must fit or needs `solana program extend` first — §10a's
+ *  "the new .so sizes fit" is this check.
+ *
+ *  EVERY DEPLOYED PROGRAM BELONGS HERE, INCLUDING ONES OUTSIDE WIRE PARITY.
+ *  sigma_bagwork was first deployed 2026-10-05 and was absent from this table,
+ *  so nothing checked its fit — and it had been deployed with ZERO slack, its
+ *  Data Length equal to its .so to the byte. The next build was 360 B larger
+ *  and would have failed the deploy outright with no gate having said a word. */
 const PROGRAMDATA: Record<string, number> = {
   // Raised on devnet 2026-10-04 via `solana program extend` (+250_000) so the
   // Bagwork port fits; the old 1_100_784 would now fail a build that is fine.
   sigma_launchpad: 1_350_784,
   sigma_dex: 759_344,
+  // Raised 2026-10-06 via `solana program extend … 131072`, up from 363_144 —
+  // which was its .so size exactly. 363_504 B live leaves 130_712 B headroom.
+  // programdata 2fcvGoU91HqcsVjwmy3pT9iQR1giERYHBc8z79CTf1Ex (account 494_261 B).
+  sigma_bagwork: 494_216,
 };
-const PROGRAMS = Object.keys(PROGRAMDATA);
+
+/** The programs under WIRE PARITY (§A/§B) and the §C fingerprint lockfile — a
+ *  DELIBERATELY SMALLER SET than PROGRAMDATA, which is why it is written out
+ *  rather than derived from it.
+ *
+ *  This was `Object.keys(PROGRAMDATA)`, which silently welded "we check this
+ *  program's capacity" to "we hold this program to its deployed wire". Those
+ *  are different claims: §A/§B compare against a baseline IDL built at
+ *  DEPLOYED_COMMIT, and sigma_bagwork DID NOT EXIST at 8d86e23b — it has no
+ *  baseline for that commit and never can. Under the old coupling, adding it to
+ *  the capacity table would have made §A fail on a missing baseline, so the fix
+ *  for one blind spot would have broken the gate that exposed it.
+ *  To put a program under parity: add it here AND give it a baseline. To check
+ *  only that its build still fits on chain: PROGRAMDATA alone is enough. */
+const PROGRAMS = ["sigma_launchpad", "sigma_dex"];
+
+/** Deployed and capacity-checked but outside wire parity: everything in
+ *  PROGRAMDATA that PROGRAMS does not cover. DERIVED, so a program added to the
+ *  capacity table can never be silently left unchecked by both lists. */
+const CAPACITY_ONLY = Object.keys(PROGRAMDATA).filter((n) => !PROGRAMS.includes(n));
 
 /** Spec §0.6's toolchain line, so `npm run` works from a shell that has not
  *  exported it. Prepended, never substituted: a user's own anchor wins. */
@@ -279,6 +311,23 @@ for (const name of PROGRAMS) {
   check(so.bytes <= PROGRAMDATA[name],
     `${name}.so fits the devnet programdata (${so.bytes.toLocaleString("en-US")} of ${PROGRAMDATA[name].toLocaleString("en-US")} B, ` +
       `${(PROGRAMDATA[name] - so.bytes).toLocaleString("en-US")} B headroom)`,
+    "an upgrade needs `solana program extend` first — the founder's step, not a build fix");
+}
+
+// Capacity for the deployed programs that are NOT under wire parity. Same fit
+// check, no baseline and no fingerprint required — which is the whole point:
+// sigma_bagwork is deployed and upgradeable, so its build has to fit on chain
+// whether or not anything pins its wire. Without this loop the row added to
+// PROGRAMDATA would be inert, and "it's in the table" would be false comfort.
+for (const name of CAPACITY_ONLY) {
+  const so = fingerprint(path.join(ROOT, "target/deploy", `${name}.so`));
+  if (!so) {
+    check(false, `${name}: .so readable for the capacity check`, "run `anchor build` first");
+    continue;
+  }
+  check(so.bytes <= PROGRAMDATA[name],
+    `${name}.so fits the devnet programdata (${so.bytes.toLocaleString("en-US")} of ${PROGRAMDATA[name].toLocaleString("en-US")} B, ` +
+      `${(PROGRAMDATA[name] - so.bytes).toLocaleString("en-US")} B headroom) — capacity only, not under §A/§B`,
     "an upgrade needs `solana program extend` first — the founder's step, not a build fix");
 }
 
