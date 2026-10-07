@@ -39,7 +39,9 @@ export const DEFAULT_TRADE_FEE_BPS = 130;
 
 /* ── Snapshot types ──────────────────────────────────────────── */
 
-/** Full decode of the on-chain `Market` account (8 + 190 bytes).
+/** Full decode of the on-chain `Market` account (8 + 206 bytes; this said
+ *  8 + 190, the size before `created_at` and `trading_starts_at` were
+ *  appended — see MARKET_ACCOUNT_LEN below, which is the one copy).
  *  Field set mirrors state.rs; `launchType` is the app-facing
  *  two-value kind the DB/UI use (both presale modes → "pump_max"). */
 export interface SigmaMarketSnapshot {
@@ -164,7 +166,13 @@ function toBuffer(data: Buffer | Uint8Array): Buffer {
 // 8 + 206 since S3: `created_at` and `trading_starts_at` appended after
 // protocol_fee_reserve (state.rs). The check below is `<`, so a LONGER account still
 // decodes — every offset above is unchanged, which is the property appending buys.
-const MARKET_ACCOUNT_LEN = 8 + 206;
+// EXPORTED because it was copied once and the copy rotted:
+// scripts/backfill-bigred-state.ts kept its own `MARKET_LEN = 198` ("8 + 190")
+// and passed it as an EXACT `{ dataSize }` filter to getProgramAccounts, so it
+// matched none of the three live 214-byte markets on devnet and reported
+// success over zero rows. One source, imported, and section 6 of
+// verify-client-ordinals pins it against the built IDL.
+export const MARKET_ACCOUNT_LEN = 8 + 206;
 
 export function decodeMarketAccount(
   data: Buffer | Uint8Array

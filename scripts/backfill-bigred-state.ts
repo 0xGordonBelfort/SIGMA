@@ -60,6 +60,7 @@ import {
   Transaction,
   TransactionInstruction,
 } from "@solana/web3.js";
+import { MARKET_ACCOUNT_LEN } from "../src/lib/solana/marketDecode";
 
 const RPC = process.env.SOLANA_RPC_URL?.trim() || "https://api.devnet.solana.com";
 const PROGRAM_ID = new PublicKey(
@@ -79,9 +80,24 @@ const disc = (kind: "account" | "global", name: string) =>
 const MARKET_DISC = disc("account", "Market");
 const IX_INIT_BIG_RED_STATE = disc("global", "init_big_red_state");
 
-/** 8 discriminator + 190 payload. Pinned by verify-fork-parity's layout check
- *  until Phase C retired it; the Market struct is still 190 bytes. */
-const MARKET_LEN = 198;
+/** 8 discriminator + 206 payload = 214, IMPORTED rather than restated.
+ *
+ *  ⚠️ THIS WAS `198` ("8 + 190"), AND IT MADE THIS SCRIPT A SILENT NO-OP.
+ *  190 is the Market payload through `protocol_fee_reserve`; `created_at` and
+ *  `trading_starts_at` were appended behind it, taking the payload to 206 and
+ *  the account to 214. Because the figure is passed to `getProgramAccounts` as
+ *  an EXACT `{ dataSize }` filter, a stale 198 matched NOTHING — all three live
+ *  markets on devnet are 214 bytes, measured — so the backfill enumerated zero
+ *  markets, wrote nothing, and exited reporting success. A wrong size here does
+ *  not fail; it finds nothing and congratulates you.
+ *
+ *  The old comment also cited verify-fork-parity's layout check as the pin.
+ *  That gate was deleted with the Big Red fork crate in 5768bf17, which is
+ *  precisely how the number got loose. The pin is now section 6 of
+ *  verify-client-ordinals, which derives the size from the BUILT IDL rather
+ *  than trusting any copy, and src/lib/solana/marketDecode.ts is the single
+ *  TS source this imports. */
+const MARKET_LEN = MARKET_ACCOUNT_LEN;
 /** Market field offsets: discriminator, then `mint` first. */
 const MARKET_MINT_OFFSET = 8;
 /** …then `creator`, then `launch_mode`. `bump` sits far later; we do not need

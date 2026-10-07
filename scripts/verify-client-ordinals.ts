@@ -40,6 +40,9 @@ import * as path from "node:path";
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { execFileSync } from "node:child_process";
 import * as crypto from "node:crypto";
+// Section 6 pins this against the built IDL. Imported, never restated — the
+// whole point is that there is one copy of the number.
+import { MARKET_ACCOUNT_LEN } from "../src/lib/solana/marketDecode";
 
 /** `--deployed` additionally asks whether the IDL this gate measures against is
  *  the one actually RUNNING. Off by default: a build gate that needs an RPC
@@ -961,6 +964,72 @@ if (DEPLOYED) {
   }
   console.log("");
 }
+// ── 6. Account SIZES the client hardcodes vs the built IDL ───────────────────
+//
+// THE BUG THIS EXISTS FOR, and it is section 2's shape in a different place.
+// Market grew by 16 bytes when `created_at` and `trading_starts_at` were
+// appended: payload 190 -> 206, account 198 -> 214.
+// src/lib/solana/marketDecode.ts was updated. scripts/backfill-bigred-state.ts
+// was not — it kept `MARKET_LEN = 198` and passed it to getProgramAccounts as
+// an EXACT `{ dataSize }` filter, so it matched none of the three live
+// 214-byte markets on devnet and reported success over zero rows. The gate that
+// had pinned the layout, verify-fork-parity, was deleted with the Big Red fork
+// crate in 5768bf17, which is how the number got loose.
+//
+// A WRONG SIZE IN A dataSize FILTER CANNOT FAIL LOUDLY. It silently narrows the
+// result set to nothing, which is indistinguishable from "there was no work to
+// do" — the one failure a run cannot tell from success. So it is pinned here,
+// DERIVED FROM THE BUILT IDL rather than from any copy, for the same reason
+// section 2 refuses a checked-in ordinals table: a third copy of the layout is
+// a third thing to forget.
+console.log("── 6. Hardcoded account sizes vs the built IDL ──");
+{
+  const PRIM: Record<string, number> = {
+    pubkey: 32, publicKey: 32, u64: 8, i64: 8, u32: 4, i32: 4, u16: 2, i16: 2, u8: 1, i8: 1, bool: 1,
+  };
+  const sizeOfDef = (d: any, idl: any): number => {
+    if (d.type?.kind === "struct") {
+      return (d.type.fields ?? []).reduce((n: number, f: any) => n + sizeOf(f.type, idl), 0);
+    }
+    if (d.type?.kind === "enum") return 1; // single-byte discriminant; no payload variants here
+    throw new Error(`unsupported type def ${d.name}`);
+  };
+  function sizeOf(t: unknown, idl: any): number {
+    if (typeof t === "string") {
+      if (PRIM[t] !== undefined) return PRIM[t]!;
+      const d = (idl.types ?? []).find((x: any) => x.name === t);
+      if (!d) throw new Error(`unknown type ${t}`);
+      return sizeOfDef(d, idl);
+    }
+    const o = t as any;
+    if (o.array) return sizeOf(o.array[0], idl) * o.array[1];
+    if (o.defined) return sizeOf(typeof o.defined === "string" ? o.defined : o.defined.name, idl);
+    throw new Error(`unsupported type ${JSON.stringify(t)}`);
+  }
+
+  // [exported TS constant name, its value, the IDL account, the file to edit]
+  const PINS: Array<[string, number, string, string]> = [
+    ["MARKET_ACCOUNT_LEN", MARKET_ACCOUNT_LEN, "Market", "src/lib/solana/marketDecode.ts"],
+  ];
+  for (const [name, declared, account, file] of PINS) {
+    const def = (lpIdl.types ?? []).find((x: any) => x.name === account);
+    if (!def) {
+      check(false, `${account} is present in the built IDL`, "run `anchor build` first");
+      continue;
+    }
+    const derived = 8 + sizeOfDef(def, lpIdl);
+    check(
+      declared === derived,
+      `${name} = ${declared} matches 8 + ${account}'s IDL field sum = ${derived}`,
+      `${file} declares ${declared}; the program's ${account} is ${derived} bytes with its\n` +
+        `        discriminator. If the struct grew, every hardcoded copy must grow with it — and\n` +
+        `        a size used as a getProgramAccounts dataSize filter will match NOTHING rather\n` +
+        `        than erroring, so nothing downstream will tell you.`,
+    );
+  }
+  console.log("");
+}
+
 console.log("═════════════════════════════════════════════\n");
 
 if (failures > 0) {
