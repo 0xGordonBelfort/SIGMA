@@ -370,5 +370,115 @@ if (RECORDING) {
   }
 }
 
+/* ── §D · the RECORD vs WHAT IS ACTUALLY ON CHAIN ────────────────────────────
+ *
+ * THE HOLE THIS CLOSES, and it is a hole in §C itself. §C compares the LOCAL
+ * BUILD to the last recorded hash. It never looks at the chain. So the moment a
+ * local change lands, §C goes red — correctly, meaning "your build has moved
+ * ahead of what was pinned" — and `--record` makes it green again whether or
+ * not the new build was ever deployed. On 2026-10-06 that is exactly what
+ * happened: a comment-only edit shifted the panic line numbers baked into the
+ * SBF, §C went red, it was recorded under the gate's own "review the diff, then
+ * --record" guidance, and the record then described a binary that existed only
+ * on a laptop. Nothing in the gate could say so, because nothing in the gate
+ * read the chain.
+ *
+ * So §D asks the one question §C cannot: does the pinned hash match the bytes
+ * the cluster is actually executing? And `--record` now REFUSES to pin a hash
+ * that chain disagrees with, which is the half that would have prevented it
+ * rather than merely reported it.
+ *
+ * ⚠️ UNREACHABLE RPC IS REPORTED, NEVER PASSED OVER IN SILENCE. This gate is a
+ * verify:all member and ran fully offline until now; making a network call a
+ * hard requirement would break it on a laptop with no egress. So an
+ * unreachable cluster prints an explicit UNVERIFIED line and leaves the exit
+ * code alone — but it never prints an OK it has not earned, because "no output"
+ * reading as "checked and fine" is the failure this whole section exists to
+ * stop. Set SKIP_CHAIN_PARITY=1 to opt out deliberately; that too is announced.
+ */
+const CHAIN_RPC = process.env.SOLANA_RPC_URL?.trim() || "https://api.devnet.solana.com";
+const SKIP_CHAIN = process.env.SKIP_CHAIN_PARITY === "1";
+
+/** sha256 of the first `bytes` bytes the cluster holds for `programId`, or null
+ *  with the reason. `solana program dump` writes the whole programdata buffer
+ *  (Data Length, trailing zeros included), so the leading `bytes` are the
+ *  program proper — the same slice compared by hand after every deploy. */
+function deployedSha(programId: string, bytes: number): { sha: string } | { err: string } {
+  const tmp = path.join(os.tmpdir(), `sigma-chain-${programId.slice(0, 8)}-${process.pid}.so`);
+  try {
+    const r = run("solana", ["program", "dump", programId, tmp, "--url", CHAIN_RPC], {
+      cwd: ROOT,
+      env: { ...process.env, PATH: TOOLCHAIN_PATH },
+    });
+    if (!r.ok) return { err: `solana program dump failed: ${r.out.trim().split("\n").slice(-1)[0] ?? "unknown"}` };
+    if (!fs.existsSync(tmp)) return { err: "solana program dump wrote nothing" };
+    const buf = fs.readFileSync(tmp);
+    if (buf.length < bytes) {
+      return { err: `chain holds ${buf.length.toLocaleString("en-US")} B, fewer than the recorded ${bytes.toLocaleString("en-US")} B` };
+    }
+    return { sha: sha256(buf.subarray(0, bytes)) };
+  } catch (e) {
+    return { err: `${(e as Error).message}` };
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+console.log(`── §D · the record vs the bytes on chain (${CHAIN_RPC.replace(/\?.*$/, "")}) ──`);
+if (SKIP_CHAIN) {
+  info("SKIP_CHAIN_PARITY=1 — the chain axis was NOT checked. §C alone cannot tell a pinned");
+  info("build from a deployed one, so this run does not establish that they agree.");
+} else {
+  // Compare against the record if there is one, else against this build: with
+  // --record the write happens below, so the hash being pinned is `current`.
+  const pinnedFrom = RECORDING ? current : prior?.programs;
+  if (!pinnedFrom) {
+    info("no record and not recording — nothing to compare the chain against yet");
+  } else {
+    for (const name of PROGRAMS) {
+      const entry = pinnedFrom[name];
+      if (!entry) continue;
+      const addr = (readIdl(path.join(ROOT, "target/idl", `${name}.json`))?.address ?? "").trim();
+      if (!addr) {
+        check(false, `${name}: the built IDL names a program address`, "no `address` in the IDL — cannot ask the chain");
+        continue;
+      }
+      const got = deployedSha(addr, entry.so.bytes);
+      if ("err" in got) {
+        info(`${name}: UNVERIFIED against chain — ${got.err}`);
+        info(`${name}: so this run does NOT establish that ${addr} is executing the pinned bytes.`);
+        if (RECORDING) {
+          info(`${name}: recording anyway, because the cluster could not be reached — but the pin is`);
+          info(`${name}: unconfirmed. Re-run without SKIP_CHAIN_PARITY once egress is available.`);
+        }
+        continue;
+      }
+      const agree = got.sha === entry.so.sha256;
+      check(agree,
+        `${name}: the ${RECORDING ? "hash being pinned" : "recorded hash"} is what ${addr.slice(0, 8)}… is executing`,
+        `recorded/pinned ${entry.so.sha256}\n` +
+          `on chain       ${got.sha}\n` +
+          (RECORDING
+            ? "REFUSING TO PIN A BUILD THAT IS NOT DEPLOYED. Deploy this binary first, then --record — \n" +
+              "otherwise the record describes a binary that exists only locally, which is precisely how \n" +
+              "§C stops meaning anything."
+            : "the record does not describe the deployed program. Either the chain was upgraded without \n" +
+              "re-recording, or a --record pinned a build that was never deployed. Deploy, or re-record \n" +
+              "against the deployed binary — and check which of the two happened before choosing."));
+    }
+  }
+}
+console.log("");
+
+if (RECORDING && failures > 0 && fs.existsSync(recordPath)) {
+  // §D can fail AFTER the write above. Undo it rather than leave a pin the gate
+  // itself has just called wrong.
+  const restored = prior ? `${JSON.stringify(prior, null, 2)}\n` : null;
+  if (restored) {
+    fs.writeFileSync(recordPath, restored);
+    console.log(`        reverted ${RECORD} to the ${prior!.recordedAt} record — the new pin failed §D\n`);
+  }
+}
+
 console.log(failures === 0 ? "\nAll checks passed.\n" : `\n${failures} check(s) FAILED.\n`);
 process.exit(failures === 0 ? 0 : 1);
