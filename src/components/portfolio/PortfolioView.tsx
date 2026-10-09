@@ -606,6 +606,7 @@ export function PortfolioView({
       {/* ── KPI tiles ── */}
       <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
         <KpiTile
+          accent
           label="Liquid · USD + SOL"
           // NEVER render a confident $0 over a read that failed or has not
           // landed. A zero and an unknown look identical to a user, and the
@@ -751,6 +752,7 @@ function KpiTile({
   valueClass,
   sub,
   subClass,
+  accent,
 }: {
   label: string;
   value: string;
@@ -758,9 +760,17 @@ function KpiTile({
   valueClass?: string;
   sub: string;
   subClass?: string;
+  /** The money tile — the green edge, so "what you've made" is not one of
+   *  five identical tiles. One per row; two accents is no accent. */
+  accent?: boolean;
 }) {
   return (
-    <div className="rounded-xl border border-[#232723] p-3">
+    <div
+      className={cn(
+        "rounded-xl border p-3",
+        accent ? "border-green-400/25 bg-green-400/[0.03]" : "border-[#232723]"
+      )}
+    >
       <div className="truncate text-[11px] text-ink-500">{label}</div>
       <div
         className={cn(

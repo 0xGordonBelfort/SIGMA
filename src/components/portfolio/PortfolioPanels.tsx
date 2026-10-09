@@ -463,7 +463,38 @@ export function OverviewPanel({
   const topLp = data.lpPositions.slice(0, 2);
   const recent = data.activity.slice(0, 4);
   return (
-    <div className="space-y-8">
+    <div className="space-y-4">
+      {/* ⚠️ EARNINGS FIRST, AND WITH AN ACCENT (founder, 2026-10-09: "the
+          numbers people care about most … the strongest visual weight on the
+          page, not the weakest"). This section used to sit FIFTH, below top
+          holdings, P&L, LP positions and recent activity — you had to scroll
+          past everything to reach what you had earned.
+
+          The green hairline and 3% wash are the one sanctioned exception to
+          the flat one-tone rule. A 3% accent wash is not a second surface
+          colour, so it does not reintroduce the card-on-a-darker-page
+          two-tone that was just removed. Do not add a second accented
+          section — the exception only works while it is the only one. */}
+      {data.rewards ? (
+        <section className="rounded-2xl border border-green-400/25 bg-green-400/[0.03] p-3.5">
+          <div className="mb-2.5 flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-400">
+                  Rewards &amp; earnings
+                </h3>
+                {data.demo ? <DemoChip /> : null}
+              </div>
+              <div className="mt-1 text-[34px] font-extrabold leading-none tabular-nums text-green-400">
+                {formatUsd(data.rewards.totalUsd)}
+              </div>
+              <div className="mt-1 text-[11px] text-ink-500">across 4 streams</div>
+            </div>
+          </div>
+          <RewardsStrip rewards={data.rewards} />
+        </section>
+      ) : null}
+
       {/* Top holdings */}
       <section>
         <SectionHeader
@@ -560,22 +591,6 @@ export function OverviewPanel({
           )}
         </section>
       </div>
-
-      {/* Rewards & earnings — the same figures /dashboard prints. */}
-      {data.rewards ? (
-        <section>
-          <SectionHeader
-            title="Rewards & earnings"
-            demo={data.demo}
-            action={
-              <span className="text-sm font-semibold text-ink-400">
-                {formatUsd(data.rewards.totalUsd)} across 4 streams
-              </span>
-            }
-          />
-          <RewardsStrip rewards={data.rewards} />
-        </section>
-      ) : null}
 
       {/* Diamonds & collectibles strip */}
       <section>

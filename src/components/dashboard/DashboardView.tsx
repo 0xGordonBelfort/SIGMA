@@ -154,6 +154,7 @@ export function DashboardView({
           valueClass="text-green-400"
           sub="super chats + fees"
           preview
+          accent
         />
         <KpiTile
           icon={<BarChart3 size={15} />}
@@ -232,6 +233,7 @@ function KpiTile({
   sub,
   subClass,
   preview,
+  accent,
 }: {
   icon: React.ReactNode;
   label: string;
@@ -241,9 +243,18 @@ function KpiTile({
   subClass?: string;
   /** Flags a figure that has no real read layer yet (e.g. earnings). */
   preview?: boolean;
+  /** The money tile. Takes the green edge so it is not one of four identical
+   *  tiles — "the numbers people care about most" (founder, 2026-10-09).
+   *  Exactly one tile per row may set this; two accents is no accent. */
+  accent?: boolean;
 }) {
   return (
-    <div className="rounded-xl border border-[#232723] p-3">
+    <div
+      className={cn(
+        "rounded-xl border p-3",
+        accent ? "border-green-400/25 bg-green-400/[0.03]" : "border-[#232723]"
+      )}
+    >
       <div className="flex items-center gap-1.5 text-[11px] text-ink-500">
         {icon}
         {label}

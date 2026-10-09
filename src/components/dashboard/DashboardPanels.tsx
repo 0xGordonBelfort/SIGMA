@@ -38,6 +38,7 @@ import {
   Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { EarningsHero } from "./EarningsHero";
 import { useUsdDisplay } from "@/lib/launchpad/usdDisplay";
 import { formatUsd, formatCompactUsd } from "@/lib/portfolio/format";
 import type {
@@ -1022,38 +1023,13 @@ export function EarningsPanel({
   const e = data.earnings;
   return (
     <section>
-      {/* Earnings aggregation isn't wired yet regardless of whether launches are
-          real, so this section is always flagged preview. */}
-      <SectionHeader title="Earnings" demo />
-      <div className="grid gap-2.5 sm:grid-cols-3">
-        <EarningCard
-          label="Super Chats"
-          value={formatUsd(e.superChatsUsd)}
-          tag="Tracked"
-          tagClass="text-green-400 border-green-400/30"
-          note="75% creator share, paid on stream"
-        />
-        <EarningCard
-          label="Prediction fees"
-          value={formatUsd(e.predictionFeesUsd)}
-          tag="Tracked"
-          tagClass="text-green-400 border-green-400/30"
-          note="1% of resolved market pots"
-        />
-        <EarningCard
-          label="DEX swap fees"
-          value={formatUsd(e.dexFeesUsdEst)}
-          tag="Estimated"
-          tagClass="text-amber-400 border-amber-400/30"
-          note={`${DEX_CREATOR_FEE_LABEL} paid to your wallet, not ledgered`}
-        />
-      </div>
-      <div className={cn(CARD, "mt-4 flex items-center justify-between gap-3 p-4")}>
-        <div className="text-[13px] text-ink-400">Total creator earnings</div>
-        <div className="text-[22px] font-extrabold tabular-nums text-white">
-          {formatUsd(e.total)}
-        </div>
-      </div>
+      {/* ⚠️ THE TOTAL USED TO BE THE LAST THING IN THIS SECTION — a 22px
+          figure in a thin row BELOW the three legs, under a header, at the
+          bottom of a tab. The number a creator opens this page for was the
+          quietest thing on it. EarningsHero inverts that: total first and
+          largest, legs beneath it, and the Preview marker scaled up to match
+          so the prominence does not outrun the provenance. */}
+      <EarningsHero earnings={e} dexFeeLabel={DEX_CREATOR_FEE_LABEL} />
       <div className="mt-3 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
         <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
         <span>
@@ -1202,7 +1178,12 @@ export function OverviewPanel({
     data.launches[0];
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-4">
+      {/* Profit first. This sat at the very bottom of the page behind a tab;
+          the founder's note is that it is the number people care about most,
+          so it opens the overview. */}
+      <EarningsHero earnings={data.earnings} dexFeeLabel={DEX_CREATOR_FEE_LABEL} />
+
       <section>
         <SectionHeader
           title="My launches"
