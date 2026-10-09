@@ -751,16 +751,34 @@ export function LeftSidebar({
                         the gap-4 (16px) to the label, which is why the text
                         beside it stays clean.
 
-                        size 24, not 20: MaxOrb's visible ring is only ~0.6×
-                        its box (ORBIT_FRAC 0.30), so a 20px orb would read
-                        markedly lighter than the 20px lucide glyphs beside
-                        it. `frozen` — see the import comment at the top of
-                        this file for why the canvas must not run a loop here.
-                        No `glow`: the stronger halo is for hero placements and
-                        washes into the row text at nav scale. */}
-                    <NavIconTile>
-                      <MaxOrb size={24} frozen breathing />
-                    </NavIconTile>
+                        ⚠️ THIS IS THE DOCK ORB, RENDERED EXACTLY AS THE DOCK
+                        RENDERS IT (founder 2026-10-09). MaxShellOrb — the orb
+                        that toggles the Docking Station — is
+                        `<MaxOrb size={32} breathing />` and its own header
+                        says "No plate, no border — just the orb". This row
+                        now matches that, prop for prop.
+
+                        What it was and why it was wrong: a 24px orb wrapped
+                        in NavIconTile and marked `frozen`. The tile supplied
+                        a green border and a `bg-green-400/10` fill, and
+                        `frozen` paints a single captured frame instead of the
+                        live canvas — together they read as a greyed-out icon
+                        sitting in a box, which is not the orb.
+
+                        On the `frozen` perf worry the old comment raised:
+                        MaxShellOrb is mounted app-wide by AppShell on every
+                        desktop page and runs unfrozen, so an animating orb in
+                        always-mounted chrome is already the established cost.
+                        No `glow` — matching the dock orb, whose halo is left
+                        to hero placements.
+
+                        The 36px box STAYS (borderless now): gap-4 measures
+                        from the span's edge, so collapsing it to 32 would
+                        shift this one row's label 4px left of every other
+                        row's. Same footprint, no plate. */}
+                    <span className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center">
+                      <MaxOrb size={32} breathing />
+                    </span>
                     <span className="flex-1 flex items-baseline gap-2">
                       <span className="inline-flex items-baseline gap-1.5 font-extrabold tracking-tight">
                         {/* "MAXX AI", all caps (founder 2026-10-09; was

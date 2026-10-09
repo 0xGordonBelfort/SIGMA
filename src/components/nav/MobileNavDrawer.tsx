@@ -600,15 +600,22 @@ export function MobileNavDrawer({
                           would push this one row's text 4px right of every
                           other row's.
 
-                          `frozen` + no `glow` — see the import comment at
-                          the top of this file for the canvas reasoning, and
-                          note the stronger halo is for hero placements. */}
+                          ⚠️ `frozen` REMOVED (founder 2026-10-09): it paints
+                          one captured frame instead of the live canvas, which
+                          reads as a greyed-out icon rather than the orb. The
+                          desktop rail had the same problem plus NavIconTile's
+                          border and fill; both now render the orb the way the
+                          Docking Station's own MaxShellOrb does — unfrozen,
+                          breathing, no plate. On the perf worry the old note
+                          raised: MaxShellOrb is mounted app-wide and runs
+                          unfrozen already. Still no `glow` — the dock orb has
+                          none either; the halo is for hero placements. */}
                       {/* No `text-green-400` here, unlike every other icon
                           span in this drawer: the orb paints its own colours
                           onto a canvas and does not read currentColor, so the
                           class would assert a tint it cannot apply. */}
                       <span className="relative inline-flex h-5 w-5 shrink-0 items-center justify-center">
-                        <MaxOrb size={24} frozen breathing />
+                        <MaxOrb size={24} breathing />
                       </span>
                       <span className="flex-1 inline-flex items-baseline gap-1.5 font-extrabold tracking-tight">
                         {/* "MAXX AI", all caps (was "MAX AI") — matches the
