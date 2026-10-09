@@ -67,7 +67,7 @@ import { REFERRAL_VOLUME_LABEL } from "@/lib/referralProgram";
 // NOT mount it, so an ink token renders #242429 on exactly the pages used to
 // review the design. The white/[0.08] hairline this replaces was the pale
 // outline sitting ON TOP of an already-charcoal plate.
-const CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
+const CARD = "rounded-2xl border border-[#232723]";
 // Rows FLOAT now: rounded, hover-lit, separated by the gap rather than by a
 // rule. The rounding is what makes a divider unnecessary.
 const ROW_HOVER =
@@ -490,7 +490,9 @@ export function CreatorRevenueSections() {
   const rev = getCreatorRevenueDemo();
   if (!rev) return null;
   return (
-    <div className="mx-auto mt-10 max-w-[1600px] space-y-8 pt-6">
+    // Two-up instead of four full-width bands you scroll past — the single
+    // biggest answer to "everything is stretched out across the wide screen".
+    <div className="mx-auto mt-6 grid max-w-[1280px] gap-3 pt-5 xl:grid-cols-2">
       <EarningsOverTime rev={rev} />
       <Referrals rev={rev} />
       <Subscribers rev={rev} />

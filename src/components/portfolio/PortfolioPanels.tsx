@@ -137,7 +137,7 @@ function SectionHeader({
 // NOT mount it, so an ink token renders #242429 on exactly the pages used to
 // review the design. The white/[0.08] hairline this replaces was the pale
 // outline sitting ON TOP of an already-charcoal plate.
-const CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
+const CARD = "rounded-2xl border border-[#232723]";
 // Rows FLOAT now: rounded, hover-lit, separated by the gap rather than by a
 // rule. The rounding is what makes a divider unnecessary.
 const ROW_HOVER =
@@ -684,7 +684,7 @@ export function DiamondsPanel({ data }: { data: PortfolioData }) {
       ) : null}
       <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
       <GreenDiamondCard greenDiamonds={data.greenDiamonds} />
-      <div className="rounded-2xl border border-[#232723] bg-[#151815] p-5">
+      <div className="rounded-2xl border border-[#232723] p-5">
         <div className="flex items-center gap-2 text-[15px] font-bold text-white">
           <Radar size={18} className="text-green-400" /> The Vault
         </div>

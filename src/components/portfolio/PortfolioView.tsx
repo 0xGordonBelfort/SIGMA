@@ -428,7 +428,13 @@ export function PortfolioView({
   };
 
   return (
-    <div className="mx-auto max-w-[1600px]">
+    // ⚠️ 1280, NOT 1600 (founder, 2026-10-09: "don't stretch just because
+    // there's room"). At 1600 a four-column KPI grid put ~380px of air inside
+    // every tile and the launches rows ran the full width of a 27" display,
+    // which is the "stretched out" complaint. 1280 is the widest this content
+    // reads as composed rather than spread.
+    // ⚠️ MIRRORED in portfolio/loading.tsx — change both or the page jumps.
+    <div className="mx-auto max-w-[1280px]">
       {/* ── Header row: wordmark + live wallet chip ── */}
       <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex shrink-0 items-center gap-2.5">
@@ -445,7 +451,7 @@ export function PortfolioView({
             type="button"
             onClick={copyAddr}
             disabled={!address}
-            className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#232723] bg-[#151815] px-3 text-[13px] font-semibold text-ink-300 transition-colors hover:bg-[#1e221e] disabled:cursor-default disabled:opacity-70"
+            className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#232723] px-3 text-[13px] font-semibold text-ink-300 transition-colors hover:bg-[#1e221e] disabled:cursor-default disabled:opacity-70"
           >
             <Wallet size={15} className="text-ink-400" />
             <span className="tabular-nums">{shortAddr}</span>
@@ -459,7 +465,7 @@ export function PortfolioView({
             type="button"
             onClick={() => void wallet.refresh()}
             aria-label="Refresh balances"
-            className="grid h-9 w-9 place-items-center rounded-xl border border-[#232723] bg-[#151815] text-ink-300 transition-colors hover:bg-[#1e221e]"
+            className="grid h-9 w-9 place-items-center rounded-xl border border-[#232723] text-ink-300 transition-colors hover:bg-[#1e221e]"
           >
             <RefreshCw size={16} />
           </button>
@@ -484,7 +490,7 @@ export function PortfolioView({
           backdrop is REMOVED — stretching the profile banner behind the
           hero distorted it. The hero is the flat ink-800 surface again;
           the banner itself (profile page etc.) is untouched. */}
-      <div className="relative mb-2.5 overflow-hidden rounded-2xl border border-[#232723] bg-[#151815]">
+      <div className="relative mb-2.5 overflow-hidden rounded-2xl border border-[#232723]">
         {/* Share ⋯ — push these stats to the feed or a DM. Pinned to the
             hero's top-right, above the banner scrim. */}
         <div className="absolute right-3 top-3 z-10">
@@ -711,7 +717,7 @@ function HeroAction({
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#232723] bg-black/25 px-2.5 py-1.5 text-[12px] font-bold text-white transition-colors hover:bg-[#1e221e]"
+      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#232723] px-2.5 py-1.5 text-[12px] font-bold text-white transition-colors hover:bg-[#1e221e]"
     >
       {icon}
       {label}
@@ -735,7 +741,7 @@ function KpiTile({
   subClass?: string;
 }) {
   return (
-    <div className="rounded-xl border border-[#232723] bg-[#151815] p-3">
+    <div className="rounded-xl border border-[#232723] p-3">
       <div className="truncate text-[11px] text-ink-500">{label}</div>
       <div
         className={cn(

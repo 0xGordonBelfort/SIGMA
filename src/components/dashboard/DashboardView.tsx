@@ -105,7 +105,7 @@ export function DashboardView({
     // max-w-[1600px] one and nesting a second re-centres this content inside
     // it. `contents` makes this wrapper vanish from layout entirely so the
     // tiles and tabs below become direct children of the host's column.
-    <div className={embedded ? "contents" : "mx-auto max-w-[1600px]"}>
+    <div className={embedded ? "contents" : "mx-auto max-w-[1280px]"}>
       {/* ── Header row ── Standalone only: embedded, the host owns the <h1>
           and the icon disc, and a second h1 would both duplicate the visible
           title and break the document outline. The CTA survives either way. */}
@@ -226,7 +226,7 @@ function KpiTile({
   preview?: boolean;
 }) {
   return (
-    <div className="rounded-xl border border-[#232723] bg-[#151815] p-3">
+    <div className="rounded-xl border border-[#232723] p-3">
       <div className="flex items-center gap-1.5 text-[11px] text-ink-500">
         {icon}
         {label}

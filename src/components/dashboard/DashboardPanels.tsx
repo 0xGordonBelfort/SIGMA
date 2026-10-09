@@ -71,7 +71,7 @@ function fmtPrice(n: number | null): string {
 // NOT mount it, so an ink token renders #242429 on exactly the pages used to
 // review the design. The white/[0.08] hairline this replaces was the pale
 // outline sitting ON TOP of an already-charcoal plate.
-const CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
+const CARD = "rounded-2xl border border-[#232723]";
 // Rows FLOAT now: rounded, hover-lit, separated by the gap rather than by a
 // rule. The rounding is what makes a divider unnecessary.
 const ROW_HOVER =
@@ -135,7 +135,7 @@ function FeatureChips({ features }: { features: LaunchFeatures }) {
       {on.map((f) => (
         <span
           key={f.key}
-          className="rounded-md bg-black/25 px-1.5 py-px text-[10px] font-semibold text-ink-300"
+          className="rounded-md px-1.5 py-px text-[10px] font-semibold text-ink-300"
         >
           {f.label}
         </span>
@@ -643,7 +643,7 @@ function BigRedCard({
               {/* Both figures NAME THEIR TOKEN, so a cropped screenshot of
                   either still says which one it belongs to. */}
               <div className="grid gap-2 sm:grid-cols-2">
-                <div className="rounded-lg border border-[#232723] bg-black/25 p-2.5">
+                <div className="rounded-lg border border-[#232723] p-2.5">
                   <div className="text-[10.5px] text-ink-500">
                     Auto-fire · ${launch.ticker}
                   </div>
@@ -659,7 +659,7 @@ function BigRedCard({
                   role="switch"
                   aria-checked={enabled}
                   aria-label={`Big Red for $${launch.ticker}`}
-                  className="flex items-center gap-2 rounded-lg border border-[#232723] bg-black/25 p-2.5 text-left transition-colors hover:bg-[#1e221e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                  className="flex items-center gap-2 rounded-lg border border-[#232723] p-2.5 text-left transition-colors hover:bg-[#1e221e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block text-[10.5px] text-ink-500">Status</span>
@@ -718,7 +718,7 @@ function BigRedCard({
 
               {/* The pot sits WITH the action, so the amount being committed
                   is next to the thing that commits it. */}
-              <div className="rounded-lg border border-[#232723] bg-black/25 p-2.5">
+              <div className="rounded-lg border border-[#232723] p-2.5">
                 <div className="text-[10.5px] text-ink-500">
                   Accrued pot · ${launch.ticker}
                 </div>
@@ -794,7 +794,7 @@ function ContractRow({
           href={`https://explorer.solana.com/address/${id}${EXPLORER_CLUSTER}`}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-1.5 rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-[11px] font-semibold tabular-nums text-ink-300 transition-colors hover:bg-ink-700 hover:text-white"
+          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-mono text-[11px] font-semibold tabular-nums text-ink-300 transition-colors hover:bg-ink-700 hover:text-white"
           title={id}
         >
           {shortId(id)}
@@ -860,7 +860,7 @@ function PendingButton({
       title="On-chain wiring pending"
       className={cn(
         "inline-flex cursor-not-allowed items-center gap-1.5 rounded-xl px-4 py-2 text-[13px] font-bold opacity-60",
-        primary ? "bg-[#fb3b3b] text-white" : "bg-black/25 text-ink-300 border border-[#232723]"
+        primary ? "bg-[#fb3b3b] text-white" : "text-ink-300 border border-[#232723]"
       )}
     >
       {icon}
@@ -1424,7 +1424,7 @@ export function GoldenHourPanel({
 
         {/* Window picker — start hour (UTC), fixed 1h duration. */}
         <div className="mt-5 grid gap-3 sm:grid-cols-3">
-          <div className="rounded-xl bg-black/25 p-3">
+          <div className="rounded-xl p-3">
             <label
               htmlFor="gh-start"
               className="text-[11px] text-ink-500"
@@ -1444,13 +1444,13 @@ export function GoldenHourPanel({
               ))}
             </select>
           </div>
-          <div className="rounded-xl bg-black/25 p-3">
+          <div className="rounded-xl p-3">
             <div className="text-[11px] text-ink-500">Duration</div>
             <div className="mt-1.5 text-[14px] font-bold text-white">
               1 hour <span className="text-[11px] font-semibold text-ink-500">(fixed)</span>
             </div>
           </div>
-          <div className="rounded-xl bg-black/25 p-3">
+          <div className="rounded-xl p-3">
             <div className="text-[11px] text-ink-500">Next window</div>
             <div className="mt-1.5 text-[14px] font-bold tabular-nums text-amber-300">
               {fmtH(startHour)}–{fmtH(endHour)} UTC

@@ -48,10 +48,28 @@
 // import from here; the copies can adopt it when someone is in those files
 // anyway.
 
-/** The card plate — byte-identical to DockSemiExpanded.tsx:469 so the
- *  Dashboard and the trading modals cannot drift. A border here is a card
- *  EDGE, not a rule; see NO_LINES. */
-export const SURFACE = "rounded-2xl border border-[#232723] bg-[#151815]";
+// ── ONE TONE. THE TWO-TONE TREATMENT IS GONE (founder, 2026-10-09) ──────
+//
+// The dashboard used to carry THREE tonal steps stacked inside each other:
+//   #0e100e  the page ground
+//   #151815  the card plate sitting on it
+//   black/25 a well sitting inside the card
+// which is what reads as "two-tone" — a card is a lighter box on a darker
+// page, and then a darker box inside the lighter box. Ten of those nested
+// wells were on the creator half alone.
+//
+// Now there is ONE tone. Cards do not paint a fill at all: they sit directly
+// on the page ground and are defined by their #232723 edge. A well inside a
+// card is spacing and a label, not another box. Flat means flat.
+//
+// ⚠️ THE BORDER IS NOW THE ONLY THING THAT MAKES A CARD A CARD, so it is not
+// optional on any surface that needs to read as one. Previously the fill did
+// half that work and a borderless tile still just about held; it will not now.
+
+/** The card edge. No fill — the page ground shows through, which is the whole
+ *  point of the one-tone pass. A border here is a card EDGE, not a rule; see
+ *  NO_LINES. */
+export const SURFACE = "rounded-2xl border border-[#232723]";
 
 /** The compact cue card: same plate, tighter radius and padding. This is the
  *  default for Dashboard sections — the founder's note was that everything
@@ -61,14 +79,13 @@ export const SURFACE = "rounded-2xl border border-[#232723] bg-[#151815]";
  *  points off the #0e100e page ground, so a borderless plate is invisible.
  *  The old `bg-ink-900/60` tiles got away with it only because their parent
  *  was the lighter #242429. */
-export const CUE_CARD = "rounded-xl border border-[#232723] bg-[#151815] p-3";
+export const CUE_CARD = "rounded-xl border border-[#232723] p-3";
 
-/** A well recessed INSIDE a card (a figure block, a chart ground).
- *
- *  ⚠️ USE BLACK ALPHA, NEVER AN INK STEP. `bg-ink-900/70` reads as recessed
- *  only against the lighter old plate; against #151815, ink-900 resolves
- *  LIGHTER and the inset inverts into a raised patch. */
-export const WELL = "rounded-lg border border-[#232723] bg-black/25 p-2.5";
+/** A figure block inside a card. NOT a recessed well any more — under the
+ *  one-tone rule it paints no fill either, so a card never contains a second
+ *  box of a different shade. A hairline edge and padding are enough to group
+ *  a label with its number. */
+export const WELL = "rounded-lg border border-[#232723] p-2.5";
 
 /** A row inside a card. No bottom border — rows are separated by the gap and
  *  the hover state, never by a rule. */
