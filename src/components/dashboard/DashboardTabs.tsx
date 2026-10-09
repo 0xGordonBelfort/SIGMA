@@ -18,6 +18,7 @@ export type DashboardTab =
   | "goldenhour"
   | "earnings"
   | "engagement"
+  | "contracts"
   | "tools";
 
 // ⚠️ LABELS RENAMED, KEYS UNTOUCHED (founder merge, 2026-10-09). /portfolio now
@@ -49,6 +50,7 @@ const TABS: { key: DashboardTab; label: string; dot?: boolean }[] = [
   { key: "goldenhour", label: "Golden Hour" },
   { key: "earnings", label: "Earnings" },
   { key: "engagement", label: "Engagement" },
+  { key: "contracts", label: "Contracts" },
   { key: "tools", label: "Tools" },
 ];
 
@@ -63,7 +65,13 @@ export function DashboardTabs({
     <div
       role="tablist"
       aria-label="Creator Dashboard sections"
-      className="inline-flex items-center gap-1 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-850 p-1"
+      // ⚠️ max-w-full IS LOAD-BEARING. `inline-flex` sizes to its CONTENT, so
+      // `overflow-x-auto` never engaged — the strip simply grew past the
+      // viewport and scrolled the whole PAGE sideways instead of scrolling
+      // itself. Measured on /dashboard-preview at a 684px viewport: a 960px
+      // strip, 300px of horizontal page overflow. Constrain the width and the
+      // overflow rule finally has something to overflow.
+      className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-850 p-1"
     >
       {TABS.map((t) => {
         const active = t.key === value;

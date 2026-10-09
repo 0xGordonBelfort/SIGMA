@@ -722,8 +722,22 @@ function BigRedCard({
                 <div className="text-[10.5px] text-ink-500">
                   Accrued pot · ${launch.ticker}
                 </div>
-                <div className="mt-0.5 text-[15px] font-extrabold tabular-nums text-white">
-                  {usd.compact(launch.bigRed.potNative)}
+                {/* ⚠️ NEVER usd.compact(potNative) HERE. loadCreatorHub
+                    hardcodes `potNative: 0` with the comment "No real pot
+                    data source yet" — there is no vault, no column and no
+                    chain read behind it. Passing that through the formatter
+                    printed a confident "$0", which is indistinguishable from
+                    a vault that was read and found empty. A creator reads $0
+                    as "my fees went nowhere".
+                    The house rule is USD-first fail-closed: an unknown figure
+                    is an em dash, never a zero. When a real source lands,
+                    make potNative nullable and render the number only when it
+                    is non-null. */}
+                <div className="mt-0.5 text-[15px] font-extrabold tabular-nums text-ink-500">
+                  {"\u2014"}
+                </div>
+                <div className="mt-0.5 text-[10px] leading-snug text-ink-600">
+                  No vault to read yet
                 </div>
               </div>
 

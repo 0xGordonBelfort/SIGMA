@@ -18,9 +18,9 @@ import { LayoutDashboard, Plus } from "lucide-react";
 function KpiTileSkeleton() {
   return (
     <div className="rounded-xl border border-[#232723] p-3">
-      <div className="h-2.5 w-24 rounded-full bg-ink-800" />
-      <div className="mt-2 h-5 w-20 rounded-lg bg-ink-800" />
-      <div className="mt-1.5 h-2.5 w-28 rounded-full bg-ink-800" />
+      <div className="h-2.5 w-24 rounded-full bg-[#1e221e]" />
+      <div className="mt-2 h-5 w-20 rounded-lg bg-[#1e221e]" />
+      <div className="mt-1.5 h-2.5 w-28 rounded-full bg-[#1e221e]" />
     </div>
   );
 }
@@ -30,12 +30,12 @@ function KpiTileSkeleton() {
 function LaunchRowSkeleton() {
   return (
     <div className="flex items-center gap-2.5 rounded-xl border border-[#232723] p-3">
-      <div className="avatar-square h-10 w-10 shrink-0 bg-ink-800" />
+      <div className="avatar-square h-10 w-10 shrink-0 bg-[#1e221e]" />
       <div className="min-w-0 flex-1 space-y-1.5">
-        <div className="h-3 w-32 rounded-full bg-ink-800" />
-        <div className="h-2.5 w-48 rounded-full bg-ink-800" />
+        <div className="h-3 w-32 rounded-full bg-[#1e221e]" />
+        <div className="h-2.5 w-48 rounded-full bg-[#1e221e]" />
       </div>
-      <div className="h-8 w-20 shrink-0 rounded-xl bg-ink-800" />
+      <div className="h-8 w-20 shrink-0 rounded-xl bg-[#1e221e]" />
     </div>
   );
 }
@@ -70,10 +70,10 @@ export default function DashboardLoading() {
       </div>
 
       {/* ── Section tabs — same pill-strip shell as DashboardTabs.
-          NINE pills, in DashboardTabs' real order and labelled widths:
+          TEN pills, in DashboardTabs' real order and labelled widths:
           Overview · My launches · Membership · Pools · Big Red ·
-          Golden Hour · Earnings · Engagement · Tools.
-          ⚠️ This had SIX and had done since round 31 added Membership,
+          Golden Hour · Earnings · Engagement · Contracts · Tools.
+          ⚠️ This had SIX for a long time (round 31 added Membership,
           Golden Hour and Engagement — the strip visibly grew on every swap.
           Hand-mirrored, so it only stays right if changed WITH
           DashboardTabs; the 2026-10-09 merge renamed two labels
@@ -81,21 +81,22 @@ export default function DashboardLoading() {
           follow them. ── */}
       <div className="mb-3">
         <div className="inline-flex items-center gap-1 overflow-x-auto rounded-xl border border-[#232723] p-1 animate-pulse">
-          <div className="h-9 w-24 shrink-0 rounded-xl bg-ink-700" />
-          <div className="h-9 w-28 shrink-0 rounded-xl bg-ink-800" />
-          <div className="h-9 w-28 shrink-0 rounded-xl bg-ink-800" />
-          <div className="h-9 w-20 shrink-0 rounded-xl bg-ink-800" />
-          <div className="h-9 w-24 shrink-0 rounded-xl bg-ink-800" />
-          <div className="h-9 w-28 shrink-0 rounded-xl bg-ink-800" />
-          <div className="h-9 w-24 shrink-0 rounded-xl bg-ink-800" />
-          <div className="h-9 w-28 shrink-0 rounded-xl bg-ink-800" />
-          <div className="h-9 w-16 shrink-0 rounded-xl bg-ink-800" />
+          <div className="h-9 w-24 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-28 shrink-0 rounded-xl border border-[#232723]" />
+          <div className="h-9 w-28 shrink-0 rounded-xl border border-[#232723]" />
+          <div className="h-9 w-20 shrink-0 rounded-xl border border-[#232723]" />
+          <div className="h-9 w-24 shrink-0 rounded-xl border border-[#232723]" />
+          <div className="h-9 w-28 shrink-0 rounded-xl border border-[#232723]" />
+          <div className="h-9 w-24 shrink-0 rounded-xl border border-[#232723]" />
+          <div className="h-9 w-28 shrink-0 rounded-xl border border-[#232723]" />
+          <div className="h-9 w-24 shrink-0 rounded-xl border border-[#232723]" />
+          <div className="h-9 w-16 shrink-0 rounded-xl border border-[#232723]" />
         </div>
       </div>
 
       {/* ── Active-panel placeholder — launches list silhouette. ── */}
       <div className="space-y-3 animate-pulse">
-        <div className="h-6 w-40 rounded-full bg-ink-800" />
+        <div className="h-6 w-40 rounded-full bg-[#1e221e]" />
         {Array.from({ length: 4 }).map((_, i) => (
           <LaunchRowSkeleton key={i} />
         ))}

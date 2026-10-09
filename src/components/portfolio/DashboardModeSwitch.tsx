@@ -57,7 +57,13 @@ export function DashboardModeSwitch({
     <div
       role="group"
       aria-label="Dashboard section"
-      className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1"
+      // ⚠️ max-w-full IS LOAD-BEARING. `inline-flex` sizes to its CONTENT, so
+      // `overflow-x-auto` never engaged — the strip simply grew past the
+      // viewport and scrolled the whole PAGE sideways instead of scrolling
+      // itself. Measured on /dashboard-preview at a 684px viewport: a 960px
+      // strip, 300px of horizontal page overflow. Constrain the width and the
+      // overflow rule finally has something to overflow.
+      className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-850 p-1"
     >
       {MODES.map((m) => {
         const active = m.key === value;

@@ -25,6 +25,7 @@ import type { DashboardData } from "@/lib/dashboard/types";
 import type { MembershipDemo } from "@/components/wallet/PanelMembershipTab";
 import type { CreatorSubsState } from "@/app/(app)/settings/CreatorSubsCard";
 import { DashboardTabs, type DashboardTab } from "./DashboardTabs";
+import { ContractFamiliesPanel } from "./ContractFamiliesPanel";
 import {
   OverviewPanel,
   TokensPanel,
@@ -202,6 +203,10 @@ export function DashboardView({
       {tab === "earnings" && (
         <EarningsPanel data={data} creatorSubsDemo={creatorSubsDemo} />
       )}
+      {/* The eight contract families. Authored state, nothing fetched —
+          see lib/dashboard/contractFamilies.ts for why that is the honest
+          shape rather than a stub. */}
+      {tab === "contracts" && <ContractFamiliesPanel />}
       {tab === "tools" && <ToolsPanel />}
     </div>
   );
