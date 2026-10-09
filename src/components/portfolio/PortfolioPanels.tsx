@@ -72,7 +72,7 @@ function TokenAvatar({
   return (
     <span
       aria-hidden
-      className="grid shrink-0 place-items-center rounded-full text-[11px] font-bold text-white"
+      className="avatar-square grid shrink-0 place-items-center text-[11px] font-bold text-white"
       style={{ width: size, height: size, background: `rgb(${colorRgb})` }}
     >
       {ticker.slice(0, 3)}
@@ -386,7 +386,7 @@ export function ActivityRow({ item }: { item: ActivityVM }) {
   return (
     <div className={cn("flex items-center gap-2.5 px-3 py-2.5", ROW_HOVER)}>
       <span
-        className="grid h-8 w-8 shrink-0 place-items-center rounded-full"
+        className="avatar-square grid h-8 w-8 shrink-0 place-items-center"
         style={{ background: `rgba(${meta.rgb},0.14)`, color: `rgb(${meta.rgb})` }}
       >
         <Icon size={16} />

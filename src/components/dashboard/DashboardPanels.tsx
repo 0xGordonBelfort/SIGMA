@@ -91,7 +91,7 @@ function TokenAvatar({
   return (
     <span
       aria-hidden
-      className="grid shrink-0 place-items-center rounded-full text-[10px] font-bold text-white"
+      className="avatar-square grid shrink-0 place-items-center text-[10px] font-bold text-white"
       style={{ width: size, height: size, background: `rgb(${colorRgb})` }}
     >
       {ticker.slice(0, 3)}
@@ -699,12 +699,19 @@ function BigRedCard({
                 title="On-chain wiring pending"
                 className="arcade-cap flex w-full max-w-[200px] flex-col items-center justify-center gap-1 px-3 py-4"
               >
-                <TokenAvatar ticker={launch.ticker} colorRgb={launch.colorRgb} size={24} />
+                {/* ⚠️ NO TokenAvatar ON THE CAP FACE. It renders
+                    ticker.slice(0, 3) as its initials, so a 4+ character
+                    ticker printed "GOA" directly above "$GOAT" and read as a
+                    TRUNCATED TICKER on the one control that spends money.
+                    Reported as exactly that. The cap says what it does and
+                    which token, in full, and nothing else — the token's art
+                    is already on the card header and on the selector chip
+                    two inches away, so identity loses nothing. */}
                 {/* #2a0a0a, not white: white on #fb3b3b is about 3.4:1. */}
                 <span className="text-[15px] font-black leading-none tracking-wide text-[#2a0a0a]">
                   FIRE BIG RED
                 </span>
-                <span className="text-[12px] font-bold leading-none text-[#2a0a0a]/80">
+                <span className="whitespace-nowrap text-[13px] font-extrabold leading-none text-[#2a0a0a]/85">
                   ${launch.ticker}
                 </span>
               </button>

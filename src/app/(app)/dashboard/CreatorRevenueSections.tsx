@@ -144,14 +144,14 @@ function Avatar({ url, name }: { url: string | null; name: string }) {
         alt=""
         width={28}
         height={28}
-        className="h-7 w-7 shrink-0 rounded-avatar object-cover"
+        className="avatar-square h-7 w-7 shrink-0 object-cover"
       />
     );
   }
   return (
     <span
       aria-hidden
-      className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-ink-700 text-[11px] font-bold text-white"
+      className="avatar-square grid h-7 w-7 shrink-0 place-items-center bg-ink-700 text-[11px] font-bold text-white"
     >
       {name.slice(0, 1).toUpperCase()}
     </span>
