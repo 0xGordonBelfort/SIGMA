@@ -1,3 +1,5 @@
+"use client";
+
 // Creator revenue band — earnings over time, referral / affiliate performance,
 // subscribers and payouts, appended below the Creator Dashboard's tab panel.
 //
@@ -14,6 +16,27 @@
 // renders exactly what it renders today: no extra section, no invented
 // subscriber, no invented dollar. Nothing here ever mixes with real data —
 // there is no real data to mix with.
+//
+// ⚠️ THE "use client" ON LINE 1 IS LOAD-BEARING, AND THE GATE ABOVE IS WHY THIS
+// WENT UNNOTICED. Referrals() calls useSolUsd() — a "use client" hook with
+// useState/useEffect — and this file shipped without a directive, so it
+// compiled into the SERVER graph (both importers, /dashboard and
+// /dashboard-preview, are server components; importing a "use client" module
+// does not move you across the boundary, only the directive does).
+//
+// That throws, but ONLY when the component actually renders, and the gate four
+// lines up means it only renders with the flag ON. So the whole surface was
+// green on a flag-off checkout and 500ing on beta, where
+// NEXT_PUBLIC_DEMO_MODE=1 — the error lands in (app)/error.tsx, which is a
+// group-wide boundary, so the symptom was the amber "Something went wrong"
+// card on /dashboard rather than a stack trace. That is a plausible second
+// cause of the "the dashboard button does nothing" report that e7dc55b6 read
+// as missing founder tools.
+//
+// Keep the directive. Everything this file imports is client-safe
+// (lib/dashboard/demo pulls only demoMode + fixtures, no prisma, no auth), and
+// DEMO_MODE is NEXT_PUBLIC_*, inlined at build time, so the gate still works
+// on the client.
 //
 // COHERENCE. Every name is a canonical persona (PERSONAS + EXTRA_AUDIENCE, the
 // same two pools the points leaderboard draws from) and every figure comes from
