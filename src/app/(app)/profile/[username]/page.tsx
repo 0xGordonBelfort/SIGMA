@@ -12,7 +12,18 @@ import { ProfileTabs } from "./ProfileTabs";
 // beta. See the note at the top of ./profile-tabs.
 import { DEFAULT_PROFILE_TAB, type ProfileTab } from "./profile-tabs";
 import { ProfileCalloutsList } from "@/components/profile/ProfileCalloutsList";
-import { ProfileHoldings } from "@/components/profile/ProfileHoldings";
+import {
+  ProfileHoldings,
+  type ProfileDiamondRow,
+  type ProfileHoldingRow,
+  type ProfileNftRow,
+} from "@/components/profile/ProfileHoldings";
+import { getMarketHoldings } from "@/lib/marketplace/holdings";
+import {
+  diamondRowsFrom,
+  nftRowsFrom,
+  tokenRowsFrom,
+} from "@/lib/profile/holdingsRows";
 import { ProfileLaunches } from "@/components/profile/ProfileLaunches";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import { FullMainBleed } from "@/components/feed/FeedTabs";
@@ -385,21 +396,64 @@ export default async function ProfilePage({
       : [];
 
   // Holdings: [] with the flag off → pass undefined so ProfileHoldings keeps
-  // its own default list, unchanged.
+  // its own default list, unchanged. POSITIONS ONLY — see realHoldings below.
   const demoHoldings = demoProfileHoldings(user.username);
   const holdingRows = demoHoldings.length > 0 ? demoHoldings : undefined;
 
+  /* ── THE HOLDINGS TAB'S REAL BOOK ──────────────────────────────────────
+     Founder 2026-10-09: a profile's Holdings tab is the PUBLIC holdings
+     surface — token, NFT and diamond positions, visible to anyone, because
+     everything on-chain is public. It is what lets the Portfolio page stay
+     personal. Served by the same loader as the marketplace's σ drawer, so the
+     two cannot describe one account differently.
+
+     ⚠️ ONLY ON THAT TAB. getMarketHoldings fans out to Solana RPC (SPL token
+     accounts per wallet) and DAS, so computing it for a profile nobody asked
+     to see holdings for would put chain latency on every Positions, Posts and
+     Launches render. `tab` is already resolved above.
+
+     ⚠️ UNCACHED HERE, unlike GET /api/marketplace/holdings/[handle], which
+     wraps the same loader in a 30s bounded cache with inflight coalescing.
+     A server component cannot call its own route, and lifting that cache into
+     the loader is the right fix — reported rather than done, because it
+     changes a module the marketplace also reads.
+
+     A failure degrades to the fixture path (undefined rows) rather than
+     blanking the tab or throwing the page. */
+  let realTokenRows: ProfileHoldingRow[] | undefined;
+  let realNftRows: ProfileNftRow[] | undefined;
+  let realDiamondRows: ProfileDiamondRow[] | undefined;
+  /** The read failed, as distinct from the account holding nothing. Passed
+   *  through so the tab can say so instead of falling back to the sample list
+   *  (five invented positions on a stranger's profile) or asserting a zero. */
+  let holdingsReadFailed = false;
+  if (tab === "holdings") {
+    const book = await getMarketHoldings(user.username, { nftsFirst: false }).catch(
+      () => null
+    );
+    if (book) {
+      realTokenRows = tokenRowsFrom(book.tokens);
+      realNftRows = nftRowsFrom(book.nfts);
+      realDiamondRows = diamondRowsFrom(book.diamonds);
+    } else {
+      // Empty arrays rather than `undefined`: undefined is the component's
+      // fixture signal, and a DB/RPC failure must never surface sample data.
+      holdingsReadFailed = true;
+      realTokenRows = [];
+      realNftRows = [];
+      realDiamondRows = [];
+    }
+  }
+
   // The header's portfolio box and its two trading figures. No wallet-read or
-  // trade-history layer exists yet (same gap ProfileHoldings documents), so
-  // both are null with the flag off and the header renders neither — never a
-  // $0.00 book or a "0 trades" account. Derived from the SAME holdings
-  // fixture the Holdings tab lists, so the two cannot disagree.
+  // trade-history layer exists yet, so both are null with the flag off and the
+  // header renders neither — never a $0.00 book or a "0 trades" account.
   const portfolio = demoProfilePortfolio(user.username);
   const trading = demoProfileTrading(user.username);
   // The archive's closed half, and the launchpad rows this account created.
-  // Both are [] with the flag off: the Closed section then reads "Nothing
-  // closed yet" and Launches reads its empty line, which is the truth for an
-  // account with no trade history and no launches.
+  // Both are [] with the flag off: the Closed section then explains that no
+  // trade-history layer records a close yet (see `closedUnavailable`), and
+  // Launches reads its empty line.
   const closedPositions = demoProfileClosedPositions(user.username);
   const launches = demoProfileLaunches(user.username);
 
@@ -530,12 +584,29 @@ export default async function ProfilePage({
             same rows the cue cards price) under DEMO_MODE; `undefined` with
             the flag off, which is ProfileHoldings' own default list. */}
         {tab === "positions" && <ProfileHoldings rows={holdingRows} />}
-        {/* Holdings — the archive: the same open rows plus the closed ones.
-            Passing `closedRows` at all is what puts the body in archive
-            mode, so an empty array still renders the Closed section with its
-            honest "Nothing closed yet". */}
+        {/* Holdings — THE PUBLIC HOLDINGS SURFACE. Real token, NFT and
+            diamond positions from getMarketHoldings, plus the trade archive
+            underneath. Passing `closedRows` at all is what puts the body in
+            archive mode, which is also what gates the NFT and diamond
+            sections to this tab and keeps Positions a pure trading view.
+            On this tab `realTokenRows` is ALWAYS an array — real rows, or []
+            with `readFailed` set — so the `?? holdingRows` fixture fallback
+            can never fire here and the "Demo data" chip stays off. The
+            fallback remains only because `tab` could change; Positions still
+            uses the fixture path deliberately. */}
         {tab === "holdings" && (
-          <ProfileHoldings rows={holdingRows} closedRows={closedPositions} />
+          <ProfileHoldings
+            rows={realTokenRows ?? holdingRows}
+            closedRows={closedPositions}
+            nfts={realNftRows}
+            diamonds={realDiamondRows}
+            /* The archive is empty because nothing RECORDS a closed position
+               yet, not because this account never closed one. Outside demo
+               mode there is no trade-history layer at all, so the empty state
+               says so instead of asserting a trading fact. */
+            closedUnavailable={!DEMO_MODE && closedPositions.length === 0}
+            readFailed={holdingsReadFailed}
+          />
         )}
         {/* Launches — attributed by creator, so most profiles show the
             empty line rather than someone else's token. */}
