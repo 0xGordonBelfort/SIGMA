@@ -60,8 +60,18 @@ import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 // literals across the migration that moved the DEX referral leg to 10 bps.
 import { REFERRAL_VOLUME_LABEL } from "@/lib/referralProgram";
 
-const CARD = "rounded-2xl border border-white/[0.08] bg-ink-800";
-const ROW_HOVER = "transition-colors duration-150 hover:bg-white/[0.03]";
+// The flat-charcoal plate — byte-identical to DockSemiExpanded.tsx:469 and
+// src/lib/ui/surface.ts SURFACE, so the Dashboard and the semi-expanded
+// trading modals cannot drift. LITERAL HEX on purpose: TwoToneTheme already
+// repaints bg-ink-800 to #151815 on (app) routes, but the -preview routes do
+// NOT mount it, so an ink token renders #242429 on exactly the pages used to
+// review the design. The white/[0.08] hairline this replaces was the pale
+// outline sitting ON TOP of an already-charcoal plate.
+const CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
+// Rows FLOAT now: rounded, hover-lit, separated by the gap rather than by a
+// rule. The rounding is what makes a divider unnecessary.
+const ROW_HOVER =
+  "rounded-lg transition-colors duration-150 hover:bg-[#1e221e]";
 
 /** Two-decimal USD for the small recurring figures ($7.02 / $19.80 / $595.20). */
 function usd2(n: number): string {
@@ -190,7 +200,7 @@ function EarningsOverTime({ rev }: { rev: CreatorRevenueVM }) {
             );
           })}
         </div>
-        <div className="mt-2 flex gap-3 border-t border-white/[0.06] pt-2">
+        <div className="mt-2 flex gap-3 pt-2">
           {rev.earningsSeries.map((p) => (
             <div
               key={p.label}
@@ -266,7 +276,7 @@ function Referrals({ rev }: { rev: CreatorRevenueVM }) {
           sub="subscription + volume side"
         />
       </div>
-      <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+      <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
         <div className="grid grid-cols-[1.8fr_1fr_1fr] gap-3 px-4 py-2 text-[10px] uppercase tracking-[0.08em] text-ink-600">
           <span>Referred</span>
           <span className="text-right">Plan</span>
@@ -376,7 +386,7 @@ function Subscribers({ rev }: { rev: CreatorRevenueVM }) {
           sub="net, at today's count"
         />
       </div>
-      <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+      <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
         <div className="grid grid-cols-[1.8fr_1fr_1fr] gap-3 px-4 py-2 text-[10px] uppercase tracking-[0.08em] text-ink-600">
           <span>Longest-running</span>
           <span className="text-right">Months</span>
@@ -428,7 +438,7 @@ function Payouts({ rev }: { rev: CreatorRevenueVM }) {
           </span>
         }
       />
-      <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+      <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
         <div className="grid grid-cols-[0.7fr_2fr_1fr_1fr] gap-3 px-4 py-2 text-[10px] uppercase tracking-[0.08em] text-ink-600">
           <span>Date</span>
           <span>Source</span>
@@ -480,7 +490,7 @@ export function CreatorRevenueSections() {
   const rev = getCreatorRevenueDemo();
   if (!rev) return null;
   return (
-    <div className="mx-auto mt-10 max-w-[1600px] space-y-8 border-t border-white/[0.06] pt-8">
+    <div className="mx-auto mt-10 max-w-[1600px] space-y-8 pt-6">
       <EarningsOverTime rev={rev} />
       <Referrals rev={rev} />
       <Subscribers rev={rev} />

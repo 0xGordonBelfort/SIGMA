@@ -130,9 +130,18 @@ function SectionHeader({
   );
 }
 
-const CARD = "rounded-2xl border border-white/[0.08] bg-ink-800";
+// The flat-charcoal plate — byte-identical to DockSemiExpanded.tsx:469 and
+// src/lib/ui/surface.ts SURFACE, so the Dashboard and the semi-expanded
+// trading modals cannot drift. LITERAL HEX on purpose: TwoToneTheme already
+// repaints bg-ink-800 to #151815 on (app) routes, but the -preview routes do
+// NOT mount it, so an ink token renders #242429 on exactly the pages used to
+// review the design. The white/[0.08] hairline this replaces was the pale
+// outline sitting ON TOP of an already-charcoal plate.
+const CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
+// Rows FLOAT now: rounded, hover-lit, separated by the gap rather than by a
+// rule. The rounding is what makes a divider unnecessary.
 const ROW_HOVER =
-  "transition-colors duration-150 hover:bg-white/[0.03]";
+  "rounded-lg transition-colors duration-150 hover:bg-[#1e221e]";
 
 /* ── Token holding row ─────────────────────────────────────────────── */
 
@@ -148,7 +157,7 @@ export function TokenRow({
   const hasPnl =
     withPnl && holding.costBasisUsd != null && holding.pnlUsd != null;
   return (
-    <div className={cn("flex items-center gap-3 px-4 py-3", ROW_HOVER)}>
+    <div className={cn("flex items-center gap-2.5 px-3 py-2.5", ROW_HOVER)}>
       <TokenAvatar
         ticker={holding.ticker}
         colorRgb={holding.colorRgb}
@@ -308,7 +317,7 @@ export function LpRow({
   withActions?: boolean;
 }) {
   return (
-    <div className={cn("flex items-center gap-3 px-4 py-3", ROW_HOVER)}>
+    <div className={cn("flex items-center gap-2.5 px-3 py-2.5", ROW_HOVER)}>
       <PairAvatars colorRgb={pos.colorRgb} />
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-bold text-white">{pos.ticker} pool</div>
@@ -375,7 +384,7 @@ export function ActivityRow({ item }: { item: ActivityVM }) {
   const meta = ACTIVITY_ICON[item.kind];
   const Icon = meta.icon;
   return (
-    <div className={cn("flex items-center gap-3 px-4 py-3", ROW_HOVER)}>
+    <div className={cn("flex items-center gap-2.5 px-3 py-2.5", ROW_HOVER)}>
       <span
         className="grid h-8 w-8 shrink-0 place-items-center rounded-full"
         style={{ background: `rgba(${meta.rgb},0.14)`, color: `rgb(${meta.rgb})` }}
@@ -481,7 +490,7 @@ export function OverviewPanel({
             </div>
           </div>
         ) : (
-          <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+          <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
             {topTokens.map((t) => (
               <TokenRow key={t.mint} holding={t} withPnl />
             ))}
@@ -516,7 +525,7 @@ export function OverviewPanel({
               body="Add liquidity to a graduated pool to start earning fees."
             />
           ) : (
-            <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+            <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
               {topLp.map((p) => (
                 <LpRow key={p.poolId} pos={p} />
               ))}
@@ -543,7 +552,7 @@ export function OverviewPanel({
               body="Your trades, liquidity moves, and Vault scans will show up here."
             />
           ) : (
-            <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+            <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
               {recent.map((a) => (
                 <ActivityRow key={a.id} item={a} />
               ))}
@@ -608,7 +617,7 @@ export function TokensPanel({ data }: { data: PortfolioData }) {
           </div>
         </div>
       ) : (
-        <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+        <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
           {data.tokens.map((t) => (
             <TokenRow key={t.mint} holding={t} withPnl />
           ))}
@@ -675,7 +684,7 @@ export function DiamondsPanel({ data }: { data: PortfolioData }) {
       ) : null}
       <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
       <GreenDiamondCard greenDiamonds={data.greenDiamonds} />
-      <div className="rounded-2xl border border-white/[0.08] bg-ink-800 p-5">
+      <div className="rounded-2xl border border-[#232723] bg-[#151815] p-5">
         <div className="flex items-center gap-2 text-[15px] font-bold text-white">
           <Radar size={18} className="text-green-400" /> The Vault
         </div>
@@ -762,7 +771,7 @@ export function CollectiblesPanel({ data }: { data: PortfolioData }) {
                 active
                   ? rgb
                     ? { background: `rgba(${rgb},0.16)`, boxShadow: `inset 0 0 0 1px rgba(${rgb},0.45)` }
-                    : { background: "#34343C" }
+                    : { background: "#232723" }
                   : undefined
               }
             >
@@ -848,7 +857,7 @@ export function LiquidityPanel({ data }: { data: PortfolioData }) {
         </div>
       ) : null}
       {data.lpPositions.length > 0 ? (
-        <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+        <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
           {data.lpPositions.map((p) => (
             <LpRow key={p.poolId} pos={p} withActions />
           ))}
@@ -885,7 +894,7 @@ export function ActivityPanel({ data }: { data: PortfolioData }) {
           body="Your trades, liquidity moves, and Vault scans will show up here."
         />
       ) : (
-        <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+        <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
           {data.activity.map((a) => (
             <ActivityRow key={a.id} item={a} />
           ))}

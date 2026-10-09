@@ -430,9 +430,9 @@ export function PortfolioView({
   return (
     <div className="mx-auto max-w-[1600px]">
       {/* ── Header row: wordmark + live wallet chip ── */}
-      <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex shrink-0 items-center gap-2.5">
-          <span className="grid h-9 w-9 place-items-center rounded-2xl bg-green-400/15 text-green-300">
+          <span className="grid h-9 w-9 place-items-center avatar-square bg-green-400/15 text-green-300">
             <Wallet size={20} />
           </span>
           {/* "Dashboard", not "Portfolio" — this page is the single surface
@@ -445,7 +445,7 @@ export function PortfolioView({
             type="button"
             onClick={copyAddr}
             disabled={!address}
-            className="inline-flex h-10 items-center gap-2 rounded-2xl bg-ink-800 px-3.5 text-[13px] font-semibold text-ink-300 ring-1 ring-inset ring-white/5 transition-colors hover:bg-ink-700 disabled:cursor-default disabled:opacity-70"
+            className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#232723] bg-[#151815] px-3 text-[13px] font-semibold text-ink-300 transition-colors hover:bg-[#1e221e] disabled:cursor-default disabled:opacity-70"
           >
             <Wallet size={15} className="text-ink-400" />
             <span className="tabular-nums">{shortAddr}</span>
@@ -459,7 +459,7 @@ export function PortfolioView({
             type="button"
             onClick={() => void wallet.refresh()}
             aria-label="Refresh balances"
-            className="grid h-10 w-10 place-items-center rounded-2xl bg-ink-800 text-ink-300 ring-1 ring-inset ring-white/5 transition-colors hover:bg-ink-700"
+            className="grid h-9 w-9 place-items-center rounded-xl border border-[#232723] bg-[#151815] text-ink-300 transition-colors hover:bg-[#1e221e]"
           >
             <RefreshCw size={16} />
           </button>
@@ -470,7 +470,7 @@ export function PortfolioView({
           surface. NOT a tablist: the strip below already is one, and only
           one of the two ever renders, so the page always has exactly one.
           See DashboardModeSwitch for the full reasoning. */}
-      <div className="mb-6">
+      <div className="mb-3">
         <DashboardModeSwitch
           value={mode}
           onChange={setMode}
@@ -484,7 +484,7 @@ export function PortfolioView({
           backdrop is REMOVED — stretching the profile banner behind the
           hero distorted it. The hero is the flat ink-800 surface again;
           the banner itself (profile page etc.) is untouched. */}
-      <div className="relative mb-3 overflow-hidden rounded-2xl border border-white/[0.08] bg-ink-800">
+      <div className="relative mb-2.5 overflow-hidden rounded-2xl border border-[#232723] bg-[#151815]">
         {/* Share ⋯ — push these stats to the feed or a DM. Pinned to the
             hero's top-right, above the banner scrim. */}
         <div className="absolute right-3 top-3 z-10">
@@ -493,7 +493,7 @@ export function PortfolioView({
               the app and become a public claim. */}
           {shareSummary ? <PortfolioShareMenu summary={shareSummary} /> : null}
         </div>
-        <div className="relative flex flex-wrap items-start justify-between gap-6 p-5">
+        <div className="relative grid gap-2.5 p-3.5 sm:grid-cols-2">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5">
               <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-ink-500">
@@ -506,7 +506,7 @@ export function PortfolioView({
               ) : null}
             </div>
             <div className="mt-1 flex items-baseline gap-3">
-              <span className="text-[34px] font-extrabold leading-none tabular-nums text-white">
+              <span className="text-[27px] font-extrabold leading-none tabular-nums text-white">
                 {total == null ? "\u2014" : formatUsd2(total)}
               </span>
               {change24hPct != null && (
@@ -533,7 +533,7 @@ export function PortfolioView({
           {/* Allocation + quick actions */}
           <div className="min-w-[230px] flex-1">
             <div className="mb-1.5 text-[11px] text-ink-500">Allocation</div>
-            <div className="flex h-2.5 overflow-hidden rounded-full bg-ink-900">
+            <div className="flex h-2.5 overflow-hidden rounded-full bg-white/10">
               {segments.map((s) => (
                 <div
                   key={s.key}
@@ -580,7 +580,7 @@ export function PortfolioView({
       )}
 
       {/* ── KPI tiles ── */}
-      <div className="mb-6 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
         <KpiTile
           label="Liquid · USD + SOL"
           // NEVER render a confident $0 over a read that failed or has not
@@ -599,7 +599,10 @@ export function PortfolioView({
           sub={
             ledger.error ? "balance unavailable — retrying" : "spendable now"
           }
-          subClass="text-green-400"
+          // Pre-existing: this was unconditionally green, so a FAILED read
+          // announced itself in the same colour as a healthy balance. Amber is
+          // what this file already uses for incomplete data.
+          subClass={ledger.error ? "text-amber-400" : "text-green-400"}
         />
         <KpiTile
           label="Token holdings"
@@ -634,7 +637,7 @@ export function PortfolioView({
       </div>
 
       {/* ── Tabs ── */}
-      <div className="mb-6">
+      <div className="mb-3">
         <PortfolioTabs value={tab} onChange={setTab} />
       </div>
 
@@ -664,8 +667,26 @@ export function PortfolioView({
               the SERVER — see portfolio/page.tsx. A non-founder is never
               sent the founder-tools markup, which is the whole reason these
               arrive as nodes rather than as a boolean prop. */}
-          {creatorRevenue}
-          {founderTools}
+          {/* ⚠️ EACH SLOT IS AN ONLY-CHILD, NOT A BARE SIBLING. These two are
+              elements created in a SERVER component (portfolio/page.tsx) and
+              handed to this CLIENT component as props. Rendered bare next to
+              each other they land in an array child position, and React dev
+              warns, every time the Creator branch mounts:
+
+                Each child in a list should have a unique "key" prop.
+                Check the render method of `PortfolioView`. It was passed a
+                child from PortfolioPreviewPage.
+
+              Wrapping each in its own element makes it that element's single
+              child, so there is no array and no key to supply. `contents`
+              keeps the wrapper out of layout entirely — it is not a box, it
+              is a boundary.
+
+              This does NOT fire on first paint: Holdings is the default mode,
+              so the branch only mounts once the switch is clicked. Exactly the
+              kind of thing that ships unseen. */}
+          <div className="contents">{creatorRevenue}</div>
+          <div className="contents">{founderTools}</div>
         </>
       )}
 
@@ -690,7 +711,7 @@ function HeroAction({
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-ink-900/70 px-3 py-2 text-[12px] font-bold text-white ring-1 ring-inset ring-white/5 transition-colors hover:bg-ink-700"
+      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#232723] bg-black/25 px-2.5 py-1.5 text-[12px] font-bold text-white transition-colors hover:bg-[#1e221e]"
     >
       {icon}
       {label}
@@ -714,7 +735,7 @@ function KpiTile({
   subClass?: string;
 }) {
   return (
-    <div className="rounded-2xl bg-ink-900/60 p-3.5">
+    <div className="rounded-xl border border-[#232723] bg-[#151815] p-3">
       <div className="truncate text-[11px] text-ink-500">{label}</div>
       <div
         className={cn(

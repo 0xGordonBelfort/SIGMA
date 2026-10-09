@@ -110,13 +110,13 @@ export function DashboardView({
           and the icon disc, and a second h1 would both duplicate the visible
           title and break the document outline. The CTA survives either way. */}
       {embedded ? (
-        <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
+        <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
           {createToken}
         </div>
       ) : (
-        <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
+        <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
           <div className="flex shrink-0 items-center gap-2.5">
-            <span className="grid h-9 w-9 place-items-center rounded-2xl bg-green-400/15 text-green-300">
+            <span className="grid h-9 w-9 place-items-center avatar-square bg-green-400/15 text-green-300">
               <LayoutDashboard size={20} />
             </span>
             <h1 className="text-[22px] font-black tracking-[0.04em] text-white">
@@ -128,7 +128,7 @@ export function DashboardView({
       )}
 
       {/* ── KPI tiles ── */}
-      <div className="mb-6 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+      <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
         <KpiTile
           icon={<Rocket size={15} />}
           label="Launches"
@@ -159,7 +159,7 @@ export function DashboardView({
       </div>
 
       {/* ── Tabs ── */}
-      <div className="mb-6">
+      <div className="mb-3">
         <DashboardTabs value={tab} onChange={setTab} />
       </div>
 
@@ -221,7 +221,7 @@ function KpiTile({
   preview?: boolean;
 }) {
   return (
-    <div className="rounded-2xl bg-ink-900/60 p-3.5">
+    <div className="rounded-xl border border-[#232723] bg-[#151815] p-3">
       <div className="flex items-center gap-1.5 text-[11px] text-ink-500">
         {icon}
         {label}
