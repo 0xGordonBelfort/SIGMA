@@ -33,6 +33,7 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
+import { useQuickBuy } from "@/lib/quickbuy";
 import { RotateCw } from "lucide-react";
 import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -58,9 +59,11 @@ import { DockDensityContext } from "./DockCueBands";
 const REFRESH_MS = 45_000;
 // Round 32 (item 11): 5–6 quick-trade rows stacked vertically.
 const MAX_CARDS = 6;
-// Board default quick-buy amount (DOLLARS, USD-first 2026-08-23) —
-// mirrors TerminalBoard's toolbar initial value; no per-column toolbar.
-const QUICK_BUY_USD = 100;
+/* The hardcoded `QUICK_BUY_USD = 100` that used to sit here is gone. It
+   "mirrored TerminalBoard's toolbar initial value" — which was itself a
+   hardcoded 100 that never read the saved setting — so this module displayed
+   AND SPENT $100 no matter what the user saved. Both now read the one store
+   (src/lib/quickbuy.ts); there is no dock-local amount to drift. */
 
 /* ── shared module cache (one fetch per window across all mounts) ── */
 
@@ -174,7 +177,7 @@ export function LiveTokensModule() {
 
   // ── Fast Buy — verbatim the Terminal's quick-buy flow ────────────
   // Mirrors LaunchpadPageLayout.handleFastBuy line-for-line (the amount
-  // fixed at the dock's QUICK_BUY_USD — no per-column toolbar here):
+  // amount read from the shared quick-buy store — no per-column toolbar here):
   // venue routing by phase, an in-flight latch per mint, then a real
   // on-chain buy ONLY when the venue's env is configured AND the entry
   // is a real DB-backed launch (mock-dataset entries have no market).
@@ -182,6 +185,10 @@ export function LiveTokensModule() {
   // the slippage guard reaches the chain as min_tokens_out (the curve
   // quote scaled by the ACTIVE trade preset's tolerance, tradePresets
   // store); the AMM derives its own min-out from the same slippagePct.
+  /* The saved quick-buy amount, app-wide. Read here rather than hardcoded:
+     this value is SPENT by handleFastBuy below, so a stale copy is an
+     overspend, not a cosmetic mismatch. */
+  const quickBuyUsd = useQuickBuy().amountUsd;
   const sigma = useSigma();
   // VENUE ROUTING — this module fetches ?kind=fair, which the API answers with
   // status IN (LIVE, GRADUATED), and the entries memo below already tags those
@@ -198,7 +205,7 @@ export function LiveTokensModule() {
   const fastBuyInFlight = useRef<Set<string>>(new Set());
   const handleFastBuy = useCallback(
     (entry: TerminalEntry) => {
-      const usdAmount = QUICK_BUY_USD;
+      const usdAmount = quickBuyUsd;
       const isMockEntry = getTerminalEntryByMint(entry.launch.mint) !== null;
       const isAmm = entry.launch.phase === "graduated";
       const venue = isAmm ? dex : sigma;
@@ -288,7 +295,7 @@ export function LiveTokensModule() {
           fastBuyInFlight.current.delete(entry.launch.mint);
         });
     },
-    [sigma, dex]
+    [sigma, dex, quickBuyUsd]
   );
 
   // Row data — FakeSigmaLaunch shape (serializeForCard rows satisfy it;
@@ -378,7 +385,7 @@ export function LiveTokensModule() {
         <TerminalTokenRow
           key={entry.launch.mint}
           entry={entry}
-          quickBuyUsd={QUICK_BUY_USD}
+          quickBuyUsd={quickBuyUsd}
           // Round 35 (item 2): dock density — one age per row (the creator
           // line's green age stays; the right-edge CueAgeStamp goes) and a
           // compact Fast Buy pill sized for the 456px rows.

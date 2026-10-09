@@ -29,6 +29,12 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  QUICK_BUY_MAX_USD,
+  QUICK_BUY_PRESETS,
+  useQuickBuy,
+  writeQuickBuy,
+} from "@/lib/quickbuy";
 import { flashItemToast } from "./standardItemActions";
 import { TerminalTokenRow } from "./TerminalTokenRow";
 import {
@@ -72,7 +78,11 @@ const COLUMN_META: Record<
 const ORDER: TerminalBucket[] = ["new", "mid", "graduated"];
 
 // DOLLARS (USD-first 2026-08-23).
-const QUICK_BUY_PRESETS = [10, 100, 500, 1000];
+/* The local QUICK_BUY_PRESETS ladder that used to sit here ([10, 100, 500,
+   1000]) is gone. It shadowed the store's own export, so this panel and the
+   trade-settings panel offered DIFFERENT ladders for editing ONE saved value,
+   and this one could not even select the $50 default. The store's ladder is
+   now imported above. */
 
 /** Column row filters (the sliders panel). Applied in BoardColumn's row
  *  list — thresholds mirror the safety popover's own warn cutoffs
@@ -194,9 +204,33 @@ function BoardColumn({
 }) {
   const meta = COLUMN_META[bucket];
   const [colQ, setColQ] = useState("");
-  // Quick-buy amount (DOLLARS) lives at the column level so the toolbar
-  // control and every row's Fast Buy button share the same value.
-  const [quickBuy, setQuickBuy] = useState(100);
+  /* ── QUICK-BUY AMOUNT — READ FROM THE SHARED STORE, NOT OWNED HERE ──
+     This was `useState(100)`, and that was a real-funds bug rather than a
+     display one. The trade-settings panel writes `amountUsd` into
+     `sigma:quickbuy`; this column never read it, so a user who saved $50 saw
+     — and SPENT — $100 on every Fast Buy pill. The two numbers in the report
+     were literally these two unconnected constants: 100 was this initial
+     value and 50 is QUICK_BUY_DEFAULTS.amountUsd.
+
+     Note the amount is now APP-WIDE rather than per column, which is the
+     correct scope: it is one saved setting, and three columns quietly holding
+     three different spend amounts was the same class of bug one level down. */
+  const quickBuyState = useQuickBuy();
+  const quickBuy = quickBuyState.amountUsd;
+  const setQuickBuy = useCallback(
+    (v: number) => {
+      // Same guard as the trade-settings panel: refuse anything not positive
+      // and finite rather than writing 0/NaN and arming a bolt that would
+      // trade nothing, and clamp to the ceiling so the field can never SHOW a
+      // number the store would silently reduce on its next read.
+      if (!Number.isFinite(v) || v <= 0) return;
+      writeQuickBuy({
+        ...quickBuyState,
+        amountUsd: Math.min(QUICK_BUY_MAX_USD, v),
+      });
+    },
+    [quickBuyState]
+  );
   // Row filters live at the column level too (same pattern as quickBuy) so
   // the toolbar's checkboxes actually filter THIS list, not dead local state.
   const [filters, setFilters] = useState<ColumnFilters>({
@@ -208,8 +242,8 @@ function BoardColumn({
   // Pinned row callbacks — TerminalTokenRow is memoized, so its props
   // must be referentially stable across search keystrokes. The refs track
   // the parent's latest handlers without widening the identity deps;
-  // handleFastBuy re-pins only when quickBuy changes (the rows re-render
-  // then anyway — the pill shows the amount).
+  // handleFastBuy re-pins only when the saved quick-buy amount changes (the
+  // rows re-render then anyway — the pill shows the amount).
   const onOpenRef = useRef(onOpen);
   onOpenRef.current = onOpen;
   const onFastBuyRef = useRef(onFastBuy);
@@ -465,7 +499,8 @@ function ColumnToolbar({
             >
             {open === "buy" && (
               <ToolPanel title="Quick buy amount">
-                <div className="grid grid-cols-4 gap-1">
+                {/* cols-5: the store's ladder has five rungs, not four. */}
+                <div className="grid grid-cols-5 gap-1">
                   {QUICK_BUY_PRESETS.map((amt) => (
                     <button
                       key={amt}
