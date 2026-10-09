@@ -71,9 +71,17 @@ function parseView(raw: string | null): PreviewView {
  * `?goLive=dock` / `?goLive=modal` forces the branch at any width. The reader
  * lives in TopBarContext (readForcedGoLiveSurface) behind a
  * `NODE_ENV !== "development"` guard that folds to `return null` in a
- * production build; these buttons only write the query string, and the route
- * that hosts them 404s outside `next dev` anyway. Production behaviour stays
- * exactly "dock if available, else modal".
+ * production build; these buttons only write the query string. Production
+ * behaviour stays exactly "dock if available, else modal".
+ *
+ * ⚠️ SO THESE THREE BUTTONS ARE INERT ON BETA, and the second half of this
+ * note used to explain that away with "the route that hosts them 404s outside
+ * `next dev` anyway". IT NO LONGER DOES — the founder removed /preview's
+ * production gate on 2026-10-09 so the marketplace is reachable for testers.
+ * The TopBarContext guard was left in place on purpose (it is app-wide, and
+ * stops any query string from changing the shipped dock-vs-modal rule), which
+ * means this is a known dead control in production rather than a hidden one.
+ * Ungating it would have to be scoped to this route, not done in that reader.
  */
 const GO_LIVE_FORCES = [
   { key: "", label: "Auto" },
