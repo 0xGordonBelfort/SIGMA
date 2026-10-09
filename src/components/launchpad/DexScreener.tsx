@@ -750,9 +750,9 @@ const CONTRACT_META: Record<
 };
 
 const GRID_BADGE =
-  "inline-flex h-[18px] w-[18px] items-center justify-center rounded-[5px] ring-1 ring-inset";
+  "inline-flex h-[18px] w-[18px] items-center justify-center rounded-[3px] ring-1 ring-inset";
 const GRID_LINK =
-  "group relative inline-flex h-[18px] w-[18px] items-center justify-center rounded-[5px] bg-white/[0.03] text-ink-400 ring-1 ring-inset ring-white/10 transition hover:bg-white/10 hover:text-white hover:ring-white/25";
+  "group relative inline-flex h-[18px] w-[18px] items-center justify-center rounded-[3px] bg-white/[0.03] text-ink-400 ring-1 ring-inset ring-white/10 transition hover:bg-white/10 hover:text-white hover:ring-white/25";
 
 function RowIconGrid({
   row,
@@ -789,7 +789,7 @@ function RowIconGrid({
           it never covers the Market Cap / Price columns. Reflects the selected
           time range. */}
       <span className="group/chart relative inline-flex">
-        <span className="inline-flex h-[18px] w-[18px] items-center justify-center overflow-hidden rounded-[5px] bg-green-500/15 ring-1 ring-inset ring-green-400/40">
+        <span className="inline-flex h-[18px] w-[18px] items-center justify-center overflow-hidden rounded-[3px] bg-green-500/15 ring-1 ring-inset ring-green-400/40">
           <Sparkline series={series} w={12} h={8} gid={`mini-${launch.mint}-${volWindow}`} />
         </span>
         <span
@@ -857,7 +857,7 @@ function RowIconGrid({
         </span>
       ) : (
         <span
-          className="h-[18px] w-[18px] rounded-[5px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
+          className="h-[18px] w-[18px] rounded-[3px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
           aria-hidden
         />
       )}
@@ -873,7 +873,7 @@ function RowIconGrid({
         </span>
       ) : (
         <span
-          className="h-[18px] w-[18px] rounded-[5px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
+          className="h-[18px] w-[18px] rounded-[3px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
           aria-hidden
         />
       )}
@@ -961,7 +961,7 @@ function RowIconGrid({
           <CreatorPfp
             handle={launch.creator}
             size={18}
-            rounded="rounded-[5px]"
+            rounded="rounded-[3px]"
           />
           <span
             aria-hidden
@@ -977,7 +977,7 @@ function RowIconGrid({
         </span>
       ) : (
         <span
-          className="h-[18px] w-[18px] rounded-[5px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
+          className="h-[18px] w-[18px] rounded-[3px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
           aria-hidden
         />
       )}
@@ -1518,7 +1518,7 @@ function GlobeBadge({ size }: { size: number }) {
       }
     >
       <span
-        className="inline-flex shrink-0 items-center justify-center rounded-[5px] bg-blue-500/10 ring-1 ring-inset ring-blue-400/50"
+        className="inline-flex shrink-0 items-center justify-center rounded-[3px] bg-blue-500/10 ring-1 ring-inset ring-blue-400/50"
         style={{ width: size, height: size }}
         aria-label="External / aggregated token"
       >

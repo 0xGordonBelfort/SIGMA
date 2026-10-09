@@ -363,7 +363,7 @@ export function PlatformDeltaManager() {
             preview={
               secondBadgeUrl ? (
                 <span
-                  className="inline-flex items-center justify-center bg-ink-800 overflow-hidden ring-1 ring-white/10 shrink-0 rounded-[5px]"
+                  className="inline-flex items-center justify-center bg-ink-800 overflow-hidden ring-1 ring-white/10 shrink-0 rounded-[3px]"
                   style={{ width: 22, height: 22 }}
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}

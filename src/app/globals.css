@@ -52,7 +52,9 @@ body {
 
 /* Square avatar styling — rounded corners, not full circle */
 .avatar-square {
-  border-radius: 12px;
+  /* Sharpened with the app-wide corner scale, founder 2026-10-08 (12→8,
+     the same ~0.65 tailwind.config.ts applies to every other radius). */
+  border-radius: 8px;
   overflow: hidden;
 }
 
@@ -1711,4 +1713,22 @@ body {
       transform: none;
     }
   }
+}
+
+/* ── Semi-expanded modal drawers: one flat surface ─────────────────────
+   Founder 2026-10-08, applied to all three semi modals (token, prediction
+   market, NFT). SemiDrawer itself now paints the dock shell's own tone, but
+   the bodies it hosts carry recessed wells of their own —
+   RoomLeaderboardPanel's list box and its rows — which is the same two-tone
+   one layer deeper. Neutralised here rather than inside those components,
+   which render on surfaces that still want the recess. */
+.semi-drawer-flat [class~="bg-ink-900/40"],
+.semi-drawer-flat [class~="bg-ink-900/60"],
+.semi-drawer-flat [class~="bg-ink-900/70"],
+.semi-drawer-flat [class~="bg-white/[0.02]"] {
+  /* !important is required, not sloppy: TwoToneTheme sets these very
+     selectors with !important (it remaps bg-ink-900/40 to
+     rgba(14,16,14,.6)), so a plain declaration here loses to it and the
+     well stays two-tone. Same specificity war, one level later. */
+  background-color: transparent !important;
 }

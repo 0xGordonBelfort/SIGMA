@@ -91,6 +91,12 @@ export interface TerminalEntry {
     goldenHour: boolean;
     tokenizedAgent: boolean;
     pairUsdc: boolean;
+    /** Pegged to an NFT collection — what the marketplace's "Trending NFTs"
+     *  rail and the 404 Collections section rank over (founder 2026-10-07).
+     *  OPTIONAL because the peg does not exist in the launch data model yet:
+     *  only the mock entries below derive one, so a live board reports
+     *  nothing and those surfaces rank empty rather than guessing. */
+    nftPegged?: boolean;
   };
   /** Creator's X/Twitter URL when known (for the social dropdown). */
   twitterUrl?: string;
@@ -325,6 +331,9 @@ function buildEntry(
       goldenHour: unit(mint, 231) > 0.7,
       tokenizedAgent: !!launch.tokenizedAgent || unit(mint, 241) > 0.78,
       pairUsdc: unit(mint, 251) > 0.8,
+      // Fixture-only (see the type): ~30% of mock tokens carry an NFT peg.
+      // Fresh salt — reusing 261 would tie the peg to the holder count.
+      nftPegged: unit(mint, 341) > 0.7,
     },
     twitterUrl: launch.socials?.twitter,
   };

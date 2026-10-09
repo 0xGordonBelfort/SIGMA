@@ -73,6 +73,29 @@ export function isFixedPanePath(pathname: string): boolean {
   );
 }
 
+/** THE DOCKING STATION'S SURFACE — one tone, defined once (founder
+ *  2026-10-08).
+ *
+ *  It is the SAME class the 404 Collections cards use, deliberately: the
+ *  founder named those bubbles as the source of truth and the dock has to
+ *  read as the same tone. `bg-ink-800` is the app's raised-panel token, and
+ *  AppShell mounts <TwoToneTheme /> shell-wide, which remaps `.bg-ink-800`
+ *  to #151815 — so both land on exactly that colour with no hard-coded hex
+ *  anywhere and no second place to keep in sync.
+ *
+ *  OPAQUE is load-bearing. The dock used to paint `bg-ink-900/80` with the
+ *  module adding `bg-ink-950/70` on top. TwoToneTheme's selectors only catch
+ *  the SOLID ink classes — an alpha variant like `bg-ink-950/70` is a
+ *  different class name and slips the remap entirely — so the dock kept the
+ *  un-themed #18181B, composited to ~#17171A, and read a step lighter and
+ *  bluer than every themed card beside it. A flat opaque fill cannot drift
+ *  that way.
+ *
+ *  Plateless module views (swaps, collections) therefore paint NOTHING of
+ *  their own and bleed to this — which is also what keeps them identical to
+ *  each other. */
+export const DOCK_SURFACE = "bg-ink-800";
+
 /** Every dock module id that exists. `satisfies` keeps this list in
  *  compile-time lockstep with the DockModuleId union owned by
  *  src/components/dock/modules. */
@@ -86,6 +109,7 @@ export const DOCK_MODULE_IDS = [
   "presales",
   "predictions",
   "swaps",
+  "collections",
 ] as const satisfies readonly DockModuleId[];
 
 export function isDockModuleId(v: unknown): v is DockModuleId {
@@ -140,11 +164,29 @@ export function isFeedDockPath(
   return false;
 }
 
+/** The MARKETPLACE, where the dock lists collections by floor. */
+export function isMarketplaceDockPath(
+  pathname: string,
+  previewView?: string | null
+): boolean {
+  // All three marketplace layers, not just the landing: a viewer who pulls
+  // the dock back out on a collection or an item page is still shopping
+  // collections, so the column should open on that list rather than falling
+  // back to the generic feed stack (founder 2026-10-08).
+  return (
+    pathname === "/preview" &&
+    (previewView === "marketplace" ||
+      previewView === "collection" ||
+      previewView === "nft")
+  );
+}
+
 /** The stack a page starts from before (and absent) a saved config. */
 export function defaultDockModulesFor(
   pathname: string,
   previewView?: string | null
 ): DockModuleId[] {
+  if (isMarketplaceDockPath(pathname, previewView)) return ["collections"];
   return isProfileDockPath(pathname, previewView) ||
     isFeedDockPath(pathname, previewView)
     ? SWAPS_DEFAULT_DOCK

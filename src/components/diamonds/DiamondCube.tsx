@@ -72,7 +72,7 @@ export function DiamondCube({
                 placeItems: "center",
                 width: "100%",
                 height: "100%",
-                borderRadius: Math.round(SIZE * 0.26),
+                borderRadius: Math.round(SIZE * 0.17),
                 border: `2px solid ${color}`,
                 background: "rgba(4,6,8,0.55)",
               }}

@@ -157,13 +157,13 @@ export function ActivityBubbles() {
             className={styles.bubble}
             style={{ position: "absolute", zIndex: 5, animationDelay: `${b.at}s`, ...b.pos }}
           >
-            <div className="inline-flex items-center gap-[9px] whitespace-nowrap rounded-[13px] border border-[#303035] bg-[#1a1a1e]/90 py-[7px] pl-[7px] pr-[13px] shadow-[0_12px_28px_-12px_rgba(0,0,0,0.75)] backdrop-blur-sm">
+            <div className="inline-flex items-center gap-[9px] whitespace-nowrap rounded-[8px] border border-[#303035] bg-[#1a1a1e]/90 py-[7px] pl-[7px] pr-[13px] shadow-[0_12px_28px_-12px_rgba(0,0,0,0.75)] backdrop-blur-sm">
               <Image
                 src={persona.avatarUrl}
                 alt=""
                 width={30}
                 height={30}
-                className="h-[30px] w-[30px] shrink-0 rounded-[9px] bg-[#26262c] object-cover"
+                className="h-[30px] w-[30px] shrink-0 rounded-[6px] bg-[#26262c] object-cover"
               />
               <span className="flex flex-col leading-[1.3]">
                 <span className="flex items-center gap-1 text-[12.5px] font-bold text-white">

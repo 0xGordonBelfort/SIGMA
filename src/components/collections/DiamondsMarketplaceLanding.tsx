@@ -326,7 +326,7 @@ function CollectionRow({
         <span className="flex items-center gap-3">
           <span className="w-4 shrink-0 font-mono text-[11px] font-bold text-ink-500">{rank}</span>
           <span
-            className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-[10px] border border-ink-700 text-[19px]"
+            className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-[7px] border border-ink-700 text-[19px]"
             style={{ background: `radial-gradient(circle at 50% 40%, ${artColor}, rgba(0,0,0,0.7))` }}
           >
             {c.glyph}

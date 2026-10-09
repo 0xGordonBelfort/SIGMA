@@ -38,12 +38,18 @@ import type { UserBadge } from "@/components/org/BadgeIcon";
 import { getMockTerminalColumns } from "@/lib/terminal/source";
 import { ProfilePreviewClient } from "./ProfilePreviewClient";
 import { ForYouPreviewClient } from "./ForYouPreviewClient";
+import { MarketplacePreviewClient } from "./MarketplacePreviewClient";
+import { CollectionPreviewClient } from "./CollectionPreviewClient";
+import { NftDetailPreviewClient } from "./NftDetailPreviewClient";
 
 const VIEWS = [
   { key: "communities", label: "Communities" },
   { key: "profile", label: "Profile" },
   { key: "foryou", label: "For You" },
   { key: "spaces", label: "Spaces" },
+  { key: "marketplace", label: "Marketplace" },
+  { key: "collection", label: "Collection" },
+  { key: "nft", label: "NFT" },
 ] as const;
 
 export type PreviewView = (typeof VIEWS)[number]["key"];
@@ -713,6 +719,12 @@ export function PreviewShell({
         <ForYouPreviewClient key="foryou" />
       ) : view === "spaces" ? (
         <SpacesPreview key="spaces" />
+      ) : view === "marketplace" ? (
+        <MarketplacePreviewClient key="marketplace" />
+      ) : view === "collection" ? (
+        <CollectionPreviewClient key="collection" />
+      ) : view === "nft" ? (
+        <NftDetailPreviewClient key="nft" />
       ) : (
         <CommunitiesPreview key="communities" communities={communities} />
       )}

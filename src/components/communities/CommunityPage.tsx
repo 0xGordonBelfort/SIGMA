@@ -588,7 +588,7 @@ export function CommunityPage({
 
         {/* LEFT — token identity + metrics (founder 2026-08-18: MC/Δ
             moved to this side). */}
-        <span className="hidden h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[9px] bg-ink-900 text-ink-400 ring-1 ring-ink-700 sm:inline-flex">
+        <span className="hidden h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[6px] bg-ink-900 text-ink-400 ring-1 ring-ink-700 sm:inline-flex">
           {imageUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={imageUrl} alt="" aria-hidden className="h-full w-full object-cover" />

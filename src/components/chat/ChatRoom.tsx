@@ -503,7 +503,7 @@ function MessageRow({
             }}
             aria-label="Message actions"
             className={cn(
-              "grid h-6 w-6 place-items-center rounded-[7px] text-ink-500 opacity-0 transition hover:bg-white/10 hover:text-white focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-60",
+              "grid h-6 w-6 place-items-center rounded-[5px] text-ink-500 opacity-0 transition hover:bg-white/10 hover:text-white focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-60",
               (m.pinned || menuOpen === "actions") && "text-green-300 opacity-100"
             )}
           >
@@ -1473,7 +1473,7 @@ export function ChatRoom({
                     )
                   )}
                 </span>
-                <span className="grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-[8px] bg-ink-800 text-[15px] ring-1 ring-inset ring-ink-700">
+                <span className="grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-[5px] bg-ink-800 text-[15px] ring-1 ring-inset ring-ink-700">
                   {tokenPin.imageUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img

@@ -14,9 +14,9 @@ import type { RewardTokenOption } from "@/lib/bagwork/types";
 // TOKEN LOGO — square, like every other logo/avatar/pool graphic. Both branches
 // used to be circles (`rounded-full`), which is how a token logo ends up looking
 // like a different design system to the cue cards it sits beside. Radius follows
-// <Avatar>'s own formula, max(8, size * 0.18), so a 24px glyph matches a 24px
+// <Avatar>'s own formula, max(5, size * 0.12), so a 24px glyph matches a 24px
 // avatar exactly. See src/components/ui/Avatar.tsx:19.
-const glyphRadius = (size: number) => Math.max(8, size * 0.18);
+const glyphRadius = (size: number) => Math.max(5, size * 0.12);
 
 function TokenGlyph({ opt, size = 24 }: { opt: RewardTokenOption; size?: number }) {
   if (opt.imageUrl) {

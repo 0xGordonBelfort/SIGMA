@@ -23,8 +23,8 @@
 export default function MessagesLoading() {
   return (
     <div className="flex h-full flex-col items-center justify-center px-8 text-center animate-pulse">
-      {/* Icon tile — same 96×96 rounded-[28px] square as MessagesEmptyState. */}
-      <div className="mb-5 h-24 w-24 rounded-[28px] bg-green-500/10 ring-1 ring-inset ring-green-400/25" />
+      {/* Icon tile — same 96×96 rounded-[18px] square as MessagesEmptyState. */}
+      <div className="mb-5 h-24 w-24 rounded-[18px] bg-green-500/10 ring-1 ring-inset ring-green-400/25" />
       {/* Heading placeholder — sized to the "Start a conversation" line. */}
       <div className="h-6 w-56 rounded-full bg-ink-800" />
       {/* Two-line subtext placeholder. */}

@@ -34,7 +34,12 @@ import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import { ShellTopBar, TopBarProvider } from "@/components/chrome/TopBarContext";
 import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 import { useTerminalMode } from "./TerminalModeContext";
-import { isDockPath, isFixedPanePath, isFullWidthDockPath } from "@/components/dock/constants";
+import {
+  DOCK_SURFACE,
+  isDockPath,
+  isFixedPanePath,
+  isFullWidthDockPath,
+} from "@/components/dock/constants";
 import {
   DockUxProvider,
   useDockUx,
@@ -652,8 +657,15 @@ export function DockColumn({
             // min(910, viewport − bar 60 − aside padding 32): 910 is the
             // locked target on tall viewports; shorter screens shrink the
             // shell instead of scrolling the page (round 30, item 1).
+            //
+            // The fill is DOCK_SURFACE — the 404 Collections cards' own tone
+            // (see dock/constants.ts for why it is this class and why it is
+            // opaque). It replaced `bg-ink-900/80`, whose alpha slipped
+            // TwoToneTheme's remap and left the dock a step lighter and
+            // bluer than every themed card on the page.
             className={cn(
-              "h-[min(910px,calc(100vh-92px))] w-[520px] rounded-[24px] border border-ink-700 bg-ink-900/80 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm",
+              "h-[min(910px,calc(100vh-92px))] w-[520px] rounded-[16px] border border-ink-700 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm",
+              DOCK_SURFACE,
               // Horizontal padding is untouched. The VERTICAL padding is
               // dropped for a semi-view: that view is a fixed-height column
               // sized to this box, so 12px top + 12px bottom was 24px the

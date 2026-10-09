@@ -2714,7 +2714,7 @@ function CueAvatar({
   return (
     <span
       style={{ width: sizePx, height: sizePx }}
-      className="relative block shrink-0 overflow-hidden rounded-[4px]"
+      className="relative block shrink-0 overflow-hidden rounded-[3px]"
     >
       <span
         aria-hidden
@@ -4054,7 +4054,7 @@ export function TokenCard({
     >
       {/* Borderless SQUARE art tile — motif art + spark + state pill (bond %
           moved off the art onto the MC eyeline, matching the real creator cue card). */}
-      <div className="relative aspect-square overflow-hidden rounded-[10px] bg-black">
+      <div className="relative aspect-square overflow-hidden rounded-[7px] bg-black">
         <MotifArt
           seed={launch.ticker}
           hue={hue}
@@ -4292,7 +4292,7 @@ export function PredictionCard({
     >
       {/* Borderless SQUARE graphic tile — matches the real creator-token cue cards
           (aspect-square). The confusing odds chart + big % LCD are gone; just the art. */}
-      <div className="relative aspect-square overflow-hidden rounded-[10px] bg-black">
+      <div className="relative aspect-square overflow-hidden rounded-[7px] bg-black">
         <MotifArt
           seed={market.id}
           hue={hue}
@@ -4926,7 +4926,7 @@ function AddLiquidityView({
                   and its circular tile were the drawer's last rounded-full
                   holdouts on this screen. */}
               <span className="inline-flex items-center gap-1.5 rounded-lg bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
-                <span className="h-5 w-5 rounded-[5px] inline-flex items-center justify-center text-[10px] font-black bg-green-500/25 text-green-200">
+                <span className="h-5 w-5 rounded-[3px] inline-flex items-center justify-center text-[10px] font-black bg-green-500/25 text-green-200">
                   {launch.emoji}
                 </span>
                 <span className="text-[12px] font-bold text-white">
@@ -4952,7 +4952,7 @@ function AddLiquidityView({
             </div>
             <div className="min-w-0 flex-1 rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
               <span className="inline-flex items-center gap-1.5 rounded-lg bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
-                <span className="h-5 w-5 rounded-[5px] inline-flex items-center justify-center text-[10px] font-black bg-violet-500/25 text-violet-200">
+                <span className="h-5 w-5 rounded-[3px] inline-flex items-center justify-center text-[10px] font-black bg-violet-500/25 text-violet-200">
                   $
                 </span>
                 <span className="text-[12px] font-bold text-white">

@@ -90,7 +90,7 @@ export function GoLiveDockView({ onClose }: { onClose: () => void }) {
     //
     // So the bleed happens from in here: -m-3 cancels the shell's 12px padding
     // (the background now reaches the shell's inner edge, and the shell's own
-    // rounded-[24px] + overflow clip the corners), the border and radius go,
+    // rounded-[16px] + overflow clip the corners), the border and radius go,
     // and p-[13px] puts back exactly what was removed — 12px of margin plus the
     // 1px border this element no longer draws. Net effect on the content box:
     // zero. Measured before/after at 1680x1000, every control is pixel-identical

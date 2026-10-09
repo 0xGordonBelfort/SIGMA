@@ -8,7 +8,10 @@
 // the dock has no subject but the viewer, so on the feed it is the signed-in
 // account's own tape.
 //
-// SHAPE (FOMO's "All swaps" panel, 1:1): ONE FLAT DARKER TONE, no bubbles,
+// SHAPE (FOMO's "All swaps" panel, 1:1): ONE FLAT TONE — the dock shell's
+// own DOCK_SURFACE, which this view does NOT repaint (founder 2026-10-08:
+// the dock has to read as the 404 Collections cards, and a second fill here
+// is exactly what made it drift lighter). No bubbles,
 // no rules, no rank numbers — four columns of data running down the whole
 // column, and the rows are the panel. Nothing inside a row carries a fill of
 // its own: the token art has no tile, and the action is coloured TEXT rather
@@ -189,7 +192,7 @@ export function SwapsModule() {
 
   if (rows === null) {
     return (
-      <div className="space-y-2 bg-ink-950/70 px-4 py-3 animate-pulse" aria-hidden>
+      <div className="space-y-2 px-4 py-3 animate-pulse" aria-hidden>
         {Array.from({ length: 8 }).map((_, i) => (
           <div key={i} className="flex items-center gap-3">
             <div className="h-2.5 w-20 rounded-full bg-ink-800" />
@@ -201,12 +204,13 @@ export function SwapsModule() {
   }
 
   return (
-    // ONE flat darker tone, and it IS the surface: the dock renders this
-    // view plateless (plate:false in the registry), so there is no border,
-    // no rounded box and no backdrop between these rows and the column —
-    // the tape sits flush. The two-tone look is gone with the per-element
-    // fills (a tile behind the art, a chip behind the action).
-    <div data-testid="dock-swaps-module" className="bg-ink-950/70 pt-2">
+    // The dock shell's surface IS this panel's surface: the dock renders
+    // this view plateless (plate:false in the registry), so there is no
+    // border, no rounded box, no backdrop AND no fill of its own between
+    // these rows and the column — the tape sits flush on DOCK_SURFACE. The
+    // two-tone look is gone with the per-element fills (a tile behind the
+    // art, a chip behind the action).
+    <div data-testid="dock-swaps-module" className="pt-2">
       {/* Column header, then the tape. ONE template (COLS) for the header
           and every row — a per-row grid let each row size its own columns,
           which is what made Action / Amount / Time drift. Nothing is drawn

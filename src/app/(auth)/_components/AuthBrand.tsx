@@ -35,7 +35,7 @@ import { cn } from "@/lib/utils";
 
 /** Landing's primary CTA: solid green, 46px, ink-green label. */
 export const AUTH_CTA_CLASS = cn(
-  "flex h-[46px] w-full items-center justify-center gap-2 rounded-[12px]",
+  "flex h-[46px] w-full items-center justify-center gap-2 rounded-[8px]",
   "border border-[#22c55e] bg-[#22c55e] text-[14px] font-extrabold text-[#06210f]",
   "transition will-change-transform hover:-translate-y-px hover:bg-[#2ecf6d]",
   // A white-ish ring reads on BOTH the green button and the near-black panel,
@@ -46,7 +46,7 @@ export const AUTH_CTA_CLASS = cn(
 
 /** Landing's secondary/ghost button: hairline border, transparent, mint text. */
 export const AUTH_GHOST_CLASS = cn(
-  "flex h-[42px] w-full items-center justify-center rounded-[11px]",
+  "flex h-[42px] w-full items-center justify-center rounded-[7px]",
   "border border-[#43434B] bg-transparent text-[13px] font-bold text-[#86efac]",
   "transition hover:-translate-y-px hover:bg-white/[0.04] hover:text-[#bbf7d0]",
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86efac] focus-visible:ring-offset-2 focus-visible:ring-offset-[#141418]",
@@ -55,7 +55,7 @@ export const AUTH_GHOST_CLASS = cn(
 
 /** Form field inside the bracketed panel: recessed well, green focus. */
 export const AUTH_FIELD_CLASS = cn(
-  "h-11 w-full rounded-[12px] border border-[#2E2E36] bg-[#0E0E12] text-[14px] text-white",
+  "h-11 w-full rounded-[8px] border border-[#2E2E36] bg-[#0E0E12] text-[14px] text-white",
   // #7d8996 keeps placeholder text legible on #0E0E12 (~5.2:1) — the founder's
   // complaint was washed-out gray, so this is the floor, not a starting point.
   "placeholder:text-[#7d8996]",
@@ -76,7 +76,7 @@ export function AuthLockup({ className }: { className?: string }) {
     <Link
       href="/"
       className={cn(
-        "flex w-fit items-center gap-2.5 rounded-[12px] transition hover:opacity-90",
+        "flex w-fit items-center gap-2.5 rounded-[8px] transition hover:opacity-90",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86efac] focus-visible:ring-offset-4 focus-visible:ring-offset-[#161618]",
         className
       )}
@@ -84,7 +84,7 @@ export function AuthLockup({ className }: { className?: string }) {
       <span className="text-[20px] font-bold tracking-[-0.02em]">Sigma</span>
       <span
         aria-hidden="true"
-        className="flex h-10 w-10 items-center justify-center rounded-[11px] border-[2.5px] border-white bg-transparent text-[22px] font-extrabold leading-none shadow-[0_0_9px_rgba(74,222,128,0.5)]"
+        className="flex h-10 w-10 items-center justify-center rounded-[7px] border-[2.5px] border-white bg-transparent text-[22px] font-extrabold leading-none shadow-[0_0_9px_rgba(74,222,128,0.5)]"
       >
         Σ
       </span>
@@ -132,7 +132,7 @@ export function AuthPanel({
   return (
     <div
       className={cn(
-        "relative w-full rounded-[18px] border border-[#4ade80]/[0.18] bg-[#141418]/[0.78] p-[20px]",
+        "relative w-full rounded-[12px] border border-[#4ade80]/[0.18] bg-[#141418]/[0.78] p-[20px]",
         className
       )}
     >
@@ -179,7 +179,7 @@ export function AuthError({ children }: { children: ReactNode }) {
   return (
     <p
       role="alert"
-      className="mt-3 rounded-[10px] border border-[#f87171]/30 bg-[#f87171]/[0.08] px-3 py-2 text-center text-[13px] font-medium leading-snug text-[#fca5a5]"
+      className="mt-3 rounded-[7px] border border-[#f87171]/30 bg-[#f87171]/[0.08] px-3 py-2 text-center text-[13px] font-medium leading-snug text-[#fca5a5]"
     >
       {children}
     </p>
@@ -192,7 +192,7 @@ export function AuthNotice({ children }: { children: ReactNode }) {
   return (
     <p
       aria-live="polite"
-      className="mt-3 rounded-[10px] border border-[#4ade80]/30 bg-[#4ade80]/[0.08] px-3 py-2 text-center text-[13px] font-medium leading-snug text-[#86efac]"
+      className="mt-3 rounded-[7px] border border-[#4ade80]/30 bg-[#4ade80]/[0.08] px-3 py-2 text-center text-[13px] font-medium leading-snug text-[#86efac]"
     >
       {children}
     </p>

@@ -750,7 +750,7 @@ function TopCommunitiesPanel({
               <Link
                 href={`/c/${c.mint}`}
                 aria-label={`${c.name} community`}
-                className="relative block h-9 w-9 shrink-0 overflow-hidden rounded-[7px] bg-black ring-1 ring-ink-700 transition hover:ring-green-400/60"
+                className="relative block h-9 w-9 shrink-0 overflow-hidden rounded-[5px] bg-black ring-1 ring-ink-700 transition hover:ring-green-400/60"
               >
                 <CommunityArt
                   ticker={c.ticker}

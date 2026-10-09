@@ -1642,7 +1642,7 @@ export const reviewVariants: ReviewVariant[] = [
         />
         <div className="absolute bottom-2 left-2 z-20 inline-flex items-center gap-1 rounded-md bg-gradient-to-t from-black/80 to-black/40 px-1.5 py-0.5 text-[11px] font-bold text-white">
           @satoshi
-          <span className="ml-0.5 inline-block h-3 w-3 rounded-[3px] bg-amber-400" />
+          <span className="ml-0.5 inline-block h-3 w-3 rounded-[2px] bg-amber-400" />
         </div>
         <div className="absolute bottom-10 left-2 z-30">
           <ClipRecBubble elapsed={37} max={CLIP_MAX_SEC} onStop={noop} />

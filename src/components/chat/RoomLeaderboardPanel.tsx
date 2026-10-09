@@ -326,7 +326,7 @@ export function RoomLeaderboardPanel({
                     setShareFor(shareFor === r.handle ? null : r.handle);
                   }}
                   aria-label={`Share @${r.handle}'s row`}
-                  className="grid h-6 w-6 place-items-center rounded-[7px] text-ink-500 transition hover:bg-white/10 hover:text-white"
+                  className="grid h-6 w-6 place-items-center rounded-[5px] text-ink-500 transition hover:bg-white/10 hover:text-white"
                 >
                   <MoreVertical size={13} />
                 </button>

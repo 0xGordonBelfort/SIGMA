@@ -63,12 +63,12 @@ function TokenArt({ token }: { token: BoardToken }) {
           loading="lazy"
           width={36}
           height={36}
-          className="h-9 w-9 rounded-[10px] object-cover ring-1 ring-inset ring-ink-700"
+          className="h-9 w-9 rounded-[7px] object-cover ring-1 ring-inset ring-ink-700"
         />
       ) : (
         <span
           aria-hidden
-          className="grid h-9 w-9 place-items-center rounded-[10px] bg-ink-800 text-[11px] font-extrabold text-ink-300 ring-1 ring-inset ring-ink-700"
+          className="grid h-9 w-9 place-items-center rounded-[7px] bg-ink-800 text-[11px] font-extrabold text-ink-300 ring-1 ring-inset ring-ink-700"
         >
           {token.symbol.slice(0, 3).toUpperCase()}
         </span>

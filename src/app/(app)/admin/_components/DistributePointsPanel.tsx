@@ -199,7 +199,7 @@ export function DistributePointsPanel() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search by handle or display name…"
-          className="w-full h-10 rounded-[12px] bg-ink-900/60 border border-ink-700/70 pl-10 pr-10 text-[13px] text-white placeholder-ink-500 focus:outline-none focus:border-green-400/70 focus:ring-2 focus:ring-green-400/15 hover:border-ink-600/80 transition"
+          className="w-full h-10 rounded-[8px] bg-ink-900/60 border border-ink-700/70 pl-10 pr-10 text-[13px] text-white placeholder-ink-500 focus:outline-none focus:border-green-400/70 focus:ring-2 focus:ring-green-400/15 hover:border-ink-600/80 transition"
         />
         {query && (
           <button
@@ -218,7 +218,7 @@ export function DistributePointsPanel() {
 
       {/* ── Hit list (only when no selection + we have a query) ── */}
       {!selected && query.trim().length >= 2 && (
-        <div className="rounded-[12px] border border-ink-700/70 bg-ink-900/30 overflow-hidden">
+        <div className="rounded-[8px] border border-ink-700/70 bg-ink-900/30 overflow-hidden">
           {searching ? (
             <div className="px-4 py-4 text-[12px] text-ink-400 inline-flex items-center gap-2">
               <Loader2 size={12} className="animate-spin" /> Searching…
@@ -314,7 +314,7 @@ export function DistributePointsPanel() {
                 step={1}
                 value={grantAmount}
                 onChange={(e) => setGrantAmount(e.target.value)}
-                className="w-full h-10 rounded-[10px] bg-ink-950 border border-ink-700/80 px-3 pr-10 text-[13px] font-extrabold tabular-nums text-white text-right focus:outline-none focus:border-green-400/70 focus:ring-2 focus:ring-green-400/15 transition"
+                className="w-full h-10 rounded-[7px] bg-ink-950 border border-ink-700/80 px-3 pr-10 text-[13px] font-extrabold tabular-nums text-white text-right focus:outline-none focus:border-green-400/70 focus:ring-2 focus:ring-green-400/15 transition"
               />
               <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-ink-400 uppercase tracking-wider pointer-events-none">
                 pts
@@ -326,14 +326,14 @@ export function DistributePointsPanel() {
               onChange={(e) => setGrantReason(e.target.value)}
               placeholder="Reason (e.g. founding member, contest winner)"
               maxLength={120}
-              className="w-full h-10 rounded-[10px] bg-ink-950 border border-ink-700/80 px-3 text-[13px] text-white placeholder-ink-500 focus:outline-none focus:border-green-400/70 focus:ring-2 focus:ring-green-400/15 transition"
+              className="w-full h-10 rounded-[7px] bg-ink-950 border border-ink-700/80 px-3 text-[13px] text-white placeholder-ink-500 focus:outline-none focus:border-green-400/70 focus:ring-2 focus:ring-green-400/15 transition"
             />
             <button
               type="button"
               onClick={distribute}
               disabled={!canGrant}
               className={cn(
-                "h-10 px-4 rounded-[10px] text-[12px] font-extrabold tracking-tight inline-flex items-center justify-center gap-1.5 transition",
+                "h-10 px-4 rounded-[7px] text-[12px] font-extrabold tracking-tight inline-flex items-center justify-center gap-1.5 transition",
                 canGrant
                   ? "bg-gradient-to-b from-green-400 to-green-500 text-black border border-green-300/60 hover:from-green-300 hover:to-green-400"
                   : "bg-ink-900/60 text-ink-500 border border-ink-700/70 cursor-not-allowed"
@@ -404,7 +404,7 @@ export function DistributePointsPanel() {
       )}
 
       {!selected && query.trim().length < 2 && history.length === 0 && (
-        <div className="rounded-[12px] border border-dashed border-ink-700/70 bg-ink-900/30 px-4 py-5 text-center text-[12px] text-ink-400">
+        <div className="rounded-[8px] border border-dashed border-ink-700/70 bg-ink-900/30 px-4 py-5 text-center text-[12px] text-ink-400">
           Search for a user to view their data and grant points.
         </div>
       )}
@@ -422,7 +422,7 @@ function StatTile({
   tone?: "default" | "brand";
 }) {
   return (
-    <div className="rounded-[10px] border border-ink-700/70 bg-ink-900/40 px-3 py-2">
+    <div className="rounded-[7px] border border-ink-700/70 bg-ink-900/40 px-3 py-2">
       <div
         className="text-[9.5px] uppercase font-bold text-ink-400 leading-none"
         style={{ letterSpacing: "0.14em" }}

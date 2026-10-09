@@ -75,7 +75,7 @@ export function MaxAvatar({
   // the platform's square-rounded ratio (Avatar's !rounded-2xl at
   // 48px ≈ 16/48 = 33%; the mark carries an inner glyph so it wants
   // a touch less).
-  const radius = Math.max(3, Math.round(size * 0.26));
+  const radius = Math.max(3, Math.round(size * 0.17));
   // The glyph fills ~64% of the tile — enough presence to read at
   // 20px in a nav row, with breathing room inside the hairline.
   const glyph = Math.max(9, Math.round(size * 0.64));

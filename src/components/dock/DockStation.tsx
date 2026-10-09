@@ -150,9 +150,9 @@ export function DockStation() {
         // FULL-BLEED (the takeover's stated intent): -m-3 swallows the dock
         // shell's p-3 so the reel owns the whole 520-wide column edge to
         // edge — the same escape GoLiveDockView does with -mx-3. The shell
-        // draws the border, so this box draws none; rounded-[23px] hugs the
+        // draws the border, so this box draws none; rounded-[15px] hugs the
         // shell's 24px corner from inside its 1px border.
-        className="relative -m-3 rounded-[23px] bg-black overflow-hidden"
+        className="relative -m-3 rounded-[15px] bg-black overflow-hidden"
         style={{ height: "min(908px, calc(100vh - 94px))" }}
       >
         <button

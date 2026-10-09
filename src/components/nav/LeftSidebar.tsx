@@ -172,6 +172,67 @@ function subscribeNavWide(onChange: () => void) {
   return () => mql.removeEventListener("change", onChange);
 }
 
+/* ── The user's OWN collapse choice ──────────────────────────────────
+   Founder 2026-10-08: the top-right chevron is no longer laptop-only — it
+   renders at every width, so the rail can be collapsed by hand on a large
+   screen. The width rule is untouched underneath it: with NO choice made,
+   <=1440 still auto-collapses and >1440 is still the full w-72 rail.
+
+   That needs THREE states, not the old boolean — "collapsed", "expanded",
+   and "hasn't said", the last being the one that lets the viewport decide.
+   A boolean cannot express the third, which is why `navPinned` only ever
+   worked below the breakpoint.
+
+   Same key, same persistence. The old values migrate honestly: "1" meant
+   "pinned open at laptop widths" and becomes an explicit EXPANDED; "0" meant
+   only "not pinned", which was the width default, so it becomes NO CHOICE —
+   reading it as an explicit collapse would hand every past toggler a
+   collapsed rail on a desktop they never asked it for.
+
+   Shaped as an external store with a null server snapshot for the same
+   reason navWide is: the SSR render cannot see localStorage, so a lazy
+   useState initializer would hydrate a collapsed rail against expanded
+   server markup. getServerSnapshot keeps the hydration pass on the width
+   rule and the real choice lands in the first hydrated frame. */
+type NavChoice = boolean | null; // true = collapsed, false = expanded, null = follow the viewport
+const NAV_CHOICE_KEY = "sigma:nav-pinned";
+const navChoiceListeners = new Set<() => void>();
+let navChoiceCache: NavChoice | undefined;
+
+function readNavChoice(): NavChoice {
+  try {
+    const raw = localStorage.getItem(NAV_CHOICE_KEY);
+    if (raw === "1" || raw === "expanded") return false;
+    if (raw === "collapsed") return true;
+    return null; // absent, or the legacy "0" — both mean "let the width decide"
+  } catch {
+    return null; // private mode — session-only default
+  }
+}
+
+function subscribeNavChoice(onChange: () => void) {
+  navChoiceListeners.add(onChange);
+  return () => {
+    navChoiceListeners.delete(onChange);
+  };
+}
+
+function getNavChoice(): NavChoice {
+  if (navChoiceCache === undefined) navChoiceCache = readNavChoice();
+  return navChoiceCache;
+}
+
+function setNavChoice(next: NavChoice) {
+  navChoiceCache = next;
+  try {
+    if (next === null) localStorage.removeItem(NAV_CHOICE_KEY);
+    else localStorage.setItem(NAV_CHOICE_KEY, next ? "collapsed" : "expanded");
+  } catch {
+    /* private mode — session-only. */
+  }
+  for (const l of navChoiceListeners) l();
+}
+
 export function LeftSidebar({
   username,
   displayName,
@@ -212,20 +273,14 @@ export function LeftSidebar({
   // to a 76px icon column; the top-right chevron toggle pins it back open
   // (persisted). At >=1440 nothing changes — the toggle doesn't render and
   // the rail is the exact w-72 it has always been.
-  // Lazy initializer, not a mount effect: with navWide now resolving during
-  // hydration (below), an effect-read pin would hydrate a pinned laptop rail
-  // COLLAPSED and snap it open a frame later — the inverse of the snap this
-  // pair of changes removes. Reading here is hydration-safe: the SSR render
-  // uses navWide's server snapshot (wide), where navPinned can't change the
-  // markup.
-  const [navPinned, setNavPinned] = useState(() => {
-    if (typeof window === "undefined") return false;
-    try {
-      return localStorage.getItem("sigma:nav-pinned") === "1";
-    } catch {
-      return false; // private mode — session-only default
-    }
-  });
+  // The user's own call, or null while they have not made one. See the store
+  // above for the three states and why it is a store rather than a lazily
+  // initialized boolean.
+  const navChoice = useSyncExternalStore(
+    subscribeNavChoice,
+    getNavChoice,
+    () => null as NavChoice // SSR cannot read localStorage — follow the width
+  );
   // Collapse at <=1440 INCLUSIVE (own query — useWideDesktop moved to
   // min-width:1200 for the dock, but this collapse threshold stays at
   // 1441 by founder order): a fullscreen 13" MacBook viewport is exactly 1440,
@@ -241,17 +296,10 @@ export function LeftSidebar({
     () => window.matchMedia(NAV_WIDE_QUERY).matches,
     () => true // SSR has no viewport — serve the wide rail
   );
-  const navCollapsed = !navWide && !navPinned;
-  const toggleNavPinned = () =>
-    setNavPinned((p) => {
-      const next = !p;
-      try {
-        localStorage.setItem("sigma:nav-pinned", next ? "1" : "0");
-      } catch {
-        /* private mode — session-only. */
-      }
-      return next;
-    });
+  // The user's choice wins; with none, the viewport decides exactly as before
+  // (<=1440 collapsed, above it the full rail).
+  const navCollapsed = navChoice ?? !navWide;
+  const toggleNavPinned = () => setNavChoice(!navCollapsed);
   const { pageDock, dockOverride, setDockOverride, setDockExtended } =
     useDockUx();
   const dockAvailable = wideDesktop && (isDockPath(pathname ?? "") || pageDock);
@@ -401,18 +449,19 @@ export function LeftSidebar({
           }}
         />
       )}
-      {/* Top-right collapse/expand toggle — laptop widths only. */}
-      {!navWide && (
-        <button
-          type="button"
-          onClick={toggleNavPinned}
-          aria-label={navCollapsed ? "Expand navigation" : "Collapse navigation"}
-          title={navCollapsed ? "Expand navigation" : "Collapse navigation"}
-          className="absolute right-1.5 top-1.5 z-20 inline-flex h-7 w-7 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95"
-        >
-          {navCollapsed ? <ChevronsRight size={14} /> : <ChevronsLeft size={14} />}
-        </button>
-      )}
+      {/* Top-right collapse/expand toggle — EVERY width (founder 2026-10-08;
+          it was laptop-only). Same button, same behaviour, same persistence:
+          the only change is that it renders above 1440 too, where the rail
+          could previously never be collapsed by hand. */}
+      <button
+        type="button"
+        onClick={toggleNavPinned}
+        aria-label={navCollapsed ? "Expand navigation" : "Collapse navigation"}
+        title={navCollapsed ? "Expand navigation" : "Collapse navigation"}
+        className="absolute right-1.5 top-1.5 z-20 inline-flex h-7 w-7 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95"
+      >
+        {navCollapsed ? <ChevronsRight size={14} /> : <ChevronsLeft size={14} />}
+      </button>
       {/* ── FIXED HEADER — identity tile ──────────────────────────── */}
       <div
         className={cn(

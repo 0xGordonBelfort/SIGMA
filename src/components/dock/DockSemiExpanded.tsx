@@ -1082,7 +1082,7 @@ function DockHeroHeader({
  *  rounded-corner avatar and yellow handle."
  *
  *  So, literally: 10px type (the title is 15px), a 13px SQUARE tile with a
- *  3px corner radius (`rounded-[3px]` — square-with-rounded-corners, NOT
+ *  3px corner radius (`rounded-[2px]` — square-with-rounded-corners, NOT
  *  the `rounded-full` circle the deleted row used), and the handle in
  *  `text-amber-300`. Amber-300 is the choice over `text-yellow-300`
  *  because it is the exact token HeaderGridIcon's `yellow` tone already
@@ -1134,12 +1134,12 @@ function DockProvenance({
               aria-hidden
               loading="lazy"
               decoding="async"
-              className="h-[13px] w-[13px] shrink-0 rounded-[3px] bg-ink-900 object-cover"
+              className="h-[13px] w-[13px] shrink-0 rounded-[2px] bg-ink-900 object-cover"
             />
           ) : (
             <span
               aria-hidden
-              className="inline-flex h-[13px] w-[13px] shrink-0 items-center justify-center rounded-[3px] bg-ink-800 text-[8px] font-black text-ink-300"
+              className="inline-flex h-[13px] w-[13px] shrink-0 items-center justify-center rounded-[2px] bg-ink-800 text-[8px] font-black text-ink-300"
             >
               {initial}
             </span>
@@ -3595,7 +3595,7 @@ function DockDevAuditBody({
           className="flex shrink-0 cursor-pointer items-center gap-3 border-b border-ink-800/60 px-3 py-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-green-400/70"
           data-testid="dock-semi-audit-token-header"
         >
-          <span className="relative block h-11 w-11 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700">
+          <span className="relative block h-11 w-11 shrink-0 overflow-hidden rounded-[6px] bg-black ring-1 ring-ink-700">
             {h.vm.logoUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={h.vm.logoUrl} alt="" aria-hidden className="h-full w-full object-cover" />
@@ -3782,11 +3782,11 @@ function DockDevAuditBody({
   /* ── OVERVIEW ─────────────────────────────────────────────────────── */
   // The Frats leaderboard's grammar + two-tone palette (founder round 26):
   // ink-800 cards with ink-700 hairlines on the ink-900 drawer; square
-  // rounded-[9px] art with an ink-700 ring; 13.5px bold names; mono money.
+  // rounded-[6px] art with an ink-700 ring; 13.5px bold names; mono money.
   const CARD = "overflow-hidden rounded-2xl border border-ink-700 bg-ink-800 divide-y divide-ink-700";
   const LB_ROW = "flex items-center gap-3 py-2.5 pl-3 pr-2 transition-colors hover:bg-green-500/[0.04]";
   const LB_RANK = "w-6 shrink-0 text-center text-[12.5px] font-bold tabular-nums text-ink-500";
-  const LB_ART = "relative block h-11 w-11 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700";
+  const LB_ART = "relative block h-11 w-11 shrink-0 overflow-hidden rounded-[6px] bg-black ring-1 ring-ink-700";
   // The leaderboard's exact glows (SyndicatesBoard GREEN_GLOW / ROSE_GLOW).
   const GREEN_GLOW = "0 0 10px rgba(74,222,128,0.45)";
   const ROSE_GLOW = "0 0 10px rgba(251,113,133,0.3)";
@@ -3831,7 +3831,7 @@ function DockDevAuditBody({
       {/* Hero — the creator, the figure, the performance line. */}
       <div className="shrink-0 px-3.5 pb-2.5 pt-3">
         <div className="flex items-center gap-2.5">
-          <span className="relative block h-10 w-10 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700">
+          <span className="relative block h-10 w-10 shrink-0 overflow-hidden rounded-[6px] bg-black ring-1 ring-ink-700">
             <SquareArt src={avatar} fallback={(handle?.[0] ?? "?").toUpperCase()} />
           </span>
           <div className="min-w-0 flex-1 leading-tight">
@@ -6275,7 +6275,7 @@ function DockTokenSemiRedesign({
                   aria-hidden
                   loading="lazy"
                   decoding="async"
-                  className="h-[15px] w-[15px] shrink-0 rounded-[4px] bg-ink-900 object-cover"
+                  className="h-[15px] w-[15px] shrink-0 rounded-[3px] bg-ink-900 object-cover"
                 />
               ) : null}
               <span className="truncate text-amber-300" title={c.wallet}>

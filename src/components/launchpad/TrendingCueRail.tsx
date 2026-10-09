@@ -18,6 +18,7 @@ import {
   Bot,
   Flame,
   Globe,
+  Layers,
   Rocket,
   Sparkles,
   Target,
@@ -52,6 +53,7 @@ export type TrendingCategory =
   | "golden"
   | "bigred"
   | "agent"
+  | "nfts"
   | "presale"
   | "predictions"
   | "communities";
@@ -145,6 +147,24 @@ export const TRENDING_CATEGORIES: TrendingCategoryMeta[] = [
     // create-token modal. Green accent so the icon reads green.
     label: "Agent Tokens",
     icon: Bot,
+    accent: {
+      text: "text-green-300",
+      border: "border-green-400/50",
+      bg: "bg-green-400/10",
+      badge: "bg-green-400",
+    },
+  },
+  {
+    // "Trending NFTs" — the marketplace signal. Sigma's NFT collections are
+    // reached through the TOKEN pegged to them, so this rail is the same
+    // token cue card as every other category, filtered to the pegged set
+    // (founder 2026-10-07). It is the Collections tab's DEFAULT side of the
+    // alternator; DEX Trending stays anchored as the other.
+    id: "nfts",
+    label: "Trending NFTs",
+    icon: Layers, // the app's collection glyph — MarketplaceCreateMenu's too
+    // SIGMA GREEN, not the fuchsia this shipped with (founder 2026-10-08):
+    // the marketplace reads as part of the app, and the app is green.
     accent: {
       text: "text-green-300",
       border: "border-green-400/50",
@@ -257,6 +277,16 @@ function computeRail(
       // Tokenized-Agent contract feature — same filter as the Q cards.
       return all
         .filter((e) => e.features.tokenizedAgent)
+        .sort((a, b) => momentum(b) - momentum(a))
+        .slice(0, 10);
+    case "nfts":
+      // Tokens pegged to an NFT collection, hottest first. The peg is not in
+      // the launch data model yet — `features.nftPegged` is optional and only
+      // the fixtures derive one (terminalData.ts), so on live data this ranks
+      // empty and the alternator simply parks on DEX Trending, which is the
+      // honest answer until the peg ships.
+      return all
+        .filter((e) => e.features.nftPegged === true)
         .sort((a, b) => momentum(b) - momentum(a))
         .slice(0, 10);
     case "presale":

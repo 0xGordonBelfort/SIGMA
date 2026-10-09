@@ -677,7 +677,7 @@ export function CreatorTokenCueCard({
                     pfpClassName="h-6 w-6"
                     handleClassName="text-blue-400 hover:text-blue-300"
                     afterHandle={
-                      <span className="shrink-0 rounded-[4px] bg-green-500/15 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-[0.06em] text-green-400/80">
+                      <span className="shrink-0 rounded-[3px] bg-green-500/15 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-[0.06em] text-green-400/80">
                         creator
                       </span>
                     }

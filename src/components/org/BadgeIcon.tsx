@@ -83,7 +83,8 @@ export interface UserBadge {
 const TILE_RATIO = 0.86;
 const tileSize = (size: number) => Math.round(size * TILE_RATIO);
 /** Corner radius for those tiles: square-rounded, never a circle. */
-const tileRadius = (px: number) => Math.max(2, Math.round(px * 0.26));
+// 0.17, was 0.26 (founder 2026-10-08 corner pass — see tailwind.config.ts).
+const tileRadius = (px: number) => Math.max(2, Math.round(px * 0.17));
 
 export function BadgeIcon({
   badge,

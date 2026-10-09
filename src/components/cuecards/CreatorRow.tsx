@@ -43,7 +43,7 @@ export function CreatorPfp({
   return (
     <span
       className={cn(
-        "block h-5 w-5 shrink-0 overflow-hidden rounded-[5px] ring-1 ring-inset ring-white/10",
+        "block h-5 w-5 shrink-0 overflow-hidden rounded-[3px] ring-1 ring-inset ring-white/10",
         className
       )}
     >

@@ -339,7 +339,7 @@ function PlaybookRow({
   onChange: (raw: string) => void;
 }) {
   return (
-    <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-[12px] border border-ink-700/70 bg-ink-900/40 hover:border-ink-600/80 transition">
+    <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-[8px] border border-ink-700/70 bg-ink-900/40 hover:border-ink-600/80 transition">
       <span
         className="shrink-0 inline-flex items-center justify-center h-8 w-8 rounded-full bg-ink-800/70 border border-ink-700/70 text-ink-300"
         aria-hidden
@@ -377,7 +377,7 @@ function PlaybookRow({
           disabled={!action.wired}
           title={action.wired ? undefined : "Nothing reads this value yet."}
           onChange={(e) => onChange(e.target.value)}
-          className="w-full h-9 rounded-[10px] bg-ink-950 border border-ink-700/80 px-3 pr-12 text-[13px] font-extrabold tabular-nums text-white text-right focus:outline-none focus:border-green-400/70 focus:ring-2 focus:ring-green-400/15 transition"
+          className="w-full h-9 rounded-[7px] bg-ink-950 border border-ink-700/80 px-3 pr-12 text-[13px] font-extrabold tabular-nums text-white text-right focus:outline-none focus:border-green-400/70 focus:ring-2 focus:ring-green-400/15 transition"
         />
         <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-ink-400 uppercase tracking-wider pointer-events-none">
           pts{action.unit ?? ""}

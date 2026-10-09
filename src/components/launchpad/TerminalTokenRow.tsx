@@ -270,7 +270,7 @@ export function CreatorPfp({
   handle,
   size = 15,
   className,
-  rounded = "rounded-[4px]",
+  rounded = "rounded-[3px]",
 }: {
   handle: string;
   size?: number;

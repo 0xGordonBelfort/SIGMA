@@ -104,19 +104,19 @@ function MemberStack({
             src={m.avatarUrl}
             alt={m.displayName}
             size={size}
-            // !rounded-[4px]: Avatar's inline borderRadius has an 8px
+            // !rounded-[3px]: Avatar's inline borderRadius has an 8px
             // floor, which rounds a 16px avatar into a circle — the
             // !important class wins over the inline style (the house
             // override pattern, see DiamondLeaderboardPanel's
             // !rounded-lg) and keeps the cluster square-rounded.
-            className={cn("!rounded-[4px] ring-2", ringClass)}
+            className={cn("!rounded-[3px] ring-2", ringClass)}
           />
         </span>
       ))}
       {extra > 0 && (
         <span
           className={cn(
-            "-ml-1.5 grid place-items-center rounded-[4px] bg-ink-700 font-bold text-ink-200 ring-2",
+            "-ml-1.5 grid place-items-center rounded-[3px] bg-ink-700 font-bold text-ink-200 ring-2",
             ringClass
           )}
           style={{ width: size, height: size, fontSize: Math.max(7, size * 0.44) }}
@@ -265,7 +265,7 @@ function BoardRow({
             {rank}.
           </span>
         )}
-        <span className="relative block h-11 w-11 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700">
+        <span className="relative block h-11 w-11 shrink-0 overflow-hidden rounded-[6px] bg-black ring-1 ring-ink-700">
           <CommunityArt
             ticker={s.artSeed}
             motif={s.motif}
@@ -439,7 +439,7 @@ export function SyndicatesBoard({
             href={`/sq/${mine.s.id}`}
             className="flex items-center gap-3 rounded-2xl border border-green-400/40 bg-green-500/[0.07] px-3.5 py-3 transition-colors hover:bg-green-500/[0.1]"
           >
-            <span className="relative block h-11 w-11 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700">
+            <span className="relative block h-11 w-11 shrink-0 overflow-hidden rounded-[6px] bg-black ring-1 ring-ink-700">
               <CommunityArt
                 ticker={mine.s.artSeed}
                 motif={mine.s.motif}

@@ -173,7 +173,7 @@ export function CreateCalloutComposer({
         aria-modal="true"
         aria-label="Create a callout"
         className={cn(
-          "fixed inset-x-0 bottom-0 z-[310] rounded-t-[28px] bg-ink-900",
+          "fixed inset-x-0 bottom-0 z-[310] rounded-t-[18px] bg-ink-900",
           "flex flex-col max-h-[88dvh] mx-auto max-w-[520px]",
           "transition-transform duration-300 ease-out",
           open ? "translate-y-0" : "translate-y-full"

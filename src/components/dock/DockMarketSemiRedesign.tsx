@@ -1083,7 +1083,7 @@ export function DockMarketSemiRedesign({
                   aria-hidden
                   loading="lazy"
                   decoding="async"
-                  className="h-[32px] w-[32px] shrink-0 rounded-[8px] bg-ink-900 object-cover"
+                  className="h-[32px] w-[32px] shrink-0 rounded-[5px] bg-ink-900 object-cover"
                 />
               ) : null}
               <span className="truncate text-amber-300" title={`@${c.handle} created this market`}>

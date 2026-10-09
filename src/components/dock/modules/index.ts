@@ -12,7 +12,7 @@
 import type { ComponentType, ReactNode } from "react";
 import { createElement } from "react";
 import dynamic from "next/dynamic";
-import { ArrowLeftRight, Coins, Film, Flame, Mic, Radio, Target, TrendingUp } from "lucide-react";
+import { ArrowLeftRight, Coins, Film, Flame, LayoutGrid, Mic, Radio, Target, TrendingUp } from "lucide-react";
 import { LiveTokensModule } from "./LiveTokensModule";
 import { TrendingModule } from "./TrendingModule";
 import { LiveSpacesModule } from "./LiveSpacesModule";
@@ -42,6 +42,8 @@ import { PredictionsModule } from "./PredictionsModule";
 // your own on the feed. Static like the rest — it is a default somewhere, so
 // it is never the module nobody loads.
 import { SwapsModule } from "./SwapsModule";
+// The marketplace's dock view — collections by floor.
+import { CollectionsModule } from "./CollectionsModule";
 
 export type DockModuleId =
   | "live-tokens"
@@ -51,7 +53,8 @@ export type DockModuleId =
   | "tokens"
   | "presales"
   | "predictions"
-  | "swaps";
+  | "swaps"
+  | "collections";
 
 export interface DockModuleDef {
   id: DockModuleId;
@@ -81,4 +84,5 @@ export const DOCK_MODULES: DockModuleDef[] = [
   { id: "presales", title: "Pre-Sales", icon: createElement(TrendingUp, { size: 12 }), Component: PresalesModule },
   { id: "predictions", title: "Thesis Markets", icon: createElement(Target, { size: 12 }), Component: PredictionsModule },
   { id: "swaps", title: "Swaps", icon: createElement(ArrowLeftRight, { size: 12 }), Component: SwapsModule, plate: false },
+  { id: "collections", title: "Collections", icon: createElement(LayoutGrid, { size: 12 }), Component: CollectionsModule, plate: false },
 ];

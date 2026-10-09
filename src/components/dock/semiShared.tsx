@@ -193,7 +193,7 @@ export function SemiBannerHeader({
                 <span
                   aria-hidden
                   data-testid="dock-semi-avatar-live-ring"
-                  className="pointer-events-none absolute -inset-[3px] z-10 animate-pulse rounded-[19px] border-2 border-green-400"
+                  className="pointer-events-none absolute -inset-[3px] z-10 animate-pulse rounded-[12px] border-2 border-green-400"
                   style={{
                     boxShadow:
                       "0 0 16px rgba(74,222,128,0.8), 0 0 4px rgba(74,222,128,0.9), inset 0 0 8px rgba(74,222,128,0.35)",
@@ -379,8 +379,18 @@ export function SemiDrawer({
       inert={!open}
       style={{ pointerEvents: open ? "auto" : "none" }}
     >
+      {/* ONE SURFACE WITH THE MODAL (founder 2026-10-08, all three semi
+          modals). This painted `bg-ink-900` — #0e100e once TwoToneTheme
+          remaps it — while the dock shell every one of these modals sits in
+          paints DOCK_SURFACE, `bg-ink-800` → #151815. So a drawer slid a
+          SECOND, darker tone up over its modal and read as a separate panel.
+          Matching the shell makes each drawer continuous with the thing it
+          opened from.
+          `semi-drawer-flat` carries the one rule the classes above cannot:
+          the bodies these drawers borrow bring their own recessed wells.
+          See globals.css. */}
       <div
-        className="absolute inset-0 flex flex-col bg-ink-900"
+        className="semi-drawer-flat absolute inset-0 flex flex-col bg-ink-800"
         style={{
           transform: open ? "translateY(0)" : "translateY(100%)",
           transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",

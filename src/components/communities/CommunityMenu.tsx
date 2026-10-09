@@ -38,7 +38,7 @@ const TRIGGER_CLASS =
   // Borderless ghost (founder 2026-08-17: no box/ring around the ⋮ —
   // the icon alone, hover gives it a soft fill). Keeps the -inset-2
   // expanded hit area.
-  "relative before:absolute before:-inset-2 before:content-[''] grid h-6 w-6 shrink-0 place-items-center rounded-[7px] text-ink-400 transition hover:-translate-y-px hover:bg-white/10 hover:text-white active:scale-90";
+  "relative before:absolute before:-inset-2 before:content-[''] grid h-6 w-6 shrink-0 place-items-center rounded-[5px] text-ink-400 transition hover:-translate-y-px hover:bg-white/10 hover:text-white active:scale-90";
 
 /** Minimal LaunchCardData for the Q-card quote embed, built from the
  *  discovery VM (honest nulls where the VM has no real value). */
