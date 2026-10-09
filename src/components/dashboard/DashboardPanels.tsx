@@ -10,7 +10,7 @@
 // translate-only hover lift, tabular-nums on every figure. Big Red controls are
 // interactive local state but DO NOT persist or fire on-chain — the program is not
 // wired to the app yet, so the panel is "captured intent / wiring pending".
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CREATOR_FEE_LABEL, DEX_CREATOR_FEE_LABEL } from "@/lib/launchpad/fees";
 import Link from "next/link";
 import {
@@ -360,19 +360,138 @@ function TokenSelector({
 
 /* ── Big Red Button settings panel (headline) ──────────────────────── */
 
-export function BigRedPanel({
+/** Read-only Big Red digest for the creator Overview. Selects its token and
+ *  hands off to the Big Red tab — it never fires anything, and deliberately
+ *  carries no arcade cap, so the page has exactly ONE of those. */
+function BigRedSummaryCard({
   launch,
+  preview,
+  onOpen,
+}: {
+  launch: CreatorLaunchVM;
+  preview?: boolean;
+  onOpen: () => void;
+}) {
+  const usd = useUsdDisplay(launch.chain);
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className={cn(
+        CARD,
+        "flex w-full flex-wrap items-center gap-3 p-3 text-left transition-colors hover:bg-[#1e221e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+      )}
+    >
+      <TokenAvatar ticker={launch.ticker} colorRgb={launch.colorRgb} size={32} />
+      <span className="min-w-0">
+        <span className="flex items-center gap-2">
+          <span className="h-2 w-2 shrink-0 rounded-full bg-[#fb3b3b] shadow-[0_0_0_3px_rgba(251,59,59,0.18)]" />
+          <span className="truncate text-[14px] font-black text-white">
+            ${launch.ticker}
+          </span>
+        </span>
+        <span className="mt-0.5 block text-[11px] text-ink-500">
+          {launch.bigRed.enabled ? "Enabled" : "Disabled"} ·{" "}
+          {launch.bigRed.mode === "TARGET_MCAP" && launch.bigRed.targetMcapUsd
+            ? `auto-fire at ${formatCompactUsd(launch.bigRed.targetMcapUsd)}`
+            : "manual only"}
+        </span>
+      </span>
+      <span className="ml-auto flex items-center gap-2.5">
+        <span className="text-right">
+          <span className="block text-[10.5px] text-ink-500">
+            Pot · ${launch.ticker}
+          </span>
+          <span className="block text-[14px] font-extrabold tabular-nums text-white">
+            {usd.compact(launch.bigRed.potNative)}
+          </span>
+        </span>
+        {preview ? <DemoChip /> : null}
+        <PendingChip />
+        <ArrowRight size={15} className="shrink-0 text-ink-500" />
+      </span>
+    </button>
+  );
+}
+
+export function BigRedPanel({
+  data,
+  selected,
+  onSelect,
+  preview,
+}: {
+  data: DashboardData;
+  /** Mint of the token the button is armed for. */
+  selected: string;
+  onSelect: (mint: string) => void;
+  /** True when the figures (e.g. accrued pot) are demo rather than real. */
+  preview?: boolean;
+}) {
+  // ── ONE BUTTON, NOT ONE PER TOKEN (founder, 2026-10-09) ──────────────
+  // This panel used to be rendered through PerTokenPanel, which meant every
+  // token got its own Big Red Button and the page carried as many as the
+  // creator had launches. It now owns its own token control: ONE button, and
+  // the creator highlights which token it is armed for.
+  //
+  // ⚠️ EVERY FIGURE BELOW READS OFF `launch`, NEVER OFF `selected`. The two
+  // can disagree — `selected` is a mint string that may not resolve (a stale
+  // selection, an empty string on first mount), and the fallback below
+  // silently substitutes the first launch. Binding a figure to the string
+  // instead of the resolved object is precisely how a number from one token
+  // ends up next to another token's name.
+  const launch = useMemo(
+    () => data.launches.find((l) => l.mint === selected) ?? data.launches[0],
+    [data.launches, selected]
+  );
+
+  // ⚠️ REPORT THE SUBSTITUTION BACK UP. If `selected` did not resolve, the
+  // panel is showing a DIFFERENT token than the parent thinks is selected —
+  // the selector would highlight nothing while the button is armed for
+  // something. Telling the parent re-synchronises the highlight with the
+  // figures, which is the whole no-wrong-button-risk requirement.
+  useEffect(() => {
+    if (launch && launch.mint !== selected) onSelect(launch.mint);
+  }, [launch, selected, onSelect]);
+
+  if (!launch) {
+    return (
+      <EmptyState
+        icon={<Flame size={22} />}
+        title="No launches yet"
+        body="Big Red redirects the creator fee on a token you launched."
+      />
+    );
+  }
+
+  return (
+    <BigRedCard
+      // Remount on token change so the local toggle/slider re-seed from the
+      // newly selected token's captured intent — and so any armed state is
+      // mechanically discarded rather than carried to another token.
+      key={launch.mint}
+      launch={launch}
+      launches={data.launches}
+      onSelect={onSelect}
+      preview={preview}
+    />
+  );
+}
+
+function BigRedCard({
+  launch,
+  launches,
+  onSelect,
   preview,
 }: {
   launch: CreatorLaunchVM;
-  /** True when the figures (e.g. accrued pot) are demo rather than real. */
+  launches: CreatorLaunchVM[];
+  onSelect: (mint: string) => void;
   preview?: boolean;
 }) {
   // ⚠️ launch.chain, NOT "solana". This feeds usd.compact(launch.bigRed.potNative)
   // below, and CreatorLaunchVM is multi-chain (chain: FeeChain) — a Robinhood
   // launch's pot converted at the SOL rate is a fabricated figure, not a
-  // rounding error. See the note further down this file recording that
-  // usd.compact(85) once printed "$85" for eighty-five SOL on every chain.
+  // rounding error.
   // ⚠️ AND IF A ROBINHOOD POT EVER BECOMES REAL, CHECK THE FIELD NAME FIRST.
   // potNative (dashboard/types.ts) says SOL in its name. Passing launch.chain is
   // right only if the pot is NATIVE-denominated; if it stays literally SOL on
@@ -388,119 +507,232 @@ export function BigRedPanel({
   const lp = 100 - buyback;
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2.5">
-        <span className="h-2.5 w-2.5 rounded-full bg-[#fb3b3b] shadow-[0_0_0_3px_rgba(251,59,59,0.18)]" />
-        <h2 className="text-lg font-bold text-white">Big Red Button</h2>
-        <span className="text-[12px] text-ink-500">· ${launch.ticker}</span>
-        <span className="ml-auto flex items-center gap-2">
-          {preview ? <DemoChip /> : null}
-          <PendingChip />
-        </span>
+    <div className="space-y-2.5">
+      {/* ── Token control. ALWAYS RENDERED, even for a single launch. ──
+          It used to be gated on `launches.length > 1`, which left a creator
+          with one token reading its ticker only as 12px grey text in the
+          header — on the one control in the app that spends money. The
+          highlight IS the answer to "which token am I acting on". */}
+      <div
+        role="radiogroup"
+        aria-label="Token this Big Red Button is armed for"
+        className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-[#232723] bg-[#0e100e] p-1"
+      >
+        {launches.map((l) => {
+          const active = l.mint === launch.mint;
+          return (
+            <button
+              key={l.mint}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              onClick={() => onSelect(l.mint)}
+              className={cn(
+                "inline-flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-[13px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                active
+                  ? "bg-[#242824] text-white ring-1 ring-inset ring-[#fb3b3b]/55"
+                  : "text-ink-400 opacity-70 hover:text-white hover:opacity-100"
+              )}
+            >
+              <TokenAvatar ticker={l.ticker} colorRgb={l.colorRgb} size={18} />
+              ${l.ticker}
+            </button>
+          );
+        })}
       </div>
 
       {!eligible ? (
         <EmptyState
           icon={<Flame size={22} />}
-          title="Available after the curve goes live"
+          title={`$${launch.ticker} is still on a fixed presale`}
           body="Big Red redirects trading fees, so it activates once your token is trading — not during a fixed presale."
         />
       ) : (
-        <div className={cn(CARD, "p-5")}>
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <p className="max-w-md text-[13px] leading-relaxed text-ink-400">
-              {/* SCOPED TO SOLANA, deliberately. This panel has no chain in
-                  scope and lists the Solana program ids below, so the honest
-                  fix is to say which schedule the number belongs to rather than
-                  render a chain-aware label off a chain we do not have.
-                  Robinhood's creator leg is 0.60%, not 0.50%. */}
-              Redirects your{" "}
-              <b className="text-ink-200">{CREATOR_FEE_LABEL} creator fee (Solana)</b> into an
-              automated fund that buys back your token and adds two-sided liquidity —
-              both delivered to your wallet.
-            </p>
-            <button
-              type="button"
-              onClick={() => setEnabled((v) => !v)}
-              role="switch"
-              aria-checked={enabled}
-              className="inline-flex items-center gap-2 text-[13px] font-bold text-white"
-            >
-              <span
-                className={cn(
-                  "relative h-5 w-9 rounded-full transition-colors",
-                  enabled ? "bg-green-400" : "bg-ink-600"
-                )}
-              >
-                <span
+        <div className={cn(CARD, "p-3.5")}>
+          {/* ── Header: the token, stated once and large. ── */}
+          <div className="mb-3 flex flex-wrap items-center gap-2.5">
+            <TokenAvatar ticker={launch.ticker} colorRgb={launch.colorRgb} size={32} />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-[#fb3b3b] shadow-[0_0_0_3px_rgba(251,59,59,0.18)]" />
+                <h2 className="truncate text-[15px] font-black text-white">
+                  ${launch.ticker}
+                </h2>
+              </div>
+              <div className="truncate text-[11px] text-ink-500">{launch.name}</div>
+            </div>
+            <span className="ml-auto flex items-center gap-2">
+              {preview ? <DemoChip /> : null}
+              <PendingChip />
+            </span>
+          </div>
+
+          {/* ⚠️ THE CORNER IS THE 200px RIGHT COLUMN, not the page corner. The
+              cap lands top-right of its OWN card at lg+, and stacks last and
+              full-width below that. The slider never goes in the narrow
+              column — its thumb is a fixed 16px dot and it needs real track
+              width to stay draggable. */}
+          <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_200px]">
+            <div className="min-w-0 space-y-3">
+              <p className="text-[12px] leading-relaxed text-ink-400">
+                {/* SCOPED TO SOLANA, deliberately. This panel lists the Solana
+                    program ids below, so the honest fix is to say which
+                    schedule the number belongs to rather than render a
+                    chain-aware label off a chain we do not have. Robinhood's
+                    creator leg is 0.60%, not 0.50%. */}
+                Redirects your{" "}
+                <b className="text-ink-200">{CREATOR_FEE_LABEL} creator fee (Solana)</b>{" "}
+                into an automated fund that buys back ${launch.ticker} and adds
+                two-sided liquidity — both delivered to your wallet.
+              </p>
+
+              {/* ── The split. ONE bar, not two. ──
+                  This carried a separate two-tone bar ABOVE the range input,
+                  so one number was drawn twice in two different idioms. The
+                  track now IS the readout, using the app's canonical green
+                  percentage drag (SimpleSwapPanel.tsx:381-410 + :227/:230) —
+                  browsers do not fill a range track, hence the inline
+                  linear-gradient. */}
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                  <span className="text-ink-500">Buyback ↔ liquidity split</span>
+                  <span className="tabular-nums font-bold text-ink-300">
+                    {buyback}% / {lp}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={buyback}
+                  onChange={(e) => setBuyback(Number(e.target.value))}
+                  disabled={!enabled}
+                  aria-label={`Buyback share for $${launch.ticker}`}
                   className={cn(
-                    "absolute top-0.5 h-4 w-4 rounded-full transition-all",
-                    enabled ? "right-0.5 bg-green-950" : "left-0.5 bg-ink-300"
+                    "w-full h-1.5 rounded-full appearance-none cursor-pointer text-green-400 disabled:cursor-default disabled:opacity-40",
+                    "[&::-webkit-slider-thumb]:appearance-none",
+                    "[&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4",
+                    "[&::-webkit-slider-thumb]:rounded-full",
+                    "[&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-black",
+                    "[&::-webkit-slider-thumb]:bg-green-400",
+                    "[&::-webkit-slider-thumb]:shadow-[0_0_8px_-2px_currentColor]",
+                    "[&::-webkit-slider-thumb]:transition-transform",
+                    "[&::-webkit-slider-thumb]:hover:scale-110",
+                    "[&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4",
+                    "[&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2",
+                    "[&::-moz-range-thumb]:border-black [&::-moz-range-thumb]:bg-green-400"
                   )}
+                  style={{
+                    background: `linear-gradient(to right, rgb(74,222,128) 0%, rgb(74,222,128) ${buyback}%, rgba(255,255,255,0.10) ${buyback}%, rgba(255,255,255,0.10) 100%)`,
+                  }}
                 />
-              </span>
-              {enabled ? "Enabled" : "Disabled"}
-            </button>
-          </div>
+                {/* The two dots are the only thing naming which half is which
+                    now that the two-tone bar is gone. They stay round — a
+                    legend dot is not a picture. */}
+                <div className="mt-1.5 flex flex-wrap justify-between gap-x-3 text-[10.5px] text-ink-400">
+                  <span>
+                    <span className="text-[#fb7185]">●</span> {buyback}% buyback → your wallet
+                  </span>
+                  <span>
+                    <span className="text-[#a78bfa]">●</span> {lp}% liquidity → your LP
+                  </span>
+                </div>
+              </div>
 
-          {/* Buyback ↔ liquidity split */}
-          <div className="mt-5">
-            <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-500">
-              <span>Buyback ↔ liquidity split</span>
-              <span className="tabular-nums text-ink-400">{buyback}% / {lp}%</span>
-            </div>
-            <div className="mb-2 flex h-2.5 overflow-hidden rounded-full bg-ink-900">
-              <div style={{ width: `${buyback}%`, background: "#fb3b3b" }} />
-              <div style={{ width: `${lp}%`, background: "#a78bfa" }} />
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={5}
-              value={buyback}
-              onChange={(e) => setBuyback(Number(e.target.value))}
-              disabled={!enabled}
-              aria-label="Buyback share"
-              className="w-full accent-[#fb3b3b] disabled:opacity-40"
-            />
-            <div className="mt-1.5 flex justify-between text-[11px] text-ink-400">
-              <span><span className="text-[#fb7185]">●</span> {buyback}% buyback → your wallet</span>
-              <span><span className="text-[#a78bfa]">●</span> {lp}% liquidity → your LP</span>
-            </div>
-          </div>
-
-          {/* Trigger + pot */}
-          <div className="mt-5 grid gap-3 sm:grid-cols-2">
-            <div className="rounded-xl bg-black/25 p-3">
-              <div className="text-[11px] text-ink-500">Auto-fire trigger</div>
-              <div className="mt-0.5 text-[14px] font-bold text-white">
-                {launch.bigRed.mode === "TARGET_MCAP" && launch.bigRed.targetMcapUsd
-                  ? `${formatCompactUsd(launch.bigRed.targetMcapUsd)} market cap`
-                  : "Manual only"}
+              {/* Both figures NAME THEIR TOKEN, so a cropped screenshot of
+                  either still says which one it belongs to. */}
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="rounded-lg border border-[#232723] bg-black/25 p-2.5">
+                  <div className="text-[10.5px] text-ink-500">
+                    Auto-fire · ${launch.ticker}
+                  </div>
+                  <div className="mt-0.5 text-[13px] font-bold text-white">
+                    {launch.bigRed.mode === "TARGET_MCAP" && launch.bigRed.targetMcapUsd
+                      ? `${formatCompactUsd(launch.bigRed.targetMcapUsd)} market cap`
+                      : "Manual only"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEnabled((v) => !v)}
+                  role="switch"
+                  aria-checked={enabled}
+                  aria-label={`Big Red for $${launch.ticker}`}
+                  className="flex items-center gap-2 rounded-lg border border-[#232723] bg-black/25 p-2.5 text-left transition-colors hover:bg-[#1e221e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[10.5px] text-ink-500">Status</span>
+                    <span className="mt-0.5 block text-[13px] font-bold text-white">
+                      {enabled ? "Enabled" : "Disabled"}
+                    </span>
+                  </span>
+                  <span
+                    className={cn(
+                      "relative h-5 w-9 shrink-0 rounded-full transition-colors",
+                      enabled ? "bg-green-400" : "bg-ink-600"
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "absolute top-0.5 h-4 w-4 rounded-full transition-all",
+                        enabled ? "right-0.5 bg-green-950" : "left-0.5 bg-ink-300"
+                      )}
+                    />
+                  </span>
+                </button>
               </div>
             </div>
-            <div className="rounded-xl bg-black/25 p-3">
-              <div className="text-[11px] text-ink-500">Accrued pot</div>
-              <div className="mt-0.5 text-[14px] font-bold tabular-nums text-white">
-                {usd.compact(launch.bigRed.potNative)}
+
+            {/* ── The cap, in the corner. ── */}
+            <div className="flex flex-col gap-2 lg:items-stretch">
+              <button
+                type="button"
+                // ⚠️ SHIPS DISABLED, AND IT MUST. The Big Red program is not
+                // wired to the app and no funds move — potNative is hardcoded
+                // 0 server-side. A chunky cap that LOOKS live over a program
+                // that does not exist is the one way this redesign could do
+                // real harm. The disabled styling is half-pressed and
+                // desaturated so "inert" is visible without the tooltip.
+                disabled
+                aria-disabled
+                title="On-chain wiring pending"
+                className="arcade-cap flex w-full max-w-[200px] flex-col items-center justify-center gap-1 px-3 py-4"
+              >
+                <TokenAvatar ticker={launch.ticker} colorRgb={launch.colorRgb} size={24} />
+                {/* #2a0a0a, not white: white on #fb3b3b is about 3.4:1. */}
+                <span className="text-[15px] font-black leading-none tracking-wide text-[#2a0a0a]">
+                  FIRE BIG RED
+                </span>
+                <span className="text-[12px] font-bold leading-none text-[#2a0a0a]/80">
+                  ${launch.ticker}
+                </span>
+              </button>
+
+              {/* The pot sits WITH the action, so the amount being committed
+                  is next to the thing that commits it. */}
+              <div className="rounded-lg border border-[#232723] bg-black/25 p-2.5">
+                <div className="text-[10.5px] text-ink-500">
+                  Accrued pot · ${launch.ticker}
+                </div>
+                <div className="mt-0.5 text-[15px] font-extrabold tabular-nums text-white">
+                  {usd.compact(launch.bigRed.potNative)}
+                </div>
+              </div>
+
+              <div className="flex gap-2">
+                <PendingButton icon={<Plus size={15} />} label="Top up" />
+                <PendingButton icon={<Lock size={15} />} label="Reclaim" />
               </div>
             </div>
-          </div>
-
-          {/* Actions (disabled until on-chain wiring lands) */}
-          <div className="mt-4 flex flex-wrap gap-2">
-            <PendingButton primary icon={<Flame size={15} />} label="Fire now" />
-            <PendingButton icon={<Plus size={15} />} label="Top up" />
-            <PendingButton icon={<Lock size={15} />} label="Reclaim" />
           </div>
 
           {/* Guardrails. The closing line must stay honest about persistence:
-              the toggle and slider are local state (see the note at the top of
-              this component), so switching tokens or navigating away discards
-              them. Don't promise saving here until a backing field exists. */}
-          <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
-            <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
+              the toggle and slider are local state, so switching tokens or
+              navigating away discards them. Don't promise saving here until a
+              backing field exists. */}
+          <div className="mt-3 flex items-start gap-2 text-[10px] leading-relaxed text-ink-500">
+            <Info size={13} className="mt-0.5 shrink-0" />
             <span>
               On-chain guardrails: each fire is capped at 0.5% of pool depth; auto-fire
               is one-shot and STANDARD-tier pools only (large pools fire manually).
@@ -997,7 +1229,20 @@ export function OverviewPanel({
               </button>
             }
           />
-          <BigRedPanel launch={highlight} preview={data.demo} />
+          {/* ⚠️ A SUMMARY, NOT A SECOND BUTTON. This used to mount the whole
+              BigRedPanel inline, so the Overview carried a fully interactive
+              Big Red for a token picked by a heuristic (first enabled, else
+              first graduated, else first) while the Big Red TAB carried
+              another one for the token the creator actually selected. Two
+              live buttons, two different tokens, one page — exactly the
+              wrong-button risk the founder named. The single interactive
+              button now lives in the tab; this is a read-only card that
+              selects the token and goes there. */}
+          <BigRedSummaryCard
+            launch={highlight}
+            preview={data.demo}
+            onOpen={() => onManage(highlight.mint)}
+          />
         </section>
       ) : null}
     </div>

@@ -186,12 +186,17 @@ export function DashboardView({
           render={(l) => <LiquidityPanel launch={l} preview={data.demo} />}
         />
       )}
+      {/* ⚠️ NOT THROUGH PerTokenPanel. Big Red owns its own token control now
+          (founder: "one Big Red button, not a hundred") — the selector has to
+          sit INSIDE the card, beside the button it arms, rather than floating
+          above a panel as generic chrome. It also renders for a single launch,
+          which PerTokenPanel's `length > 1` gate suppressed. */}
       {tab === "bigred" && (
-        <PerTokenPanel
+        <BigRedPanel
           data={data}
           selected={selected}
           onSelect={setSelected}
-          render={(l) => <BigRedPanel launch={l} preview={data.demo} />}
+          preview={data.demo}
         />
       )}
       {tab === "earnings" && (
