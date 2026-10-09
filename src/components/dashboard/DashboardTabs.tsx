@@ -20,11 +20,31 @@ export type DashboardTab =
   | "engagement"
   | "tools";
 
+// ⚠️ LABELS RENAMED, KEYS UNTOUCHED (founder merge, 2026-10-09). /portfolio now
+// renders this hub beside the holdings tabs under one "Dashboard" heading, and
+// three labels meant two different things across that seam:
+//
+//   "Tokens"     holdings = coins you HOLD (position value, 24h, cost basis)
+//                here    = coins you LAUNCHED (price, mcap, Manage/Big Red)
+//                → "My launches", which is what this panel's own section
+//                  header has always called it. The tab and the heading
+//                  disagreed even before the merge.
+//   "Liquidity"  holdings = wallet-wide LP roll-up across every pool
+//                here    = ONE token's pool, and post-graduation its
+//                  "Your LP position" DELIBERATELY excludes the locked
+//                  graduation float. Two different LP dollar figures for the
+//                  same pool under one word is the one collision that costs
+//                  money to misread.
+//                → "Pools".
+//   "Overview"   stays. Both are digests of their own half and only one is
+//                reachable at a time — the mode control above scopes it.
+//
+// The KEYS are state identifiers, so they do not move.
 const TABS: { key: DashboardTab; label: string; dot?: boolean }[] = [
   { key: "overview", label: "Overview" },
-  { key: "tokens", label: "Tokens" },
+  { key: "tokens", label: "My launches" },
   { key: "membership", label: "Membership" },
-  { key: "liquidity", label: "Liquidity" },
+  { key: "liquidity", label: "Pools" },
   { key: "bigred", label: "Big Red", dot: true },
   { key: "goldenhour", label: "Golden Hour" },
   { key: "earnings", label: "Earnings" },

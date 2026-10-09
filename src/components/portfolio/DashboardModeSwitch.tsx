@@ -1,0 +1,99 @@
+"use client";
+
+// DashboardModeSwitch — the top-level Holdings ⇄ Creator control on the merged
+// Dashboard (/portfolio).
+//
+// WHY A SECOND LEVEL AT ALL. The founder's merge puts both halves on one
+// surface: holdings (overview · tokens · diamonds · collectibles · liquidity ·
+// activity) and the creator hub (overview · my launches · membership · pools ·
+// Big Red · golden hour · earnings · engagement · tools). Flattening those into
+// one strip gives fifteen pills, and three of the labels mean DIFFERENT THINGS
+// on the two sides:
+//
+//   Overview   a wallet digest, or a creator digest — and both are the
+//              landing tab of their own half.
+//   Tokens     coins you HOLD, or coins you LAUNCHED.
+//   Liquidity  your LP across every pool, or one token's pool — where the
+//              post-graduation figure deliberately excludes the locked
+//              graduation float. Two different LP dollar amounts for the same
+//              pool under one word is the collision that costs money.
+//
+// Two of those are renamed on the creator side (→ "My launches", → "Pools"),
+// but Overview cannot be: it is the default tab of each half. So the halves
+// stay scoped, and this control is the scope.
+//
+// ⚠️ THIS IS NOT A TABLIST, DELIBERATELY. The strip underneath it already is
+// one (PortfolioTabs or DashboardTabs, whichever the mode selects), and nesting
+// a tablist inside a tablist announces as two unrelated "sections" controls
+// with no containment relationship — there are no `role="tabpanel"` elements
+// and no `aria-controls` anywhere in this repo to tie them together. The house
+// precedent is LaunchpadPageLayout, which keeps ONE tablist whose children swap
+// behind a mode and hangs the mode's own controls OUTSIDE it as siblings. This
+// follows that: a labelled group of two toggle buttons, each carrying
+// `aria-pressed`, and exactly one tablist on the page at any time.
+import { LayoutDashboard, Wallet } from "lucide-react";
+import { cn } from "@/lib/utils";
+
+export type DashboardMode = "holdings" | "creator";
+
+const MODES: { key: DashboardMode; label: string; icon: typeof Wallet }[] = [
+  { key: "holdings", label: "Holdings", icon: Wallet },
+  { key: "creator", label: "Creator", icon: LayoutDashboard },
+];
+
+export function DashboardModeSwitch({
+  value,
+  onChange,
+  /** Shown on the Creator pill. Suppressed when the creator half is empty, so
+   *  a user who has never launched anything does not get a "0" badge — the
+   *  half still opens and states that honestly inside. */
+  launchCount,
+}: {
+  value: DashboardMode;
+  onChange: (mode: DashboardMode) => void;
+  launchCount?: number;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Dashboard section"
+      className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1"
+    >
+      {MODES.map((m) => {
+        const active = m.key === value;
+        const Icon = m.icon;
+        const badge =
+          m.key === "creator" && launchCount != null && launchCount > 0
+            ? launchCount
+            : null;
+        return (
+          <button
+            key={m.key}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onChange(m.key)}
+            className={cn(
+              "inline-flex h-9 shrink-0 items-center gap-2 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+              active
+                ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
+                : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+            )}
+          >
+            <Icon size={15} />
+            {m.label}
+            {badge != null && (
+              <span
+                className={cn(
+                  "rounded-full px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums",
+                  active ? "bg-green-400/15 text-green-300" : "bg-ink-800 text-ink-400"
+                )}
+              >
+                {badge}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

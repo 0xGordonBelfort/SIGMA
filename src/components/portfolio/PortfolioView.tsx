@@ -41,7 +41,10 @@ import type {
   CollectibleVM,
 } from "@/lib/portfolio/types";
 import { InlineError } from "@/components/wallet/PanelDashboardTab";
+import type { DashboardData } from "@/lib/dashboard/types";
+import { DashboardView } from "@/components/dashboard/DashboardView";
 import { PortfolioTabs, type PortfolioTab } from "./PortfolioTabs";
+import { DashboardModeSwitch, type DashboardMode } from "./DashboardModeSwitch";
 import { PortfolioShareMenu } from "./PortfolioShareMenu";
 import {
   OverviewPanel,
@@ -65,9 +68,36 @@ const ALLOC_COLORS = {
 
 export function PortfolioView({
   data,
+  creator,
+  creatorRevenue,
+  founderTools,
 }: {
   data: PortfolioData;
+  /** The creator hub's view model, from lib/dashboard/loadCreatorHub. This page
+   *  renders BOTH halves under one "Dashboard" heading (founder, 2026-10-09).
+   *
+   *  ⚠️ KEPT AS A SEPARATE PROP, NEVER SPREAD INTO `data`. The two view models
+   *  each carry their own `demo` boolean and their own money fields with
+   *  different meanings; merging them would make one half's "Preview data" chip
+   *  speak for the other half's figures, which is exactly the misread the
+   *  USD-first rule exists to prevent. */
+  creator: DashboardData;
+  /** Server-rendered <CreatorRevenueSections />. DEMO_MODE-only by
+   *  construction — renders nothing with the flag off. */
+  creatorRevenue?: React.ReactNode;
+  /** Server-rendered <FounderToolsSection />, or null for a non-founder.
+   *
+   *  ⚠️ A SLOT, NOT A BOOLEAN, AND THAT IS THE POINT. This component is
+   *  "use client". A `founder` boolean branched on here would ship the entire
+   *  founder-tools subtree to every visitor's bundle and move the gate to the
+   *  client; rendering it on the server and passing the node means a
+   *  non-founder is never sent the markup. Do not "simplify" this to a flag. */
+  founderTools?: React.ReactNode;
 }) {
+  // Which half of the merged surface is showing. Holdings opens the page: it is
+  // the half every signed-in user has, while the creator half is empty for
+  // anyone who has never launched a token.
+  const [mode, setMode] = useState<DashboardMode>("holdings");
   const [tab, setTab] = useState<PortfolioTab>("overview");
   const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -405,7 +435,10 @@ export function PortfolioView({
           <span className="grid h-9 w-9 place-items-center rounded-2xl bg-green-400/15 text-green-300">
             <Wallet size={20} />
           </span>
-          <h1 className="text-[22px] font-black tracking-[0.04em] text-white">Portfolio</h1>
+          {/* "Dashboard", not "Portfolio" — this page is the single surface
+              the nav row of that name opens, and it now carries the creator
+              hub too. The ROUTE is still /portfolio; only the label moved. */}
+          <h1 className="text-[22px] font-black tracking-[0.04em] text-white">Dashboard</h1>
         </div>
         <div className="ml-auto flex items-center gap-2.5">
           <button
@@ -433,6 +466,20 @@ export function PortfolioView({
         </div>
       </div>
 
+      {/* ── Holdings ⇄ Creator ── the top-level scope for the merged
+          surface. NOT a tablist: the strip below already is one, and only
+          one of the two ever renders, so the page always has exactly one.
+          See DashboardModeSwitch for the full reasoning. */}
+      <div className="mb-6">
+        <DashboardModeSwitch
+          value={mode}
+          onChange={setMode}
+          launchCount={creator.launches.length}
+        />
+      </div>
+
+      {mode === "holdings" ? (
+        <>
       {/* ── Net-worth hero ── round 30 (user): the auto profile-banner
           backdrop is REMOVED — stretching the profile banner behind the
           hero distorted it. The hero is the flat ink-800 surface again;
@@ -521,8 +568,6 @@ export function PortfolioView({
           </div>
         </div>
       </div>
-      {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
-
       {/* Real-data fetch failure — the shared wallet-panel InlineError
           (same banner both money surfaces use for a failed read). */}
       {loadFailed && (
@@ -600,6 +645,34 @@ export function PortfolioView({
       {tab === "collectibles" && <CollectiblesPanel data={viewData} />}
       {tab === "liquidity" && <LiquidityPanel data={viewData} />}
       {tab === "activity" && <ActivityPanel data={viewData} />}
+        </>
+      ) : (
+        <>
+          {/* ── CREATOR ── the hub that used to be the whole of /dashboard.
+              `embedded` drops its own max-w column and its own <h1>; the
+              "Create token" CTA survives, since it is the hub's only
+              primary action and the shortest path to the launchpad.
+
+              ⚠️ `creator` is passed WHOLE and separate from `data`. The two
+              view models each carry their own `demo` flag and their own
+              money fields with different meanings, so merging them would
+              let one half's "Preview data" chip speak for the other half's
+              figures. Keep them apart. */}
+          <DashboardView data={creator} embedded />
+
+          {/* Server-rendered slots. Both are DEMO_MODE / founder gated on
+              the SERVER — see portfolio/page.tsx. A non-founder is never
+              sent the founder-tools markup, which is the whole reason these
+              arrive as nodes rather than as a boolean prop. */}
+          {creatorRevenue}
+          {founderTools}
+        </>
+      )}
+
+      {/* OUTSIDE both branches on purpose: this portals to document.body and
+          signs a real transfer. Scoped to the holdings branch it would
+          unmount mid-flow if the user touched the mode switch. */}
+      {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
     </div>
   );
 }

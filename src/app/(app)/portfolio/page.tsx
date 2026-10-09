@@ -1,17 +1,37 @@
-// Portfolio (/portfolio) — the user's wallet command centre: net worth, token
-// holdings, LP positions, diamond points + collectibles, and a unified activity
-// log. Separate from the creator Dashboard (/dashboard, token/liquidity/Big Red
-// management) and the Founder Dashboard (/admin, admin-gated) by design.
+// Dashboard (/portfolio) — the ONE surface the left-nav "Dashboard" row opens.
 //
-// Thin server shell (same shape as /diamonds): assemble the view model, hand it to
-// the client PortfolioView. The Green Diamond balance is the viewer's real persisted
-// count; the SOL / USDC balances + address come live from the wallet on the client.
-// The holdings / LP / activity sections are the demo fallback until their read layers
-// land (see lib/portfolio/demo). No funds move and no credentials are entered here —
-// those actions stay in the user's real wallet, per the app's safety rules.
+// It owns both halves now (founder, 2026-10-09):
+//   HOLDINGS  net worth, token holdings, LP positions, diamond points +
+//             collectibles, and a unified activity log.
+//   CREATOR   the launches you created, Big Red, pools, membership, earnings,
+//             engagement, creator tools — plus the creator-revenue band and,
+//             for a founder, the founder tools.
+//
+// The route KEEPS the path /portfolio. The label moved, the URL did not: that
+// is deliberate, and "fixing" the nav href to /dashboard is the single most
+// likely wrong edit here. /dashboard still renders the creator half on its own
+// as a working direct URL (old links and bookmarks), but it has no entry point
+// in the nav and the Σ wallet bubble's competing Dashboard button is gone.
+//
+// ⚠️ THIS PAGE IS STILL PERSONAL AND STILL OWNER-ONLY. It renders the viewer's
+// own portfolio, never a foreign one — that was decided explicitly and the
+// merge does not touch it. The public surface for someone else's holdings is
+// the Holdings tab on their profile. Do not add an ?owner= parameter here.
+//
+// Thin server shell: resolve the viewer, assemble both view models, hand them
+// to the client PortfolioView. The Green Diamond balance is the viewer's real
+// persisted count and the launches are a real query; the SOL / USDC balances +
+// address come live from the wallet on the client. Holdings / LP / activity are
+// the demo fallback until their read layers land (see lib/portfolio/demo). No
+// funds move and no credentials are entered here — those actions stay in the
+// user's real wallet, per the app's safety rules.
 import { getCurrentUser } from "@/lib/auth";
+import { isAdminUser } from "@/lib/admin";
 import { getPortfolioDemo } from "@/lib/portfolio/demo";
+import { loadCreatorHub } from "@/lib/dashboard/loadCreatorHub";
 import { PortfolioView } from "@/components/portfolio/PortfolioView";
+import { FounderToolsSection } from "@/app/(app)/dashboard/FounderToolsSection";
+import { CreatorRevenueSections } from "@/app/(app)/dashboard/CreatorRevenueSections";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +44,39 @@ export default async function PortfolioPage() {
   // Number()-wrapped: BigInt post-migration; RSC props can't carry BigInt.
   const data = { ...getPortfolioDemo(), greenDiamonds: Number(user.greenDiamonds) };
 
-  // Round 30 (user): the auto banner-in-hero is removed — PortfolioView
-  // renders its flat header again (the profile banner elsewhere untouched).
-  return <PortfolioView data={data} />;
+  // ⚠️ SEQUENTIAL, NOT Promise.all. DATABASE_URL points at Supabase's pooler on
+  // :6543, which runs in TRANSACTION mode — each transaction can land on a
+  // different backend connection, and Prisma's prepared statements then fail
+  // with `prepared statement "sNNN" does not exist`. Concurrent queries fail
+  // fastest. getPortfolioDemo() is synchronous anyway, so there is nothing to
+  // overlap here; keep it that way if a second read is ever added.
+  //
+  // ⚠️ COST NOTE, deliberately accepted. /portfolio used to issue ZERO queries
+  // (getCurrentUser is React-cache-memoised, so free) and it is the busiest
+  // authenticated surface in the app — the nav row in both shells and both
+  // "History / All activity" tiles land here. This adds one indexed findMany on
+  // createdById, take: 50. For the overwhelming majority of users it returns no
+  // rows. If it ever shows up in traces, the fix is to defer it behind the
+  // Creator mode rather than to drop it.
+  const creator = await loadCreatorHub(user.id);
+
+  // ⚠️ FOUNDER TOOLS CROSS THE BOUNDARY AS A SLOT, NOT A BOOLEAN. PortfolioView
+  // is a CLIENT component. Passing `founder={true/false}` and branching inside
+  // it would ship the whole founder-tools subtree to every visitor's bundle and
+  // move the gate client-side; rendering it HERE, on the server, means a
+  // non-founder is never sent the markup at all — the same property the
+  // standalone /dashboard has. The real boundary is still `requireAdmin()`
+  // inside /api/admin/*; this is defence in depth, not the lock.
+  const founder = isAdminUser(user);
+
+  return (
+    <PortfolioView
+      data={data}
+      creator={creator}
+      // DEMO_MODE-only by construction: getCreatorRevenueDemo() returns null
+      // with the flag off and the component renders nothing.
+      creatorRevenue={<CreatorRevenueSections />}
+      founderTools={founder ? <FounderToolsSection /> : null}
+    />
+  );
 }

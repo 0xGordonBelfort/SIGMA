@@ -1,21 +1,34 @@
-// Portfolio preview — DEV-ONLY no-auth route (OUTSIDE the (app) group),
-// following the /dashboard-preview + /referrals-preview convention. /portfolio
-// itself is auth-gated and 307s to /login, so this is the only way to render the
-// REAL PortfolioView and check that the DEMO_MODE fixture actually reaches the
-// screen (net-worth hero, five KPI tiles, and all six tabs).
+// Dashboard preview (/portfolio-preview) — DEV-ONLY no-auth route (OUTSIDE the
+// (app) group), following the /dashboard-preview + /referrals-preview
+// convention. /portfolio itself is auth-gated and 307s to /login, so this is
+// the only way to render the REAL PortfolioView and check that the DEMO_MODE
+// fixture actually reaches the screen.
 //
-// It mounts the same component the real page mounts, on the same
-// getPortfolioDemo() view model, with the same greenDiamonds override the server
-// shell applies. Demo mode never mutates; nothing here moves funds. Hard-404s
-// outside `next dev`.
+// Since the 2026-10-09 merge that means BOTH halves: the Holdings mode
+// (net-worth hero, five KPI tiles, six tabs) and the Creator mode (the embedded
+// creator hub). Use the Holdings ⇄ Creator switch under the header.
+//
+// ⚠️ THE CREATOR HALF USES THE DEMO SAMPLE HERE, NOT A REAL READ. The live page
+// gets it from loadCreatorHub(), which queries TokenLaunch — that is
+// server-only (prisma) and there is no session on this route, so the fixture
+// stands in. getDashboardDemo() hardcodes `demo: true`, so the hub flags itself
+// accordingly and nothing invented reads as real.
+//
+// FOUNDER TOOLS ARE DELIBERATELY ABSENT. On the real page they arrive as a
+// server-rendered slot gated by isAdminUser(); there is no viewer here to gate
+// on, so passing them would show founder tooling on an unauthenticated route.
+// Omitted, not stubbed. Demo mode never mutates; nothing here moves funds.
+// Hard-404s outside `next dev`.
 import { notFound } from "next/navigation";
 import { getPortfolioDemo } from "@/lib/portfolio/demo";
+import { getDashboardDemo } from "@/lib/dashboard/demo";
 import { PortfolioView } from "@/components/portfolio/PortfolioView";
+import { CreatorRevenueSections } from "@/app/(app)/dashboard/CreatorRevenueSections";
 
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-  title: "Portfolio — Preview",
+  title: "Dashboard — Preview",
 };
 
 export default function PortfolioPreviewPage() {
@@ -24,7 +37,11 @@ export default function PortfolioPreviewPage() {
   const data = { ...getPortfolioDemo(), greenDiamonds: 12_480 };
   return (
     <div className="min-h-screen bg-ink-900 px-6 py-8 font-sans text-white antialiased">
-      <PortfolioView data={data} />
+      <PortfolioView
+        data={data}
+        creator={getDashboardDemo()}
+        creatorRevenue={<CreatorRevenueSections />}
+      />
     </div>
   );
 }

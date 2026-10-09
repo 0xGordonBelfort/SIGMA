@@ -4,10 +4,19 @@
 // force-dynamic, so a sidebar click otherwise freezes the previous screen.
 //
 // Mirrors PortfolioView's silhouette top-to-bottom: header row (icon disc
-// + title copied 1:1, wallet-chip + refresh ghosts), the net-worth hero
-// (big value + allocation bar + quick actions), the 5-tile KPI grid, the
-// section-tab pill strip, then a panel placeholder — all in the page's
-// real max-w-[1600px] column so nothing shifts on swap.
+// + title copied 1:1, wallet-chip + refresh ghosts), the Holdings ⇄ Creator
+// mode switch, the net-worth hero (big value + allocation bar + quick
+// actions), the 5-tile KPI grid, the section-tab pill strip, then a panel
+// placeholder — all in the page's real max-w-[1600px] column so nothing
+// shifts on swap.
+//
+// ⚠️ HAND-MIRRORED, SO IT GOES STALE SILENTLY. Nothing ties this file to
+// PortfolioView; it just has to look the same. Three things here are copied
+// 1:1 and must be changed TOGETHER with the real view: the <h1> text, the
+// icon, and the mode-switch row below it. The title said "Portfolio" for a
+// moment after the view said "Dashboard", which is a visible flicker of the
+// OLD name on every single load of the page — the worst kind, because it is
+// correct markup showing a wrong word.
 //
 // Pure presentational JSX, no client JS — ships in the initial chunk.
 import { Wallet } from "lucide-react";
@@ -34,12 +43,22 @@ export default function PortfolioLoading() {
             <Wallet size={20} />
           </span>
           <h1 className="text-[22px] font-black tracking-[0.04em] text-white">
-            Portfolio
+            Dashboard
           </h1>
         </div>
         <div className="ml-auto flex items-center gap-2.5 animate-pulse">
           <div className="h-10 w-40 rounded-2xl bg-ink-800" />
           <div className="h-10 w-10 rounded-2xl bg-ink-800" />
+        </div>
+      </div>
+
+      {/* ── Holdings ⇄ Creator mode switch — two pills, Holdings active,
+          matching DashboardModeSwitch's shell exactly (same track, same
+          h-9 pills). Widths account for the icon + label in each. ── */}
+      <div className="mb-6">
+        <div className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1 animate-pulse">
+          <div className="h-9 w-28 rounded-xl bg-ink-700" />
+          <div className="h-9 w-24 rounded-xl bg-ink-800" />
         </div>
       </div>
 
@@ -98,7 +117,13 @@ export default function PortfolioLoading() {
         ))}
       </div>
 
-      <span className="sr-only">Loading your portfolio…</span>
+      {/* role="status" so a screen reader is actually TOLD the page is
+          loading. A bare sr-only span is silent — it is in the accessibility
+          tree but nothing announces it, so this said nothing to the people it
+          was written for. */}
+      <span role="status" className="sr-only">
+        Loading your dashboard…
+      </span>
     </div>
   );
 }

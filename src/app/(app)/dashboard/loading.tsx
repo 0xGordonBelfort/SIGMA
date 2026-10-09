@@ -69,16 +69,27 @@ export default function DashboardLoading() {
         ))}
       </div>
 
-      {/* ── Section tabs — same pill-strip shell as DashboardTabs
-          (Overview / Tokens / Liquidity / Big Red / Earnings / Tools). ── */}
+      {/* ── Section tabs — same pill-strip shell as DashboardTabs.
+          NINE pills, in DashboardTabs' real order and labelled widths:
+          Overview · My launches · Membership · Pools · Big Red ·
+          Golden Hour · Earnings · Engagement · Tools.
+          ⚠️ This had SIX and had done since round 31 added Membership,
+          Golden Hour and Engagement — the strip visibly grew on every swap.
+          Hand-mirrored, so it only stays right if changed WITH
+          DashboardTabs; the 2026-10-09 merge renamed two labels
+          (Tokens → My launches, Liquidity → Pools) and the widths here
+          follow them. ── */}
       <div className="mb-6">
-        <div className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1 animate-pulse">
-          <div className="h-9 w-24 rounded-xl bg-ink-700" />
-          <div className="h-9 w-20 rounded-xl bg-ink-800" />
-          <div className="h-9 w-24 rounded-xl bg-ink-800" />
-          <div className="h-9 w-24 rounded-xl bg-ink-800" />
-          <div className="h-9 w-24 rounded-xl bg-ink-800" />
-          <div className="h-9 w-16 rounded-xl bg-ink-800" />
+        <div className="inline-flex items-center gap-1 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-850 p-1 animate-pulse">
+          <div className="h-9 w-24 shrink-0 rounded-xl bg-ink-700" />
+          <div className="h-9 w-28 shrink-0 rounded-xl bg-ink-800" />
+          <div className="h-9 w-28 shrink-0 rounded-xl bg-ink-800" />
+          <div className="h-9 w-20 shrink-0 rounded-xl bg-ink-800" />
+          <div className="h-9 w-24 shrink-0 rounded-xl bg-ink-800" />
+          <div className="h-9 w-28 shrink-0 rounded-xl bg-ink-800" />
+          <div className="h-9 w-24 shrink-0 rounded-xl bg-ink-800" />
+          <div className="h-9 w-28 shrink-0 rounded-xl bg-ink-800" />
+          <div className="h-9 w-16 shrink-0 rounded-xl bg-ink-800" />
         </div>
       </div>
 
@@ -90,7 +101,12 @@ export default function DashboardLoading() {
         ))}
       </div>
 
-      <span className="sr-only">Loading your creator dashboard…</span>
+      {/* role="status" — a bare sr-only span is in the accessibility tree but
+          nothing announces it, so this told the people it was written for
+          nothing at all. */}
+      <span role="status" className="sr-only">
+        Loading your creator dashboard…
+      </span>
     </div>
   );
 }

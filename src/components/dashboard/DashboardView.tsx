@@ -42,8 +42,24 @@ export function DashboardView({
   data,
   membershipDemo,
   creatorSubsDemo,
+  embedded = false,
 }: {
   data: DashboardData;
+  /** Mount inside a page that already owns the column and the page title.
+   *
+   *  /portfolio renders this hub as its "Creator" mode (founder, 2026-10-09),
+   *  and two things must NOT come along: the `mx-auto max-w-[1600px]` column
+   *  (the host already established one — nesting them re-centres the content
+   *  inside its own parent and the two never agree at the edges) and the
+   *  `<h1>Creator Dashboard</h1>` + icon disc (the host's own h1 already says
+   *  "Dashboard"; a second h1 is both a document-outline bug and a visible
+   *  duplicate title).
+   *
+   *  The "Create token" CTA DOES survive — it is the hub's only primary
+   *  action, it is not a title, and dropping it would quietly delete the
+   *  shortest path to the launchpad from the merged surface. Embedded, it
+   *  sits right-aligned on its own row above the KPI tiles. */
+  embedded?: boolean;
   /** Dev previews only — freeze the Membership section on canned data
    *  (the real page lets PanelMembershipTab fetch /api/me/subscriptions). */
   membershipDemo?: MembershipDemo;
@@ -75,25 +91,41 @@ export function DashboardView({
     setTab("bigred");
   };
 
+  const createToken = (
+    <Link
+      href="/launchpad"
+      className="ml-auto inline-flex h-10 items-center gap-1.5 rounded-2xl bg-green-400 px-4 text-[13px] font-bold text-green-950 transition-transform duration-150 will-change-transform hover:-translate-y-px active:scale-[0.97]"
+    >
+      <Plus size={16} /> Create token
+    </Link>
+  );
+
   return (
-    <div className="mx-auto max-w-[1600px]">
-      {/* ── Header row ── */}
-      <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
-        <div className="flex shrink-0 items-center gap-2.5">
-          <span className="grid h-9 w-9 place-items-center rounded-2xl bg-green-400/15 text-green-300">
-            <LayoutDashboard size={20} />
-          </span>
-          <h1 className="text-[22px] font-black tracking-[0.04em] text-white">
-            Creator Dashboard
-          </h1>
+    // Embedded: NO column of our own. /portfolio has already opened a
+    // max-w-[1600px] one and nesting a second re-centres this content inside
+    // it. `contents` makes this wrapper vanish from layout entirely so the
+    // tiles and tabs below become direct children of the host's column.
+    <div className={embedded ? "contents" : "mx-auto max-w-[1600px]"}>
+      {/* ── Header row ── Standalone only: embedded, the host owns the <h1>
+          and the icon disc, and a second h1 would both duplicate the visible
+          title and break the document outline. The CTA survives either way. */}
+      {embedded ? (
+        <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
+          {createToken}
         </div>
-        <Link
-          href="/launchpad"
-          className="ml-auto inline-flex h-10 items-center gap-1.5 rounded-2xl bg-green-400 px-4 text-[13px] font-bold text-green-950 transition-transform duration-150 will-change-transform hover:-translate-y-px active:scale-[0.97]"
-        >
-          <Plus size={16} /> Create token
-        </Link>
-      </div>
+      ) : (
+        <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
+          <div className="flex shrink-0 items-center gap-2.5">
+            <span className="grid h-9 w-9 place-items-center rounded-2xl bg-green-400/15 text-green-300">
+              <LayoutDashboard size={20} />
+            </span>
+            <h1 className="text-[22px] font-black tracking-[0.04em] text-white">
+              Creator Dashboard
+            </h1>
+          </div>
+          {createToken}
+        </div>
+      )}
 
       {/* ── KPI tiles ── */}
       <div className="mb-6 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
