@@ -42,7 +42,10 @@ function LaunchRowSkeleton() {
 
 export default function DashboardLoading() {
   return (
-    <div className="mx-auto max-w-[1280px]">
+    // Charcoal ground — mirrors the real view. Without it the skeleton paints
+    // the shell's #0e100e and the page visibly changes colour on swap.
+    <div className="-mx-4 min-h-[calc(100dvh-60px)] bg-[#151815] px-4 py-4">
+      <div className="mx-auto max-w-[1280px]">
       {/* ── Header row: copied 1:1 from DashboardView (icon disc + title +
           Create token link) so it stays pinned when the real page lands. ── */}
       <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -108,6 +111,7 @@ export default function DashboardLoading() {
       <span role="status" className="sr-only">
         Loading your creator dashboard…
       </span>
+      </div>
     </div>
   );
 }

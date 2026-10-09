@@ -49,7 +49,7 @@ export function DashboardView({
   /** Mount inside a page that already owns the column and the page title.
    *
    *  /portfolio renders this hub as its "Creator" mode (founder, 2026-10-09),
-   *  and two things must NOT come along: the `mx-auto max-w-[1600px]` column
+   *  and two things must NOT come along: the `mx-auto max-w-[1280px]` column
    *  (the host already established one — nesting them re-centres the content
    *  inside its own parent and the two never agree at the edges) and the
    *  `<h1>Creator Dashboard</h1>` + icon disc (the host's own h1 already says
@@ -103,10 +103,21 @@ export function DashboardView({
 
   return (
     // Embedded: NO column of our own. /portfolio has already opened a
-    // max-w-[1600px] one and nesting a second re-centres this content inside
+    // max-w-[1280px] one and nesting a second re-centres this content inside
     // it. `contents` makes this wrapper vanish from layout entirely so the
     // tiles and tabs below become direct children of the host's column.
-    <div className={embedded ? "contents" : "mx-auto max-w-[1280px]"}>
+    // Charcoal ground, same as the merged Dashboard — see the long note in
+    // PortfolioView. `-mx-4 px-4` cancels <main>'s px-4 (AppShell.tsx:518).
+    // Embedded, the HOST already painted it; painting again would double the
+    // padding and stripe the column.
+    <div
+      className={
+        embedded
+          ? "contents"
+          : "-mx-4 min-h-[calc(100dvh-60px)] bg-[#151815] px-4 py-4"
+      }
+    >
+      <div className={embedded ? "contents" : "mx-auto max-w-[1280px]"}>
       {/* ── Header row ── Standalone only: embedded, the host owns the <h1>
           and the icon disc, and a second h1 would both duplicate the visible
           title and break the document outline. The CTA survives either way. */}
@@ -208,6 +219,7 @@ export function DashboardView({
           shape rather than a stub. */}
       {tab === "contracts" && <ContractFamiliesPanel />}
       {tab === "tools" && <ToolsPanel />}
+      </div>
     </div>
   );
 }

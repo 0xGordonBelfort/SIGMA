@@ -52,7 +52,7 @@ const CREATOR_SUBS: CreatorSubsState = {
 export default function DashboardPreviewPage() {
   if (process.env.NODE_ENV !== "development") notFound();
   return (
-    <div className="min-h-screen bg-ink-900 px-6 py-8 font-sans text-white antialiased">
+    <div className="min-h-screen bg-[#151815] px-6 py-8 font-sans text-white antialiased">
       <DashboardView
         data={getDashboardDemo()}
         membershipDemo={MEMBERSHIP}

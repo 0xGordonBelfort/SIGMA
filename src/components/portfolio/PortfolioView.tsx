@@ -434,7 +434,25 @@ export function PortfolioView({
     // which is the "stretched out" complaint. 1280 is the widest this content
     // reads as composed rather than spread.
     // ⚠️ MIRRORED in portfolio/loading.tsx — change both or the page jumps.
-    <div className="mx-auto max-w-[1280px]">
+    // ⚠️ THE WHOLE DASHBOARD IS THE TRADING-MODAL CHARCOAL (founder,
+    // 2026-10-09: "search the codebase for the charcoal colour used in the
+    // semi-expanded trading models and use that as the palette for the whole
+    // dashboard"). That colour is #151815 — DockSemiExpanded.tsx:469,
+    // TradeViewV2.tsx:128 and MarketViewV2.tsx:50 all declare the same plate.
+    //
+    // It is painted on the GROUND here, not on the cards. The shell ground is
+    // #0e100e (TwoToneTheme), so leaving the ground alone and filling each
+    // card with #151815 is precisely the two-tone being killed: a lighter box
+    // on a darker page. Inverting it — ground #151815, cards unfilled with a
+    // #232723 edge — gives one colour edge to edge, with the borders doing
+    // all of the structure.
+    //
+    // `-mx-4 px-4` cancels <main>'s own px-4 exactly (AppShell.tsx:518) so the
+    // charcoal runs to the full width of the content area instead of stopping
+    // at the column. Static, unlike FullMainBleed's measured version — there
+    // is nothing to measure for a background, and no first-paint flash.
+    <div className="-mx-4 min-h-[calc(100dvh-60px)] bg-[#151815] px-4 py-4">
+      <div className="mx-auto max-w-[1280px]">
       {/* ── Header row: wordmark + live wallet chip ── */}
       <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex shrink-0 items-center gap-2.5">
@@ -700,6 +718,7 @@ export function PortfolioView({
           signs a real transfer. Scoped to the holdings branch it would
           unmount mid-flow if the user touched the mode switch. */}
       {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
+      </div>
     </div>
   );
 }
