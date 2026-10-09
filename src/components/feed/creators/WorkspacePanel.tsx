@@ -23,10 +23,8 @@ import {
   type Panel,
   type PanelTab,
 } from "./panelLayout";
-import { TokensPanel } from "./panels/TokensPanel";
-import { LeaderboardPanel } from "./panels/LeaderboardPanel";
-import { FeedPanel } from "./panels/FeedPanel";
-import { AlertsPanel } from "./panels/AlertsPanel";
+// All three boards live in one module — see that file's header for why.
+import { MemesPanel, StocksPanel, NftsPanel } from "./panels/TokensPanel";
 import type { BoardToken } from "./useWorkspaceTokens";
 
 export function WorkspacePanel({
@@ -41,7 +39,6 @@ export function WorkspacePanel({
   onClose,
   selectedKey,
   onOpenToken,
-  viewerUserId,
 }: {
   panel: Panel;
   canSplitRight: boolean;
@@ -54,7 +51,6 @@ export function WorkspacePanel({
   onClose: () => void;
   selectedKey: string | null;
   onOpenToken: (token: BoardToken) => void;
-  viewerUserId?: string | null;
 }) {
   const chip = chipFor(panel);
 
@@ -87,14 +83,24 @@ export function WorkspacePanel({
           nothing or pushes the pane past the viewport instead of scrolling
           inside itself. */}
       <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto" style={{ scrollbarWidth: "none" }}>
-        {panel.tab === "tokens" && (
-          <TokensPanel chip={chip} selectedKey={selectedKey} onOpen={onOpenToken} />
+        {/* THREE BOARDS (founder 2026-10-09), replacing the v1
+            Tokens / Alerts / Leaderboard / Feed row:
+              Memes   — the old Tokens board, plus New pairs and Alerts as
+                        chips. Alerts moved INTO it: an alert is about a
+                        token, so it belongs under the token board.
+              Stocks  — chrome over a labelled equity fixture.
+              NFTs    — real Collection rows from the marketplace feed.
+            Leaderboards left the centre column for the right-hand Docking
+            Station, and the social Feed left the page with its tab. Only
+            Memes opens the right dock's trade ticket, which is why only it
+            takes selectedKey / onOpenToken — a collection and a tokenised
+            equity are not tradeable through that ticket, and wiring them to
+            it would have opened a token view on a row that is not one. */}
+        {panel.tab === "memes" && (
+          <MemesPanel chip={chip} selectedKey={selectedKey} onOpen={onOpenToken} />
         )}
-        {panel.tab === "leaderboard" && (
-          <LeaderboardPanel chip={chip} selectedKey={selectedKey} onOpen={onOpenToken} />
-        )}
-        {panel.tab === "feed" && <FeedPanel chip={chip} viewerUserId={viewerUserId} />}
-        {panel.tab === "alerts" && <AlertsPanel chip={chip} />}
+        {panel.tab === "stocks" && <StocksPanel chip={chip} />}
+        {panel.tab === "nfts" && <NftsPanel chip={chip} />}
       </div>
 
       {/* Button band. A split control that cannot split is REMOVED, not

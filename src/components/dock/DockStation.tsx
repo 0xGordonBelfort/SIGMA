@@ -176,10 +176,18 @@ export function DockStation() {
     <DockDensityContext.Provider value={{ moduleCount: 1 }}>
       <DockStripControlsProvider value={setStripControls}>
         <div className="flex flex-col gap-2">
-          {/* THE STRIP — the view name, and on the SAME EYE LINE, slightly
-              to its right, whatever control the current view publishes
-              (founder 2026-10-06: the swaps filter belongs up here, not in
-              the panel). */}
+          {/* THE STRIP — the view name, and on the SAME EYE LINE whatever
+              control the current view publishes (founder 2026-10-06: the
+              swaps filter belongs up here, not in the panel).
+
+              ⚠️ ALIGNMENT IS THE MODULE'S, NOT THE DOCK'S, and deliberately
+              so. The founder wanted the swaps Buys/Sells pair "just to the
+              right of the name" (2026-10-06) and the newer bucket/leaderboard
+              selectors "in the top right" (2026-10-09). One flex row serves
+              both without a prop: a published node that sets `ml-auto` parks
+              itself at the right edge, one that does not stays beside the
+              name. DockStripSelect (modules/DockListRow.tsx) carries the
+              `ml-auto`; SwapsModule's pair does not, and is untouched. */}
           <div className="flex items-center gap-3 px-1">
             <DockViewMenu current={def} onPick={pick} />
             {stripControls}
@@ -253,7 +261,14 @@ function DockViewMenu({
           />
           <div
             role="menu"
-            className="absolute left-0 top-full z-[100] mt-1.5 w-56 overflow-hidden rounded-xl border border-ink-700 bg-ink-900 shadow-2xl"
+            // SCROLLS, because the list outgrew the viewport. The registry was
+            // nine views and is now thirteen (founder 2026-10-09 added
+            // Terminal, Leaderboards, 404s and Top Gainers); at ~36px a row
+            // the menu would run past the bottom of a laptop screen with its
+            // last entries unreachable. Capped at 60vh and scrolled internally
+            // rather than paginated — the list is short enough to flick
+            // through and long enough to need the room.
+            className="absolute left-0 top-full z-[100] mt-1.5 max-h-[60vh] w-56 overflow-y-auto overscroll-contain rounded-xl border border-ink-700 bg-ink-900 shadow-2xl"
           >
             {DOCK_MODULES.map((m) => (
               <button

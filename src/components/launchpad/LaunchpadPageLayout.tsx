@@ -113,6 +113,10 @@ import {
   type TopBarSlots,
 } from "@/components/chrome/TopBarContext";
 import { TradeViewV2Preview } from "./tradeViewV2/TradeViewV2Preview";
+import {
+  PerpsStrikeLine,
+  PerpsComingSoonNote,
+} from "./PerpsComingSoonScribble";
 // The TerminalEntry → Tv2TokenData mapper used to be DEFINED here (see the
 // note in ./entryToTv2Token for why it moved). It is re-exported below so
 // every existing `import { entryToTv2Token } from ".../LaunchpadPageLayout"`
@@ -594,7 +598,7 @@ export function LaunchpadPageLayout({
 
   // Pre-sale tokens projected into board-entry shape so the trending
   // carousel can surface them under the "Pre-Sales" category WITHOUT
-  // navigating away from the DEX / Quick Trade board.
+  // navigating away from the DEX / Terminal tab (ex-"Quick Trade").
   const presaleEntries = useMemo(
     () => presales.map((l) => terminalEntryFromLaunch(l, "new")),
     [presales]
@@ -1901,9 +1905,11 @@ function TerminalHeader({
             horizontal scroll when it can't. min-w-0 is what lets a flex item
             shrink below its content width at all. The tray keeps `shrink-0`
             so the pills never squash — they scroll instead.
-            Deliberately wraps ONLY the tablist, not the whole row: Swap mode's
-            `liquidityControls` sit beside it with their own popovers, and
-            overflow-x:auto forces overflow-y to auto, which would clip them. */}
+            Deliberately wraps ONLY the tablist (plus the Perps "coming soon"
+            note, which is built to fit the scroller's 40px band), not the
+            whole row: Swap mode's `liquidityControls` sit beside it with
+            their own popovers, and overflow-x:auto forces overflow-y to
+            auto, which would clip them. */}
         <div className="flex min-w-0 overflow-x-auto no-scrollbar [scrollbar-width:none]">
           <div
             role="tablist"
@@ -1949,16 +1955,29 @@ function TerminalHeader({
                   onClick={onOpenSwap}
                 />
                 <TabButton
-                  // Round 25 rename: the ⚡ tab reads "Quick Trade" (was
-                  // "Trenches" — that name moved to the LeftSidebar's
-                  // Terminal entry). UI label ONLY: the tab key/URL param
-                  // stays `multidex` and /trenches-preview keeps its route.
-                  label="Quick Trade"
-                  icon={
-                    <span className="text-[12px] leading-none" aria-hidden>
-                      ⚡
-                    </span>
-                  }
+                  // 2026-10-09 rename: this tab reads "Terminal" (was
+                  // "Quick Trade", which was itself a round-25 rename of
+                  // "Trenches"). The ⚡ icon went with the name — the whole
+                  // point of the rename is to drop the "Quick" branding.
+                  //
+                  // ⚠️ THE NAME IS DELIBERATELY SHARED WITH THE DOCK'S
+                  // `terminal` MODULE, AND THAT IS NOT A COLLISION TO FIX.
+                  // An earlier pass called this tab "Board" to keep the two
+                  // apart; the founder corrected it (2026-10-09): the dock
+                  // entry and this tab are THE SAME SURFACE — the same
+                  // terminal board, the same graphics — so they carry the
+                  // same name on purpose. New / Rising / Graduated are the
+                  // FILTERS inside it: three columns here, where the page is
+                  // wide, and the strip's top-right selector in the 520px
+                  // dock column. If you are tempted to rename one of them to
+                  // disambiguate, you are splitting one surface into two
+                  // names, which is the thing that was wrong before.
+                  //
+                  // UI LABEL ONLY: the tab key / URL param stays `multidex`,
+                  // /trenches-preview keeps its route, and RESYNCABLE_TABS is
+                  // untouched. Renaming the key would break every saved
+                  // ?tab= link.
+                  label="Terminal"
                   active={activeTab === "multidex"}
                   onClick={() => onTabChange("multidex")}
                 />
@@ -1985,16 +2004,35 @@ function TerminalHeader({
                   onClick={() => onTabChange("predictions")}
                 />
                 {/* Perps (round 16) — perpetual futures. Placeholder surface
-                    for now; content direction TBD by the user. */}
-                <TabButton
-                  label="Perps"
-                  icon={<Gauge size={13} />}
-                  active={activeTab === "perps"}
-                  onClick={() => onTabChange("perps")}
-                />
+                    for now; content direction TBD by the user.
+                    2026-10-09: carries the hand-annotation treatment — one
+                    yellow line struck THROUGH the button (drawn inside the
+                    pill's own box, see PerpsStrikeLine) with the words +
+                    arced arrow in PerpsComingSoonNote beside the tray. The
+                    tab stays LIVE: it still switches to the Perps surface,
+                    which repeats "coming soon" in prose. */}
+                <span className="relative inline-flex">
+                  <TabButton
+                    label="Perps"
+                    icon={<Gauge size={13} />}
+                    active={activeTab === "perps"}
+                    onClick={() => onTabChange("perps")}
+                  />
+                  {/* `active` mirrors TabButton's selected lift/scale so the
+                      stroke rides with the pill instead of detaching. */}
+                  <PerpsStrikeLine active={activeTab === "perps"} />
+                </span>
               </>
             )}
           </div>
+          {/* The "COMING SOON" note for Perps — a SIBLING of the tray, not a
+              child of it (role="tablist" should contain tabs), and inside
+              this scroller rather than outside it so it scrolls WITH the
+              Perps pill it annotates. It is sized to live entirely within
+              the scroller's 40px band because overflow-x:auto above forces
+              overflow-y:auto, which clips anything taller. Hidden in Swap
+              mode, where the Perps tab isn't rendered at all. */}
+          {!liquidityMode && <PerpsComingSoonNote />}
         </div>
 
         {/* Swap mode: the remaining non-search controls (layout toggle ·
@@ -2600,7 +2638,12 @@ function TabButton({
   tone = "green",
 }: {
   label: string;
-  icon: React.ReactNode;
+  /** OPTIONAL since 2026-10-09. It used to be required, which is why the
+   *  "Terminal" tab (ex-"Quick Trade") could not simply drop its ⚡ — a
+   *  required prop whose type admits undefined still has to be PASSED in
+   *  JSX, so omitting it was a type error. A label-only pill is the point
+   *  there: the icon WAS the "Quick" branding. */
+  icon?: React.ReactNode;
   active: boolean;
   onClick: () => void;
   /** Accent color — green for the main Sigma Terminal nav, blue for the

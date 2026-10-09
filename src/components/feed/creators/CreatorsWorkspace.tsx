@@ -19,10 +19,23 @@
 // at ~334px each. That is the same gesture adapted to a fixed host, not a
 // different one.
 //
-// HYDRATION. The stored layout is read AFTER mount and swapped in, never
-// during render. Reading localStorage in a lazy initializer would emit
-// server HTML for the default layout and client HTML for the stored one —
-// the exact mismatch class the RelativeTime fixture-clock incident was.
+// ⚠️ HYDRATION — THIS COMMENT USED TO DESCRIBE CODE THAT ISN'T HERE.
+// It read: "the stored layout is read AFTER mount and swapped in, never
+// during render", with the reasoning that a lazy localStorage initializer
+// would emit server HTML for the default layout and client HTML for the
+// stored one (the mismatch class the RelativeTime fixture-clock incident
+// was). The REASONING still stands and must be honoured by whoever wires
+// this up — but there is nothing to honour it yet: readStored() and
+// writeStored() are imported below and never called, and `hydrated` /
+// setHydrated are declared and never read. No workspace layout has ever
+// persisted; every mount starts at DEFAULT_STATE.
+//
+// Found during the 2026-10-09 Memes/Stocks/NFTs pass and deliberately NOT
+// fixed in it (that pass was scoped to the boards). Wiring it is three
+// lines — a mount effect that readStored() into state and sets hydrated, and
+// an effect that writeStored(state) once hydrated — and the gate is the
+// load-bearing part: writing before the read has landed would persist
+// DEFAULT_STATE over the user's real layout on every cold mount.
 // suppressHydrationWarning is not an option here or anywhere.
 
 import { useCallback, useEffect, useState } from "react";
@@ -45,11 +58,15 @@ import { WorkspacePanel } from "./WorkspacePanel";
 import type { BoardToken } from "./useWorkspaceTokens";
 import { useCenterDockOpen } from "./useCenterDockOpen";
 
-export function CreatorsWorkspace({
-  viewerUserId,
-}: {
-  viewerUserId?: string | null;
-}) {
+// NO `viewerUserId` PROP ANY MORE. It existed for exactly one consumer — the
+// FeedPanel, which rendered the real PostCard and needed to know who was
+// reading so a post could show its own delete affordance. The centre column's
+// top-level choices are Memes / Stocks / NFTs now (founder 2026-10-09) and
+// none of the three renders a post, so threading a viewer id three components
+// deep to be ignored at the bottom would be chrome pretending to be wiring.
+// The identity the boards DO need (the watchlist) is device-local by design —
+// see useLocalFavorites on why it is localStorage and not a table.
+export function CreatorsWorkspace() {
   const [state, setState] = useState<WorkspaceState>(DEFAULT_STATE);
   const [hydrated, setHydrated] = useState(false);
   // Founder 2026-08-28: the in-house trade flow is the priority, even for
@@ -103,7 +120,6 @@ export function CreatorsWorkspace({
                 onClose={() => setState((s) => closePanel(s, colIdx, rowIdx))}
                 selectedKey={dockedKey}
                 onOpenToken={openToken}
-                viewerUserId={viewerUserId}
               />
             </div>
           ))}

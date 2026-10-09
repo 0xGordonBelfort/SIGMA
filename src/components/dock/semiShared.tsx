@@ -24,7 +24,7 @@ import {
   Bell,
   Maximize2,
   Megaphone,
-  SquareArrowOutUpRight,
+  Share,
   Users,
   X,
 } from "lucide-react";
@@ -42,6 +42,25 @@ export const SEMI_CTRL =
 export const SEMI_TOGGLE_OFF =
   "border-ink-700 bg-ink-900/60 text-ink-300 hover:bg-white/10 hover:text-white";
 export const SEMI_TOGGLE_ON = "border-green-300 bg-green-400/20 text-green-300";
+/** Hollow rounded-square toggle, AMBER on — the watchlist star's lit
+ *  state. SEMI_TOGGLE_ON's exact grammar (border-N-300 · bg-N-400/20 ·
+ *  text-N-300) in amber rather than green, so the lit star is the same
+ *  CONTROL as the lit bell beside it, one hue apart — and amber-300 is
+ *  the hue HeaderGridIcon's `tone="yellow"` already gives a starred token
+ *  in the full trade view, so the two surfaces agree on "watched". */
+export const SEMI_TOGGLE_ON_YELLOW =
+  "border-amber-300 bg-amber-400/20 text-amber-300";
+
+/** The TAB-STRIP row's 24px box for the same hollow toggle.
+ *
+ *  Why a second size rather than reusing the 28px banner box: the strip's
+ *  own tab buttons measure 24px (text-[11px] + py-1), so dropping a 28px
+ *  control onto that eyeline would grow the row by 4px and push the locked
+ *  151px bubble — and everything under it — down. Same border, same radius,
+ *  same tones; one size down. Compose with SEMI_TOGGLE_OFF / _ON /
+ *  _ON_YELLOW exactly as the 28px bell does. */
+export const SEMI_TOGGLE_SM =
+  "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border transition-colors";
 
 /** The quick-toggle pair's face (BUY/SELL, YES/NO): 38px, borderless. */
 export const SEMI_PAIR_BTN =
@@ -147,7 +166,18 @@ export function SemiBannerHeader({
         )}
         {bannerOverlay}
         {/* Share / send (round 37) — the banner's top-left: rounded-square,
-            the ✕'s exact chrome so the banner's controls read as one set. */}
+            the ✕'s exact chrome so the banner's controls read as one set.
+            GLYPH (founder 2026-10-09): lucide `Share` — the standard share
+            arrow, an upward arrow over a horizontal line. It used to be
+            `SquareArrowOutUpRight`, lucide's EXTERNAL-LINK glyph (a
+            three-sided box with an arrow leaving the corner), which is the
+            family this codebase deliberately reserves for real outbound
+            links — Solscan, the pair's aggregator page, the launch link
+            tiles — so the button read "open this somewhere else" rather
+            than "share this". One edit, four modals: token, pre-sale,
+            prediction and NFT all mount THIS header, and it also settles a
+            disagreement with the full trade view, which already draws
+            `Share` at the same 14px (TradeViewV2's Share · Call line). */}
         <div className="absolute left-2 top-2">
           <button
             type="button"
@@ -157,7 +187,7 @@ export function SemiBannerHeader({
             data-testid="dock-semi-share"
             className={SEMI_CTRL}
           >
-            <SquareArrowOutUpRight size={14} />
+            <Share size={14} />
           </button>
         </div>
         {/* ⤢ + ✕ overlay the banner's top-right; the ✕ wears the exact

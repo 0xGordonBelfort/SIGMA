@@ -36,8 +36,9 @@ import { warmableLazy } from "@/components/dock/warmableLazy";
 // The left rail is mounted by AppShell on EVERY authed route, so a static
 // import here is parsed and evaluated on every page in the app. Max AI
 // (73.6 KB / 5 modules across the modal + the dock console) and the Clips
-// reel (15.6 KB) are only reachable through a deliberate click on their nav
-// row, and both already return null while closed — so deferring the module
+// reel (15.6 KB) are only reachable through a deliberate click on their own
+// trigger (the MAXX AI row at the foot of the nav, and the Clips tile in the
+// footer cluster), and both already return null while closed — so deferring the module
 // to that click cannot change what renders, only when the code arrives.
 //
 // warmableLazy rather than next/dynamic: dynamic() puts a ~330ms Suspense
@@ -64,6 +65,22 @@ export function preloadMaxSurfaces(): void {
 }
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { isDockPath } from "@/components/dock/constants";
+// ── MaxOrb is NOT lazy, and that costs nothing ──────────────────────────
+// Everything else Max-related in this file is split behind a click because
+// the rail mounts on every authed route. MaxOrb is the exception: AppShell
+// statically mounts <MaxShellOrb> app-wide (AppShell.tsx:453) and that
+// component statically imports MaxOrb, so the module is ALREADY in the
+// initial chunk on every page. A lazy wrapper here would add a Suspense hop
+// and a second chunk boundary to buy zero bytes.
+//
+// ⚠️ Rendered `frozen`. MaxOrb paints a <canvas> driven by a per-instance
+// requestAnimationFrame loop; `frozen` paints the fully formed steady-state
+// shell exactly once and never starts that loop (MaxOrb.tsx:~804). This rail
+// is mounted for the life of the session on every page, and MaxShellOrb
+// already runs one live loop app-wide — a second permanent loop in the nav
+// buys motion nobody can perceive in a 24px glyph. The CSS wrapper
+// animations still apply, so `breathing` is live; only the canvas is static.
+import { MaxOrb } from "@/components/max/MaxOrb";
 const clipsReel = warmableLazy(
   () => import("@/components/clips/ClipsReelModal"),
   (m) => m.ClipsReelModal
@@ -84,7 +101,8 @@ import {
   Rocket,
   Film,
   MessageCircle,
-  Bot,
+  // `Bot` (the lucide robot head) is gone from this file — the MAXX AI row
+  // wears the real MaxOrb now (founder 2026-10-09). Do not re-add it.
   Plus,
   Coins,
   Flame,
@@ -161,6 +179,35 @@ interface NavItem {
   /** When true, decorate the row with the unread-DMs badge. */
   showUnreadMessages?: boolean;
 }
+
+/* ── The one nav row whose TEXT is shared with the mobile drawer ──────
+ * ⚠️ THE NAV LIST IS DUPLICATED, NOT SHARED. This file's `items` array and
+ * MobileNavDrawer's are hand-mirrored, and they genuinely differ: desktop
+ * carries Direct Messages; mobile carries Thesis Markets, Clips,
+ * Organizations and Settings, which desktop reaches through the footer tile
+ * cluster instead. Collapsing them wholesale is a behaviour change, not a
+ * label change, so it is deliberately NOT done here.
+ *
+ * What IS shared is the row that just got renamed, because a rename landing
+ * in only one of the two files is the classic failure on this pair. The
+ * mobile drawer imports this constant (it already imports MoneyBagIcon from
+ * here), so the two strings cannot drift.
+ *
+ * 2026-10-09 — "Trenches" → "Sigma DEX". LABEL ONLY: the href STAYS
+ * /launchpad by explicit founder decision. A separate /dex route exists and
+ * this row is NOT repointed at it — the nav row keeps its identity and only
+ * gets relabelled.
+ *
+ * Why the name is free: the ⚡ tab ON /launchpad was ITSELF once called
+ * "Trenches", and that tab was renamed away from it (see the round-25 note
+ * in LaunchpadPageLayout.tsx, ~:1951 — "that name moved to the LeftSidebar's
+ * Terminal entry"). So the nav row was the last holder of the word, and
+ * retiring it here leaves nothing pointing at a name two surfaces once
+ * shared. /trenches-preview keeps its route; it is a dev-only shell. */
+export const SIGMA_DEX_NAV = {
+  href: "/launchpad",
+  label: "Sigma DEX",
+} as const;
 
 // The icons-only collapse breakpoint (see the navWide comment inside the
 // component). Module-level so the subscribe identity is stable across renders
@@ -255,7 +302,8 @@ export function LeftSidebar({
   // glyph is painted via an inline SVG fill (CSS class overrides can't reach
   // it), so swap its color here.
   const { liquidityMode } = useTerminalMode();
-  // ── Max AI — item 14: populate the dock, or fall back to the modal ──
+  // ── MAXX AI (the row was "Max AI" until 2026-10-09) — item 14:
+  //    populate the dock, or fall back to the modal ──
   //
   // Founder direction: "Clicking Max AI in the left navigation should
   // populate the docking station for review and iteration." That is
@@ -269,7 +317,7 @@ export function LeftSidebar({
   const wideDesktop = useWideDesktop();
   // ── Icons-only collapse below 1440px (founder-directed 2026-08-09) ──
   // At laptop widths the 288px labeled rail is what starves wide surfaces
-  // (Trenches board + dock, the DEX screener). Below 1440 the rail drops
+  // (the Terminal's ⚡ board + dock, the DEX screener). Below 1440 the rail drops
   // to a 76px icon column; the top-right chevron toggle pins it back open
   // (persisted). At >=1440 nothing changes — the toggle doesn't render and
   // the rail is the exact w-72 it has always been.
@@ -356,15 +404,23 @@ export function LeftSidebar({
 
   // Nav order intentionally curated for scalability — identity
   // surfaces (For You / Notifications / Profile) at the top, then the
-  // social surface (Live + Max AI), then the crypto/wallet block
-  // (Sigma Terminal → Portfolio), then communication (Direct
+  // social surface (Live), then the crypto/wallet block
+  // (Sigma DEX → Portfolio), then communication (Direct
   // Messages), then content & community (Marketplace / Communities /
-  // Clips), with Support pinned at the bottom of the
-  // scrolling list. Settings was pulled OUT of this list entirely —
-  // it now lives as a small green gear in the bottom-right of the
-  // footer (see SettingsGearMenu). Max AI is rendered conditionally
-  // after the `/streams` (Live) item because it opens a modal rather
-  // than navigating — see the render loop below.
+  // Clips), with MAXX AI pinned at the BOTTOM of the scrolling list.
+  // Settings was pulled OUT of this list entirely — it now lives as a
+  // small green gear in the bottom-right of the footer (see
+  // SettingsGearMenu).
+  //
+  // ⚠️ MAXX AI IS NOT A ROW IN THIS ARRAY. It opens a surface (dock or
+  // modal) rather than navigating, so it cannot use the Link-based render
+  // path this array feeds — it is a <button> rendered conditionally inside
+  // the loop below. Founder 2026-10-09 moved it from under /streams to the
+  // very bottom of the nav: BELOW Communities, ABOVE the footer's Create
+  // button. Because it is JSX and not data, "moving" it meant relocating
+  // the render gate (`item.href === "/streams"` → `"/communities"`), not
+  // reordering anything here. /communities is the LAST entry below, which
+  // is what puts the button at the foot of the list.
   const items: NavItem[] = [
     { href: "/feed", label: "For You", icon: Home },
     {
@@ -378,19 +434,20 @@ export function LeftSidebar({
     // as the Go Live CTA on the /streams page, so the audience
     // sees one consistent symbol across surfaces.
     { href: "/streams", label: "Live", icon: Mic },
-    // Max AI conditionally rendered AFTER the /streams row in
-    // the loop below (it's a modal, not a route).
     // Crypto + wallet.
     //   • /launchpad hosts both Fair Launch and Sigma Presale.
     //     DEX trading now lives INSIDE the Sigma Terminal.
     //   • /portfolio is the new dedicated wallet/portfolio page,
-    //     slotted directly below the Terminal so the trading +
-    //     wallet surfaces read as a paired block.
-    // "Sigma Terminal" — the unified token creation + discovery
-    // destination. Renders the signature SigmaMark in solid
-    // brand green via the special-case below; lucide Rocket is
-    // just a placeholder to satisfy NavItem.icon's type contract.
-    { href: "/launchpad", label: "Trenches", icon: Rocket },
+    //     slotted directly below it so the trading + wallet
+    //     surfaces read as a paired block.
+    // "Sigma DEX" (was "Trenches", founder 2026-10-09) — the unified
+    // token creation + discovery destination. Label and href both come
+    // from the SIGMA_DEX_NAV constant above so the mobile drawer cannot
+    // drift; read that comment for why the href is still /launchpad and
+    // not /dex. Renders the signature SigmaMark in solid brand green via
+    // the special-case below; lucide Rocket is just a placeholder to
+    // satisfy NavItem.icon's type contract.
+    { ...SIGMA_DEX_NAV, icon: Rocket },
     { href: "/portfolio", label: "Portfolio", icon: Wallet },
     // Marketplace — secondary market for earned reward diamonds.
     { href: "/diamonds", label: "Marketplace", icon: Gem },
@@ -409,11 +466,16 @@ export function LeftSidebar({
       icon: MessageCircle,
       showUnreadMessages: true,
     },
+    // ⚠️ LAST ROW. The MAXX AI button is rendered conditionally after
+    // THIS entry in the loop below, which is what pins it to the bottom of
+    // the nav. Adding a row after /communities would silently push MAXX AI
+    // up out of the position the founder asked for — append above this
+    // line, or move the gate too.
     { href: "/communities", label: "Communities", icon: Users },
-    // Content + community: "Clips" is rendered conditionally AFTER the
-    // /communities row in the loop below — it opens the TikTok-style
-    // reel modal rather than navigating (Max AI pattern), so it can't
-    // use the Link-based render path this array feeds.
+    // Clips is no longer in this list and never was a conditional row here:
+    // round 27 relocated it into the bottom-right utility tile cluster (see
+    // the footer grid below), where it still opens the TikTok-style reel
+    // modal rather than navigating.
     // Organizations was pulled OUT of this list — it now lives as a small
     // square green tile in the bottom-left utility group, paired beside the
     // Settings gear (see OrganizationsIconButton + SettingsGearMenu).
@@ -560,10 +622,10 @@ export function LeftSidebar({
                       NavIconTile so the rail reads as one consistent
                       green icon set. Plain lucide icons inherit the
                       tile's green via currentColor; the one custom
-                      mark (Sigma Terminal Σ) takes its green explicitly. */}
+                      mark (the Sigma DEX Σ) takes its green explicitly. */}
                   <NavIconTile>
-                    {item.href === "/launchpad" ? (
-                      // Sigma Terminal → just the green Σ glyph, with
+                    {item.href === SIGMA_DEX_NAV.href ? (
+                      // Sigma DEX → just the green Σ glyph, with
                       // NO frame of its own. Rendering the rect both
                       // `fill` AND `stroke` transparent removes the
                       // mark's built-in square border, so the glyph
@@ -635,13 +697,20 @@ export function LeftSidebar({
                     </span>
                   )}
                 </Link>
-                {/* Max AI — slotted directly under "Live" (per
-                    the curated nav order). Lives outside the
-                    items array because tapping it opens a modal
-                    rather than navigating, so it can't use the
-                    Link-based render path the array uses. Same
+                {/* ── MAXX AI ──────────────────────────────────────────
+                    THE BOTTOM ROW of the nav, gated on /communities — the
+                    last entry in `items` — so it renders below Communities
+                    and above the footer's Create button (founder
+                    2026-10-09). It previously sat under "Live", gated on
+                    "/streams"; moving it was a gate change, because this is
+                    JSX and not a row in the array.
+
+                    It lives outside `items` because clicking it opens a
+                    surface (the Docking Station where one exists, the modal
+                    everywhere else) rather than navigating, so it cannot
+                    use the Link-based render path the array feeds. Same
                     chrome / spacing as the regular rows. */}
-                {item.href === "/streams" && (
+                {item.href === "/communities" && (
                   <button
                     type="button"
                     onClick={openMax}
@@ -649,7 +718,7 @@ export function LeftSidebar({
                     // itself never waits on a fetch.
                     onMouseEnter={preloadMaxSurfaces}
                     onFocus={preloadMaxSurfaces}
-                    aria-label="Open Max AI Support"
+                    aria-label="Open MAXX AI Support"
                     className={cn(
                       // Identical premium idiom to the nav rows above —
                       // rounded-rectangle hover bubble + upward lift.
@@ -661,17 +730,44 @@ export function LeftSidebar({
                         : "text-ink-200 hover:bg-white/[0.10] hover:text-white hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
                     )}
                   >
-                    {/* Bot — clean geometric robot-head icon from
-                        lucide, painted solid brand green and wrapped in
-                        the same green bordered tile Marketplace +
-                        Communities use, so it stays in the green-icon
-                        family while matching the uniform tile footprint. */}
+                    {/* THE ORB, not a robot head (founder 2026-10-09). The
+                        lucide `Bot` glyph that used to sit here was a stand-in
+                        for Max's real visual presence — the particle-wireframe
+                        sphere MaxShellOrb floats in the shell and MaxAIModal
+                        opens with. The nav row now wears the same object, so
+                        one symbol means Max everywhere.
+
+                        STILL INSIDE NavIconTile, deliberately. Every row's
+                        glyph sits in the same 36×36 green tile, and that
+                        footprint is what keeps the whole icon column on one
+                        vertical centre line — dropping the frame for this one
+                        row would shift its label off every other label's
+                        x-position. The tile is not `overflow-hidden`, so the
+                        orb's soft haze (Haze extends 0.55× the orb's size past
+                        its body) spills out of the frame as a glow rather than
+                        being clipped to a hard square edge. Measured: a 24px
+                        orb's haze box is 24 + 2×13.2 = 50.4px, centred in the
+                        36px tile, so it reaches ~7.2px past the tile — inside
+                        the gap-4 (16px) to the label, which is why the text
+                        beside it stays clean.
+
+                        size 24, not 20: MaxOrb's visible ring is only ~0.6×
+                        its box (ORBIT_FRAC 0.30), so a 20px orb would read
+                        markedly lighter than the 20px lucide glyphs beside
+                        it. `frozen` — see the import comment at the top of
+                        this file for why the canvas must not run a loop here.
+                        No `glow`: the stronger halo is for hero placements and
+                        washes into the row text at nav scale. */}
                     <NavIconTile>
-                      <Bot size={20} strokeWidth={2} />
+                      <MaxOrb size={24} frozen breathing />
                     </NavIconTile>
                     <span className="flex-1 flex items-baseline gap-2">
                       <span className="inline-flex items-baseline gap-1.5 font-extrabold tracking-tight">
-                        <span>Max</span>
+                        {/* "MAXX AI", all caps (founder 2026-10-09; was
+                            "Max AI"). Two spans, unchanged treatment: the
+                            green glow stays on "AI" alone so the row reads
+                            as a product name with an accented suffix. */}
+                        <span>MAXX</span>
                         <span
                           className="text-green-400"
                           style={{
@@ -720,12 +816,15 @@ export function LeftSidebar({
       {/* ── FIXED FOOTER ─────────────────────────────────────────
           Identical chrome to MobileNavDrawer. `<AccountSwitcherFooter>`
           renders three rows internally:
-            1. Search bar (replaces the old Connect Wallet pill)
-            2. ⋯ menu (Add account / Connect wallet / Sign out) +
-               linked-account avatars + green PTS pill
-            3. Green Σ tile + truncated wallet address (defaults to
-               the Privy embedded wallet; overridden by an
-               externally-connected wallet via localStorage)
+            1. The diamond rank/points bar here (showSearch={false}); the
+               search field in the mobile drawer
+            2. Linked-account avatars, when the user has any
+            3. The green Σ tile — now the PORTFOLIO TRIGGER, hover or
+               click. The truncated wallet address that used to sit beside
+               it was removed by founder decision 2026-10-09; the address
+               and its copy button live inside the panel the Σ opens.
+               Session controls (Add account / Connect wallet / Sign out)
+               live in that panel too.
           The full-page reload on `onSwitched` is what every Sigma
           surface does after a linked-account switch — server
           components re-fetch with the new session cookies. */}
@@ -810,15 +909,21 @@ export function LeftSidebar({
         {/* -mt-8 pulls the grid's FIRST row up onto the wallet row's
             eye-line, so it reads:
 
-              [Σ] [7xK9…3f2P]        [Clips][Orgs]
+              [Σ]                    [Clips][Orgs]
                                      [Callout][Settings]
 
             That right-hand slot (x196-276 in the wallet row) is exactly
             where the duplicate PTS pill used to sit — removing it left a
             hole, and the icons now occupy it instead of starting a third
             stacked band below. -32px lands the grid's top on the Σ tile's
-            top; the wallet row's own content stops at x~90, so nothing
-            collides. */}
+            top.
+
+            The collision margin GREW on 2026-10-09: the wallet row used to
+            run out to x~90 with the truncated address beside the Σ tile, and
+            that address is now hidden (its content moved inside the panel the
+            Σ opens — see AccountSwitcherFooter). The row's own content stops
+            at the 32px tile, so there is more clearance here than the number
+            above was ever sized against, not less. */}
         <div className="-mt-8 ml-auto grid w-fit grid-cols-2 gap-2">
           {/* Clips — round 27 (user-authorized relocation from the main nav
               list): the exact 36×36 green-tile treatment of its two cluster

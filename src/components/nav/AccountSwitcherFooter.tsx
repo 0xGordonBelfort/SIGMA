@@ -8,19 +8,40 @@
 //   1. Search bar — global search, navigates to /search on submit.
 //      Replaces the old "Connect Wallet" pill — the wallet connect
 //      flow now lives inside the ⋯ menu in row 2.
-//   2. Account-action row:
-//        • LEFT  : ⋯ menu (Add another account, Connect Wallet, Sign out)
-//                  + linked-account avatars (small overlapping stack)
-//        • RIGHT : 💎 PTS pill (engagement points → /leaderboard)
+//   2. Linked-account avatars (small overlapping stack), when the
+//      user has any.
 //   3. Wallet row:
-//        • LEFT  : Green Σ icon (links to /feed)
-//        • RIGHT : Truncated wallet address (e.g. "7xK9…3f2P").
-//                  Defaults to the user's Privy embedded wallet
-//                  (`embeddedWalletAddress` prop). If they connect
-//                  an external wallet via the ⋯ → Connect Wallet
-//                  flow, that connection (persisted in localStorage)
-//                  takes precedence and the row updates to show the
-//                  external address.
+//        • LEFT  : Green Σ tile — THE PORTFOLIO TRIGGER. Opens the
+//                  wallet panel on hover (desktop) or tap/click
+//                  (everywhere, mobile included).
+//        • RIGHT : 💎 PTS pill (mobile only — the desktop rail's
+//                  Row-1 bar carries that number instead).
+//
+// ── 2026-10-09: THE WALLET ADDRESS IS NO LONGER ON THIS ROW ────────
+// Founder decision: hide the truncated address entirely and move the
+// hover bubble onto the Σ symbol itself, "showing just the symbol".
+//
+// What moved, and why nothing was lost:
+//   • The address + its REAL copy button live inside PortfolioPanel
+//     (its "Copy wallet address" pill), which is one hover or one tap
+//     away behind the Σ. The address also rides this trigger's
+//     `title` + `aria-label`, so a screen reader still hears it
+//     without opening anything.
+//   • The <Copy> icon that sat in the old address control was never
+//     wired to the clipboard — that button's only onClick toggled
+//     this panel. Removing it removed a misleading affordance, not a
+//     working one. The copy that WORKS is the one in the panel.
+//   • Chain logos (Phantom / MetaMask) rode the address and are gone
+//     with it: "just the symbol" leaves no room for a second glyph,
+//     and the connected wallet is still named in the Connect-wallet
+//     control's tooltip inside the panel.
+//
+// ⚠️ The Σ no longer links to /feed. It was an <a href="/feed">; it is
+// now a <button> that opens the panel. A Link could not carry this
+// job: on touch there is no hover, so a navigating Σ would leave the
+// panel — and therefore the address, the balance and the session
+// controls — completely unreachable in the mobile drawer. /feed is the
+// first row of the nav directly above, so nothing became unreachable.
 //
 // Why this lives in its own file
 // ------------------------------
@@ -43,7 +64,10 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  Copy,
+  // `Copy` is gone: the only <Copy> glyph in this file sat in the deleted
+  // wallet-address control and was never wired to the clipboard. The copy
+  // that actually copies lives in PortfolioPanel. Don't re-add a copy icon
+  // here without a handler behind it.
   LogOut,
   Loader2,
   Search,
@@ -223,15 +247,21 @@ export function AccountSwitcherFooter({
   const [connectedWallet, setConnectedWallet] =
     useState<WalletConnection | null>(null);
   // Portfolio dropdown — the same balance/quick-actions panel used by
-  // the Sigma Terminal top-right. Triggered from the wallet address +
-  // clipboard control below. Opens on BOTH hover and click; a short
-  // close delay on mouse-leave gives hover-intent so the panel doesn't
-  // vanish while the pointer travels from the trigger into the panel.
+  // the Sigma Terminal top-right. Triggered from the GREEN Σ TILE below
+  // (it was the wallet-address control until 2026-10-09; see the
+  // file header). Opens on BOTH hover and click — click matters, because
+  // touch has no hover and this is the mobile drawer's only route to the
+  // wallet. A short close delay on mouse-leave gives hover-intent so the
+  // panel doesn't vanish while the pointer travels from the Σ into it.
   const [portfolioOpen, setPortfolioOpen] = useState(false);
+  // ⚠️ Wraps the Σ TILE. This ref is the outside-click guard's definition
+  // of "inside" — see the effect below for what happens if it and the
+  // trigger ever come apart.
   const portfolioRootRef = useRef<HTMLDivElement>(null);
-  // The trigger button (for measuring where to anchor the panel) and
-  // the portaled panel itself (so outside-click detection can exclude
-  // it — the panel renders in document.body, outside portfolioRootRef).
+  // The trigger button (for measuring where to anchor the panel — it is
+  // the Σ tile, which is also the edge the panel left-aligns to) and the
+  // portaled panel itself (so outside-click detection can exclude it —
+  // the panel renders in document.body, outside portfolioRootRef).
   const portfolioTriggerRef = useRef<HTMLButtonElement>(null);
   const portfolioPanelRef = useRef<HTMLDivElement>(null);
   // Fixed viewport coords for the portaled panel. The left-nav <aside>
@@ -254,22 +284,34 @@ export function AccountSwitcherFooter({
   };
   // Measure the trigger and anchor the panel just ABOVE it (the footer
   // sits at the bottom of the viewport, so the panel opens upward).
+  //
+  // ── A DOM QUERY DIED HERE, ON PURPOSE (2026-10-09) ────────────────
+  // The panel has always been left-aligned to the green Σ tile, because
+  // that tile's left edge is the cleanest vertical gutter line in the
+  // footer. When the trigger was the ADDRESS control sitting to the Σ's
+  // right, that alignment could only be found by reaching across the
+  // DOM for it:
+  //
+  //   portfolioRootRef.current.closest(".space-y-2")
+  //     .querySelector('a[aria-label="Sigma Wallet — Connected"]')
+  //
+  // — three separate couplings (a layout class, an element tag, and an
+  // exact aria-label string) with a silent failure mode: a miss fell
+  // back to `r.left - 38`, a guess that happened to land in the right
+  // place for one footer layout and would have drifted with no error
+  // the moment anything moved.
+  //
+  // The Σ tile IS the trigger now, so `r.left` is already exactly the
+  // edge we were hunting for. The query, the fallback and all three
+  // couplings are gone — do not reintroduce them; if the panel ever
+  // needs to align to something other than its trigger, pass a second
+  // ref rather than querying for a label.
   const positionPortfolio = () => {
     const el = portfolioTriggerRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    // Align the panel's left edge with the green-bordered Σ tile below
-    // the wallet row (its left edge is the cleanest visual gutter line).
-    // Fall back to a fixed ~38px nudge off the trigger if the tile isn't
-    // found, which lands at the same spot for the current footer layout.
-    const sigmaTile = portfolioRootRef.current
-      ?.closest(".space-y-2")
-      ?.querySelector<HTMLElement>('a[aria-label="Sigma Wallet — Connected"]');
-    const left = sigmaTile
-      ? sigmaTile.getBoundingClientRect().left
-      : r.left - 38;
     setPortfolioCoords({
-      left,
+      left: r.left,
       bottom: window.innerHeight - r.top + 8,
     });
   };
@@ -305,6 +347,15 @@ export function AccountSwitcherFooter({
   // Click-outside / Esc closes the Portfolio panel. The panel is
   // portaled to document.body (outside portfolioRootRef), so we exclude
   // BOTH the trigger wrapper and the panel itself from "outside."
+  //
+  // ⚠️ THE REF BOUNDARY MUST MOVE WITH THE TRIGGER. This guard's only
+  // notion of "inside" is portfolioRootRef ∪ portfolioPanelRef. When the
+  // trigger moved onto the Σ tile (2026-10-09), portfolioRootRef moved
+  // with it — it now wraps the Σ tile, not the deleted address control.
+  // Had it been left where it was, the Σ would have sat OUTSIDE the
+  // boundary and every click on it would have registered as an outside
+  // click, closing the panel in the same gesture that opened it: a
+  // trigger that visibly does nothing, with no error anywhere.
   useEffect(() => {
     if (!portfolioOpen) return;
     function onPointer(e: PointerEvent) {
@@ -525,14 +576,18 @@ export function AccountSwitcherFooter({
   // reader pauses between them.
   const barSummary = barFacts.join(" · ");
   const barSummarySpoken = barFacts.join(", ");
+  // Still resolved, still three-tier — the panel renders it (`address=`
+  // below) and the Σ trigger names it in its tooltip + accessible name.
+  // What changed on 2026-10-09 is only that the footer no longer PRINTS it.
   const displayedAddress: string | null =
     connectedWallet?.address ?? embeddedWalletAddress ?? sigmaWallet.address ?? null;
-  // Chain logo renders only for EXTERNAL connections so users can
-  // see Phantom / MetaMask explicitly. Embedded / placeholder both
-  // show just the address (no chain badge).
-  const displayedChain: WalletChain | null = connectedWallet
-    ? connectedWallet.chain
-    : null;
+  // `displayedChain` was here: a WalletChain used to pick a Phantom /
+  // MetaMask logo beside the truncated address. The address is hidden and
+  // the Σ shows "just the symbol", so there is nothing for a chain glyph
+  // to sit next to and the value had no reader. `connectedWallet` itself is
+  // very much still live — it feeds the address precedence above, the
+  // wallet picker's `activeChain`, and the Connect-wallet control's
+  // tooltip, which is where the connected chain is still named.
 
   // Account-action menu — rendered INSIDE the wallet dropdown
   // (PortfolioPanel `accountMenu`). Replaces the old standalone ⋯ menu.
@@ -859,24 +914,76 @@ export function AccountSwitcherFooter({
           </div>
         )}
 
-        {/* ── Wallet section + PTS pill on a shared eye line ─────
-            The Sigma tile + Sigma Wallet label + PTS pill all
-            sit on one horizontal row so the points bubble lines
-            up with the wallet (it used to be in its own row
-            above). The ⋯ menu sits in a circle directly beneath
-            the Sigma tile so the left column reads as one
-            cohesive control stack. A thin top border separates
-            this block from the rows above. */}
-        <div className="flex items-start gap-3 pt-2 border-t border-ink-700/60">
-          <div className="flex flex-col items-center gap-1.5 shrink-0">
-            {/* Sigma tile — square with rounded corners. Sigma
-                logo painted in blue (default) or green (when any
-                wallet is connected). Tile background uses the
-                matching tinted accent so the tile reads as a
-                cohesive colored chip rather than a bare icon. */}
-            <Link
-              href="/feed"
-              aria-label="Sigma Wallet — Connected"
+        {/* ── Wallet row — JUST THE Σ, plus the PTS pill ─────────
+            One horizontal row: the green Σ tile on the left, the mobile
+            PTS pill on the right, so the points bubble sits on the
+            wallet's eye line. A thin top border separates this block
+            from the rows above.
+
+            2026-10-09: the truncated wallet address that used to sit
+            between them is GONE, and the Σ tile absorbed its job as the
+            portfolio trigger — see the file header for the full decision
+            and what happens to the address and the copy button.
+
+            `items-center`, not the old `items-start`: the left column was
+            a flex-COLUMN back when the ⋯ menu stacked under the Σ, and
+            start-alignment was what kept the tile on the row's top edge.
+            There is one 32px tile in it now, so centring is both simpler
+            and correct. */}
+        <div className="flex items-center gap-3 pt-2 border-t border-ink-700/60">
+          {/* ⚠️ portfolioRootRef WRAPS THE TRIGGER. The outside-pointerdown
+              guard treats this subtree as "inside"; if the trigger ever
+              leaves it, clicking the trigger closes the panel it opened.
+              See the guard effect above. */}
+          <div
+            ref={portfolioRootRef}
+            className="relative shrink-0"
+            onMouseEnter={openPortfolio}
+            onMouseLeave={schedulePortfolioClose}
+          >
+            {/* Sigma tile — square with rounded corners, the Σ painted in
+                brand green (blue in Liquidity mode). The tile background
+                uses the matching tinted accent so it reads as a cohesive
+                coloured chip rather than a bare icon.
+
+                A <button>, not the <a href="/feed"> it used to be: this
+                is the portfolio trigger now, and it has to WORK ON TOUCH,
+                where there is no hover to open the panel with. See the
+                file header for why /feed was safe to drop.
+
+                It opens UPWARD (the panel is bottom-anchored) since this
+                footer sits at the bottom of the viewport. */}
+            <button
+              ref={portfolioTriggerRef}
+              type="button"
+              onClick={() => {
+                if (!portfolioOpen) positionPortfolio();
+                setPortfolioOpen((v) => !v);
+              }}
+              // Warm the lazy PortfolioPanel chunk before the surface is
+              // needed: hover already mounts it via openPortfolio, so these
+              // two cover the paths that DON'T hover — keyboard focus, and
+              // the touch press that precedes a tap.
+              onFocus={preloadPortfolioPanel}
+              onPointerDown={preloadPortfolioPanel}
+              aria-haspopup="dialog"
+              aria-expanded={portfolioOpen}
+              // THE ADDRESS SURVIVES HERE. It is off the visible row by
+              // founder decision, but withholding it from the accessible
+              // name too would leave a screen-reader user with an
+              // unlabelled green square. "not connected" rather than a
+              // guess when nothing resolved — the panel behind this button
+              // shows an em dash in the same case.
+              aria-label={`Sigma Wallet — ${
+                displayedAddress
+                  ? shortenWalletAddress(displayedAddress)
+                  : "not connected"
+              } — open portfolio`}
+              title={
+                displayedAddress
+                  ? `Sigma Wallet ${shortenWalletAddress(displayedAddress)} — open portfolio`
+                  : "Sigma Wallet — open portfolio"
+              }
               className={cn(
                 // Tile sized to match the PTS pill's exact height
                 // (h-8 = 32px) so the Sigma symbol and the points
@@ -886,7 +993,13 @@ export function AccountSwitcherFooter({
                 // (connected) since Privy provisions on signup —
                 // see displayedAddress fallback above.
                 "h-8 w-8 rounded-lg inline-flex items-center justify-center border p-0 transition-all duration-150 ease-out active:scale-95",
-                "bg-green-500/20 border-green-400 hover:bg-green-500/30 hover:border-green-300"
+                // Open state brightens the tile the way the old address
+                // control did, so the trigger reads as "currently showing
+                // you something" rather than looking identical open and
+                // closed.
+                portfolioOpen
+                  ? "bg-green-500/30 border-green-300"
+                  : "bg-green-500/20 border-green-400 hover:bg-green-500/30 hover:border-green-300"
               )}
               style={{
                 boxShadow: `0 0 12px rgba(${accentGlowRgba}, 0.35)`,
@@ -911,162 +1024,117 @@ export function AccountSwitcherFooter({
                 stroke="transparent"
                 glyphFill={accentGlyph}
               />
-            </Link>
+            </button>
 
-            {/* The ⋯ account menu used to live here, beneath the Sigma
-                tile. Its actions (Add another account, Connect / change
-                wallet, Sign out) now live INSIDE the wallet dropdown
-                (PortfolioPanel `accountMenu`), so this column is just the
-                Sigma tile. */}
+            {/* The ⋯ account menu used to live under this tile. Its actions
+                (Add another account, Connect / change wallet, Sign out) now
+                live INSIDE the wallet dropdown (PortfolioPanel
+                `accountMenu`) — which the Σ above is now the only way to
+                reach, so the Σ is load-bearing for session controls too. */}
+
+            {portfolioOpen &&
+              portfolioCoords &&
+              createPortal(
+                <div
+                  ref={portfolioPanelRef}
+                  style={{
+                    position: "fixed",
+                    left: portfolioCoords.left,
+                    bottom: portfolioCoords.bottom,
+                    zIndex: 120,
+                    // TOP-CLAMPED. This panel is bottom-anchored, so it
+                    // grows UPWARD and its top edge can walk off the top of
+                    // a short window — where the banner, the very thing the
+                    // header exists to show, is the first casualty. Growing
+                    // the banner frame to a true 3:1 (74px → 106px, which is
+                    // what makes a centred crop lose zero pixels) pushed the
+                    // minimum usable viewport from ~840px to ~872px and
+                    // opened a band where the top clipped.
+                    //
+                    // Capping the height to whatever is actually above the
+                    // trigger removes that band entirely, and keeps working
+                    // if the panel's content grows again later — which a
+                    // hand-picked frame height would not. `bottom` is
+                    // measured from the trigger, so this expression is the
+                    // exact space available; the 8px matches the offset in
+                    // that same measurement.
+                    maxHeight: `calc(100vh - ${portfolioCoords.bottom}px - 8px)`,
+                    overflowY: "auto",
+                  }}
+                  onMouseEnter={cancelPortfolioClose}
+                  onMouseLeave={schedulePortfolioClose}
+                >
+                  {/* +5px top padding (pt-4 16px → 21px) grows the
+                      bottom-anchored panel's height by 5px, raising its
+                      top edge to fully cover the element peeking through
+                      above it. Footer dropdown only. */}
+                  <PortfolioPanel
+                    address={displayedAddress}
+                    referralUrl={referralUrl}
+                    // No-header case (21px): +5px over PortfolioPanel's own
+                    // p-4, so this bottom-anchored panel's top edge rises
+                    // over an element that peeks through above it.
+                    //
+                    // HEADER CASE: NO CLASS — the panel's own p-4 stands, and
+                    // WalletIdentityHeader's `-mx-4 -mt-4` cancels it exactly
+                    // so the banner is full-bleed into the panel's rounded
+                    // top corners (which is why PortfolioPanel carries
+                    // `overflow-hidden`).
+                    //
+                    // A 20px top pad was tried here to "drop the banner 20px
+                    // so it stops clipping user banners". BOTH halves of that
+                    // measured false and it was reverted:
+                    //   • CLIP: unchanged. Toggling 16↔36px on the live node
+                    //     left objectFit cover / objectPosition 50% 50% and
+                    //     the crop byte-identical. The crop is purely
+                    //     frame-vs-image ratio, and it is fixed in
+                    //     WalletIdentityHeader by making that frame a true
+                    //     aspect-[3/1] — the ratio the app authors banners
+                    //     at — so a CENTRED cover crop loses nothing.
+                    //     Measured after that change: croppedTop 0.00 /
+                    //     croppedBottom 0.00 on both dropdowns. Do NOT
+                    //     re-pin object-position to an edge; anchoring to
+                    //     one side is what threw the whole overflow off the
+                    //     other and caused the original complaint.
+                    //   • POSITION: unchanged. This panel is position:fixed
+                    //     and BOTTOM-anchored (`bottom:` above), so padding
+                    //     grows it UPWARD: panelHeight 738.25→758.25,
+                    //     panelTop 159.75→139.75, bannerScreenY 160.75→160.75
+                    //     — delta 0.00. All it bought was a 20px band of bare
+                    //     panel behind the rounded corners, breaking the
+                    //     full-bleed the top bar's copy of this same header
+                    //     still has, and costing 20px of viewport fit.
+                    className={walletMe ? undefined : "pt-[21px]"}
+                    showDashboard
+                    // Close on navigate. The panel is portaled to
+                    // document.body and this component is a sibling of the
+                    // routed children, so it survives the route change and
+                    // would otherwise sit over the page you just opened.
+                    onNavigate={() => setPortfolioOpen(false)}
+                    me={walletMe}
+                    accountMenu={accountMenu}
+                  />
+                </div>,
+                document.body
+              )}
           </div>
 
-          {/* Sigma Wallet label + PTS pill — both vertically
-              aligned to the Sigma tile's eye line (h-14 +
-              items-center on this flex row). The PTS pill moved
-              into this row from the standalone block above so
-              the points bubble shares the wallet section's eye
-              line, which the user called out. */}
-          <div className="min-w-0 flex-1 flex items-center justify-between gap-2 h-8">
-            {/* Wallet address + clipboard — the trigger for the full
-                Portfolio panel (balance + deposit/withdraw/buy/history),
-                the SAME panel used by the Sigma Terminal top-right.
-                Opens on BOTH hover and click; it opens UPWARD
-                (bottom-full) since this footer sits at the bottom of
-                the viewport. The "Sigma Wallet" label was dropped so
-                the truncated address sits cleanly on the PTS eye line,
-                just to the right of the green Sigma tile. When the user
-                attaches an EXTERNAL wallet via the ⋯ menu the chain
-                logo (Phantom/MetaMask) renders next to the address. */}
-            <div
-              ref={portfolioRootRef}
-              className="relative min-w-0"
-              onMouseEnter={openPortfolio}
-              onMouseLeave={schedulePortfolioClose}
-            >
-              <button
-                ref={portfolioTriggerRef}
-                type="button"
-                onClick={() => {
-                  if (!portfolioOpen) positionPortfolio();
-                  setPortfolioOpen((v) => !v);
-                }}
-                aria-haspopup="dialog"
-                aria-expanded={portfolioOpen}
-                aria-label={`Portfolio — wallet ${displayedAddress ?? "not connected"}`}
-                title="Open portfolio"
-                className={cn(
-                  "min-w-0 -ml-1.5 inline-flex items-center gap-1.5 px-1.5 h-7 rounded-md transition-all duration-150 ease-out active:scale-95",
-                  portfolioOpen
-                    ? "bg-green-400/10 text-green-200"
-                    : "text-green-300 hover:bg-white/[0.06] hover:text-green-200"
-                )}
-              >
-                {displayedChain === "solana" ? (
-                  <PhantomLogo size={11} />
-                ) : displayedChain === "ethereum" ? (
-                  <MetaMaskLogo size={11} />
-                ) : null}
-                <span className="truncate text-[12px] font-mono font-semibold tabular-nums leading-none">
-                  {displayedAddress ? shortenWalletAddress(displayedAddress) : "—"}
-                </span>
-                <Copy size={12} className="shrink-0 opacity-70" />
-              </button>
+          {/* PTS pill — MOBILE ONLY. On the desktop rail the wide counter
+              bar under Create carries this number, and rendering both put
+              the same figure twice in one column ~40px apart, which is what
+              made the footer jitter against the scrolling nav. The mobile
+              drawer has no such bar (its Row 1 is the search field), so the
+              pill stays there as the only counter — deleting it outright
+              would have taken mobile's diamond total away entirely.
 
-              {portfolioOpen &&
-                portfolioCoords &&
-                createPortal(
-                  <div
-                    ref={portfolioPanelRef}
-                    style={{
-                      position: "fixed",
-                      left: portfolioCoords.left,
-                      bottom: portfolioCoords.bottom,
-                      zIndex: 120,
-                      // TOP-CLAMPED. This panel is bottom-anchored, so it
-                      // grows UPWARD and its top edge can walk off the top of
-                      // a short window — where the banner, the very thing the
-                      // header exists to show, is the first casualty. Growing
-                      // the banner frame to a true 3:1 (74px → 106px, which is
-                      // what makes a centred crop lose zero pixels) pushed the
-                      // minimum usable viewport from ~840px to ~872px and
-                      // opened a band where the top clipped.
-                      //
-                      // Capping the height to whatever is actually above the
-                      // trigger removes that band entirely, and keeps working
-                      // if the panel's content grows again later — which a
-                      // hand-picked frame height would not. `bottom` is
-                      // measured from the trigger, so this expression is the
-                      // exact space available; the 8px matches the offset in
-                      // that same measurement.
-                      maxHeight: `calc(100vh - ${portfolioCoords.bottom}px - 8px)`,
-                      overflowY: "auto",
-                    }}
-                    onMouseEnter={cancelPortfolioClose}
-                    onMouseLeave={schedulePortfolioClose}
-                  >
-                    {/* +5px top padding (pt-4 16px → 21px) grows the
-                        bottom-anchored panel's height by 5px, raising its
-                        top edge to fully cover the element peeking through
-                        above it. Footer dropdown only. */}
-                    <PortfolioPanel
-                      address={displayedAddress}
-                      referralUrl={referralUrl}
-                      // No-header case (21px): +5px over PortfolioPanel's own
-                      // p-4, so this bottom-anchored panel's top edge rises
-                      // over an element that peeks through above it.
-                      //
-                      // HEADER CASE: NO CLASS — the panel's own p-4 stands, and
-                      // WalletIdentityHeader's `-mx-4 -mt-4` cancels it exactly
-                      // so the banner is full-bleed into the panel's rounded
-                      // top corners (which is why PortfolioPanel carries
-                      // `overflow-hidden`).
-                      //
-                      // A 20px top pad was tried here to "drop the banner 20px
-                      // so it stops clipping user banners". BOTH halves of that
-                      // measured false and it was reverted:
-                      //   • CLIP: unchanged. Toggling 16↔36px on the live node
-                      //     left objectFit cover / objectPosition 50% 50% and
-                      //     the crop byte-identical. The crop is purely
-                      //     frame-vs-image ratio, and it is fixed in
-                      //     WalletIdentityHeader by making that frame a true
-                      //     aspect-[3/1] — the ratio the app authors banners
-                      //     at — so a CENTRED cover crop loses nothing.
-                      //     Measured after that change: croppedTop 0.00 /
-                      //     croppedBottom 0.00 on both dropdowns. Do NOT
-                      //     re-pin object-position to an edge; anchoring to
-                      //     one side is what threw the whole overflow off the
-                      //     other and caused the original complaint.
-                      //   • POSITION: unchanged. This panel is position:fixed
-                      //     and BOTTOM-anchored (`bottom:` above), so padding
-                      //     grows it UPWARD: panelHeight 738.25→758.25,
-                      //     panelTop 159.75→139.75, bannerScreenY 160.75→160.75
-                      //     — delta 0.00. All it bought was a 20px band of bare
-                      //     panel behind the rounded corners, breaking the
-                      //     full-bleed the top bar's copy of this same header
-                      //     still has, and costing 20px of viewport fit.
-                      className={walletMe ? undefined : "pt-[21px]"}
-                      showDashboard
-                      // Close on navigate. The panel is portaled to
-                      // document.body and this component is a sibling of the
-                      // routed children, so it survives the route change and
-                      // would otherwise sit over the page you just opened.
-                      onNavigate={() => setPortfolioOpen(false)}
-                      me={walletMe}
-                      accountMenu={accountMenu}
-                    />
-                  </div>,
-                  document.body
-                )}
-            </div>
-
-            {/* PTS pill — MOBILE ONLY. On the desktop rail the wide counter
-                bar under Create carries this number, and rendering both put
-                the same figure twice in one column ~40px apart, which is what
-                made the footer jitter against the scrolling nav. The mobile
-                drawer has no such bar (its Row 1 is the search field), so the
-                pill stays there as the only counter — deleting it outright
-                would have taken mobile's diamond total away entirely. */}
-            {showSearch && (
+              It is a DIRECT CHILD of the wallet row now and right-aligns
+              itself with `ml-auto`. It used to live inside a
+              `flex-1 justify-between` wrapper alongside the address control;
+              with the address gone that wrapper held one visible child on
+              mobile and NOTHING on desktop (showSearch={false}) — an empty
+              flex-1 box — so it was removed rather than left as scaffolding
+              for a sibling that no longer exists. */}
+          {showSearch && (
             <a
               ref={pointsPillRef}
               href="/leaderboard"
@@ -1087,7 +1155,7 @@ export function AccountSwitcherFooter({
               // bubble reads as one clean wide rectangle sitting directly on
               // top of the Organizations + Settings squares. Content centered
               // since the label is now just the diamond + number (no "PTS").
-              className="shrink-0 inline-flex items-center justify-center gap-1 w-20 h-8 rounded-lg border border-green-400/60 bg-green-400/5 text-green-300 hover:bg-green-400/10 hover:border-green-300 transition-all duration-150 ease-out active:scale-95 tabular-nums"
+              className="ml-auto shrink-0 inline-flex items-center justify-center gap-1 w-20 h-8 rounded-lg border border-green-400/60 bg-green-400/5 text-green-300 hover:bg-green-400/10 hover:border-green-300 transition-all duration-150 ease-out active:scale-95 tabular-nums"
               style={{
                 textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)`,
               }}
@@ -1104,8 +1172,7 @@ export function AccountSwitcherFooter({
                 {formatPoints(livePoints)}
               </span>
             </a>
-            )}
-          </div>
+          )}
         </div>
       </div>
 

@@ -453,7 +453,15 @@ export function DockMarketSemiRedesign({
   /** THE BANNER IS AN AD SLOT (founder 2026-08-22: for prediction markets
    *  the top banner is advertisement space, not a creator banner). The same
    *  AdMedia creatives Tv2AdPanel rotates (images dwell ~5.5s, videos
-   *  autoplay muted and advance ~22s). Empty → the plain plate. */
+   *  autoplay muted and advance ~22s). Empty → the plain plate.
+   *
+   *  ⚠️ SECOND CONSUMER as of 2026-10-09: the TOKEN semi takes the same
+   *  treatment for AGGREGATED pairs (founder: "ad banner labeling"), and it
+   *  copied this recipe rather than inventing one — the prop, the rotation
+   *  cadence, the bannerUrl/bannerIsVideo/bannerPoster mapping, the
+   *  `relative` wrapper and the AD chip's chrome and offsets. If you change
+   *  the cadence or the chip here, change it in DockTokenSemiRedesign's
+   *  banner block too, or the two ad slots drift. */
   ads?: AdMedia[];
 }) {
   const frameRef = useRef<HTMLDivElement>(null);

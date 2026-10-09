@@ -181,11 +181,43 @@
 //    row as a HeaderGridIcon tile, in the same grammar as the pre-sale's
 //    fill tile, and the ♥ moved out of the icon row into the new bar so no
 //    view carries two hearts.
+//
+// ── ⚠️ ROUNDS 42-44 ABOVE DESCRIBE A SURFACE THAT NO LONGER SHIPS ──────
+// Read them as history, not as a map of the file. The LOCKED semi redesign
+// (2026-08-22, semiShared.tsx) replaced that hero wholesale, and the
+// components those notes are about were never re-pointed at it:
+// DockHeroHeader, DockTokenActionRow, DockPresaleActionRow,
+// DockMarketActionRow and DockLaunchEngagementRow are all UNREACHABLE —
+// nothing in the repo renders any of them. They are left in place rather
+// than deleted because each one documents a founder decision that still
+// stands (which tiles a pre-sale may honestly offer, why a market has no
+// socials, why the engagement bar writes rather than no-ops), and the
+// 2026-10-09 pass needed exactly two of those controls — see the
+// alert/watchlist note at SemiTokenAlertControl for what it did instead of
+// reviving a whole row.
+//
+// ── 2026-10-09 — the semi modal's own alert + watchlist, and the ad slot
+// Founder: "share icon fix, alert and watchlist buttons on aggregated
+// tokens, ad banner labeling." All three land here and in semiShared:
+//   • the share glyph is lucide `Share`, not the external-link box (one
+//     edit in semiShared → all four semi modals);
+//   • 🔔 + ★ ride the tab strip's right cluster on every token this modal
+//     opens, on the real alerts API and the real favorites store, with the
+//     aggregated case refusing out loud where the sweep cannot evaluate;
+//   • an AGGREGATED pair's banner is an ad slot with the prediction
+//     modal's AD chip — fixture creatives, DEMO_MODE only.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
   Bell,
+  // 2026-10-09 — the token semi's PRICE-ALERT control. Deliberately NOT
+  // the plain Bell: the banner's right cluster already carries one (the
+  // CREATOR reminder bell, SemiReminderBell), and two identical bells on
+  // one modal are indistinguishable at 14px. BellRing is already this
+  // repo's "Add alert" glyph — TerminalBottomBar's alerts panel draws it —
+  // so this is the existing vocabulary, not a new one.
+  BellRing,
   // Round 18 — the chat gate wall's requirement ticks + lock chip.
   Check,
   // Round 22 — the settings sub-drawer's Back affordance.
@@ -250,8 +282,12 @@ import {
   tv2FmtPrice,
   SplitRow,
   TradePanel,
+  // The FIXTURE ad creatives — see the ad-slot note in
+  // DockTokenSemiRedesign. There is no real ad product behind them.
+  TV2_DEMO_ADS,
   type ChartUi,
 } from "@/components/launchpad/tradeViewV2/TradeViewV2";
+import type { AdMedia } from "@/components/launchpad/tradeViewV2/Tv2AdPanel";
 import { useTv2Series } from "@/components/launchpad/tradeViewV2/useTv2Series";
 // The canonical serialized launch shape — the type DockLaunchLinkTiles
 // takes so the pre-sale and token rows provably read the SAME row.
@@ -318,6 +354,11 @@ import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 // Predictions variants (see semiShared.tsx — extracted verbatim, DOM-diffed).
 import {
   ExpandButton,
+  SEMI_CTRL,
+  SEMI_TOGGLE_OFF,
+  SEMI_TOGGLE_ON,
+  SEMI_TOGGLE_ON_YELLOW,
+  SEMI_TOGGLE_SM,
   SemiActionBar,
   BandCountdown,
   SemiBand,
@@ -1659,6 +1700,179 @@ function DockWatchlistTile({
         );
       }}
     />
+  );
+}
+
+/* ── The semi modal's OWN alert + watchlist controls (2026-10-09) ─────
+ *
+ *  Founder: "alert and watchlist buttons on aggregated tokens."
+ *
+ *  ⚠️ READ THIS BEFORE YOU GO LOOKING FOR THE GATE THAT HID THEM. There
+ *  wasn't one. The two tiles directly above (DockAlertsTile /
+ *  DockWatchlistTile) are the only alert/watchlist controls ever written
+ *  for this file, and the rows that mount them — DockPresaleActionRow,
+ *  DockTokenActionRow, DockMarketActionRow — are DEAD CODE: nothing in
+ *  the repo renders any of the three. So the semi modal had NO alert and
+ *  NO watchlist control for ANY token; the only live pair in the token
+ *  flow is HeaderActionRow's, in the FULL trade view, which a pre-sale
+ *  cannot reach at all (no ⤢ by founder rule) and an aggregated pair can
+ *  only reach as a resolved stub.
+ *
+ *  Reviving a whole action row was deliberately NOT the fix: it drags in
+ *  four link tiles plus Creator Rewards / Liquidity, two controls that do
+ *  nothing but flash "coming soon" — new dead controls, which is the
+ *  exact thing this pass exists to remove. These two are the two the
+ *  founder asked for and nothing else, and they ride the SAME stores the
+ *  rest of the app rides: the `sigma:dex-favorites` localStorage set
+ *  (useLocalFavorites — the DEX star column, the cue-card stars and the
+ *  bottom bar's Watchlist drawer all read it) and AlertAnchor (POST
+ *  /api/alerts — every bell in the app, one Alerts panel).
+ *
+ *  They render for EVERY token the semi opens, launched or aggregated.
+ *  That is additive by construction: nothing was there to take away. */
+
+/** Is this semi's subject an AGGREGATED pair rather than a Sigma launch?
+ *
+ *  /api/market-tokens rows are keyed `"<chain>:<tokenAddress>"` —
+ *  dexScreenerData.ts calls it, in those words, "a chain-scoped identity,
+ *  unique per row", and it is the ONE place in the repo that mints a `:`
+ *  identity. Every by-mint route guards with isValidMintParam (base58 or
+ *  0x…), which `:` fails by construction, so a `:` identity can never
+ *  resolve a TokenLaunch row. Cheap, exact, and no round trip.
+ *
+ *  ⚠️ ONE-WAY TEST. A real base58 mint Sigma has simply never indexed
+ *  looks like a launch here, and only the server can settle it (GET
+ *  /api/launchpad/[mint] 404s on it). The synthesized DEMO screener rows
+ *  are in that bucket too — dexScreenerData keys them `<ticker>sigmadex`
+ *  whether or not their own `isSigma` is false. Hosts that already KNOW
+ *  should say so: DexScreener carries `row.isSigma` per row, and
+ *  DockTokenSemiView/Redesign take an explicit `aggregated` prop that
+ *  wins over this derivation. Wiring that prop at the DEX call site is a
+ *  one-line follow-up in a file this pass does not own.
+ *
+ *  ⚠️ AND IT IS ONLY EVER USED FOR THESE TWO THINGS: whether the alert
+ *  engine can evaluate the subject, and whether the banner is an ad slot.
+ *  It is NOT a licence to paint a chain marker — TokenRow.tsx:43 carries
+ *  a standing founder decision, "NO CHAIN BADGE, BY FOUNDER DECISION
+ *  (2026-08-28)", because the whole point of this surface is that you do
+ *  not care which chain a token is on. Nothing here contradicts it. */
+function isAggregatedSubject(mint: string): boolean {
+  return mint.includes(":");
+}
+
+/** Price/market-cap alerts for the semi's subject — the tab strip's 24px
+ *  hollow toggle, filled green with the armed count while any alert on
+ *  this mint is live.
+ *
+ *  THE AGGREGATED CASE REFUSES OUT LOUD INSTEAD OF ARMING, and that is
+ *  not caution — it is the sweep's own arithmetic. runAlertSweep
+ *  (src/lib/alerts.ts) resolves every ARMED row's subjectId against
+ *  `prisma.tokenLaunch.findUnique({ mint })` and, on a miss, does
+ *  `out.skipped++; continue;` — forever, with no notification and no
+ *  trace in the UI. POST /api/alerts would happily STORE an alert on an
+ *  external pair (it validates the metric and the threshold, not the
+ *  subject), so arming here would hand the user a row in their Alerts
+ *  panel that can never fire. That is a dead control wearing a
+ *  confirmation toast. The button therefore stays, stays enabled, and
+ *  says why.
+ *
+ *  What has to exist for it to arm: the pair needs a TokenLaunch row with
+ *  indexer-maintained lastPriceUsd / marketCapUsd / change24hPct — i.e.
+ *  the aggregator pairs have to be indexed, not just displayed. */
+function SemiTokenAlertControl({
+  mint,
+  ticker,
+  aggregated,
+}: {
+  mint: string;
+  /** Denormalized onto the Alert row so it still reads later. */
+  ticker: string;
+  aggregated: boolean;
+}) {
+  if (aggregated) {
+    const why = `Alerts read Sigma's own indexed figures. $${ticker} trades on an outside pair Sigma doesn't index, so an alert on it could never be evaluated.`;
+    return (
+      <button
+        type="button"
+        onClick={() => flashItemToast(why)}
+        aria-label={`Alerts unavailable for $${ticker}`}
+        title={why}
+        data-testid="dock-semi-alerts-unavailable"
+        className={cn(SEMI_TOGGLE_SM, SEMI_TOGGLE_OFF, "opacity-60")}
+      >
+        <BellRing size={13} />
+      </button>
+    );
+  }
+  return (
+    <AlertAnchor subjectId={mint} subjectLabel={ticker}>
+      {({ toggle, armed }) => (
+        <button
+          type="button"
+          onClick={toggle}
+          aria-label={
+            armed > 0
+              ? `${armed} alert${armed === 1 ? "" : "s"} armed on $${ticker} — open alerts`
+              : `Set a price alert on $${ticker}`
+          }
+          title={armed > 0 ? `Alerts (${armed})` : "Set a price alert"}
+          data-testid="dock-semi-alerts"
+          className={cn(
+            SEMI_TOGGLE_SM,
+            armed > 0 ? SEMI_TOGGLE_ON : SEMI_TOGGLE_OFF
+          )}
+        >
+          <BellRing size={13} fill={armed > 0 ? "currentColor" : "none"} />
+        </button>
+      )}
+    </AlertAnchor>
+  );
+}
+
+/** Watchlist star for the semi's subject — the REAL favorites store.
+ *
+ *  No aggregated branch, deliberately: `sigma:dex-favorites` is a
+ *  mint-keyed localStorage set with no server behind it, so it holds a
+ *  chain-scoped `base:0x…` identity exactly as well as a Solana mint —
+ *  and DexScreener's own star column already stars external rows by this
+ *  same `launch.mint`. Starring an aggregated pair here therefore shows
+ *  up in the bottom bar's Watchlist drawer and on its DEX row, which is
+ *  the whole reason it is honest to offer it. */
+function SemiTokenWatchlistControl({
+  mint,
+  ticker,
+  subject,
+}: {
+  mint: string;
+  ticker: string;
+  subject: "pre-sale" | "token";
+}) {
+  const favorites = useLocalFavorites();
+  const watched = favorites.has(mint);
+  return (
+    <button
+      type="button"
+      aria-pressed={watched}
+      onClick={() => {
+        const nowOn = favorites.toggle(mint);
+        flashItemToast(
+          nowOn ? "Added to your watchlist" : "Removed from your watchlist"
+        );
+      }}
+      aria-label={
+        watched
+          ? `Remove $${ticker} from your watchlist`
+          : `Add this ${subject} to your watchlist`
+      }
+      title={watched ? "On your watchlist" : "Watchlist"}
+      data-testid="dock-semi-watchlist"
+      className={cn(
+        SEMI_TOGGLE_SM,
+        watched ? SEMI_TOGGLE_ON_YELLOW : SEMI_TOGGLE_OFF
+      )}
+    >
+      <Star size={13} fill={watched ? "currentColor" : "none"} />
+    </button>
   );
 }
 
@@ -5294,10 +5508,22 @@ function DockTokenSemiRedesign({
   onExpand,
   onClose,
   presale = false,
+  aggregated,
+  ads,
 }: {
   token: Tv2TokenData;
   onExpand: () => void;
   onClose?: () => void;
+  /** AGGREGATED PAIR — a token Sigma lists but did not launch (a
+   *  /api/market-tokens row from the DEX screener). Hosts that know the
+   *  answer should pass it: DexScreener carries `row.isSigma` per row.
+   *  Omitted → derived from the mint shape (isAggregatedSubject, and read
+   *  its ⚠️ before relying on the derivation). */
+  aggregated?: boolean;
+  /** BANNER AD CREATIVES for the aggregated case — the same AdMedia shape
+   *  Tv2AdPanel and the prediction semi rotate. See the ad-slot note in
+   *  the body: pass `[]` to turn the slot off outright. */
+  ads?: AdMedia[];
   /** PRE-SALE variant (founder 2026-08-22, evolved through r48): the SAME
    *  locked layout with the pre-sale's own metrics and actions — Audit ·
    *  Backers · Callouts tabs (Audit default), the blue RAISE-ENDS clock in
@@ -5849,10 +6075,68 @@ function DockTokenSemiRedesign({
       });
   };
 
-  // The token's own banner leads; a creator banner is the only honest
-  // stand-in. Neither → the profile page's gradient fallback.
-  const bannerUrl = l.bannerUrl ?? c.bannerUrl;
-  const bannerIsVideo = l.bannerUrl != null && l.bannerMediaType === "video";
+  /* ── THE BANNER, and on an AGGREGATED pair the AD SLOT ──────────────
+     (founder 2026-10-09: "ad banner labeling" on aggregated tokens.)
+
+     For a SIGMA LAUNCH nothing changes: the token's own banner leads, a
+     creator banner is the only honest stand-in, and neither falls through
+     to the profile page's gradient. That path is byte-identical to what
+     shipped.
+
+     For an AGGREGATED pair the banner becomes advertisement space — the
+     same decision the founder already took for prediction markets
+     (2026-08-22), and the same mechanism: DockMarketSemiRedesign's ads
+     prop + rotation + bannerUrl/bannerIsVideo/bannerPoster + the AD chip,
+     copied rather than reinvented so the two slots can never drift. It is
+     the right slot to take: an external pair has no creator banner to
+     lose (dexScreenerData hands real market rows `bannerUrl: null`) and
+     no Sigma creator whose art it would be displacing.
+
+     ⚠️ THERE IS NO AD PRODUCT BEHIND THIS. TV2_DEMO_ADS is a FIXTURE, and
+     its own comment says why: "Founder ad media has NO backing store yet
+     (no column, no upload pipeline)". So the slot is gated the way every
+     other ad mount in this repo is gated — TradeViewV2 passes the fixture
+     only for its demo mint, the prediction page only for demo markets —
+     and here that means DEMO_MODE only. On a real build with no `ads`
+     prop the slot resolves to [], no ad renders, no AD chip renders, and
+     the aggregated pair gets the plain plate.
+
+     FOR THIS TO BE REAL: an ad creative needs somewhere to live (a table
+     or object store + an upload path), a sponsor/campaign record to
+     attribute the impression to, and a server-side decision about WHICH
+     creative this viewer sees. Until all three exist, do not widen this
+     gate — a fixture shown on real traffic is a fabricated ad. */
+  // Memoized because the fallback branch builds a NEW empty array every
+  // render, and this list is a dependency of the index-reset effect below.
+  const resolvedAds = useMemo<AdMedia[]>(
+    () => ads ?? (DEMO_MODE ? TV2_DEMO_ADS : []),
+    [ads]
+  );
+  const isAggregated = aggregated ?? isAggregatedSubject(l.mint);
+  const adsOn = isAggregated && resolvedAds.length > 0;
+  // The rotation — AdCarousel's own cadence (images dwell 5.5s, videos
+  // advance at 22s as the fallback to "ended"), identical to the
+  // prediction semi's. Index resets when the creative list changes.
+  const [adIdx, setAdIdx] = useState(0);
+  useEffect(() => setAdIdx(0), [resolvedAds]);
+  const ad = adsOn
+    ? resolvedAds[adIdx % Math.max(1, resolvedAds.length)] ?? null
+    : null;
+  useEffect(() => {
+    if (!ad || resolvedAds.length <= 1) return;
+    const ms = ad.type === "image" ? 5500 : 22000;
+    const t = window.setTimeout(
+      () => setAdIdx((i) => (i + 1) % resolvedAds.length),
+      ms
+    );
+    return () => window.clearTimeout(t);
+  }, [ad, resolvedAds.length]);
+  const bannerUrl = ad ? ad.src : (l.bannerUrl ?? c.bannerUrl);
+  const bannerIsVideo = ad
+    ? ad.type === "video"
+    : l.bannerUrl != null && l.bannerMediaType === "video";
+  const bannerPoster =
+    ad && ad.type === "video" ? ad.poster ?? null : null;
 
   /* ── Creator badges (founder round 13): affiliate gold checks, Δ seats,
      the matrix seal — the app-wide BadgeRow set, fetched ONCE and shared:
@@ -6212,10 +6496,18 @@ function DockTokenSemiRedesign({
         {/* ── 1. Banner + avatar header — the shared SemiBannerHeader
                (semiShared.tsx): banner + share top-left + ⤢/✕ top-right,
                avatar half-over with the live ring, LIVE pill above the
-               title, title/meta, bell + Follow⇄Subscribe right. ───────── */}
+               title, title/meta, bell + Follow⇄Subscribe right.
+               The wrapper is the AD chip's positioning context (the
+               prediction semi's own recipe) and carries shrink-0 so the
+               locked header stays exactly as unshrinkable as it was when
+               it was the flex child itself. */}
+        <div className="relative shrink-0">
         <SemiBannerHeader
           bannerUrl={bannerUrl}
           bannerIsVideo={bannerIsVideo}
+          // Null unless the banner is an ad VIDEO — the launch/creator
+          // banner path passes nothing, so <video> renders as before.
+          bannerPoster={bannerPoster}
           onShare={() => void shareToken()}
           shareLabel={`Share $${l.ticker}`}
           // MODAL RULES (founder 2026-08-23): a PRE-SALE is semi-expanded
@@ -6306,6 +6598,28 @@ function DockTokenSemiRedesign({
             </>
           }
         />
+        {/* AD chip — the prediction semi's chip, verbatim: AdCarousel's
+            label in the share button's exact 28px rounded-square chrome,
+            on its eye-line immediately right of it in the banner's TOP-LEFT
+            corner, sponsor + title in the tooltip. Renders ONLY when an ad
+            is actually painted, so a Sigma launch's own banner is never
+            labelled as advertising. */}
+        {ad && (
+          <span
+            className={cn(
+              SEMI_CTRL,
+              "pointer-events-auto absolute z-20 text-[9px] font-extrabold tracking-[0.12em]"
+            )}
+            // left = px-2 (8) + share 28 + gap 8; top = the share's exact y
+            // (the banner box's 1px border sits between the two origins).
+            style={{ left: 8 + 28 + 8, top: 9 }}
+            title={`Sponsored · ${ad.sponsor} — ${ad.title}`}
+            data-testid="dock-semi-token-ad"
+          >
+            AD
+          </span>
+        )}
+        </div>
 
         {/* ── 2. Trades | Callouts | Audit — the shared SemiTabStrip over the
                fixed 151px bubble (round 11: the bubble NEVER changes
@@ -6329,6 +6643,29 @@ function DockTokenSemiRedesign({
           onChange={setTab}
           right={
             <>
+              {/* 🔔 + ★ (founder 2026-10-09) — the semi modal's alert and
+                  watchlist controls, on EVERY token this modal opens:
+                  launched, pre-sale and aggregated alike. Actions lead,
+                  metrics follow, which is also HeaderActionRow's order in
+                  the full trade view (Alerts · Watchlist first).
+
+                  WHY THIS ROW AND NOT THE BANNER. The banner's left corner
+                  is the share button and — on an aggregated pair — the AD
+                  chip beside it; its right corner is ⤢ + ✕. The tab strip
+                  is the modal's other control eyeline and had the room.
+                  It also keeps the alert bell a clear 50px away from the
+                  banner's CREATOR reminder bell, which is a different
+                  control about a different subject. */}
+              <SemiTokenAlertControl
+                mint={l.mint}
+                ticker={l.ticker}
+                aggregated={isAggregated}
+              />
+              <SemiTokenWatchlistControl
+                mint={l.mint}
+                ticker={l.ticker}
+                subject={presale ? "pre-sale" : "token"}
+              />
               {/* ◆ + ♥ — same eyeline as the tabs (round 6). The ♥ is the
                   engagement bar's own EngagementButton on the same
                   useCardEngagement write path; its reward flight lands on
@@ -7020,6 +7357,8 @@ export function DockTokenSemiView({
   presale = false,
   onExpand,
   onClose,
+  aggregated,
+  ads,
 }: {
   /** Prepared by the Terminal via its entryToTv2Token mapper — the same
    *  value the r29 rail fed Tv2TokenProvider. */
@@ -7030,6 +7369,17 @@ export function DockTokenSemiView({
   /** Dismiss the semi-view — renders the ✕ in the hero's control row.
    *  Omitted (the cue-card review catalog) simply renders no ✕. */
   onClose?: () => void;
+  /** AGGREGATED PAIR — Sigma lists it, Sigma didn't launch it. Drives the
+   *  alert control's refusal and the banner ad slot; see
+   *  isAggregatedSubject for what happens when it is omitted. Every
+   *  current host omits it, so nothing changes until one opts in — and
+   *  DexScreener is the one that should, since it already holds the
+   *  authoritative `row.isSigma`. */
+  aggregated?: boolean;
+  /** Banner ad creatives for the aggregated case. Omitted → the fixture
+   *  creatives behind DEMO_MODE and nothing on a real build; `[]` → the
+   *  slot stays off either way. */
+  ads?: AdMedia[];
 }) {
   const l = token.launch;
   // A pre-sale has no trade history to chart — treat the tab's flag and
@@ -7050,6 +7400,8 @@ export function DockTokenSemiView({
       onExpand={onExpand}
       onClose={onClose}
       presale={isPresale}
+      aggregated={aggregated}
+      ads={ads}
     />
   );
 }

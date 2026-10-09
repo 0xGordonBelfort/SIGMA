@@ -98,7 +98,17 @@ export const DOCK_SURFACE = "bg-ink-800";
 
 /** Every dock module id that exists. `satisfies` keeps this list in
  *  compile-time lockstep with the DockModuleId union owned by
- *  src/components/dock/modules. */
+ *  src/components/dock/modules.
+ *
+ *  ⚠️ THIS LIST IS THE VALIDATOR, WHICH MAKES AN ID RENAME A DATA LOSS.
+ *  `isDockModuleId` below is what GET /api/me/dock filters a stored layout
+ *  through, and an id it does not recognise is dropped silently — no error,
+ *  no notice, the view simply vanishes from that user's saved dock. The PUT's
+ *  `z.enum(DOCK_MODULE_IDS)` rejects it on the way back in.
+ *
+ *  So: NEVER change or remove an entry here. Rename a VIEW by changing its
+ *  `title` in DOCK_MODULES and keeping its `id`. Adding ids is safe — both
+ *  the filter and the enum widen with this list. */
 export const DOCK_MODULE_IDS = [
   "live-tokens",
   "trending",
@@ -110,6 +120,14 @@ export const DOCK_MODULE_IDS = [
   "predictions",
   "swaps",
   "collections",
+  // Added 2026-10-09 with the docking-station pass. `terminal` carries the
+  // terminal-rectangle view that `live-tokens` used to render — a NEW id
+  // rather than a rename, so every layout that saved `live-tokens` keeps a
+  // working view under that id (now the card-grammar Live Tokens).
+  "terminal",
+  "leaderboards",
+  "hybrid-404s",
+  "top-gainers",
 ] as const satisfies readonly DockModuleId[];
 
 export function isDockModuleId(v: unknown): v is DockModuleId {
@@ -119,10 +137,16 @@ export function isDockModuleId(v: unknown): v is DockModuleId {
 }
 
 /** What anonymous viewers and accounts without a saved UserDockConfig
- *  row see. Round 34 (item 2, user): LIVE TOKENS leads — the real
- *  quick-trade rows are the first thing visible when a page arrives
- *  with the dock open. The locked cue-card modules (r29) follow; the
- *  520×910 shell scrolls internally, so a fuller default is fine. */
+ *  row see. Round 34 (item 2, user): LIVE TOKENS leads — real live launches
+ *  are the first thing visible when a page arrives with the dock open. The
+ *  locked cue-card modules (r29) follow; the 520×910 shell scrolls
+ *  internally, so a fuller default is fine.
+ *
+ *  ⚠️ "the real QUICK-TRADE rows" is what this note used to say, and that
+ *  stopped being true on 2026-10-09: Live Tokens is now the middle column's
+ *  card row and carries NO Fast Buy. The quick-trade rows live on the
+ *  `terminal` view. The default is still Live Tokens — it leads because it is
+ *  the fastest read of what is live, not because you can buy from it. */
 export const DEFAULT_DOCK_MODULES: DockModuleId[] = [
   "live-tokens",
   "tokens",

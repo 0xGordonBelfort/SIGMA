@@ -84,7 +84,7 @@ export default function LaunchpadLoading() {
               <div className="h-8 w-[96px] rounded-lg border border-[#4ade80]/20 bg-[#22c55e]/[0.06]" />
             </div>
           </div>
-          {/* Centered tablist ghost — DEX · Swap · Quick Trade | Creators ·
+          {/* Centered tablist ghost — DEX · Swap · Terminal | Creators ·
               Pre-Sales · Predictions · Perps. Carries TerminalHeader's own
               overflow guard so the ghost can't spill over the sidebar/dock
               on the frame before the real row swaps in. */}
@@ -92,7 +92,10 @@ export default function LaunchpadLoading() {
           <div className="inline-flex shrink-0 gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1 animate-pulse">
             <div className="h-8 w-14 rounded-lg bg-ink-700/70" />
             <div className="h-8 w-16 rounded-lg bg-ink-700/70" />
-            <div className="h-8 w-24 rounded-lg bg-ink-700/70" />
+            {/* Terminal (ex-"Quick Trade"): w-20, not w-24 — the label is
+                shorter and it no longer carries the ⚡, so a w-24 ghost would
+                visibly narrow when the real row swaps in. */}
+            <div className="h-8 w-20 rounded-lg bg-ink-700/70" />
             <div className="mx-1 h-4 w-px self-center bg-ink-600" />
             <div className="h-8 w-20 rounded-lg bg-ink-700/70" />
             <div className="h-8 w-20 rounded-lg bg-ink-700/70" />

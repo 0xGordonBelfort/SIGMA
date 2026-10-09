@@ -20,109 +20,201 @@
 export const MAX_COLS = 2;
 export const MAX_ROWS = 2;
 
-/** localStorage key. Versioned so a model change can't crash on old data. */
-export const WORKSPACE_STORAGE_KEY = "sigma:creators-workspace:v1";
+/** localStorage key. Versioned so a model change can't crash on old data.
+ *
+ *  ⚠️ v1 → v2 ON PURPOSE (founder 2026-10-09, the Memes/Stocks/NFTs pass).
+ *  The tab union below was `tokens | alerts | leaderboard | feed` and is now
+ *  `memes | stocks | nfts` — NOT ONE OF THE OLD KEYS SURVIVES. readStored()
+ *  does validate tabs and would have dropped the unknown ones, but that path
+ *  leaves a stored workspace as a column of zero valid panels, which it then
+ *  reports as `null`-but-only-sometimes depending on how the user had split.
+ *  Bumping the key sheds every v1 layout cleanly in one step instead of
+ *  relying on the validator to unpick it panel by panel. The old value is
+ *  left in localStorage rather than removed: it costs a few hundred bytes and
+ *  a user who downgrades gets their layout back.
+ *
+ *  ⚠️ AND IT IS CURRENTLY INERT, WHICH IS A SEPARATE BUG — FOUND, NOT FIXED.
+ *  Nothing calls readStored() or writeStored(). CreatorsWorkspace imports
+ *  both and declares the `hydrated` flag its own header describes, and then
+ *  never uses any of the three, so no workspace layout has ever been
+ *  persisted and there are no v1 payloads in the wild for this bump to shed.
+ *  The bump is still right — it is the correct migration for the key the
+ *  moment persistence is wired — but do not read "versioned" below as
+ *  evidence that saving works. Wiring it is out of this pass's scope
+ *  (founder 2026-10-09: "still design only on anything not in this list").
+ *
+ *  This is NOT the same hazard as a dock module id — see the note on
+ *  PANEL_TABS. */
+export const WORKSPACE_STORAGE_KEY = "sigma:creators-workspace:v2";
 
-export type PanelTab = "tokens" | "alerts" | "leaderboard" | "feed";
+/** The centre column's TOP-LEVEL choices (founder 2026-10-09):
+ *  "Memes, Stocks, NFTs top-level choices with their sub-filters."
+ *
+ *  Each one carries its own chip rail below (PANEL_CHIPS), and a panel
+ *  remembers one chip per tab, so Memes → Stocks → Memes lands back on the
+ *  list you were reading.
+ *
+ *  ⚠️ THESE ARE NOT DOCK MODULE IDS, and the rule that governs those does not
+ *  govern these. A DockModuleId is re-filtered through isDockModuleId() by
+ *  GET /api/me/dock, so renaming one silently deletes it from every saved
+ *  UserDockConfig — which is why the right-hand dock RETITLES and never
+ *  re-ids. These keys are local-only (one localStorage blob, this file's
+ *  WORKSPACE_STORAGE_KEY) and nothing server-side stores them, so renaming
+ *  them costs exactly one storage-key bump, which is the line above. */
+export type PanelTab = "memes" | "stocks" | "nfts";
 
 export const PANEL_TABS: ReadonlyArray<readonly [PanelTab, string]> = [
-  ["tokens", "Tokens"],
-  ["alerts", "Alerts"],
-  ["leaderboard", "Leaderboard"],
-  ["feed", "Feed"],
+  ["memes", "Memes"],
+  ["stocks", "Stocks"],
+  ["nfts", "NFTs"],
 ] as const;
 
 /** The chip rail under each panel's tab row. The chip set is per-TAB, and
- *  a panel remembers one chip per tab so switching Tokens -> Feed -> Tokens
- *  lands back on the list you were reading. */
+ *  a panel remembers one chip per tab so switching Memes -> NFTs -> Memes
+ *  lands back on the list you were reading.
+ *
+ *  Chip keys are namespaced BY TAB, not globally — `trending` under Memes and
+ *  `trending` under Stocks are different stored values and mean different
+ *  sorts over different boards. */
 export const PANEL_CHIPS: Record<
   PanelTab,
   ReadonlyArray<readonly [string, string]>
 > = {
-  // FOMO's exact rail, in FOMO's order (founder 2026-08-28: "match those
-  // screenshots"). No chain filters — the chain is deliberately invisible
-  // on this board now, so filtering by it would contradict the row.
+  // ── MEMES ── the board this directory was built for: REAL multi-chain
+  // market data from /api/market-tokens (the MarketToken table the
+  // DexScreener sweep materialises). Founder order, 2026-10-09: "Trending,
+  // Watchlist, Most Held, New Pairs with the Sigma-versus-global dropdown,
+  // and Alerts."
   //
-  // ⚠️ THREE OF THESE HAVE NO DATA SOURCE for external tokens, and that is
-  // stated here rather than discovered later:
-  //   watchlist  REAL — the local favourites store
-  //   trending   REAL — 24h volume, descending
-  //   crypto     NO SOURCE — MarketToken has no category/sector field
-  //   mostheld   NO SOURCE — DexScreener does not report holder counts
-  //   graduated  NO SOURCE — "graduated" is a SIGMA bonding-curve lifecycle
-  //              state; a token already trading on Raydium never had one
-  //   sigmadex   NO SOURCE YET — see below. Founder-requested 2026-08-28.
-  // The four unbacked chips render an empty state naming what is missing
-  // instead of silently showing nothing or inventing rows.
+  // No chain filters. The chain is deliberately invisible on this board
+  // (founder 2026-08-28 — see the standing decision at TokenRow.tsx:42), so
+  // filtering by it would contradict the row.
   //
-  // ── WHY "Sigma DEX" SHIPS UNBACKED RATHER THAN FILTERING ──
-  // Founder 2026-08-28: "The Live Tokens board must have a Sigma DEX filter
-  // or chip so users can see only tokens native to our own DEX and liquidity
-  // pools." The chip is here. The filter cannot be, yet, and the reason is
-  // arithmetic rather than opinion:
+  // ⚠️ WHAT IS REAL AND WHAT IS NOT, chip by chip:
+  //   trending   REAL — 24h volume, descending.
+  //   watchlist  REAL — the local favourites store (sigma:dex-favorites),
+  //              read by the row's own `chain:address` key.
+  //   mostheld   NO SOURCE — DexScreener does not report holder counts, and
+  //              nothing else on this board knows them. Renders an empty
+  //              state that says so. Kept from the v1 rail unchanged.
+  //   newpairs   REAL — MarketToken.pairCreatedAt, which /api/market-tokens
+  //              has always served and this column used to throw away in its
+  //              mapper. Threaded through in useWorkspaceTokens now.
+  //   alerts     REAL — the SAME store the bells write, rendered by the
+  //              existing AlertsPanel. It is a chip rather than a top-level
+  //              tab now: alerts are about tokens, so they belong under the
+  //              token board rather than beside it.
   //
-  //   • This board reads MarketToken and ONLY MarketToken (/api/market-tokens
-  //     says so in its own header). That table is written exclusively by the
-  //     DexScreener sweep, so every row in it is by construction a token
-  //     trading on an EXTERNAL venue.
-  //   • sigma-dex is not deployed to mainnet — a live getAccountInfo for
-  //     3bEepHPc…aMg on mainnet-beta returns null. It IS deployed on devnet
-  //     (redeployed 2026-09-13 at slot 497855189 under a new id — see
-  //     docs/KEY-MIGRATION.md), but with NO pools: the single pool it used to
-  //     have belongs to the stranded old id and did not migrate.
-  //     TokenLaunch has 0 rows.
-  //   • So the set "tokens native to our own DEX" is presently empty, and the
-  //     intersection of that set with this board is empty twice over.
+  // ── THE NEW PAIRS DROPDOWN: SIGMA vs GLOBAL ──
+  // Founder 2026-10-09 asked for both, world icon for global and the Sigma
+  // symbol for Sigma-only. The control is real; the SIGMA SIDE OF IT HAS NO
+  // SOURCE ON THIS FEED, for the same arithmetic reason the v1 "Sigma DEX"
+  // chip had none:
   //
-  // ⚠️ DO NOT ADD A `case "sigmadex"` TO TokensPanel.view() TO "FIX" THIS.
-  // view() has no case for the unbacked chips; their honesty depends entirely
-  // on the UNBACKED gate returning FIRST. A sigmadex case that falls through
-  // to `default` renders the volume-sorted Trending list — i.e. it would
-  // present ~91 external DexScreener tokens to users as Sigma-native. The
-  // chip becomes real when a Sigma pool exists AND the board can see it, not
-  // before. See TokensPanel's UNBACKED entry for the user-facing wording.
-  tokens: [
+  //   • This board reads MarketToken and ONLY MarketToken
+  //     (/api/market-tokens says so in its own header). That table is written
+  //     exclusively by the DexScreener sweep, so every row in it is by
+  //     construction a token trading on an EXTERNAL venue — which is also why
+  //     marketTokenToDexRow hardcodes `isSigma: false`.
+  //   • sigma-dex is not deployed to mainnet; it IS on devnet (redeployed
+  //     2026-09-13, see docs/KEY-MIGRATION.md) with NO pools, and TokenLaunch
+  //     has 0 rows.
+  //   • So "new Sigma pairs" is an empty set, and its intersection with this
+  //     feed is empty twice over.
+  //
+  // ⚠️ DO NOT "FIX" THE SIGMA OPTION BY LETTING IT FALL THROUGH to the global
+  // list. That would present external DexScreener pairs to users as newly
+  // launched SIGMA pairs — the single most expensive lie this board could
+  // tell. It renders an empty state naming the missing source instead, and it
+  // becomes real when a Sigma pool exists AND this feed can see it.
+  memes: [
+    ["trending", "Trending"],
     ["watchlist", "Watchlist"],
-    ["crypto", "Crypto"],
-    ["trending", "Trending"],
     ["mostheld", "Most held"],
-    ["graduated", "Graduated"],
-    ["sigmadex", "Sigma DEX"],
+    ["newpairs", "New pairs"],
+    ["alerts", "Alerts"],
   ],
-  // METRICS, not time ranges. The reference app's leaderboard rail is
-  // 24H / 7D / 30D / ALL, and we cannot honour that: nothing in this
-  // schema stores token history (PredictionPriceSnapshot is the only
-  // time-series table and it belongs to markets). Shipping 7D and 30D
-  // chips over a `change24h` column would put three dead controls on a
-  // panel and quietly relabel one day's move as a month's. Ranking by
-  // metric is the same gesture over data that actually exists.
-  leaderboard: [
-    ["mcap", "Market Cap"],
-    ["volume", "24h Volume"],
-    ["gainers", "Gainers"],
-    ["liquidity", "Liquidity"],
-  ],
-  feed: [
-    ["trending", "Trending"],
-    ["foryou", "For You"],
-    ["following", "Following"],
-  ],
-  alerts: [
+
+  // ── STOCKS ── CHROME OVER A FIXTURE, by explicit founder instruction
+  // (2026-10-09): "Stocks ships as chrome with mock data — a fixture set of
+  // equity tickers — until the Pyth API is piped in."
+  //
+  // The tickers, names, issuers and mints are REAL (the 65 `class: "equity"`
+  // rows of PUMP_PAIRS); the price and the move are SAMPLE and the board says
+  // so in a banner derived from the rows it drew. See
+  // src/lib/stocks/equityFixture.ts, whose header states exactly what has to
+  // happen for the figures to become real.
+  //
+  //   all        REAL ordering (alphabetical by ticker) over sample figures.
+  //   trending   SAMPLE ordering — biggest absolute mover first. It is a real
+  //              sort of a fake column, which is why the banner matters.
+  //   watchlist  REAL — stars write `solana:<mint>` into the same
+  //              sigma:dex-favorites store the DEX board reads, so this one
+  //              chip survives the fixture entirely.
+  stocks: [
     ["all", "All"],
-    ["armed", "Armed"],
-    ["triggered", "Triggered"],
+    ["trending", "Trending"],
+    ["watchlist", "Watchlist"],
+  ],
+
+  // ── NFTS ── REAL Collection rows via GET /api/marketplace/collections
+  // (the same useCollections() the dock's Collections module reads — reused,
+  // not re-implemented).
+  //
+  // ⚠️ FOUR OF THESE SEVEN HAVE NO SOURCE, and each says which:
+  //   all        REAL — every collection we can see. Today that is the Sigma
+  //              set, because `global` has no indexer (below); the panel says
+  //              so above the rows rather than implying the mix is complete.
+  //   sigma      REAL — the Collection table IS Sigma's own registry. Every
+  //              row in it was created here.
+  //   global     NO SOURCE — nothing indexes external marketplaces (Magic
+  //              Eden, Tensor, OpenSea). There is no table, no sweep and no
+  //              adapter; this is not a filter that happens to match nothing.
+  //   trending   NO SOURCE — ranking needs volume or a floor history, and the
+  //              route returns `vol24hUsd: null` and `change24hPct: null` BY
+  //              CONSTRUCTION ("a 24h change needs a price history that does
+  //              not exist, and 0% would read as 'flat', which is a claim").
+  //   watchlist  REAL — stars write `collection:<slug>` into
+  //              sigma:dex-favorites, so the chip genuinely filters.
+  //   alerts     NO SOURCE — AlertRow.subjectKind is `"TOKEN" | "MARKET"`
+  //              (src/components/alerts/useAlerts.ts:20). There is no
+  //              collection subject and no floor to watch, so showing the
+  //              token alert list here would answer a question nobody asked.
+  //   404s       NO SOURCE — see below.
+  //
+  // ── WHY 404s IS A LABEL WITHOUT A LIST ──
+  // A 404 collection is one PEGGED to a token, and THE PEG DOES NOT EXIST IN
+  // THE SCHEMA: nothing links a Collection row to a token. The collections
+  // route proves it in its own code — it passes `pegged: false` to
+  // classifyCollection and explains that the peg resolver is "deliberately NOT
+  // consulted here", recording the narrowing rather than hiding it.
+  //
+  // ⚠️ THE ROUTE WILL HAPPILY ANSWER `?category=404`, and that is the trap.
+  // It classifies by HEURISTIC over supply, trait-layer names and the
+  // collection's name — so passing 404 returns rows that merely look like
+  // 404s, under a label that asserts a peg they do not have. The subcategory
+  // therefore names the missing peg instead of querying for it.
+  nfts: [
+    ["all", "All"],
+    ["sigma", "Sigma"],
+    ["global", "Global"],
+    ["trending", "Trending"],
+    ["watchlist", "Watchlist"],
+    ["alerts", "Alerts"],
+    ["404s", "404s"],
   ],
 };
 
 /** The chip a panel opens on.
  *
- *  NOT simply the first in the rail: FOMO's rail reads Watchlist · Crypto ·
- *  Trending · Most held · Graduated but opens on TRENDING, because an empty
- *  watchlist is a poor first impression of a discovery board. The order is
- *  theirs; the landing chip is theirs too. */
-const DEFAULT_CHIP: Partial<Record<PanelTab, string>> = {
-  tokens: "trending",
-};
+ *  Every rail now LEADS with the chip it should open on (Memes → Trending,
+ *  Stocks → All, NFTs → All), so this table is empty and defaultChip() falls
+ *  through to the first chip in the rail. It is kept rather than deleted
+ *  because the two are genuinely different decisions: the v1 rail opened on
+ *  Trending while READING "Watchlist · Crypto · Trending", since an empty
+ *  watchlist is a poor first impression of a discovery board. The moment an
+ *  order and a landing chip disagree again, this is where that is said. */
+const DEFAULT_CHIP: Partial<Record<PanelTab, string>> = {};
 
 export function defaultChip(tab: PanelTab): string {
   return DEFAULT_CHIP[tab] ?? PANEL_CHIPS[tab][0][0];
@@ -143,7 +235,7 @@ export type WorkspaceState = {
 /** The SSR state. Its id is a constant, not a timestamp — a generated id
  *  here would differ between server and client and mismatch on hydrate. */
 export const DEFAULT_STATE: WorkspaceState = {
-  columns: [[{ id: "panel-root", tab: "tokens", chips: {} }]],
+  columns: [[{ id: "panel-root", tab: "memes", chips: {} }]],
 };
 
 let seq = 0;
@@ -173,7 +265,7 @@ export function canSplitBottom(s: WorkspaceState, colIdx: number): boolean {
  *  already showing so the split is immediately useful. */
 function freshPanel(after: Panel): Panel {
   const next =
-    PANEL_TABS.find(([k]) => k !== after.tab)?.[0] ?? "tokens";
+    PANEL_TABS.find(([k]) => k !== after.tab)?.[0] ?? "memes";
   return { id: newId(), tab: next, chips: {} };
 }
 
