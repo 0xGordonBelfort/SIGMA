@@ -1133,7 +1133,10 @@ export function AccountSwitcherFooter({
                     //     full-bleed the top bar's copy of this same header
                     //     still has, and costing 20px of viewport fit.
                     className={walletMe ? undefined : "pt-[21px]"}
-                    showDashboard
+                    // `showDashboard` used to be passed here. The prop and the
+                    // button it gated are gone (founder, 2026-10-09): the nav
+                    // row above now reads "Dashboard", so the bubble no longer
+                    // offers a second, different destination under that word.
                     // Close on navigate. The panel is portaled to
                     // document.body and this component is a sibling of the
                     // routed children, so it survives the route change and

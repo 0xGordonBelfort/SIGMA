@@ -335,18 +335,20 @@ export function MobileNavDrawer({
     // type contract.
     { ...SIGMA_DEX_NAV, icon: Rocket },
         /* LABEL "Dashboard", HREF /portfolio (founder 2026-10-09).
-       ⚠️ THE LABEL IS AHEAD OF THE SURFACE, DELIBERATELY. The design pass
-       specified merging /portfolio and /dashboard into ONE page called
-       Dashboard, but that merge was NOT in the approved build list and has
-       not been built: /portfolio still holds the holdings metrics (overview ·
-       tokens · diamonds · collectibles · liquidity · activity) and
-       /dashboard is still the separate creator hub (launches · Big Red ·
-       liquidity · earnings · founder tools).
-       So right now TWO surfaces answer to "Dashboard": this row → /portfolio,
-       and the Σ wallet bubble's Dashboard button → /dashboard. Repointing
-       this row instead would have hidden the holdings metrics from the nav
-       entirely, which is worse. When the merge lands, this href moves and
-       the bubble's button collapses into it. */
+       ⚠️ THE HREF STAYS /portfolio. Do not "fix" it to /dashboard — that
+       is the single most likely wrong edit on this line. The founder's
+       decision is that this row is the ONE surface called Dashboard, and
+       /portfolio is the page being merged INTO, not away from.
+       The Σ wallet bubble's competing Dashboard button (→ /dashboard) has
+       been REMOVED, so this row is now the only control bearing the word.
+       /dashboard still resolves as a direct URL and still renders the
+       creator hub; it simply has no entry point in the nav.
+       ⚠️ THE MERGE IS NOT FINISHED. /portfolio holds the holdings half
+       (overview · tokens · diamonds · collectibles · liquidity · activity);
+       the creator half (launches · Big Red · creator revenue · founder
+       tools) still lives at /dashboard. Until it lands, this label promises
+       more than the destination delivers — that gap is known and owned,
+       not an oversight. */
     { href: "/portfolio", label: "Dashboard", icon: Wallet },
     { href: "/diamonds", label: "Marketplace", icon: Gem },
     { href: "/bag-work", label: "Bag Work", icon: MoneyBagIcon },
