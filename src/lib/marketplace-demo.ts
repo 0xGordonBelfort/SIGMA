@@ -216,18 +216,9 @@ export const DEMO_COLLECTION: DemoCollection = {
   ),
 };
 
-export function usd(n: number): string {
-  return `$${n.toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-export function compactUsd(n: number): string {
-  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;
-  return usd(n);
-}
+/* usd() and compactUsd() moved to src/lib/marketplace/money.ts and are
+   re-exported below, so there is exactly ONE implementation of each. Two
+   copies is how the grid and the header come to round differently. */
 
 /* ════════════════════════════════════════════════════════════════════
    PRO MODE — the dense right-hand panel (founder 2026-10-08)
@@ -244,26 +235,39 @@ export function compactUsd(n: number): string {
 /** Display rate for the crypto side of the currency toggle. Fixture only —
  *  the real thing reads a price feed. Sigma's own `pyth.rs` is that reader on
  *  the contract side; nothing here is wired to it. */
+/** ⚠️ LEGACY DISPLAY RATE — NO LONGER USED FOR FORMATTING, AND KEPT ONLY SO
+ *  the fixtures below can describe themselves in round numbers.
+ *
+ *  This constant WAS the divisor inside money(), which made every Crypto-view
+ *  figure on the collection page and the NFT modal wrong whenever SOL was not
+ *  exactly $150 — and made an Ethereum or Robinhood collection print its price
+ *  in SOL. useSolUsd.ts names that pattern outright: "`price ?? SOL_USD` is
+ *  precisely the pattern the USD-first rules forbid."
+ *
+ *  The real rate now comes from the oracle through
+ *  src/lib/marketplace/money.ts, which withholds (an em dash) rather than
+ *  guessing when the oracle has not answered. */
 export const SOL_USD = 150;
 
-export type Currency = "USD" | "Crypto";
+export type { Currency } from "@/lib/marketplace/money";
 
-/** THE one place a price becomes a string. The founder's toggle is a display
- *  switch, not a conversion of stored values: everything in the fixtures is
- *  USD and this renders it either way, so a missed call site shows the wrong
- *  FORMAT rather than a wrong NUMBER. */
-export function money(usdValue: number, currency: Currency): string {
-  if (currency === "USD") return usd(usdValue);
-  const sol = usdValue / SOL_USD;
-  return `${sol.toFixed(sol < 1 ? 4 : 2)} SOL`;
-}
-
-export function compactMoney(usdValue: number, currency: Currency): string {
-  if (currency === "USD") return compactUsd(usdValue);
-  const sol = usdValue / SOL_USD;
-  if (sol >= 1000) return `${(sol / 1000).toFixed(1)}K SOL`;
-  return `${sol.toFixed(sol < 1 ? 3 : 1)} SOL`;
-}
+/* money() and compactMoney() now DELEGATE to the real formatter.
+ *
+ *  Re-exported from here rather than updated at each call site because the two
+ *  marketplace surfaces call them ~75 times with a `currency` in scope and no
+ *  rate. Threading a rate through all of them means touching every one, and a
+ *  site that was missed would silently keep the constant — the exact failure
+ *  being fixed. Delegating makes the fix total and leaves the signature alone.
+ *
+ *  THE INVARIANT THAT MAKES THIS SAFE: everything in the data is USD, and
+ *  money() only chooses how to RENDER it. So a missed call site shows the
+ *  wrong FORMAT at worst, never a wrong NUMBER. */
+export {
+  usd,
+  compactUsd,
+  money,
+  compactMoney,
+} from "@/lib/marketplace/money";
 
 export interface DemoSale {
   /** Fraction of the window, 0 = oldest, 1 = now. */

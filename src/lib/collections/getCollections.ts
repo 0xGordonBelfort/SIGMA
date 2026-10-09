@@ -95,6 +95,21 @@ type Row = {
  *  SOLD_OUT wins over the clock: a drop that minted out is sold out even if
  *  its window is still open. */
 function effectiveStatus(r: Row): CollectionVM["status"] {
+  return effectiveCollectionStatus(r);
+}
+
+/** The same derivation, over the minimum set of fields it actually needs.
+ *
+ *  Exported so other readers of this table (the marketplace's collection
+ *  loader) derive the status the SAME way instead of re-implementing it. A
+ *  second copy of this function is how the board and the collection page
+ *  would come to disagree about whether a drop is live. */
+export function effectiveCollectionStatus(r: {
+  minted: number;
+  supply: number;
+  mintStartsAt: Date | null;
+  mintEndsAt: Date | null;
+}): CollectionVM["status"] {
   if (r.minted >= r.supply) return "SOLD_OUT";
   const now = Date.now();
   if (r.mintStartsAt && now < r.mintStartsAt.getTime()) return "UPCOMING";
@@ -112,6 +127,14 @@ function effectiveStatus(r: Row): CollectionVM["status"] {
  *  down to the mint opening, LIVE to the mint closing, SOLD_OUT has no clock
  *  left to run. */
 function clockFor(r: Row, status: CollectionVM["status"]): string | null {
+  return collectionClockFor(r, status);
+}
+
+/** Exported twin of clockFor — same reason as effectiveCollectionStatus. */
+export function collectionClockFor(
+  r: { mintStartsAt: Date | null; mintEndsAt: Date | null },
+  status: CollectionVM["status"]
+): string | null {
   if (status === "UPCOMING") return r.mintStartsAt?.toISOString() ?? null;
   if (status === "LIVE") return r.mintEndsAt?.toISOString() ?? null;
   return null;

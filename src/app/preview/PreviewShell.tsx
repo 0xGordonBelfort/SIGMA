@@ -667,7 +667,18 @@ export function PreviewShell({
   const goLiveForce = parseGoLiveForce(params.get("goLive"));
 
   /** One place that builds the route, so switching views can never drop the
-   *  Go Live override (and vice versa). */
+   *  Go Live override (and vice versa).
+   *
+   *  ⚠️ IT MUST ALSO NEVER DROP `collection`. That param is the SEAM the
+   *  marketplace wiring agreed on: the dock's Collections list links to
+   *  /preview?view=collection&collection=<slug>, and CollectionPreviewClient
+   *  reads the param itself rather than taking a prop (so the shell stays out
+   *  of the collection page's data path). This function is additive — it
+   *  copies the live query string and sets only the two keys it owns — so
+   *  `collection`, and anything a view mirrors into the URL, survive a switch
+   *  for free. Anything that REPLACES the query string here, rather than
+   *  editing it, breaks that seam silently: the page would quietly fall back
+   *  to its default collection and look like a loader bug. */
   const go = useCallback(
     (nextView: PreviewView, nextForce: GoLiveForce) => {
       // Start from the live URL, not the useSearchParams snapshot — views
@@ -722,6 +733,12 @@ export function PreviewShell({
       ) : view === "marketplace" ? (
         <MarketplacePreviewClient key="marketplace" />
       ) : view === "collection" ? (
+        // NO PROPS, DELIBERATELY. The collection page resolves its own
+        // identity from the `collection` search param (id or slug — the
+        // loader's resolveCollectionKey accepts either) and falls back to the
+        // first collection in the catalog when the param is absent. Passing it
+        // down from here would give one subject two sources of truth, which is
+        // the mistake that gave the NFT chat room two keys.
         <CollectionPreviewClient key="collection" />
       ) : view === "nft" ? (
         <NftDetailPreviewClient key="nft" />

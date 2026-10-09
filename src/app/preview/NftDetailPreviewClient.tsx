@@ -164,7 +164,35 @@ function NftBody() {
     setDockExtended(false);
   }, [setDockExtended]);
 
+  // WHICH ITEM THIS PAGE IS SHOWING.
+  //
+  // Two parameter spellings, on purpose. The NFT semi-expanded modal's ⤢
+  // expands to this page and addresses the item the way the rest of the
+  // marketplace now does — `?collection=<id-or-slug>&index=<0-based>`, the
+  // same key pair every /api/marketplace route takes. The older in-page
+  // filmstrip still links `?id=<fixture item id>`, which only means anything
+  // for the fixture run this page renders.
+  //
+  // `index` therefore WINS when present. Without this the modal's expand
+  // landed on the right surface showing the WRONG item — it fell through to
+  // index 0 every time, which reads as "expand is broken" rather than as a
+  // parameter mismatch.
+  //
+  // ⚠️ This page is still fixture-backed, so `index` is read against the
+  // fixture run rather than against the real collection. Wiring it to
+  // useItem(collection, index) is the next step for this layer; the parameter
+  // contract is already the real one, so that change is local to this hook.
   const idx = useMemo(() => {
+    const rawIndex = params?.get("index");
+    if (rawIndex != null && rawIndex !== "") {
+      const n = Number(rawIndex);
+      if (Number.isInteger(n) && n >= 0 && c.items_.length > 0) {
+        // Modulo rather than a bounds refusal: the real collection is larger
+        // than the fixture run, so an in-range real index can still exceed it,
+        // and showing a stable item beats showing an error on a design mount.
+        return n % c.items_.length;
+      }
+    }
     const id = params?.get("id");
     const i = c.items_.findIndex((n) => n.id === id);
     return i >= 0 ? i : 0;
@@ -210,7 +238,7 @@ function NftBody() {
                     i === idx ? "border-green-400" : "border-ink-700 opacity-60 hover:opacity-100"
                   )}
                 >
-                  <NftArt nft={n} className="block h-9 w-9" />
+                  <NftArt item={artOf(n)} className="block h-9 w-9" />
                 </button>
               ))}
             </div>
@@ -225,7 +253,7 @@ function NftBody() {
           {/* ART left, everything else right. */}
           <div className="grid gap-6 pb-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] xl:grid-cols-[minmax(0,46%)_minmax(0,1fr)]">
             <div className="min-w-0">
-              <NftArt nft={nft} className="block aspect-square w-full overflow-hidden rounded-xl border border-ink-700" />
+              <NftArt item={artOf(nft)} className="block aspect-square w-full overflow-hidden rounded-xl border border-ink-700" />
             </div>
 
             <div className="flex min-w-0 flex-col gap-4">
@@ -247,7 +275,7 @@ function NftBody() {
 
                 <div className="mt-2.5 flex flex-wrap items-center gap-2">
                   <span className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-2.5 text-[12.5px] font-bold text-white">
-                    <NftArt nft={c.items_[0]} className="h-4 w-4 rounded-sm" />
+                    <NftArt item={artOf(c.items_[0])} className="h-4 w-4 rounded-sm" />
                     {c.name}
                     {c.verified && <Seal size={12} />}
                   </span>
@@ -371,6 +399,18 @@ function DetailTabs({ nft }: { nft: DemoNft }) {
       )}
     </div>
   );
+}
+
+/** Adapt a fixture NFT to the shape NftArt now takes.
+ *
+ *  NftArt was widened to render REAL composited art (GeneratedItem.imageUrl)
+ *  with the generated SVG as the null fallback, so its prop is
+ *  `{ imageUrl, art }` — a MarketItem's own fields. This page still renders
+ *  DemoNft fixtures, which carry `bg`/`fig` and no image, so the conversion
+ *  lives here at the boundary. Widening the component to accept both shapes
+ *  instead would put a fixture type back into the production render path. */
+function artOf(n: DemoNft): { imageUrl: string | null; art: { bg: string; fig: DemoNft["fig"] } } {
+  return { imageUrl: null, art: { bg: n.bg, fig: n.fig } };
 }
 
 export function NftDetailPreviewClient() {

@@ -17,15 +17,58 @@
 //   • The shell header stays exactly as it is, back button included — that
 //     button already exists (SigmaTopBar), so nothing is added for it.
 //
-// DESIGN MOUNT. Nothing is wired: no listing index, no offers, no buy path.
-// The figures and the art are fixtures (lib/marketplace-demo.ts).
+// ─────────────────────────────────────────────────────────────────────────────
+// WHAT IS WIRED, WHAT IS FIXTURE-BACKED, AND WHAT REFUSES
+// ─────────────────────────────────────────────────────────────────────────────
+// This WAS a design mount reading one module-level fixture. It is now wired to
+// /api/marketplace through src/lib/marketplace/client.ts — one resource hook,
+// no SWR, no second data layer. The page's identity comes from the URL
+// (`?view=collection&collection=<id-or-slug>`) and falls back to the first row
+// of the real collections feed, so it is real by default.
+//
+// REAL (source "db" / "derived"), rendered straight through:
+//   • the Items grid and the Pro table — real composited art on S3, real
+//     rarityRank, real trait assignments;
+//   • the Traits board — real counts and percentages;
+//   • Explore's "Rarest items" rail;
+//   • collection identity, supply, minted, creator, chain, address;
+//   • Activity's Mint rows.
+//
+// REAL CODE OVER EMPTY TABLES (source "empty") — there are ZERO Mint rows and
+// ZERO TokenLaunch rows in the live database, so Holders, Activity, Analytics
+// and per-item ownership are correct code with nothing to show. Per block,
+// those fall back to this file's DEMO_* fixture so the design stays reviewable
+// and the block is MARKED with the sample chip.
+//
+// MOCK (source "mock") — every listing/price/floor figure, the offer book and
+// the 404 peg are synthesized by the loaders and stamped as such. Rendered,
+// and marked.
+//
+// A FAILED REQUEST IS NEVER A FIXTURE. A block whose read failed shows an
+// inline error with a retry that reloads only that block — getCollections
+// states the rule ("a DB failure in production must NOT fall through to sample
+// rows") and it matters more here because these rows carry prices.
+//
+// NOTHING SIGNS. The sweep quotes through /api/marketplace/…/buy and renders
+// the quote's own `refusal`; the offer sheet posts to the offers route; the
+// 404 ticket routes through useTokenTrade when a mint resolves. Each of those
+// either does the thing or says, out loud, which capability is missing.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import {
+  AlertTriangle,
   Bookmark,
   ChevronDown,
   Copy,
+  ExternalLink,
   Globe,
   Info,
   Instagram,
@@ -34,6 +77,7 @@ import {
   AlignJustify,
   BarChart3,
   ChevronsLeft,
+  Gavel,
   Grid2x2,
   Grid3x3,
   LayoutGrid,
@@ -41,6 +85,7 @@ import {
   Minimize2,
   MoreHorizontal,
   Plus,
+  RefreshCw,
   Rows3,
   Search,
   Settings,
@@ -64,7 +109,7 @@ import {
 import { AppShell } from "@/components/nav/AppShell";
 import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import { useDockUx } from "@/components/dock/DockUxContext";
-import { DockNftSemiView } from "@/components/dock/DockNftSemiView";
+import { useOpenNftSemi } from "@/components/dock/useOpenNftSemi";
 import { XLogo } from "@/components/icons/XLogo";
 import {
   DEMO_ACTIVITY,
@@ -78,24 +123,408 @@ import {
   DEMO_PEGGED_TOKEN,
   DEMO_SALES,
   DEMO_TRAIT_OFFERS,
-  SOL_USD,
   DEFAULT_OFFER_DURATION,
   OFFER_DURATIONS,
   compactMoney,
   money,
   hashPoint,
   traitCards,
-  traitOptions,
-  type ActivityEvent,
-  type DemoTraitCard,
   usd,
   type Currency,
   type DemoDepthLevel,
   type DemoNft,
 } from "@/lib/marketplace-demo";
+import {
+  createOffer,
+  cancelOffer,
+  executeBuy,
+  quoteBuy,
+  useActivity,
+  useAnalytics,
+  useBlockers,
+  useCollection,
+  useCollections,
+  useExplore,
+  useHolders,
+  useItems,
+  useMarketMoney,
+  useOffers,
+  usePeggedToken,
+  useTraits,
+  type Resource,
+} from "@/lib/marketplace/client";
+import { count as fmtCount, pct as fmtPct, WITHHELD } from "@/lib/marketplace/money";
+import type {
+  DataSource,
+  MarketActivity,
+  MarketActivityEvent,
+  MarketAnalytics,
+  MarketBuyQuote,
+  MarketCollection,
+  MarketExplore,
+  MarketExploreRail,
+  MarketGap,
+  MarketHolders,
+  MarketIdentity,
+  MarketItem,
+  MarketItemSort,
+  MarketOffers,
+  MarketPeggedToken,
+  MarketSeries,
+  MarketTraitCard,
+  MarketTraits,
+} from "@/lib/marketplace/types";
+import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { PERSONAS } from "@/lib/mock-content";
 import { cn } from "@/lib/utils";
+
+/* ════════════════════════════════════════════════════════════════════
+   PROVENANCE — the three states every block renders in
+   ════════════════════════════════════════════════════════════════════
+
+   REAL ("db" | "chain" | "derived") → render it, no chip.
+   NOT REAL ("mock" | "empty" | a fixture standing in) → render it WITH the
+   chip, which names why.
+   FAILED → an inline, local error with a retry. Never a fixture.
+
+   ⚠️ "Is this sample data" is DERIVED from what was rendered, never tracked
+   as a second boolean beside it: a flag and a render path drift apart the
+   first time someone adds a branch, and then the page lies about itself. */
+
+function isReal(source: DataSource | null | undefined): boolean {
+  return source === "db" || source === "chain" || source === "derived";
+}
+
+/** The reason text for one gap field, out of a payload's own gaps. Returns
+ *  null when the payload does not claim that gap — a caller must then say
+ *  nothing rather than invent a reason. */
+function gapReason(gaps: MarketGap[] | undefined, field: string): string | null {
+  return gaps?.find((g) => g.field === field)?.reason ?? null;
+}
+
+/** The sample-data chip. `source` decides whether it renders at all, so it
+ *  cannot be left on a block that became real. */
+function SampleChip({
+  source,
+  gaps,
+  note,
+  className,
+}: {
+  source: DataSource | null | undefined;
+  gaps?: MarketGap[];
+  /** One honest line about THIS block. The gaps carry the long reason. */
+  note?: string;
+  className?: string;
+}) {
+  if (isReal(source)) return null;
+  const long = gaps?.length ? gaps.map((g) => `${g.field}: ${g.reason}`).join("\n\n") : undefined;
+  const label =
+    source === "empty"
+      ? "Sample data"
+      : source === "mock"
+        ? "Not real data"
+        : "Sample data";
+  return (
+    <span
+      title={note ? `${note}${long ? `\n\n${long}` : ""}` : long}
+      className={cn(
+        "inline-flex h-5 shrink-0 cursor-help items-center gap-1 rounded-md border border-amber-400/40 bg-amber-400/10 px-1.5 text-[10px] font-bold uppercase tracking-[0.1em] text-amber-300",
+        className
+      )}
+    >
+      <AlertTriangle size={10} />
+      {label}
+    </span>
+  );
+}
+
+/** The per-block failure state. LOCAL: it replaces the block, never the page,
+ *  and the retry reloads only that resource. */
+function BlockError({
+  label,
+  error,
+  onRetry,
+  className,
+}: {
+  label: string;
+  error: string | null;
+  onRetry: () => void;
+  className?: string;
+}) {
+  return (
+    <div
+      role="alert"
+      data-testid="block-error"
+      className={cn(
+        "flex flex-wrap items-center gap-3 rounded-xl border border-rose-500/40 bg-rose-500/[0.07] px-4 py-3",
+        className
+      )}
+    >
+      <AlertTriangle size={15} className="shrink-0 text-rose-300" />
+      <span className="min-w-0 text-[12.5px] text-ink-200">
+        <b className="font-extrabold text-white">{label} could not be loaded.</b>{" "}
+        {/* The CODE, which is the client contract — not a status number. */}
+        <span className="font-mono text-[11px] text-rose-200">{error ?? "FETCH_FAILED"}</span>
+        <span className="mt-0.5 block text-[11.5px] text-ink-400">
+          Nothing is shown in its place: sample rows on a failed read would read as a
+          live market.
+        </span>
+      </span>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="ml-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-3 text-[12px] font-extrabold text-white transition hover:border-white/20 active:scale-[0.98]"
+      >
+        <RefreshCw size={13} />
+        Retry
+      </button>
+    </div>
+  );
+}
+
+/** A skeleton built from the REAL row's geometry, not a spinner: this surface
+ *  has a shape, and a centred spinner throws it away and then snaps. */
+function SkeletonBar({ h = 12, w = "100%", className }: { h?: number; w?: string; className?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={cn("block animate-pulse rounded-md bg-ink-800", className)}
+      style={{ height: h, width: w }}
+    />
+  );
+}
+
+function SkeletonCards({ count, cols }: { count: number; cols: number }) {
+  return (
+    <div
+      aria-hidden
+      className="grid gap-3 pb-8"
+      style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+    >
+      {Array.from({ length: count }, (_, i) => (
+        <div key={i} className="overflow-hidden rounded-xl border border-ink-700 bg-ink-800">
+          <span className="block aspect-square w-full animate-pulse bg-ink-700/60" aria-hidden />
+          <div className="flex flex-col gap-2 px-3 py-2.5">
+            <SkeletonBar h={11} w="70%" />
+            <SkeletonBar h={17} w="52%" />
+            <SkeletonBar h={10} w="40%" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SkeletonRows({ count, cols }: { count: number; cols: string }) {
+  return (
+    <div aria-hidden>
+      {Array.from({ length: count }, (_, i) => (
+        <div key={i} className={cn(cols, "border-b border-ink-700/40 py-2.5")}>
+          <SkeletonBar h={14} w="60%" />
+          <SkeletonBar h={14} w="70%" />
+          <SkeletonBar h={14} w="50%" />
+          <SkeletonBar h={14} w="40%" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** One empty state, with the reason it is empty. An empty block that does not
+ *  say why reads as a broken block. */
+function EmptyState({ title, reason }: { title: string; reason?: string | null }) {
+  return (
+    <div className="px-4 py-12 text-center">
+      <div className="text-[13px] font-bold text-white">{title}</div>
+      {reason && (
+        <div className="mx-auto mt-1.5 max-w-[520px] text-[11.5px] leading-relaxed text-ink-400">
+          {reason}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ════════════════════════════════════════════════════════════════════
+   IDENTITY — the navigation contract, rendered
+   ════════════════════════════════════════════════════════════════════
+
+   Every profile picture and every @handle navigates when MarketIdentity.href
+   is non-null, and renders a truncated address with NO ANCHOR when it is
+   null — which is most of a real cap table. Never a link that goes nowhere.
+
+   Badges go through BadgeRow (the single app-wide badge path), never a direct
+   BadgeIcon. Avatars are SQUARE: CircleAvatar was deleted in the branding
+   pass and `rounded-full` is deliberately absent from the radius scale. */
+
+/** ⚠️ A LOCAL COPY, ON PURPOSE. identity.ts owns `shortWallet` but it is
+ *  `import "server-only"` — pulling it into a client component would break
+ *  the build. Four-and-four, identical to that implementation. */
+function shortWallet(addr: string | null | undefined): string {
+  if (!addr) return WITHHELD;
+  return addr.length <= 10 ? addr : `${addr.slice(0, 4)}…${addr.slice(-4)}`;
+}
+
+function identityLabel(id: MarketIdentity | null | undefined): string {
+  if (!id) return WITHHELD;
+  if (id.handle) return `@${id.handle}`;
+  return shortWallet(id.wallet);
+}
+
+function IdentityAvatar({ id, size = 32 }: { id: MarketIdentity | null; size?: number }) {
+  const letter = (id?.handle ?? id?.wallet ?? "?")[0]?.toUpperCase() ?? "?";
+  return (
+    <span
+      className="relative block shrink-0 overflow-hidden rounded-md bg-ink-800 ring-1 ring-ink-700"
+      style={{ width: size, height: size }}
+    >
+      {id?.avatarUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={id.avatarUrl} alt="" aria-hidden className="h-full w-full object-cover" />
+      ) : (
+        <span
+          className="flex h-full w-full items-center justify-center font-black text-ink-400"
+          style={{ fontSize: Math.max(9, Math.round(size * 0.36)) }}
+        >
+          {letter}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Avatar + name + badges. A button when `href` is non-null, a plain span
+ *  when it is not. `stop` is for rows that are themselves clickable. */
+function IdentityCell({
+  id,
+  size = 32,
+  mono = false,
+  badgeSize = 12,
+  className,
+}: {
+  id: MarketIdentity | null;
+  size?: number;
+  /** Show the wallet under the name — the cap table wants both. */
+  mono?: boolean;
+  badgeSize?: number;
+  className?: string;
+}) {
+  const router = useRouter();
+  const href = id?.href ?? null;
+  const body = (
+    <>
+      <IdentityAvatar id={id} size={size} />
+      <span className="min-w-0 leading-tight">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span
+            className={cn(
+              "truncate font-bold text-white",
+              size >= 28 ? "text-[13px]" : "text-[12.5px]"
+            )}
+          >
+            {identityLabel(id)}
+          </span>
+          {id?.badges && id.badges.length > 0 && (
+            <BadgeRow badges={id.badges} size={badgeSize} max={2} />
+          )}
+        </span>
+        {mono && id?.wallet && (
+          <span className="mt-0.5 block truncate font-mono text-[10.5px] text-ink-500">
+            {shortWallet(id.wallet)}
+          </span>
+        )}
+      </span>
+    </>
+  );
+  if (!href) {
+    // No profile to open: an address, not a dead link.
+    return (
+      <span
+        className={cn("flex min-w-0 items-center gap-2.5", className)}
+        title={id?.wallet ?? undefined}
+      >
+        {body}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        router.push(href);
+      }}
+      aria-label={identityLabel(id)}
+      className={cn(
+        "flex min-w-0 items-center gap-2.5 text-left transition-colors hover:text-white",
+        className
+      )}
+    >
+      {body}
+    </button>
+  );
+}
+
+/** Stacked avatars — the offer book's bidders. Each one navigates on its own
+ *  when that bidder has a profile. */
+function IdentityStack({ ids, count }: { ids: MarketIdentity[]; count: number }) {
+  const router = useRouter();
+  const shown = ids.slice(0, 4);
+  return (
+    <span className="flex items-center justify-end gap-2">
+      <span className="flex items-center">
+        {shown.map((id, k) => {
+          const href = id.href;
+          const cls = cn(
+            "relative block h-6 w-6 shrink-0 overflow-hidden rounded-md ring-2 ring-ink-900",
+            k > 0 && "-ml-2",
+            href && "transition hover:z-10 hover:ring-green-400"
+          );
+          const inner = id.avatarUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={id.avatarUrl} alt="" aria-hidden className="h-full w-full object-cover" />
+          ) : (
+            <span className="flex h-full w-full items-center justify-center bg-ink-800 text-[10px] font-black text-ink-300">
+              {(id.handle ?? id.wallet ?? "?")[0]?.toUpperCase()}
+            </span>
+          );
+          if (!href) {
+            return (
+              <span
+                key={`${id.wallet ?? id.handle ?? k}-${k}`}
+                className={cls}
+                style={{ zIndex: shown.length - k }}
+                title={id.wallet ?? undefined}
+              >
+                {inner}
+              </span>
+            );
+          }
+          return (
+            <button
+              key={`${id.handle ?? k}-${k}`}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                router.push(href);
+              }}
+              aria-label={identityLabel(id)}
+              title={identityLabel(id)}
+              className={cls}
+              style={{ zIndex: shown.length - k }}
+            >
+              {inner}
+            </button>
+          );
+        })}
+      </span>
+      <span className="w-4 shrink-0 text-right text-[12.5px] font-bold tabular-nums text-ink-300">
+        {count}
+      </span>
+    </span>
+  );
+}
 
 /* ════════════════════════════════════════════════════════════════════
    SHARED BITS
@@ -151,54 +580,516 @@ export function BleedColumn({
   );
 }
 
-/** The item artwork — a flat colour ground with the character sitting ON it,
- *  which is the reference's whole look: the background is a trait in its own
- *  right, so the figure is INSET rather than bled to the tile's edges. The
- *  character is the app's own 24-grid pixel grammar, the same one the hero
- *  items and the artist cards use, scaled into the middle. */
-export function NftArt({ nft, className }: { nft: DemoNft; className?: string }) {
+/** The item artwork.
+ *
+ *  ⚠️ REAL ART FIRST. GeneratedItem.imageUrl carries the composited PNG on S3
+ *  once the render worker has run, and the live database HAS them — so when
+ *  `imageUrl` is set this draws the picture. The SVG below is the loader's
+ *  deterministic stand-in for the rows that have not been composited yet
+ *  (generation assigns traits in milliseconds; compositing 10k images is a
+ *  batch job), and it is derived from the item's own trait assignment, so the
+ *  grid is populated and stable and swaps to real art the moment one lands.
+ *
+ *  Takes the minimum shape rather than a whole MarketItem: the trait mosaic
+ *  and the swap ticket both draw an item they only hold the art for. */
+export function NftArt({
+  item,
+  className,
+}: {
+  item: { imageUrl: string | null; art: MarketItem["art"] } | null | undefined;
+  className?: string;
+}) {
+  if (item?.imageUrl) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={item.imageUrl}
+        alt=""
+        aria-hidden
+        loading="lazy"
+        className={cn("object-cover", className)}
+      />
+    );
+  }
+  const art = item?.art;
   return (
     <svg viewBox="0 0 100 100" shapeRendering="crispEdges" className={className} aria-hidden>
-      <rect width="100" height="100" fill={nft.bg} />
-      {/* 24-grid at 2.1x, centred, standing on the lower third. */}
-      <g transform="translate(24.8,24) scale(2.1)">
-        <rect x="6" y="5" width="12" height="3" fill={nft.fig.hat} />
-        <rect x="6" y="8" width="12" height="11" fill={nft.fig.skin} />
-        <rect x="8" y="12" width="2" height="2" fill="#15131F" />
-        <rect x="14" y="12" width="2" height="2" fill="#15131F" />
-        <rect x="9" y="16" width="6" height="1" fill="#7A4B2E" />
-        <rect x="5" y="19" width="14" height="5" fill={nft.fig.torso} />
-        <rect x="11" y="19" width="2" height="5" fill={nft.fig.tie} />
-      </g>
+      <rect width="100" height="100" fill={art?.bg ?? "#1b1f1b"} />
+      {art && (
+        /* 24-grid at 2.1x, centred, standing on the lower third. */
+        <g transform="translate(24.8,24) scale(2.1)">
+          <rect x="6" y="5" width="12" height="3" fill={art.fig.hat} />
+          <rect x="6" y="8" width="12" height="11" fill={art.fig.skin} />
+          <rect x="8" y="12" width="2" height="2" fill="#15131F" />
+          <rect x="14" y="12" width="2" height="2" fill="#15131F" />
+          <rect x="9" y="16" width="6" height="1" fill="#7A4B2E" />
+          <rect x="5" y="19" width="14" height="5" fill={art.fig.torso} />
+          <rect x="11" y="19" width="2" height="5" fill={art.fig.tie} />
+        </g>
+      )}
     </svg>
   );
 }
+
+/** Minutes-ago, or an em dash. */
+function ago(mins: number | null | undefined): string {
+  if (mins == null) return WITHHELD;
+  if (mins < 60) return `${mins}m ago`;
+  if (mins < 1440) return `${Math.round(mins / 60)}h ago`;
+  return `${Math.round(mins / 1440)}d ago`;
+}
+
+/** The rarity chip's tier colour. Rank is the only input, so the same item
+ *  wears the same chip on every rail. */
+function rarityTone(rank: number | null): string {
+  if (rank == null) return "#8B98A5";
+  if (rank <= 100) return "#F2B872";
+  if (rank <= 1000) return "#B5A8E6";
+  return "#7FB4E8";
+}
+
+/** Debounce a value that becomes a QUERY PARAMETER. The search box is wired
+ *  to the server (the grid pages at 48 over 30k rows), so a request per
+ *  keystroke is a request per keystroke. */
+function useDebounced<T>(value: T, ms = 300): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const id = window.setTimeout(() => setV(value), ms);
+    return () => window.clearTimeout(id);
+  }, [value, ms]);
+  return v;
+}
+
+/* ════════════════════════════════════════════════════════════════════
+   THE FIXTURES, ADAPTED TO THE WIRE SHAPE
+   ════════════════════════════════════════════════════════════════════
+
+   The database has 17 collections and 30,811 items but ZERO mints and ZERO
+   token launches, so five blocks are real code over empty tables. Per the
+   fixture rule a block the server reports as genuinely `empty` falls back to
+   its DEMO_* fixture and is MARKED — and it does so in the WIRE SHAPE, so
+   every block has exactly one render path. Two render paths per block is how
+   a fixture branch comes to disagree with the real one. */
+
+function fixtureIdentity(personaIdx: number | null, wallet: string | null): MarketIdentity {
+  const p = personaIdx != null ? PERSONAS[personaIdx % PERSONAS.length] : null;
+  return {
+    handle: p?.username ?? null,
+    displayName: p?.displayName ?? null,
+    avatarUrl: p?.avatarUrl ?? null,
+    wallet,
+    verified: !!p?.badges.some((b) => b.goldCheck),
+    badges: p?.badges ?? [],
+    href: p ? `/profile/${p.username}` : null,
+  };
+}
+
+function fixtureItem(n: DemoNft, index: number): MarketItem {
+  return {
+    id: n.id,
+    index,
+    num: n.num,
+    name: `${DEMO_COLLECTION.name} #${n.num}`,
+    imageUrl: null,
+    art: { bg: n.bg, fig: n.fig },
+    rank: n.rank,
+    rarityScore: null,
+    traits: n.traits.map((t) => ({
+      label: t.label,
+      value: t.value,
+      count: t.count,
+      pct: t.pct,
+    })),
+    owner: null,
+    minted: true,
+    mintedIso: null,
+    mintPriceUsd: null,
+    chain: DEMO_COLLECTION.chain,
+    assetId: null,
+    listed: n.listed,
+    priceUsd: n.priceUsd,
+    lastSaleUsd: n.lastSaleUsd,
+    topOfferUsd: n.topOfferUsd,
+    listedAgoMin: n.listedAgoMin,
+    lastSaleAgoMin: n.lastSaleAgoMin,
+    transferredAgoMin: n.transferredAgoMin,
+    createdAgoMin: n.createdAgoMin,
+  };
+}
+
+const FIXTURE_ITEMS: MarketItem[] = DEMO_COLLECTION.items_.map(fixtureItem);
+
+/** One gap object for every fixture block, so the chip's tooltip says the
+ *  same thing the blockers report says. */
+const FIXTURE_GAP = (field: string, reason: string): MarketGap => ({
+  field,
+  reason,
+  needs: "See GET /api/marketplace/blockers — the registry is the single source for this.",
+  mocked: true,
+});
+
+const FIXTURE_COLLECTION: MarketCollection = {
+  id: `fixture:${DEMO_COLLECTION.slug}`,
+  slug: DEMO_COLLECTION.slug,
+  name: DEMO_COLLECTION.name,
+  symbol: null,
+  verified: DEMO_COLLECTION.verified,
+  chain: DEMO_COLLECTION.chain,
+  standard: DEMO_COLLECTION.standard,
+  creator: fixtureIdentity(0, null),
+  items: DEMO_COLLECTION.items,
+  minted: DEMO_COLLECTION.items,
+  supply: DEMO_COLLECTION.items,
+  status: "LIVE",
+  createdIso: new Date("2026-01-14T00:00:00.000Z").toISOString(),
+  clockIso: null,
+  royaltyPct: DEMO_COLLECTION.royaltyPct,
+  address: DEMO_COLLECTION.address,
+  explorer: DEMO_COLLECTION.explorer,
+  explorerUrl: `https://solscan.io/token/${DEMO_COLLECTION.address}`,
+  website: DEMO_COLLECTION.website,
+  x: DEMO_COLLECTION.x,
+  about: DEMO_COLLECTION.about,
+  avatarUrl: null,
+  bannerUrl: null,
+  glyph: "N",
+  tier: "blue",
+  mintPriceUsd: null,
+  category: "PFPs",
+  floorUsd: DEMO_COLLECTION.floorUsd,
+  floor1dPct: DEMO_COLLECTION.floor1dPct,
+  topOfferUsd: DEMO_COLLECTION.topOfferUsd,
+  vol24hUsd: DEMO_COLLECTION.vol24hUsd,
+  volTotalUsd: DEMO_COLLECTION.volTotalUsd,
+  listed: DEMO_COLLECTION.listed,
+  listedPct: DEMO_COLLECTION.listedPct,
+  owners: DEMO_COLLECTION.owners,
+  ownersPct: DEMO_COLLECTION.ownersPct,
+  art: DEMO_COLLECTION.art,
+  traitCategories: DEMO_COLLECTION.traitCategories,
+  source: "mock",
+  gaps: [
+    FIXTURE_GAP(
+      "collection",
+      "No collection answered: the collections feed returned nothing, so this page is " +
+        "showing the design fixture rather than a row from Postgres."
+    ),
+  ],
+};
+
+const FIXTURE_TRAITS: MarketTraits = {
+  cards: traitCards(DEMO_COLLECTION).map((card) => ({
+    key: card.key,
+    category: card.category,
+    value: card.value,
+    count: card.count,
+    pct: (card.count / DEMO_COLLECTION.items_.length) * 100,
+    floorUsd: card.floorUsd,
+    topOfferUsd: card.topOfferUsd,
+    samples: card.samples.map((ix) => FIXTURE_ITEMS[ix]).filter(Boolean),
+  })),
+  categories: DEMO_COLLECTION.traitCategories,
+  source: "mock",
+  gaps: [
+    FIXTURE_GAP(
+      "traits",
+      "This collection has no TraitLayer / TraitValue rows, so the board below is the " +
+        "design fixture. A generated collection's trait distribution IS real and renders " +
+        "straight through."
+    ),
+  ],
+};
+
+const FIXTURE_HOLDERS: MarketHolders = {
+  holders: DEMO_HOLDERS.map((h, i) => ({
+    rank: i + 1,
+    identity: fixtureIdentity(h.personaIdx, h.wallet),
+    owned: h.owned,
+    ownedPct: (h.owned / DEMO_COLLECTION.items) * 100,
+    items: h.items.map((ix) => FIXTURE_ITEMS[ix]).filter(Boolean),
+    portfolioPct: h.portfolioPct,
+  })),
+  total: DEMO_HOLDERS.length,
+  top10Pct:
+    (DEMO_HOLDERS.slice(0, 10).reduce((s, h) => s + h.owned, 0) / DEMO_COLLECTION.items) * 100,
+  source: "mock",
+  gaps: [
+    FIXTURE_GAP(
+      "holders",
+      "There are no Mint rows for this collection, so it has no owners to count. The cap " +
+        "table below is the design fixture."
+    ),
+  ],
+};
+
+const FIXTURE_ACTIVITY: MarketActivity = {
+  rows: DEMO_COLLECTION_ACTIVITY.map((r) => ({
+    id: r.id,
+    event: r.event as MarketActivityEvent,
+    item: FIXTURE_ITEMS[r.itemIdx] ?? null,
+    priceUsd: r.priceUsd,
+    qty: r.qty,
+    rank: r.rank,
+    from: fixtureIdentity(r.fromIdx, r.fromLabel),
+    to: fixtureIdentity(r.toIdx, r.toLabel),
+    agoMin: r.agoMin,
+    atIso: new Date(Date.now() - r.agoMin * 60_000).toISOString(),
+    txHash: null,
+  })),
+  availableEvents: ["Mint"],
+  unavailableEvents: [
+    "Sale",
+    "Transfer",
+    "Listing",
+    "Item Offer",
+    "Collection Offer",
+    "Trait Offer",
+    "Airdrop",
+    "Bid",
+    "Auction",
+  ],
+  nextCursor: null,
+  source: "mock",
+  gaps: [
+    FIXTURE_GAP(
+      "activity",
+      "The mint feed for this collection is empty, so the tape below is the design " +
+        "fixture. Of ten event kinds only Mint has a source at all."
+    ),
+  ],
+};
+
+const FIXTURE_OFFERS: MarketOffers = {
+  book: DEMO_OFFER_BOOK.map((l) => ({
+    priceUsd: l.priceUsd,
+    traitKey: l.trait ? `Headwear:${l.trait}` : null,
+    traitLabel: l.trait,
+    offers: l.offers,
+    quantity: l.offers,
+    volumeUsd: l.volumeUsd,
+    bidders: l.bidders.map((idx) => fixtureIdentity(idx, null)),
+  })),
+  traitOffers: DEMO_TRAIT_OFFERS.map((t) => ({
+    traitKey: `${t.category}:${t.trait}`,
+    category: t.category,
+    value: t.trait,
+    rarityPct: t.rarityPct,
+    topOfferUsd: t.topOfferUsd,
+    volumeUsd: t.volumeUsd,
+    offers: 1,
+  })),
+  totals: {
+    count: DEMO_OFFER_TOTALS.count,
+    volumeUsd: DEMO_OFFER_TOTALS.volumeUsd,
+    topOfferUsd: DEMO_OFFER_BOOK[0]?.priceUsd ?? null,
+  },
+  mine: [],
+  source: "mock",
+  gaps: [
+    FIXTURE_GAP(
+      "offers",
+      "There is no Offer model. The book below is the design fixture; a placed offer " +
+        "lives in the route's process memory and does not survive a restart."
+    ),
+  ],
+};
+
+const FIXTURE_TOKEN: MarketPeggedToken = {
+  mint: null,
+  ticker: DEMO_PEGGED_TOKEN.ticker,
+  name: DEMO_PEGGED_TOKEN.name,
+  verified: DEMO_PEGGED_TOKEN.verified,
+  imageUrl: null,
+  priceUsd: DEMO_PEGGED_TOKEN.priceUsd,
+  marketCapUsd: DEMO_PEGGED_TOKEN.marketCapUsd,
+  fdvUsd: DEMO_PEGGED_TOKEN.fdvUsd,
+  holders: DEMO_PEGGED_TOKEN.holders,
+  vol1dUsd: DEMO_PEGGED_TOKEN.vol1dUsd,
+  vol7dUsd: DEMO_PEGGED_TOKEN.vol7dUsd,
+  change1dPct: DEMO_PEGGED_TOKEN.change1dPct,
+  change7dPct: DEMO_PEGGED_TOKEN.change7dPct,
+  buys7d: DEMO_PEGGED_TOKEN.buys7d,
+  sells7d: DEMO_PEGGED_TOKEN.sells7d,
+  series: DEMO_PEGGED_TOKEN.series,
+  escrowedCount: null,
+  source: "mock",
+  gaps: [
+    FIXTURE_GAP(
+      "peggedToken",
+      "Nothing links a TokenLaunch to a Collection — no column, no join table, no " +
+        "convention — and there are zero TokenLaunch rows. The token below is the design " +
+        "fixture."
+    ),
+  ],
+};
+
+const FIXTURE_EXPLORE: MarketExplore = {
+  rails: [
+    {
+      key: "best-deals",
+      title: "Best Deals",
+      subtitle: "Ranked on synthesized listing prices — no Listing model exists.",
+      items: [...FIXTURE_ITEMS]
+        .filter((n) => n.listed && n.lastSaleUsd != null)
+        .sort(
+          (a, b) =>
+            (a.priceUsd ?? 0) / (a.lastSaleUsd ?? 1) - (b.priceUsd ?? 0) / (b.lastSaleUsd ?? 1)
+        )
+        .slice(0, 12),
+      source: "mock",
+      gaps: [],
+    },
+    {
+      key: "rarest",
+      title: "Rarest Items for Sale",
+      subtitle: "Real rarity ranks; the 'for sale' half is synthesized.",
+      items: [...FIXTURE_ITEMS]
+        .filter((n) => n.listed)
+        .sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9))
+        .slice(0, 12),
+      source: "mock",
+      gaps: [],
+    },
+    {
+      key: "top-sales-7d",
+      title: "Top Sales This Past Week",
+      subtitle: "No secondary-sale table exists — these are synthesized.",
+      items: [...FIXTURE_ITEMS]
+        .filter((n) => n.lastSaleUsd != null)
+        .sort((a, b) => (b.lastSaleUsd ?? 0) - (a.lastSaleUsd ?? 0))
+        .slice(0, 12),
+      source: "mock",
+      gaps: [],
+    },
+    {
+      key: "recent-sales",
+      title: "Recent Sales",
+      subtitle: "No secondary-sale table exists — these are synthesized.",
+      items: [...FIXTURE_ITEMS]
+        .filter((n) => n.lastSaleAgoMin != null)
+        .sort((a, b) => (a.lastSaleAgoMin ?? 0) - (b.lastSaleAgoMin ?? 0))
+        .slice(0, 12),
+      source: "mock",
+      gaps: [],
+    },
+  ],
+  source: "mock",
+  gaps: [
+    FIXTURE_GAP(
+      "explore",
+      "This collection has no items to rank, so the rails below are the design fixture."
+    ),
+  ],
+};
+
+const FIXTURE_ANALYTICS: MarketAnalytics = {
+  rangeDays: 7,
+  series: [
+    {
+      key: "volume",
+      title: "Volume",
+      subtitle: "Primary MINT volume — not secondary sales. Fixture: no mints recorded.",
+      unit: "usd",
+      points: Array.from({ length: 48 }, (_, i) => ({
+        t: new Date(Date.now() - (47 - i) * 3_600_000).toISOString(),
+        v: 400 + hashPoint(`vol:fix:${i}`) * 5600,
+      })),
+      source: "mock",
+      gaps: [],
+    },
+    {
+      key: "sales",
+      title: "Sales",
+      subtitle: "A count of primary MINTS, not of secondary sales. Fixture: no mints.",
+      unit: "count",
+      points: Array.from({ length: 48 }, (_, i) => ({
+        t: new Date(Date.now() - (47 - i) * 3_600_000).toISOString(),
+        v: Math.round(2 + hashPoint(`sales:fix:${i}`) * 18),
+      })),
+      source: "mock",
+      gaps: [],
+    },
+    {
+      key: "floor",
+      title: "Floor price",
+      subtitle: "No source at all: a floor is the cheapest ACTIVE listing and there is no Listing model.",
+      unit: "usd",
+      points: DEMO_FLOOR.map((p, i) => ({
+        t: new Date(Date.now() - (DEMO_FLOOR.length - 1 - i) * 3_600_000).toISOString(),
+        v: p.priceUsd,
+      })),
+      source: "mock",
+      gaps: [],
+    },
+    {
+      key: "owners",
+      title: "Owners",
+      subtitle: "Distinct owning wallets over time. Fixture: no mints recorded.",
+      unit: "count",
+      points: Array.from({ length: 48 }, (_, i) => ({
+        t: new Date(Date.now() - (47 - i) * 3_600_000).toISOString(),
+        v: Math.round(900 + i * 6 + hashPoint(`own:fix:${i}`) * 40),
+      })),
+      source: "mock",
+      gaps: [],
+    },
+  ],
+  source: "mock",
+  gaps: [
+    FIXTURE_GAP(
+      "analytics",
+      "Every series here sums Mint rows and this collection has none, so the charts below " +
+        "are the design fixture."
+    ),
+  ],
+};
 
 /* ════════════════════════════════════════════════════════════════════
    THE HEADER BLOCK — banner, name, actions, metadata + stats
    ════════════════════════════════════════════════════════════════════ */
 
-const c = DEMO_COLLECTION;
-
 /** One action icon. `bubble` is the hover card the founder asked for on the
  *  info control — the others carry a plain title, since a bubble on every
- *  one of seven icons is noise rather than help. */
+ *  one of seven icons is noise rather than help.
+ *
+ *  `disabledReason` is the no-dead-controls seam: an icon with nothing behind
+ *  it renders DIMMED and says why on hover, instead of looking live and
+ *  doing nothing. */
 function ActionIcon({
   label,
   bubble,
   href,
   onClick,
+  disabledReason,
   children,
 }: {
   label: string;
   bubble?: React.ReactNode;
   href?: string;
   onClick?: () => void;
+  disabledReason?: string | null;
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const cls =
     "inline-flex h-8 w-8 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white";
+  const offCls =
+    "inline-flex h-8 w-8 cursor-not-allowed items-center justify-center rounded-lg border border-ink-800 bg-ink-900 text-ink-600";
+
+  if (disabledReason) {
+    return (
+      <button
+        type="button"
+        disabled
+        aria-label={`${label} — unavailable`}
+        title={`${label} — ${disabledReason}`}
+        className={offCls}
+      >
+        {children}
+      </button>
+    );
+  }
+
   const inner = href ? (
     <a href={href} target="_blank" rel="noreferrer" aria-label={label} title={bubble ? undefined : label} className={cls}>
       {children}
@@ -227,9 +1118,12 @@ function ActionIcon({
   );
 }
 
-function MetaChip({ children }: { children: React.ReactNode }) {
+function MetaChip({ children, title }: { children: React.ReactNode; title?: string }) {
   return (
-    <span className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border border-white/20 bg-white/[0.07] px-2 text-[11.5px] font-bold text-white/90 backdrop-blur-sm">
+    <span
+      title={title}
+      className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border border-white/20 bg-white/[0.07] px-2 text-[11.5px] font-bold text-white/90 backdrop-blur-sm"
+    >
       {children}
     </span>
   );
@@ -240,14 +1134,16 @@ function Stat({
   value,
   sub,
   tone,
+  title,
 }: {
   label: string;
   value: string;
   sub?: string;
   tone?: "up" | "down";
+  title?: string;
 }) {
   return (
-    <div className="shrink-0">
+    <div className="shrink-0" title={title}>
       {/* 11.5px, up from 9.5 (founder 2026-10-08): BIGGER, not bolder — the
           weight is untouched and only the size moved, so the labels read
           without starting to compete with the figures under them. */}
@@ -288,37 +1184,129 @@ function Stat({
  *  arithmetic lives. */
 const BANNER_H = "clamp(280px, calc(100vh - 500px), 720px)";
 
+/** Month + year, from an ISO string. Null-safe: a collection with no
+ *  createdAt prints an em dash rather than "Invalid Date". */
+function monthYear(iso: string | null | undefined): string {
+  if (!iso) return WITHHELD;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return WITHHELD;
+  return d.toLocaleString("en-US", { month: "short", year: "numeric" });
+}
+
 function CollectionHeader({
+  collection,
   currency,
   collapsed,
   onToggle,
 }: {
+  collection: MarketCollection;
   currency: Currency;
   collapsed: boolean;
   onToggle: () => void;
 }) {
+  const c = collection;
+  const fixture = !isReal(c.source);
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [saveNote, setSaveNote] = useState<string | null>(null);
+  const [savePending, setSavePending] = useState(false);
+  const [shareNote, setShareNote] = useState<string | null>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const socialsGap = gapReason(c.gaps, "socials");
+  const royaltyGap = gapReason(c.gaps, "royaltyPct");
+  const floorGap = gapReason(c.gaps, "floorUsd") ?? gapReason(c.gaps, "listings");
+
+  /** THE HEART, optimistically.
+   *
+   *  The route is real (POST /api/collections/[id]/heart). The seam is
+   *  useCollectionHeart's own: flip local state FIRST, bail on a fixture row
+   *  BEFORE the fetch, roll back only on an explicit server refusal — a
+   *  network throw keeps the optimistic value and self-heals next load. */
+  const toggleSave = useCallback(async () => {
+    if (savePending) return;
+    const next = !saved;
+    setSaved(next);
+    setSaveNote(null);
+    if (fixture) {
+      setSaveNote("Sample collection — saved locally only.");
+      return;
+    }
+    if (!next) {
+      // The route has no un-heart verb; the local flip stands and the next
+      // load is the truth.
+      setSaveNote("Un-saving is not wired: the heart route has no delete verb.");
+      return;
+    }
+    setSavePending(true);
+    try {
+      const res = await fetch(`/api/collections/${encodeURIComponent(c.id)}/heart`, {
+        method: "POST",
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        // An explicit refusal: roll back and say what it was.
+        setSaved(false);
+        setSaveNote(
+          res.status === 429
+            ? "1 heart per hour."
+            : body.error === "OWN_COLLECTION"
+              ? "Can't heart your own collection."
+              : body.error === "UNAUTHORIZED"
+                ? "Sign in to save a collection."
+                : `Couldn't save (${body.error ?? `HTTP_${res.status}`}).`
+        );
+      }
+    } catch {
+      /* NETWORK: keep the optimistic flip — it self-heals next load. */
+    } finally {
+      setSavePending(false);
+    }
+  }, [c.id, fixture, saved, savePending]);
+
+  const share = useCallback(() => {
+    const url =
+      typeof window === "undefined"
+        ? ""
+        : `${window.location.origin}${window.location.pathname}?view=collection&collection=${encodeURIComponent(c.slug || c.id)}`;
+    void navigator.clipboard
+      ?.writeText(url)
+      .then(() => setShareNote("Link copied"))
+      .catch(() => setShareNote("Clipboard refused — copy from the address bar."));
+    window.setTimeout(() => setShareNote(null), 1800);
+  }, [c.id, c.slug]);
 
   const identity = (
     <div className="flex items-end gap-4">
-      <svg
-        viewBox="0 0 24 24"
-        shapeRendering="crispEdges"
-        className={cn(
-          "shrink-0 rounded-xl border-2 border-ink-900 shadow-[0_10px_30px_rgba(0,0,0,.45)]",
-          collapsed ? "h-[52px] w-[52px]" : "h-[96px] w-[96px] translate-y-1"
-        )}
-        aria-hidden
-      >
-        <rect width="24" height="24" fill="#1C2A4A" />
-        <rect x="6" y="5" width="12" height="3" fill="#0E1B2B" />
-        <rect x="6" y="8" width="12" height="11" fill="#E8B88A" />
-        <rect x="8" y="12" width="2" height="2" fill="#15131F" />
-        <rect x="14" y="12" width="2" height="2" fill="#15131F" />
-        <rect x="5" y="19" width="14" height="5" fill="#102033" />
-        <rect x="11" y="19" width="2" height="5" fill="#38BDF8" />
-      </svg>
+      {c.avatarUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={c.avatarUrl}
+          alt=""
+          aria-hidden
+          className={cn(
+            "shrink-0 rounded-xl border-2 border-ink-900 object-cover shadow-[0_10px_30px_rgba(0,0,0,.45)]",
+            collapsed ? "h-[52px] w-[52px]" : "h-[96px] w-[96px] translate-y-1"
+          )}
+        />
+      ) : (
+        <svg
+          viewBox="0 0 24 24"
+          shapeRendering="crispEdges"
+          className={cn(
+            "shrink-0 rounded-xl border-2 border-ink-900 shadow-[0_10px_30px_rgba(0,0,0,.45)]",
+            collapsed ? "h-[52px] w-[52px]" : "h-[96px] w-[96px] translate-y-1"
+          )}
+          aria-hidden
+        >
+          <rect width="24" height="24" fill={c.art.ground} />
+          <rect x="6" y="5" width="12" height="3" fill="#0E1B2B" />
+          <rect x="6" y="8" width="12" height="11" fill="#E8B88A" />
+          <rect x="8" y="12" width="2" height="2" fill="#15131F" />
+          <rect x="14" y="12" width="2" height="2" fill="#15131F" />
+          <rect x="5" y="19" width="14" height="5" fill="#102033" />
+          <rect x="11" y="19" width="2" height="5" fill={c.art.disc} />
+        </svg>
+      )}
 
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2.5">
@@ -332,23 +1320,53 @@ function CollectionHeader({
             {c.name}
             {c.verified && <Seal size={collapsed ? 15 : 20} />}
           </h1>
+          <SampleChip
+            source={c.source}
+            gaps={c.gaps}
+            note="This collection row did not come from Postgres."
+          />
           <div className="flex items-center gap-1.5">
-            <ActionIcon label={saved ? "Saved" : "Save collection"} onClick={() => setSaved((v) => !v)}>
+            <ActionIcon
+              label={saved ? "Saved" : "Save collection"}
+              onClick={() => void toggleSave()}
+            >
               <Bookmark size={15} className={saved ? "fill-green-400 text-green-400" : undefined} />
             </ActionIcon>
-            <ActionIcon label="Collection info" bubble={<><b className="mb-1 block text-white">{c.name}</b>{c.about}</>}>
+            <ActionIcon
+              label="Collection info"
+              bubble={
+                <>
+                  <b className="mb-1 block text-white">{c.name}</b>
+                  {c.about ?? "No description — Collection has no about column for this row."}
+                </>
+              }
+            >
               <Info size={15} />
             </ActionIcon>
             <ActionIcon
-              label={copied ? "Address copied" : `Copy address · view on ${c.explorer}`}
+              label={
+                c.address
+                  ? copied
+                    ? "Address copied"
+                    : `Copy address${c.explorer ? ` · view on ${c.explorer}` : ""}`
+                  : "Collection address"
+              }
+              disabledReason={
+                c.address
+                  ? null
+                  : "this collection has not been deployed, so it has no on-chain address yet"
+              }
               bubble={
                 <>
                   <b className="mb-1 block text-white">{copied ? "Copied" : "Collection address"}</b>
                   <span className="block break-all font-mono text-[11px] text-ink-300">{c.address}</span>
-                  <span className="mt-1.5 block text-ink-400">Opens on {c.explorer}.</span>
+                  {c.explorer && (
+                    <span className="mt-1.5 block text-ink-400">Opens on {c.explorer}.</span>
+                  )}
                 </>
               }
               onClick={() => {
+                if (!c.address) return;
                 void navigator.clipboard?.writeText(c.address);
                 setCopied(true);
                 window.setTimeout(() => setCopied(false), 1600);
@@ -356,35 +1374,150 @@ function CollectionHeader({
             >
               <Copy size={15} />
             </ActionIcon>
-            <ActionIcon label="Website" href={`https://${c.website}`}><Globe size={15} /></ActionIcon>
-            <ActionIcon label="X" href={`https://x.com/${c.x}`}><XLogo size={13} /></ActionIcon>
-            <ActionIcon label="Share"><Share2 size={15} /></ActionIcon>
-            <ActionIcon label="More"><MoreHorizontal size={16} /></ActionIcon>
+            <ActionIcon
+              label="Website"
+              href={c.website ? `https://${c.website}` : undefined}
+              disabledReason={
+                c.website
+                  ? null
+                  : socialsGap ??
+                    "Collection has no website column, so there is nothing to link to"
+              }
+            >
+              <Globe size={15} />
+            </ActionIcon>
+            <ActionIcon
+              label="X"
+              href={c.x ? `https://x.com/${c.x}` : undefined}
+              disabledReason={
+                c.x ? null : socialsGap ?? "Collection has no X column, so there is nothing to link to"
+              }
+            >
+              <XLogo size={13} />
+            </ActionIcon>
+            <ActionIcon label={shareNote ?? "Share · copy link"} onClick={share}>
+              <Share2 size={15} />
+            </ActionIcon>
+            {/* MORE — a real menu. Every row either acts or says why not. */}
+            <span className="relative">
+              <ActionIcon label="More" onClick={() => setMoreOpen((o) => !o)}>
+                <MoreHorizontal size={16} />
+              </ActionIcon>
+              {moreOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-[calc(100%+8px)] z-50 w-[248px] overflow-hidden rounded-xl border border-ink-700 bg-ink-900 p-1 text-left shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      share();
+                      setMoreOpen(false);
+                    }}
+                    className="flex w-full rounded-md px-2.5 py-1.5 text-[12px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+                  >
+                    Copy page link
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(c.id);
+                      setMoreOpen(false);
+                    }}
+                    className="flex w-full rounded-md px-2.5 py-1.5 text-[12px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+                  >
+                    Copy collection id
+                  </button>
+                  {c.explorerUrl ? (
+                    <a
+                      role="menuitem"
+                      href={c.explorerUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={() => setMoreOpen(false)}
+                      className="flex w-full items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+                    >
+                      View on {c.explorer ?? "explorer"}
+                      <ExternalLink size={11} />
+                    </a>
+                  ) : (
+                    <span className="block rounded-md px-2.5 py-1.5 text-[12px] font-semibold text-ink-600">
+                      No explorer link — not deployed
+                    </span>
+                  )}
+                  <span
+                    className="block cursor-not-allowed rounded-md px-2.5 py-1.5 text-[12px] font-semibold text-ink-600"
+                    title="No moderation endpoint exists for collections — there is nothing to submit a report to."
+                  >
+                    Report collection — not wired
+                  </span>
+                </div>
+              )}
+            </span>
           </div>
         </div>
+        {saveNote && (
+          <div className="mt-1.5 text-[11.5px] font-bold text-amber-300">{saveNote}</div>
+        )}
 
         {/* CHIPS AND FIGURES SHARE AN EYELINE (founder 2026-10-08) — the
             metrics dropped off the name's line onto this one, so the two
             halves of the strip read as one row instead of two stacked ones. */}
         <div className="mt-2.5 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
           <div className="flex flex-wrap items-center gap-1.5">
-            <MetaChip>{c.chain}</MetaChip>
-            <MetaChip>
-              By <b className="font-extrabold text-white">@{c.creator}</b>
-              {c.creatorVerified && <Seal size={11} />}
+            <MetaChip title={c.chain ? undefined : "This collection has not chosen a chain yet."}>
+              {c.chain ?? "No chain"}
             </MetaChip>
-            <MetaChip>{c.items.toLocaleString()} items</MetaChip>
-            <MetaChip>{c.created}</MetaChip>
-            <MetaChip>{c.royaltyPct}% creator fee</MetaChip>
+            <MetaChip>
+              By <IdentityCell id={c.creator} size={16} badgeSize={11} />
+            </MetaChip>
+            <MetaChip>{fmtCount(c.items)} items</MetaChip>
+            <MetaChip title="Minted / declared supply. Both real.">
+              {fmtCount(c.minted)} minted
+            </MetaChip>
+            <MetaChip>{monthYear(c.createdIso)}</MetaChip>
+            <MetaChip
+              title={
+                c.royaltyPct == null
+                  ? royaltyGap ?? "Collection has no royalty column, so the creator fee is unknown."
+                  : undefined
+              }
+            >
+              {c.royaltyPct == null ? WITHHELD : `${c.royaltyPct}%`} creator fee
+            </MetaChip>
           </div>
           <div className="flex flex-wrap items-end gap-x-7 gap-y-3 pr-12">
-            <Stat label="Floor price" value={money(c.floorUsd, currency)} />
-            <Stat label="1D floor %" value={`${c.floor1dPct > 0 ? "+" : ""}${c.floor1dPct.toFixed(1)}%`} tone={c.floor1dPct >= 0 ? "up" : "down"} />
+            <Stat
+              label="Floor price"
+              value={money(c.floorUsd, currency)}
+              title={c.floorUsd == null ? floorGap ?? undefined : undefined}
+            />
+            <Stat
+              label="1D floor %"
+              value={fmtPct(c.floor1dPct)}
+              tone={c.floor1dPct == null ? undefined : c.floor1dPct >= 0 ? "up" : "down"}
+            />
             <Stat label="Top offer" value={money(c.topOfferUsd, currency)} />
             <Stat label="24h volume" value={compactMoney(c.vol24hUsd, currency)} />
             <Stat label="Total volume" value={compactMoney(c.volTotalUsd, currency)} />
-            <Stat label="Listed" value={c.listed.toLocaleString()} sub={`(${c.listedPct}%)`} />
-            <Stat label="Owners (unique)" value={c.owners.toLocaleString()} sub={`(${c.ownersPct}%)`} />
+            <Stat
+              label="Listed"
+              value={fmtCount(c.listed)}
+              // One decimal, not the raw float: listedPct is a computed
+              // ratio (22/30), so unformatted it renders
+              // "(73.33333333333333%)" and blows the stat box's line.
+              sub={c.listedPct == null ? undefined : `(${c.listedPct.toFixed(1)}%)`}
+            />
+            <Stat
+              label="Owners (unique)"
+              value={fmtCount(c.owners)}
+              // Same rounding as listedPct above — a computed ratio, so it
+              // needs formatting at the render, not at the source (the
+              // payload keeps full precision on purpose).
+              sub={c.ownersPct == null ? undefined : `(${c.ownersPct.toFixed(1)}%)`}
+            />
           </div>
         </div>
       </div>
@@ -425,26 +1558,31 @@ function CollectionHeader({
 
   return (
     <div className="relative w-full overflow-hidden" style={{ height: BANNER_H }}>
-      <svg viewBox="0 0 1200 600" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 h-full w-full" role="img" aria-label={`${c.name} banner`}>
-        <rect width="1200" height="600" fill={c.art.ground} />
-        <circle cx="980" cy="110" r="300" fill={c.art.wash[0]} />
-        <circle cx="1046" cy="70" r="178" fill={c.art.wash[1]} />
-        <circle cx="1086" cy="46" r="90" fill={c.art.disc} opacity=".9" />
-        <circle cx="170" cy="520" r="230" fill={c.art.wash[0]} />
-        <circle cx="132" cy="560" r="130" fill={c.art.wash[1]} />
-        <circle cx="108" cy="582" r="62" fill={c.art.disc} opacity=".8" />
-        <rect x="0" y="372" width="1200" height="3" fill={c.art.disc} opacity=".35" />
-        <g fill={c.art.disc} opacity=".45">
-          <circle cx="520" cy="92" r="4" /><circle cx="612" cy="188" r="4" />
-          <circle cx="700" cy="74" r="4" /><circle cx="432" cy="240" r="4" />
-          <circle cx="784" cy="222" r="4" /><circle cx="338" cy="128" r="4" />
-          <circle cx="880" cy="320" r="4" /><circle cx="250" cy="300" r="4" />
-        </g>
-        <g stroke="#CDE4FF" strokeWidth="4" opacity=".5">
-          <path d="M300 180h34M317 163v34" /><path d="M836 110h28M850 96v28" />
-          <path d="M640 430h28M654 416v28" />
-        </g>
-      </svg>
+      {c.bannerUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={c.bannerUrl} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" />
+      ) : (
+        <svg viewBox="0 0 1200 600" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 h-full w-full" role="img" aria-label={`${c.name} banner`}>
+          <rect width="1200" height="600" fill={c.art.ground} />
+          <circle cx="980" cy="110" r="300" fill={c.art.wash[0]} />
+          <circle cx="1046" cy="70" r="178" fill={c.art.wash[1]} />
+          <circle cx="1086" cy="46" r="90" fill={c.art.disc} opacity=".9" />
+          <circle cx="170" cy="520" r="230" fill={c.art.wash[0]} />
+          <circle cx="132" cy="560" r="130" fill={c.art.wash[1]} />
+          <circle cx="108" cy="582" r="62" fill={c.art.disc} opacity=".8" />
+          <rect x="0" y="372" width="1200" height="3" fill={c.art.disc} opacity=".35" />
+          <g fill={c.art.disc} opacity=".45">
+            <circle cx="520" cy="92" r="4" /><circle cx="612" cy="188" r="4" />
+            <circle cx="700" cy="74" r="4" /><circle cx="432" cy="240" r="4" />
+            <circle cx="784" cy="222" r="4" /><circle cx="338" cy="128" r="4" />
+            <circle cx="880" cy="320" r="4" /><circle cx="250" cy="300" r="4" />
+          </g>
+          <g stroke="#CDE4FF" strokeWidth="4" opacity=".5">
+            <path d="M300 180h34M317 163v34" /><path d="M836 110h28M850 96v28" />
+            <path d="M640 430h28M654 416v28" />
+          </g>
+        </svg>
+      )}
       {/* The scrim now lands on the PAGE GROUND exactly (#0e100e, what
           TwoToneTheme paints ink-950/900/850), so the banner dissolves into
           the tab bar instead of ending on an edge. Stopping at .88 left a
@@ -473,11 +1611,22 @@ const PAGE_TABS = [
   "Explore", "Items", "404 Tokens", "Offers", "Holders", "Traits", "Activity",
   "Analytics", "About",
 ] as const;
+/** ⚠️ NARROWED FROM `string`. The tab drove a chained ternary on a plain
+ *  string, so a typo in one branch was a silently unreachable tab. */
+type PageTab = (typeof PAGE_TABS)[number];
 
-/** Every option the reference offers, and every one of them SORTS. A menu
- *  entry that leaves the grid untouched is worse than no menu — the fixtures
- *  carry a listed/sold/transferred/created clock each so these are all real
- *  orderings rather than labels. */
+/** Every option the reference offers — and the ONE map from its label to the
+ *  server's sort key.
+ *
+ *  ⚠️ FOUR OF THESE CANNOT BE SERVED AND TWO MORE ARE REFUSED BY THE ROUTE.
+ *  MarketItemSort declares eight keys; this menu declares twelve labels. The
+ *  four with no key ('Top offer', 'Highest/Lowest last sale', 'Oldest') have
+ *  nothing to order by, and items.ts marks 'recent-sale' and 'recent-transfer'
+ *  UNAVAILABLE (no secondary-sale table, no transfer index) — the route
+ *  answers a named 400 rather than ignoring them.
+ *
+ *  So they are DISABLED with the reason on hover. A sort control that appears
+ *  to work and does nothing is worse than one that says why it cannot. */
 const SORTS = [
   "Price low to high", "Price high to low", "Most rare", "Least rare",
   "Recently listed", "Highest last sale", "Lowest last sale", "Top offer",
@@ -485,31 +1634,59 @@ const SORTS = [
 ] as const;
 type Sort = (typeof SORTS)[number];
 
-/** Nulls sort last on every "recently X" — an item that has never been X'd
- *  is not the most recent one. */
-function agoAsc(a: number | null, b: number | null): number {
-  if (a === null && b === null) return 0;
-  if (a === null) return 1;
-  if (b === null) return -1;
-  return a - b;
-}
+const SORT_KEYS: Record<Sort, MarketItemSort | null> = {
+  "Price low to high": "price-asc",
+  "Price high to low": "price-desc",
+  "Most rare": "rank-asc",
+  "Least rare": "rank-desc",
+  "Recently listed": "recent-listed",
+  "Recently created": "recent-created",
+  "Recently sold": "recent-sale",
+  "Recently transferred": "recent-transfer",
+  // No key at all — nothing in MarketItemSort orders by these.
+  "Highest last sale": null,
+  "Lowest last sale": null,
+  "Top offer": null,
+  Oldest: null,
+};
 
-function sortItems(items: DemoNft[], sort: Sort): DemoNft[] {
-  const out = [...items];
-  switch (sort) {
-    case "Price low to high": return out.sort((a, b) => a.priceUsd - b.priceUsd);
-    case "Price high to low": return out.sort((a, b) => b.priceUsd - a.priceUsd);
-    case "Most rare": return out.sort((a, b) => a.rank - b.rank);
-    case "Least rare": return out.sort((a, b) => b.rank - a.rank);
-    case "Recently listed": return out.sort((a, b) => agoAsc(a.listedAgoMin, b.listedAgoMin));
-    case "Highest last sale": return out.sort((a, b) => (b.lastSaleUsd ?? -1) - (a.lastSaleUsd ?? -1));
-    case "Lowest last sale": return out.sort((a, b) => (a.lastSaleUsd ?? Infinity) - (b.lastSaleUsd ?? Infinity));
-    case "Top offer": return out.sort((a, b) => b.topOfferUsd - a.topOfferUsd);
-    case "Recently transferred": return out.sort((a, b) => a.transferredAgoMin - b.transferredAgoMin);
-    case "Recently created": return out.sort((a, b) => a.createdAgoMin - b.createdAgoMin);
-    case "Oldest": return out.sort((a, b) => b.createdAgoMin - a.createdAgoMin);
-    case "Recently sold": return out.sort((a, b) => agoAsc(a.lastSaleAgoMin, b.lastSaleAgoMin));
-  }
+/** Which gap field explains a label's refusal, so the tooltip quotes the
+ *  PAYLOAD's own reason rather than a sentence invented here. The fallback is
+ *  one line, kept here and nowhere else. */
+const SORT_BLOCKED: Partial<Record<Sort, { field: string; fallback: string }>> = {
+  "Recently sold": {
+    field: "secondarySales",
+    fallback:
+      "No table records a sale between two users, so 'recently sold' has no key. The items route refuses this sort by name.",
+  },
+  "Recently transferred": {
+    field: "transfers",
+    fallback:
+      "Nothing indexes NFT transfers (Mint.ownerWallet is overwritten in place), so there is no transfer clock to sort on.",
+  },
+  "Highest last sale": {
+    field: "secondarySales",
+    fallback: "Last-sale price has no source: Mint.priceMicroUsdAtMint is a PRIMARY mint price.",
+  },
+  "Lowest last sale": {
+    field: "secondarySales",
+    fallback: "Last-sale price has no source: Mint.priceMicroUsdAtMint is a PRIMARY mint price.",
+  },
+  "Top offer": {
+    field: "offers",
+    fallback: "There is no Offer model, so there is no per-item top offer to order by.",
+  },
+  Oldest: {
+    field: "transfers",
+    fallback:
+      "'Oldest' is the reverse of a creation order the route does not expose (only recent-created), so it cannot be served.",
+  },
+};
+
+function sortRefusal(label: Sort, gaps: MarketGap[] | undefined): string | null {
+  const blocked = SORT_BLOCKED[label];
+  if (!blocked) return null;
+  return gapReason(gaps, blocked.field) ?? blocked.fallback;
 }
 
 /** The five layout buttons. They are a DENSITY, not decoration: the three
@@ -524,7 +1701,15 @@ const VIEWS = [
 ] as const;
 type ViewId = (typeof VIEWS)[number]["id"];
 
-function SortMenu({ value, onChange }: { value: Sort; onChange: (s: Sort) => void }) {
+function SortMenu({
+  value,
+  onChange,
+  gaps,
+}: {
+  value: Sort;
+  onChange: (s: Sort) => void;
+  gaps: MarketGap[] | undefined;
+}) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -553,32 +1738,50 @@ function SortMenu({ value, onChange }: { value: Sort; onChange: (s: Sort) => voi
         <ChevronDown size={13} className="text-ink-400" />
       </button>
       {open && (
-        <div role="menu" className="absolute right-0 top-[calc(100%+6px)] z-50 w-[210px] overflow-hidden rounded-xl border border-ink-700 bg-ink-900 p-1 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
-          {SORTS.map((o) => (
-            <button
-              key={o}
-              type="button"
-              role="menuitemradio"
-              aria-checked={o === value}
-              onClick={() => {
-                onChange(o);
-                setOpen(false);
-              }}
-              className={cn(
-                "flex w-full rounded-md px-2.5 py-1.5 text-left text-[12px] font-semibold transition-colors",
-                o === value ? "bg-white/[0.08] text-white" : "text-ink-300 hover:bg-white/[0.06] hover:text-white"
-              )}
-            >
-              {o}
-            </button>
-          ))}
+        <div role="menu" className="absolute right-0 top-[calc(100%+6px)] z-50 w-[240px] overflow-hidden rounded-xl border border-ink-700 bg-ink-900 p-1 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+          {SORTS.map((o) => {
+            const refusal = sortRefusal(o, gaps);
+            if (refusal) {
+              return (
+                <span
+                  key={o}
+                  role="menuitemradio"
+                  aria-checked={false}
+                  aria-disabled
+                  title={refusal}
+                  className="flex w-full cursor-not-allowed items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] font-semibold text-ink-600"
+                >
+                  {o}
+                  <AlertTriangle size={11} className="shrink-0" />
+                </span>
+              );
+            }
+            return (
+              <button
+                key={o}
+                type="button"
+                role="menuitemradio"
+                aria-checked={o === value}
+                onClick={() => {
+                  onChange(o);
+                  setOpen(false);
+                }}
+                className={cn(
+                  "flex w-full rounded-md px-2.5 py-1.5 text-left text-[12px] font-semibold transition-colors",
+                  o === value ? "bg-white/[0.08] text-white" : "text-ink-300 hover:bg-white/[0.06] hover:text-white"
+                )}
+              >
+                {o}
+              </button>
+            );
+          })}
         </div>
       )}
     </div>
   );
 }
 
-function CollectionToolbar({ tab, onTab }: { tab: string; onTab: (t: string) => void }) {
+function CollectionToolbar({ tab, onTab }: { tab: PageTab; onTab: (t: PageTab) => void }) {
   return (
     <div className="no-scrollbar flex items-center gap-5 overflow-x-auto border-b border-ink-700 px-5" style={{ scrollbarWidth: "none" }}>
       {PAGE_TABS.map((t) => (
@@ -600,6 +1803,21 @@ function CollectionToolbar({ tab, onTab }: { tab: string; onTab: (t: string) => 
   );
 }
 
+/** What the display-settings gear actually sets. Every one of these is a
+ *  LOCAL render choice, which is the only honest thing a display menu can be
+ *  on a surface whose figures are server-owned. */
+export interface DisplaySettings {
+  showLastSale: boolean;
+  showRarity: boolean;
+  showBuyOnHover: boolean;
+}
+
+const DISPLAY_DEFAULTS: DisplaySettings = {
+  showLastSale: true,
+  showRarity: true,
+  showBuyOnHover: true,
+};
+
 /** THE CONTROL ROW — search on the left at a NORMAL width, every control on
  *  the same eyeline to its right (founder 2026-10-08). The sort, the layout
  *  buttons, the settings wheel and Insights came down off the tab strip to
@@ -615,10 +1833,13 @@ function ItemControls({
   collapsed,
   sort,
   onSort,
+  sortGaps,
   view,
   onView,
   insights,
   onInsights,
+  display,
+  onDisplay,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -626,11 +1847,31 @@ function ItemControls({
   collapsed: boolean;
   sort: Sort;
   onSort: (s: Sort) => void;
+  sortGaps: MarketGap[] | undefined;
   view: ViewId;
   onView: (v: ViewId) => void;
   insights: boolean;
   onInsights: (v: boolean) => void;
+  display: DisplaySettings;
+  onDisplay: (d: DisplaySettings) => void;
 }) {
+  const [gearOpen, setGearOpen] = useState(false);
+  const gearRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!gearOpen) return;
+    const down = (e: MouseEvent) => {
+      if (!gearRef.current?.contains(e.target as Node)) setGearOpen(false);
+    };
+    document.addEventListener("mousedown", down);
+    return () => document.removeEventListener("mousedown", down);
+  }, [gearOpen]);
+
+  const rows: { key: keyof DisplaySettings; label: string }[] = [
+    { key: "showRarity", label: "Rarity rank on cards" },
+    { key: "showLastSale", label: "Last sale line" },
+    { key: "showBuyOnHover", label: "Buy button on hover" },
+  ];
+
   return (
     <div className="no-scrollbar flex items-center gap-2 overflow-x-auto py-3" style={{ scrollbarWidth: "none" }}>
       <button
@@ -650,10 +1891,20 @@ function ItemControls({
           placeholder="Search by item or trait"
           className="min-w-0 flex-1 bg-transparent text-[13px] text-white placeholder:text-ink-500 focus:outline-none"
         />
+        {value && (
+          <button
+            type="button"
+            aria-label="Clear search"
+            onClick={() => onChange("")}
+            className="shrink-0 text-ink-500 transition hover:text-white"
+          >
+            <X size={12} />
+          </button>
+        )}
       </label>
 
       <div className="ml-auto flex shrink-0 items-center gap-2">
-        <SortMenu value={sort} onChange={onSort} />
+        <SortMenu value={sort} onChange={onSort} gaps={sortGaps} />
         <div className="inline-flex items-center rounded-lg border border-ink-700 p-0.5">
           {VIEWS.map((v) => {
             const Icon = v.icon;
@@ -675,14 +1926,62 @@ function ItemControls({
             );
           })}
         </div>
-        <button
-          type="button"
-          aria-label="Display settings"
-          title="Display settings"
-          className="grid h-8 w-8 place-items-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white"
-        >
-          <Settings size={15} />
-        </button>
+        {/* DISPLAY SETTINGS — was dead markup. It is a LOCAL render menu: the
+            three things a card can honestly stop drawing. */}
+        <div ref={gearRef} className="relative shrink-0">
+          <button
+            type="button"
+            aria-label="Display settings"
+            aria-expanded={gearOpen}
+            aria-haspopup="menu"
+            title="Display settings"
+            onClick={() => setGearOpen((o) => !o)}
+            className={cn(
+              "grid h-8 w-8 place-items-center rounded-lg border transition",
+              gearOpen
+                ? "border-green-400/50 bg-green-400/10 text-green-300"
+                : "border-ink-700 bg-ink-800 text-ink-300 hover:border-white/20 hover:text-white"
+            )}
+          >
+            <Settings size={15} />
+          </button>
+          {gearOpen && (
+            <div role="menu" className="absolute right-0 top-[calc(100%+6px)] z-50 w-[232px] overflow-hidden rounded-xl border border-ink-700 bg-ink-900 p-1.5 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+              <div className="px-1.5 pb-1.5 text-[10px] font-bold uppercase tracking-[0.12em] text-ink-500">
+                Card display
+              </div>
+              {rows.map((r) => (
+                <button
+                  key={r.key}
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={display[r.key]}
+                  onClick={() => onDisplay({ ...display, [r.key]: !display[r.key] })}
+                  className="flex w-full items-center justify-between gap-3 rounded-md px-1.5 py-1.5 text-left text-[12px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+                >
+                  {r.label}
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "grid h-4 w-4 shrink-0 place-items-center rounded-sm border",
+                      display[r.key] ? "border-green-400 bg-green-400 text-ink-950" : "border-ink-600"
+                    )}
+                  >
+                    {display[r.key] && (
+                      <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" strokeWidth={4}>
+                        <path d="M4 12.5 9.5 18 20 6.5" />
+                      </svg>
+                    )}
+                  </span>
+                </button>
+              ))}
+              <div className="mt-1 border-t border-ink-700 px-1.5 pt-1.5 text-[10.5px] leading-relaxed text-ink-500">
+                Currency lives in the footer toggle — one switch for every figure
+                on the page.
+              </div>
+            </div>
+          )}
+        </div>
         {/* Insights OPENS THE ANALYTICS PANEL — the same one Pro mode shows.
             In the reference this control and that panel are the same feature,
             so wiring it to anything else would invent a second one. */}
@@ -707,7 +2006,15 @@ function ItemControls({
 
 /* ════════════════════════════════════════════════════════════════════
    THE FILTER SIDEBAR
-   ════════════════════════════════════════════════════════════════════ */
+   ════════════════════════════════════════════════════════════════════
+
+   Every accordion here used to open onto NOTHING: `Section` rendered
+   `{open && children}` and all six call sites passed no children. They are
+   filled now, and each one is filled from the thing that can actually serve
+   it — the trait distribution is REAL (TraitLayer / TraitValue, counted over
+   GeneratedItem), the price range runs against SYNTHESIZED prices and says
+   so, and "Marketplaces" has no venue to aggregate because no Listing model
+   exists at all. */
 
 const STATUSES = ["All", "Listed", "Not Listed"] as const;
 type Status = (typeof STATUSES)[number];
@@ -717,11 +2024,13 @@ function Section({
   count,
   children,
   open: initial = false,
+  badge,
 }: {
   title: string;
   count?: number;
   children?: React.ReactNode;
   open?: boolean;
+  badge?: React.ReactNode;
 }) {
   const [open, setOpen] = useState(initial);
   return (
@@ -732,24 +2041,110 @@ function Section({
         aria-expanded={open}
         className="flex w-full items-center justify-between py-3 text-left text-[13px] font-bold text-white transition hover:text-green-300"
       >
-        {title}
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="truncate">{title}</span>
+          {badge}
+        </span>
         <span className="flex items-center gap-2">
           {count != null && <span className="text-[12px] font-semibold tabular-nums text-ink-400">{count}</span>}
           <ChevronDown size={14} className={cn("text-ink-400 transition-transform", open && "rotate-180")} />
         </span>
       </button>
-      {open && children && <div className="pb-3">{children}</div>}
+      {open && <div className="pb-3">{children}</div>}
     </div>
+  );
+}
+
+/** One trait value, as a toggle. The count and the percentage are REAL. */
+function TraitToggle({
+  card,
+  on,
+  onToggle,
+}: {
+  card: MarketTraitCard;
+  on: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-pressed={on}
+      className={cn(
+        "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[12px] font-semibold transition-colors",
+        on ? "bg-white/[0.08] text-white" : "text-ink-300 hover:bg-white/[0.05] hover:text-white"
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <span
+          aria-hidden
+          className={cn(
+            "grid h-3.5 w-3.5 shrink-0 place-items-center rounded-sm border",
+            on ? "border-green-400 bg-green-400 text-ink-950" : "border-ink-600"
+          )}
+        >
+          {on && (
+            <svg viewBox="0 0 24 24" width="9" height="9" fill="none" stroke="currentColor" strokeWidth={4}>
+              <path d="M4 12.5 9.5 18 20 6.5" />
+            </svg>
+          )}
+        </span>
+        <span className="truncate">{card.value}</span>
+      </span>
+      <span className="shrink-0 tabular-nums text-ink-500">
+        {fmtCount(card.count)}
+        <span className="ml-1 text-ink-600">{card.pct.toFixed(1)}%</span>
+      </span>
+    </button>
   );
 }
 
 function FilterSidebar({
   status,
   onStatus,
+  sort,
+  onSort,
+  traits,
+  traitsRes,
+  selectedTraits,
+  onToggleTrait,
+  onClearTraits,
+  priceDraft,
+  onPriceDraft,
+  onApplyPrice,
+  priceActive,
+  priceNote,
+  listingsNote,
 }: {
   status: Status;
   onStatus: (s: Status) => void;
+  sort: Sort;
+  onSort: (s: Sort) => void;
+  traits: MarketTraits | null;
+  traitsRes: Resource<unknown>;
+  selectedTraits: string[];
+  onToggleTrait: (key: string) => void;
+  onClearTraits: () => void;
+  priceDraft: { min: string; max: string };
+  onPriceDraft: (d: { min: string; max: string }) => void;
+  onApplyPrice: () => void;
+  priceActive: boolean;
+  priceNote: string | null;
+  listingsNote: string | null;
 }) {
+  const byCategory = useMemo(() => {
+    const map = new Map<string, MarketTraitCard[]>();
+    for (const card of traits?.cards ?? []) {
+      const list = map.get(card.category);
+      if (list) list.push(card);
+      else map.set(card.category, [card]);
+    }
+    for (const list of map.values()) list.sort((a, b) => a.count - b.count);
+    return map;
+  }, [traits]);
+
+  const categories = traits?.categories ?? [];
+
   return (
     // Filters only. The sweep left this column on 2026-10-08 for its own
     // pinned bar above the footer, which is where the reference keeps it and
@@ -757,7 +2152,12 @@ function FilterSidebar({
     <aside className="flex w-[250px] shrink-0 flex-col self-start pb-6">
       <div>
         <div className="border-b border-ink-700/70 pb-4">
-          <div className="py-3 text-[13px] font-bold text-white">Status</div>
+          <div className="flex items-center justify-between py-3">
+            <span className="text-[13px] font-bold text-white">Status</span>
+            {listingsNote && (
+              <SampleChip source="mock" note={listingsNote} />
+            )}
+          </div>
           <div className="flex flex-wrap gap-1.5">
             {STATUSES.map((s) => (
               <button
@@ -778,17 +2178,149 @@ function FilterSidebar({
           </div>
         </div>
 
-        <Section title="Rarity" />
-        <Section title="Price" />
-        <Section title="Marketplaces" />
+        {/* RARITY — the rank IS real (GeneratedItem.rarityRank), but the items
+            query has no rank-RANGE parameter, so what this section can
+            honestly offer is the ordering, server-side. */}
+        <Section title="Rarity">
+          <div className="flex flex-col gap-1.5">
+            {(["Most rare", "Least rare"] as const).map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => onSort(s)}
+                aria-pressed={sort === s}
+                className={cn(
+                  "inline-flex h-7 items-center rounded-lg px-3 text-[12px] font-bold transition",
+                  sort === s ? "bg-ink-700 text-white" : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+                )}
+              >
+                {s === "Most rare" ? "Rarest first" : "Most common first"}
+              </button>
+            ))}
+            <p className="m-0 pt-1 text-[10.5px] leading-relaxed text-ink-500">
+              Rarity ranks are real. A rank RANGE filter needs a `minRank` /
+              `maxRank` parameter on the items route, which does not exist — so
+              this orders rather than filters.
+            </p>
+          </div>
+        </Section>
 
-        <div className="pt-4 text-[13px] font-bold text-white">Traits</div>
-        {c.traitCategories.map((t) => (
-          <Section key={t.name} title={t.name} count={t.count} />
-        ))}
+        {/* PRICE — a real server filter (minPrice / maxPrice) over prices that
+            are synthesized. Wired, and marked. */}
+        <Section title="Price" badge={<SampleChip source="mock" note={priceNote ?? undefined} />}>
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <input
+                inputMode="decimal"
+                value={priceDraft.min}
+                onChange={(e) =>
+                  onPriceDraft({ ...priceDraft, min: e.target.value.replace(/[^\d.]/g, "") })
+                }
+                placeholder="Min"
+                aria-label="Minimum price in USD"
+                className="h-8 min-w-0 flex-1 rounded-lg border border-ink-700 bg-ink-800 px-2.5 text-[12px] font-bold tabular-nums text-white placeholder:text-ink-500 focus:outline-none"
+              />
+              <span className="shrink-0 text-[11px] text-ink-500">to</span>
+              <input
+                inputMode="decimal"
+                value={priceDraft.max}
+                onChange={(e) =>
+                  onPriceDraft({ ...priceDraft, max: e.target.value.replace(/[^\d.]/g, "") })
+                }
+                placeholder="Max"
+                aria-label="Maximum price in USD"
+                className="h-8 min-w-0 flex-1 rounded-lg border border-ink-700 bg-ink-800 px-2.5 text-[12px] font-bold tabular-nums text-white placeholder:text-ink-500 focus:outline-none"
+              />
+              <span className="shrink-0 text-[10.5px] font-bold text-ink-500">USD</span>
+            </div>
+            <button
+              type="button"
+              onClick={onApplyPrice}
+              className="h-8 rounded-lg border border-ink-700 bg-ink-800 text-[12px] font-extrabold text-white transition hover:border-white/20 active:scale-[0.98]"
+            >
+              {priceActive ? "Update range" : "Apply"}
+            </button>
+            {/* USD always, never the native coin: the input is the unit the
+                data is in, and the toggle only changes how it is RENDERED. */}
+            <p className="m-0 text-[10.5px] leading-relaxed text-ink-500">
+              Entered in USD, which is the unit every figure is stored in. The
+              prices it filters are synthesized — see the chip.
+            </p>
+          </div>
+        </Section>
+
+        {/* MARKETPLACES — there is exactly one venue and it holds no listings.
+            An aggregation filter with one disabled row is the honest shape. */}
+        <Section title="Marketplaces">
+          <div className="flex flex-col gap-2">
+            <span className="inline-flex h-7 w-fit items-center gap-2 rounded-lg bg-ink-700 px-3 text-[12px] font-bold text-white">
+              <span className="inline-grid h-3.5 w-3.5 place-items-center rounded-sm bg-green-400/15 text-[8px] font-black text-green-300">
+                Σ
+              </span>
+              Sigma
+            </span>
+            <p className="m-0 text-[10.5px] leading-relaxed text-ink-500">
+              {listingsNote ??
+                "Sigma is the only venue and nothing aggregates another one, so there is nothing to filter between."}
+            </p>
+          </div>
+        </Section>
+
+        <div className="flex items-center justify-between pt-4">
+          <span className="text-[13px] font-bold text-white">Traits</span>
+          {selectedTraits.length > 0 && (
+            <button
+              type="button"
+              onClick={onClearTraits}
+              className="text-[11.5px] font-bold text-ink-400 transition hover:text-white"
+            >
+              Clear {selectedTraits.length}
+            </button>
+          )}
+        </div>
+        {traitsRes.failed && !traits ? (
+          <BlockError
+            label="Traits"
+            error={traitsRes.error}
+            onRetry={traitsRes.reload}
+            className="mt-2"
+          />
+        ) : !traits && traitsRes.loading ? (
+          <div className="flex flex-col gap-2 pt-3">
+            <SkeletonBar h={30} />
+            <SkeletonBar h={30} />
+            <SkeletonBar h={30} />
+          </div>
+        ) : categories.length === 0 ? (
+          <p className="m-0 pt-3 text-[11.5px] leading-relaxed text-ink-400">
+            This collection has no trait layers, so there is nothing to filter by.
+          </p>
+        ) : (
+          categories.map((t) => {
+            const cards = byCategory.get(t.name) ?? [];
+            return (
+              <Section key={t.name} title={t.name} count={t.count}>
+                {cards.length === 0 ? (
+                  <p className="m-0 px-2 text-[11px] text-ink-500">
+                    No values counted for this layer.
+                  </p>
+                ) : (
+                  <div className="no-scrollbar max-h-[260px] overflow-y-auto" style={{ scrollbarWidth: "none" }}>
+                    {cards.map((card) => (
+                      <TraitToggle
+                        key={card.key}
+                        card={card}
+                        on={selectedTraits.includes(card.key)}
+                        onToggle={() => onToggleTrait(card.key)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </Section>
+            );
+          })
+        )}
       </div>
-
-
     </aside>
   );
 }
@@ -803,21 +2335,103 @@ function FilterSidebar({
  *  ceiling. The running total is the sum of the N cheapest listings actually
  *  in the grid, not N x floor — those diverge the moment the second-cheapest
  *  listing is above floor, and N x floor understates the spend on every sweep
- *  but the first. A max-price-per-item narrows the pool before the slice. */
+ *  but the first. A max-price-per-item narrows the pool before the slice.
+ *
+ *  ⚠️ IT READS THE SAME LIST THE GRID DOES. It used to read the fixture
+ *  (`c.items_`) directly while the grid read the filter pipeline, so the bar
+ *  swept items that were not on screen. It now takes the page's one items
+ *  array as a prop.
+ *
+ *  THE GREEN BUTTON IS WIRED: quoteBuy over the swept indexes, then
+ *  executeBuy — and it renders the quote's own `refusal`, which is how the
+ *  user learns there is no settlement path instead of watching a button do
+ *  nothing. */
 const SWEEP_MAX = 50;
 
-function SweepBar({ currency, onCollectionOffer }: { currency: Currency; onCollectionOffer: () => void }) {
+function SweepBar({
+  currency,
+  items,
+  collectionKey,
+  onCollectionOffer,
+  sample,
+  sampleNote,
+}: {
+  currency: Currency;
+  items: MarketItem[];
+  collectionKey: string | null;
+  onCollectionOffer: () => void;
+  sample: boolean;
+  sampleNote: string | null;
+}) {
   const [side, setSide] = useState<"Buy" | "Sell">("Buy");
   const [count, setCount] = useState(0);
   const [maxPer, setMaxPer] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
 
-  const listed = c.items_.filter((n) => n.listed);
+  const listed = items.filter((n) => n.listed && n.priceUsd != null);
   const ceiling = Number(maxPer) > 0 ? Number(maxPer) : Infinity;
-  const pool = listed.filter((n) => n.priceUsd <= ceiling);
+  const pool = listed.filter((n) => (n.priceUsd ?? 0) <= ceiling);
   const cap = Math.min(SWEEP_MAX, pool.length);
   const picked = pool.slice(0, Math.min(count, cap));
-  const total = picked.reduce((sum, n) => sum + n.priceUsd, 0);
+  const total = picked.reduce((sum, n) => sum + (n.priceUsd ?? 0), 0);
   const clamp = (n: number) => Math.max(0, Math.min(cap, Math.round(n)));
+
+  /** QUOTE, THEN EXECUTE — the figure the user approves is the figure that
+   *  fires, matching /api/mint/quote and /api/intents/quote. A refusal is
+   *  rendered, never swallowed. */
+  const sweep = useCallback(async () => {
+    if (busy) return;
+    setNote(null);
+    if (!collectionKey) {
+      setNote("No collection resolved — nothing to buy.");
+      return;
+    }
+    if (side === "Sell") {
+      setNote("Sweep-sell needs a listing you own and an accepted offer to fill. Neither is wired.");
+      return;
+    }
+    const indexes = (picked.length > 0 ? picked : pool.slice(0, 1)).map((n) => n.index);
+    if (indexes.length === 0) {
+      setNote("Nothing listed in range to sweep.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const quoted = await quoteBuy(collectionKey, indexes);
+      if (!quoted.ok) {
+        setNote(quoted.message ?? `Quote failed (${quoted.error ?? "UNKNOWN"}).`);
+        return;
+      }
+      const quotes: MarketBuyQuote[] = quoted.data?.quotes ?? [];
+      if (quotes.length === 0) {
+        setNote("The buy route returned no quotes for those items.");
+        return;
+      }
+      // ONE refusal is enough to stop the sweep: a partial fill is not a
+      // sweep, and the user approved a total.
+      const refused = quotes.find((q) => q.refusal);
+      if (refused?.refusal) {
+        setNote(refused.refusal);
+        return;
+      }
+      const results = await Promise.all(
+        quotes.map((q) => executeBuy(collectionKey, q.quoteId))
+      );
+      const failure = results.find((r) => !r.ok || r.data?.ok === false);
+      if (failure) {
+        setNote(
+          failure.data?.message ??
+            failure.message ??
+            `Purchase refused (${failure.data?.error ?? failure.error ?? "UNKNOWN"}).`
+        );
+        return;
+      }
+      setNote(`Filled ${results.length} ${results.length === 1 ? "item" : "items"}.`);
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, collectionKey, picked, pool, side]);
 
   return (
     <div className="no-scrollbar flex h-[52px] shrink-0 items-center gap-3 overflow-x-auto border-t border-ink-700 px-5" style={{ scrollbarWidth: "none" }}>
@@ -870,11 +2484,25 @@ function SweepBar({ currency, onCollectionOffer }: { currency: Currency; onColle
           value={maxPer}
           onChange={(e) => setMaxPer(e.target.value.replace(/[^\d.]/g, ""))}
           placeholder="0"
-          aria-label={`Max price per item in ${currency === "USD" ? "USD" : "SOL"}`}
+          aria-label="Max price per item in USD"
           className="min-w-0 flex-1 bg-transparent text-[13px] font-bold tabular-nums text-white placeholder:text-ink-500 focus:outline-none"
         />
-        <span className="shrink-0 text-[11px] font-bold text-ink-500">{currency === "USD" ? "USD" : "SOL"}</span>
+        {/* USD, ALWAYS. The input is the stored unit; the footer toggle is a
+            display switch and must not change what a typed number means. */}
+        <span className="shrink-0 text-[11px] font-bold text-ink-500">USD</span>
       </div>
+
+      {sample && <SampleChip source="mock" note={sampleNote ?? undefined} />}
+
+      {note && (
+        <span
+          role="status"
+          title={note}
+          className="max-w-[360px] shrink-0 truncate text-[11.5px] font-bold text-amber-300"
+        >
+          {note}
+        </span>
+      )}
 
       <div className="ml-auto flex shrink-0 items-center gap-2.5">
         <button
@@ -884,8 +2512,17 @@ function SweepBar({ currency, onCollectionOffer }: { currency: Currency; onColle
         >
           Make collection offer
         </button>
-        <button type="button" className="h-9 shrink-0 rounded-lg bg-green-400 px-5 text-[12.5px] font-extrabold text-ink-950 transition hover:bg-green-300 active:scale-[0.98]">
-          {count > 0 && cap > 0 ? `Buy ${Math.min(count, cap)} · ${money(total, currency)}` : "Buy floor"}
+        <button
+          type="button"
+          onClick={() => void sweep()}
+          disabled={busy || (side === "Buy" && pool.length === 0)}
+          className="h-9 shrink-0 rounded-lg bg-green-400 px-5 text-[12.5px] font-extrabold text-ink-950 transition hover:bg-green-300 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {busy
+            ? "Quoting…"
+            : count > 0 && cap > 0
+              ? `Buy ${Math.min(count, cap)} · ${money(total, currency)}`
+              : "Buy floor"}
         </button>
       </div>
     </div>
@@ -908,7 +2545,17 @@ function columnsFor(width: number): number {
   return 3;
 }
 
-function ItemCard({ nft, onOpen, currency }: { nft: DemoNft; onOpen: () => void; currency: Currency }) {
+function ItemCard({
+  item,
+  onOpen,
+  currency,
+  display,
+}: {
+  item: MarketItem;
+  onOpen: () => void;
+  currency: Currency;
+  display: DisplaySettings;
+}) {
   return (
     <button
       type="button"
@@ -917,43 +2564,48 @@ function ItemCard({ nft, onOpen, currency }: { nft: DemoNft; onOpen: () => void;
     >
       {/* The art is never covered — the hover state belongs to the metrics
           strip underneath it (founder 2026-10-08). */}
-      <NftArt nft={nft} className="block aspect-square w-full" />
+      <NftArt item={item} className="block aspect-square w-full" />
       <div className="relative">
         <div className="px-3 py-2.5">
           <div className="flex items-baseline justify-between gap-2">
-            <span className="truncate text-[12.5px] font-bold text-white">
-              {c.name} #{nft.num}
-            </span>
+            <span className="truncate text-[12.5px] font-bold text-white">{item.name}</span>
             {/* Still grey — it is a rank, not the price — but a step up from
                 ink-500/10.5px, which disappeared against the card. */}
-            <span className="shrink-0 text-[11.5px] font-semibold tabular-nums text-ink-400">
-              #{nft.rank.toLocaleString()}
-            </span>
+            {display.showRarity && (
+              <span className="shrink-0 text-[11.5px] font-semibold tabular-nums text-ink-400">
+                {item.rank == null ? WITHHELD : `#${item.rank.toLocaleString()}`}
+              </span>
+            )}
           </div>
           {/* THE PRICE IS THE CARD. Biggest thing in the strip by a clear
               margin (founder 2026-10-08) — nothing else here competes. */}
           <div className="mt-1.5 text-[19px] font-extrabold leading-none tabular-nums tracking-[-0.015em] text-white">
-            {money(nft.priceUsd, currency)}
+            {money(item.priceUsd, currency)}
           </div>
           {/* LAST SALE, not a countdown: these are fixed-price listings, not
               auctions. The label is carried as a real uppercase eyebrow so it
               reads as a labelled figure rather than a trailing grey line. */}
-          <div className="mt-1.5 flex items-baseline gap-1.5">
-            <span className="shrink-0 text-[9.5px] font-bold uppercase tracking-[0.12em] text-ink-400">
-              Last sale
-            </span>
-            <span className="truncate text-[12px] font-bold tabular-nums text-ink-200">
-              {nft.lastSaleUsd ? money(nft.lastSaleUsd, currency) : "—"}
-            </span>
-          </div>
+          {display.showLastSale && (
+            <div className="mt-1.5 flex items-baseline gap-1.5">
+              <span className="shrink-0 text-[9.5px] font-bold uppercase tracking-[0.12em] text-ink-400">
+                Last sale
+              </span>
+              <span className="truncate text-[12px] font-bold tabular-nums text-ink-200">
+                {money(item.lastSaleUsd, currency)}
+              </span>
+            </div>
+          )}
         </div>
         {/* Buy now covers the METRICS only — never the art — and spans the
-            card so it reads as the buy button, not a chip. */}
-        <span className="absolute inset-0 grid translate-y-1 place-items-center bg-ink-800 px-3 opacity-0 transition duration-150 group-hover:translate-y-0 group-hover:opacity-100">
-          <span className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-green-400 text-[13.5px] font-extrabold text-ink-950">
-            Buy now
+            card so it reads as the buy button, not a chip. It opens the semi
+            modal, which is where a buy is reviewed and refused. */}
+        {display.showBuyOnHover && item.listed && (
+          <span className="absolute inset-0 grid translate-y-1 place-items-center bg-ink-800 px-3 opacity-0 transition duration-150 group-hover:translate-y-0 group-hover:opacity-100">
+            <span className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-green-400 text-[13.5px] font-extrabold text-ink-950">
+              Buy now
+            </span>
           </span>
-        </span>
+        )}
       </div>
     </button>
   );
@@ -961,14 +2613,36 @@ function ItemCard({ nft, onOpen, currency }: { nft: DemoNft; onOpen: () => void;
 
 function ItemGrid({
   items,
+  total,
   currency,
   colOffset,
   onOpen,
+  display,
+  loading,
+  sample,
+  sampleSource,
+  sampleGaps,
+  onMore,
+  canLoadMore,
+  moreLabel,
 }: {
-  items: DemoNft[];
+  items: MarketItem[];
+  /** The SERVER's total for the filter, never the loaded page's length — the
+   *  grid shows 48 of 30,811 and the header must say so. */
+  total: number;
   currency: Currency;
   colOffset: number;
-  onOpen: (n: DemoNft) => void;
+  onOpen: (item: MarketItem) => void;
+  display: DisplaySettings;
+  loading: boolean;
+  sample: boolean;
+  sampleSource: DataSource | null;
+  sampleGaps: MarketGap[] | undefined;
+  onMore: () => void;
+  canLoadMore: boolean;
+  /** Says what the control will DO — grow the page, or advance the window
+   *  once the route's 200-row ceiling is reached. */
+  moreLabel: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [cols, setCols] = useState(6);
@@ -982,7 +2656,6 @@ function ItemGrid({
     return () => ro.disconnect();
   }, []);
 
-  const shown = items;
   // The layout buttons shift the measured default rather than replacing it,
   // so "compact" is still responsive — it is two columns denser than whatever
   // the column currently fits, never a fixed number that overflows.
@@ -990,21 +2663,52 @@ function ItemGrid({
 
   return (
     <div className="min-w-0 flex-1">
-      <div className="flex items-center justify-between pb-3">
-        <span className="text-[12px] font-bold uppercase tracking-wide text-ink-400">
-          {shown.length.toLocaleString()} items
+      <div className="flex items-center justify-between gap-3 pb-3">
+        <span className="flex items-center gap-2 text-[12px] font-bold uppercase tracking-wide text-ink-400">
+          {fmtCount(total)} items
+          {items.length < total && (
+            <span className="font-semibold normal-case tracking-normal text-ink-500">
+              · showing {fmtCount(items.length)}
+            </span>
+          )}
         </span>
+        {sample && (
+          <SampleChip
+            source={sampleSource ?? "mock"}
+            gaps={sampleGaps}
+            note="Prices, listings and last sales on these cards are synthesized."
+          />
+        )}
       </div>
       <div
         ref={ref}
         data-testid="collection-item-grid"
-        className="grid gap-3 pb-8"
+        className="grid gap-3 pb-4"
         style={{ gridTemplateColumns: `repeat(${effCols}, minmax(0, 1fr))` }}
       >
-        {shown.map((n) => (
-          <ItemCard key={n.id} nft={n} currency={currency} onOpen={() => onOpen(n)} />
+        {items.map((n) => (
+          <ItemCard key={n.id} item={n} currency={currency} display={display} onOpen={() => onOpen(n)} />
         ))}
       </div>
+      {loading && items.length === 0 && <SkeletonCards count={effCols * 2} cols={effCols} />}
+      {!loading && items.length === 0 && (
+        <EmptyState
+          title="No items match this filter."
+          reason="Clear a trait, widen the price range, or switch the status back to All."
+        />
+      )}
+      {canLoadMore && (
+        <div className="flex justify-center pb-8 pt-1">
+          <button
+            type="button"
+            onClick={onMore}
+            disabled={loading}
+            className="h-9 rounded-lg border border-ink-700 bg-ink-800 px-5 text-[12.5px] font-extrabold text-white transition hover:border-white/20 active:scale-[0.98] disabled:opacity-40"
+          >
+            {loading ? "Loading…" : moreLabel}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -1018,80 +2722,47 @@ function ItemGrid({
    underpriced, what is rare and available, what has been selling big, and
    what just traded.
 
+   ⚠️ EACH RAIL CARRIES ITS OWN PROVENANCE AND ITS OWN SUBTITLE, and both are
+   RENDERED. Two of the four are real (rarity ranks are a column) and two are
+   ranked on prices the schema has no source for, so stamping the tab as a
+   whole would take the worst of the four and hide that half of it is real.
+   The subtitle is the rail's own sentence — not a caption written here.
+
    Every rail is the SAME card and the SAME row mechanics; only the ordering
-   and the card's sub-line change, because that is the only thing that
-   differs between them. Clicking any card opens the semi-expanded modal in
-   the dock, exactly as the Items grid does — one way in, from everywhere. */
+   and the card's sub-line change. Clicking any card opens the semi-expanded
+   modal in the dock, exactly as the Items grid does — one way in, from
+   everywhere. */
 
-type RailKind = "deals" | "rare" | "top" | "recent";
+const RAIL_ICON: Record<MarketExploreRail["key"], typeof Tag> = {
+  "best-deals": Tag,
+  rarest: Gem,
+  "top-sales-7d": BarChart3,
+  "recent-sales": ShoppingCart,
+};
 
-const RAILS: { kind: RailKind; title: string; icon: typeof Tag; hint?: string }[] = [
-  { kind: "deals", title: "Best Deals", icon: Tag, hint: "Listed furthest below the collection floor." },
-  { kind: "rare", title: "Rarest Items for Sale", icon: Gem },
-  { kind: "top", title: "Top Sales This Past Week", icon: BarChart3 },
-  { kind: "recent", title: "Recent Sales", icon: ShoppingCart },
-];
-
-/** The rarity chip's tier colour. Rank is the only input, so the same item
- *  wears the same chip on every rail. */
-function rarityTone(rank: number): string {
-  if (rank <= 100) return "#F2B872";
-  if (rank <= 1000) return "#B5A8E6";
-  return "#7FB4E8";
-}
-
-function railItems(kind: RailKind): DemoNft[] {
-  const listed = c.items_.filter((n) => n.listed);
-  switch (kind) {
-    case "deals":
-      // Furthest under floor, which is what a "deal" is — not simply the
-      // cheapest, since the cheapest item is often the floor itself.
-      return [...listed]
-        .filter((n) => n.lastSaleUsd != null)
-        .sort((a, b) => a.priceUsd / (a.lastSaleUsd ?? 1) - b.priceUsd / (b.lastSaleUsd ?? 1))
-        .slice(0, 12);
-    case "rare":
-      return [...listed].sort((a, b) => a.rank - b.rank).slice(0, 12);
-    case "top":
-      return [...c.items_]
-        .filter((n) => n.lastSaleUsd != null)
-        .sort((a, b) => (b.lastSaleUsd ?? 0) - (a.lastSaleUsd ?? 0))
-        .slice(0, 12);
-    case "recent":
-      return [...c.items_]
-        .filter((n) => n.lastSaleAgoMin != null)
-        .sort((a, b) => (a.lastSaleAgoMin ?? 0) - (b.lastSaleAgoMin ?? 0))
-        .slice(0, 12);
-  }
-}
-
-function ago(mins: number | null): string {
-  if (mins == null) return "—";
-  if (mins < 60) return `${mins}m ago`;
-  if (mins < 1440) return `${Math.round(mins / 60)}h ago`;
-  return `${Math.round(mins / 1440)}d ago`;
+function isSaleRail(key: MarketExploreRail["key"]): boolean {
+  return key === "top-sales-7d" || key === "recent-sales";
 }
 
 function ExploreCard({
-  nft,
-  kind,
+  item,
+  sale,
   currency,
   width,
   onOpen,
 }: {
-  nft: DemoNft;
-  kind: RailKind;
+  item: MarketItem;
+  sale: boolean;
   currency: Currency;
   width: string;
   onOpen: () => void;
 }) {
   // Sales rails lead with what it SOLD for; listing rails lead with the ask.
-  const sale = kind === "top" || kind === "recent";
-  const lead = sale ? (nft.lastSaleUsd ?? nft.priceUsd) : nft.priceUsd;
+  const lead = sale ? (item.lastSaleUsd ?? item.priceUsd) : item.priceUsd;
   const sub = sale
-    ? ago(nft.lastSaleAgoMin)
-    : nft.lastSaleUsd
-      ? `Last sale ${money(nft.lastSaleUsd, currency)}`
+    ? ago(item.lastSaleAgoMin)
+    : item.lastSaleUsd != null
+      ? `Last sale ${money(item.lastSaleUsd, currency)}`
       : "No sales yet";
   return (
     <button
@@ -1100,21 +2771,19 @@ function ExploreCard({
       style={{ width }}
       className="group block shrink-0 snap-start overflow-hidden rounded-xl border border-ink-700 bg-ink-800 text-left transition hover:border-white/20"
     >
-      <NftArt nft={nft} className="block aspect-square w-full" />
+      <NftArt item={item} className="block aspect-square w-full" />
       <div className="relative">
         <div className="px-3 py-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-[12.5px] font-bold text-white">
-              {c.name} #{nft.num}
-            </span>
+            <span className="truncate text-[12.5px] font-bold text-white">{item.name}</span>
             <span
               className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold tabular-nums"
-              style={{ color: rarityTone(nft.rank) }}
+              style={{ color: rarityTone(item.rank) }}
             >
               <svg viewBox="0 0 24 24" width="9" height="9" fill="currentColor" aria-hidden>
                 <path d="M12 2 22 12 12 22 2 12z" />
               </svg>
-              #{nft.rank.toLocaleString()}
+              {item.rank == null ? WITHHELD : `#${item.rank.toLocaleString()}`}
             </span>
           </div>
           <div className="mt-1.5 text-[15px] font-extrabold leading-none tabular-nums text-white">
@@ -1125,11 +2794,11 @@ function ExploreCard({
         {/* Buy now fills the metrics strip on hover, never the art — the
             same rule the Items grid card follows. Sales rails have nothing
             to buy, so they do not get one. */}
-        {!sale && (
+        {!sale && item.listed && (
           <span className="absolute inset-x-0 bottom-0 flex h-[38px] translate-y-1 items-center justify-between gap-2 bg-green-400 px-3 opacity-0 transition duration-150 group-hover:translate-y-0 group-hover:opacity-100">
             <span className="text-[12.5px] font-extrabold text-ink-950">Buy now</span>
             <span className="text-[12.5px] font-extrabold tabular-nums text-ink-950">
-              {money(nft.priceUsd, currency)}
+              {money(item.priceUsd, currency)}
             </span>
           </span>
         )}
@@ -1142,23 +2811,18 @@ function ExploreCard({
  *  box, so retracting the dock or collapsing the left nav widens the cards
  *  rather than only revealing more of them. */
 function ExploreRail({
-  kind,
-  title,
-  icon: Icon,
-  hint,
+  rail,
   currency,
   onOpen,
 }: {
-  kind: RailKind;
-  title: string;
-  icon: typeof Tag;
-  hint?: string;
+  rail: MarketExploreRail;
   currency: Currency;
-  onOpen: (n: DemoNft) => void;
+  onOpen: (item: MarketItem) => void;
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [perView, setPerView] = useState(6);
-  const items = useMemo(() => railItems(kind), [kind]);
+  const Icon = RAIL_ICON[rail.key] ?? Tag;
+  const sale = isSaleRail(rail.key);
 
   useEffect(() => {
     const el = trackRef.current;
@@ -1182,23 +2846,27 @@ function ExploreRail({
   const cardWidth = `calc((100% - ${(perView - 1) * 12}px) / ${perView})`;
 
   return (
-    <section className="pb-7">
+    <section className="pb-7" data-testid={`explore-rail-${rail.key}`}>
       <div className="mb-3 flex items-center gap-3">
         <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-ink-700 bg-ink-800 text-green-400">
           <Icon size={16} />
         </span>
-        <h2 className="m-0 truncate text-[22px] font-extrabold tracking-[-0.02em] text-white">
-          {title}
-        </h2>
-        {hint && (
-          <span className="shrink-0 text-ink-500" title={hint}>
-            <Info size={14} />
-          </span>
-        )}
+        <div className="min-w-0">
+          <h2 className="m-0 flex min-w-0 items-center gap-2 truncate text-[22px] font-extrabold tracking-[-0.02em] text-white">
+            {rail.title}
+            <SampleChip source={rail.source} gaps={rail.gaps} note={rail.subtitle} />
+          </h2>
+          {/* THE RAIL'S OWN SENTENCE. Two of these say "ranked on real rarity
+              ranks" and two say "ranked on synthesized prices", and the user
+              has to be able to tell which rail they are looking at. */}
+          <p className="m-0 mt-0.5 truncate text-[11.5px] text-ink-400" title={rail.subtitle}>
+            {rail.subtitle}
+          </p>
+        </div>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <button
             type="button"
-            aria-label={`Scroll ${title} left`}
+            aria-label={`Scroll ${rail.title} left`}
             onClick={() => page(-1)}
             className="grid h-9 w-9 place-items-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white"
           >
@@ -1206,7 +2874,7 @@ function ExploreRail({
           </button>
           <button
             type="button"
-            aria-label={`Scroll ${title} right`}
+            aria-label={`Scroll ${rail.title} right`}
             onClick={() => page(1)}
             className="grid h-9 w-9 place-items-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white"
           >
@@ -1214,38 +2882,86 @@ function ExploreRail({
           </button>
         </div>
       </div>
-      <div
-        ref={trackRef}
-        data-testid={`explore-rail-${kind}`}
-        className="no-scrollbar flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain"
-        style={{ scrollbarWidth: "none" }}
-      >
-        {items.map((n) => (
-          <ExploreCard
-            key={n.id}
-            nft={n}
-            kind={kind}
-            currency={currency}
-            width={cardWidth}
-            onOpen={() => onOpen(n)}
-          />
-        ))}
-      </div>
+      {rail.items.length === 0 ? (
+        <EmptyState
+          title={`Nothing to show on ${rail.title}.`}
+          reason={gapReason(rail.gaps, "listings") ?? rail.subtitle}
+        />
+      ) : (
+        <div
+          ref={trackRef}
+          className="no-scrollbar flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain"
+          style={{ scrollbarWidth: "none" }}
+        >
+          {rail.items.map((n) => (
+            <ExploreCard
+              key={n.id}
+              item={n}
+              sale={sale}
+              currency={currency}
+              width={cardWidth}
+              onOpen={() => onOpen(n)}
+            />
+          ))}
+        </div>
+      )}
     </section>
   );
 }
 
 function ExploreTab({
+  collectionKey,
   currency,
   onOpen,
 }: {
+  collectionKey: string | null;
   currency: Currency;
-  onOpen: (n: DemoNft) => void;
+  onOpen: (item: MarketItem) => void;
 }) {
+  const res = useExplore(collectionKey, 12);
+  // With no collection resolved there is nothing to ask for, so the fixture
+  // stands in and every rail below is marked by its own source stamp.
+  const payload: MarketExplore | null =
+    collectionKey == null ? FIXTURE_EXPLORE : (res.data?.explore ?? null);
+
+  // A read that FAILED, or a 200 whose body says the read failed, is an error
+  // — never a fixture. Prices on these cards would read as a live market.
+  if (!payload && (res.failed || res.loaded)) {
+    return (
+      <div className="min-w-0 flex-1 pt-5">
+        <BlockError label="Explore" error={res.error} onRetry={res.reload} />
+      </div>
+    );
+  }
+  if (!payload) {
+    return (
+      <div className="min-w-0 flex-1 pt-5">
+        {[0, 1].map((i) => (
+          <div key={i} className="pb-7">
+            <div className="mb-3 flex items-center gap-3">
+              <SkeletonBar h={36} w="36px" />
+              <SkeletonBar h={22} w="220px" />
+            </div>
+            <SkeletonCards count={6} cols={6} />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  // PER RAIL, not per tab: an empty rail falls back to its fixture twin and
+  // is marked; a populated one renders as it came.
+  const rails = payload.rails.map((rail) => {
+    if (rail.items.length > 0) return rail;
+    const twin = FIXTURE_EXPLORE.rails.find((r) => r.key === rail.key);
+    if (!twin || rail.source !== "empty") return rail;
+    return { ...twin, title: rail.title, subtitle: rail.subtitle, gaps: [...rail.gaps, ...twin.gaps] };
+  });
+
   return (
     <div className="min-w-0 flex-1 pt-5">
-      {RAILS.map((r) => (
-        <ExploreRail key={r.kind} {...r} currency={currency} onOpen={onOpen} />
+      {rails.map((rail) => (
+        <ExploreRail key={rail.key} rail={rail} currency={currency} onOpen={onOpen} />
       ))}
     </div>
   );
@@ -1259,27 +2975,58 @@ function ExploreTab({
    pegged to this collection, which is what a 404 hybrid is, and the label
    says "404 Tokens" so nobody arrives here looking for the screener.
 
-   Ported from the reference one-to-one: token header, price with its market
-   cap line, timeframe pills, the area chart, the swap panel on the right,
-   and the metrics row beneath. Two colour changes the founder called —
-   the chart and the Connect Wallet button are Sigma green, not blue — plus
-   our palette and corner scale wherever the two disagree. */
+   ⚠️ THE PEG DOES NOT EXIST IN THE DATA MODEL. Nothing links a TokenLaunch to
+   a Collection — no column, no join table, no convention — and there are zero
+   TokenLaunch rows in the live database. So `how` is rendered beside the
+   token: a peg DECLARED by a column and a peg INFERRED from a matching ticker
+   are different claims, and the user has to be able to tell them apart.
+
+   The ticket below is USD-first (no settlement asset is named anywhere) and
+   routes through useTokenTrade when a mint resolves. When one does not, the
+   button says which capability is missing instead of sitting there green. */
 
 const TF = ["15m", "1h", "1d", "7d", "30d", "1y", "All"] as const;
 
-function TokenAreaChart({ series }: { series: number[] }) {
+/** The window the peg payload's series actually covers: peg.ts buckets BOTH
+ *  real trade tapes over SEVEN DAYS into 48 normalised closes. Every other
+ *  pill would be a relabelled copy of this one, which is the mislabelled-
+ *  window fabrication the loader refuses elsewhere. */
+const TF_SERVED: (typeof TF)[number] = "7d";
+const TF_REFUSAL =
+  "The peg payload carries ONE series: 48 normalised closes bucketed over a 7-day tape. " +
+  "Another window needs a per-range chart endpoint keyed on a resolved mint — showing this " +
+  "series under a different label would be a mislabelled window, which is a fabricated figure.";
+
+function TokenAreaChart({
+  series,
+  label,
+  fill,
+}: {
+  series: number[];
+  label: string;
+  fill: boolean;
+}) {
   const W = 1000;
   const H = 340;
+  if (series.length < 2) {
+    return (
+      <div className="grid h-full w-full place-items-center rounded-xl border border-ink-700 bg-ink-800/40">
+        <span className="px-6 text-center text-[12px] text-ink-400">
+          No price series: the token has no trades in the 7-day window.
+        </span>
+      </div>
+    );
+  }
   const pts = series.map((v, i) => `${(i / (series.length - 1)) * W},${H - v * (H - 24) - 12}`);
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="block h-full w-full" role="img" aria-label={`${DEMO_PEGGED_TOKEN.ticker} price`}>
+    <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="block h-full w-full" role="img" aria-label={`${label} price`}>
       <defs>
         <linearGradient id="tok404-fill" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#4ADE80" stopOpacity="0.30" />
           <stop offset="100%" stopColor="#4ADE80" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <polygon points={`0,${H} ${pts.join(" ")} ${W},${H}`} fill="url(#tok404-fill)" />
+      {fill && <polygon points={`0,${H} ${pts.join(" ")} ${W},${H}`} fill="url(#tok404-fill)" />}
       <polyline points={pts.join(" ")} fill="none" stroke="#4ADE80" strokeWidth="2" strokeLinejoin="round" />
       <circle
         cx={W}
@@ -1293,83 +3040,317 @@ function TokenAreaChart({ series }: { series: number[] }) {
   );
 }
 
-function TokenMetric({ label, children }: { label: string; children: React.ReactNode }) {
+function TokenMetric({
+  label,
+  children,
+  title,
+}: {
+  label: string;
+  children: React.ReactNode;
+  title?: string;
+}) {
   return (
-    <div className="min-w-0">
+    <div className="min-w-0" title={title}>
       <div className="truncate text-[10px] font-bold uppercase tracking-[0.12em] text-ink-500">{label}</div>
       <div className="mt-1.5 truncate text-[15px] font-extrabold tabular-nums text-white">{children}</div>
     </div>
   );
 }
 
-/** The swap ticket. Asset PICKERS name the asset (that is what you hold);
- *  every VALUE beside them is USD through money(), so the currency toggle
- *  still governs the figures. */
-function TokenSwapPanel({ currency }: { currency: Currency }) {
-  const t = DEMO_PEGGED_TOKEN;
+const SLIPPAGES = [0.5, 1, 2, 5] as const;
+
+/** The swap ticket.
+ *
+ *  ⚠️ THE SETTLEMENT-ASSET PICKER IS GONE, DELIBERATELY. This form used to
+ *  carry a "SOL" dropdown beside the amount. An earlier pass put wSOL / WETH
+ *  on these surfaces reasoning from OpenSea and Magic Eden, and it was
+ *  reverted for leaking the settlement leg into the one product whose job is
+ *  to hide it: Sigma's front end is denominated in USD, the real asset is
+ *  USDC, and whatever the user holds is swapped and bridged in the background
+ *  before the instruction fires. The user never holds the intermediate asset
+ *  and never sees it named. So the pay field is USD, full stop — and the
+ *  on-chain leg is sized from the live oracle rate at submit time.
+ *
+ *  THE BUTTON IS WIRED to useTokenTrade (curve or AMM, routed by the launch's
+ *  phase) and refuses out loud when any link in that chain is missing. */
+function TokenSwapPanel({
+  token,
+  currency,
+  nativeRate,
+  nativeSymbol,
+}: {
+  token: MarketPeggedToken;
+  currency: Currency;
+  /** Live native/USD from useMarketMoney. Null = the oracle has not answered,
+   *  and then the USD→chain leg cannot be sized and is REFUSED, not guessed. */
+  nativeRate: number | null;
+  nativeSymbol: string;
+}) {
   const [side, setSide] = useState<"Buy" | "Sell" | "Perpetuals">("Buy");
   const [pay, setPay] = useState("");
-  const payUsd = Number(pay) * SOL_USD || 0;
+  const [slippage, setSlippage] = useState<number>(1);
+  const [slipOpen, setSlipOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+
+  /** The launch behind the mint, for its PHASE — useTokenTrade routes to the
+   *  bonding curve or the AMM on it, and MarketPeggedToken carries only the
+   *  mint. One bare fetch with a closure flag, the house idiom. */
+  const [phase, setPhase] = useState<string | null>(null);
+  const [phaseError, setPhaseError] = useState<string | null>(null);
+  const mint = token.mint;
+  useEffect(() => {
+    setPhase(null);
+    setPhaseError(null);
+    if (!mint) return;
+    let alive = true;
+    void fetch(`/api/launchpad/${encodeURIComponent(mint)}`, {
+      headers: { accept: "application/json" },
+    })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => null)) as
+          | { launch?: { phase?: string }; error?: string }
+          | null;
+        if (!alive) return;
+        if (!res.ok || !body?.launch?.phase) {
+          setPhaseError(
+            `The peg resolved a mint but no launch row answered (${body?.error ?? `HTTP_${res.status}`}), so the trade cannot be routed between the curve and the AMM.`
+          );
+          return;
+        }
+        setPhase(body.launch.phase);
+      })
+      .catch(() => {
+        if (alive) setPhaseError("The launch lookup failed, so the trade cannot be routed.");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [mint]);
+
+  // Hooks are unconditional: the empty mint is blocked by the chain guard
+  // inside useTokenTrade, and nothing below calls buy/sell until `phase` and
+  // `mint` are both real.
+  const trade = useTokenTrade({
+    mint: mint ?? "",
+    phase: phase ?? "live",
+    ticker: token.ticker,
+  });
+
+  const payUsd = Number(pay) || 0;
+  const receive = token.priceUsd && token.priceUsd > 0 ? payUsd / token.priceUsd : null;
+  const pegGap = gapReason(token.gaps, "peggedToken");
+
+  /** WHY THIS CANNOT FILL, in priority order. Null = it can. */
+  const refusal: string | null = (() => {
+    if (side === "Perpetuals") {
+      return "Perpetuals have no backend of any kind on Sigma — no perp program, no funding, no margin engine. There is nothing to submit.";
+    }
+    if (!mint) {
+      return (
+        pegGap ??
+        "No token is pegged to this collection, so there is nothing to trade. The peg link does not exist in the data model."
+      );
+    }
+    if (phaseError) return phaseError;
+    if (!phase) return null; // still resolving — the button says "Loading…"
+    if (!trade.configured) {
+      return `The launchpad program is not configured in this environment (missing ${trade.missingEnvKeys.join(", ") || "program keys"}).`;
+    }
+    if (nativeRate == null) {
+      return `The ${nativeSymbol}/USD oracle has not answered, so a USD amount cannot be sized into an on-chain leg. The figure is withheld rather than guessed.`;
+    }
+    return null;
+  })();
+
+  const submit = useCallback(async () => {
+    if (busy) return;
+    setNote(null);
+    if (refusal) {
+      setNote(refusal);
+      return;
+    }
+    if (!phase || !mint || nativeRate == null) {
+      setNote("Still resolving the token — try again in a moment.");
+      return;
+    }
+    if (payUsd <= 0) {
+      setNote("Enter an amount first.");
+      return;
+    }
+    if (!trade.walletAddress) {
+      try {
+        await trade.connect();
+      } catch (e) {
+        setNote(e instanceof Error ? e.message : "Wallet connection refused.");
+      }
+      return;
+    }
+    setBusy(true);
+    try {
+      // USD is the unit the user typed; the chain leg is sized here, once,
+      // from the live rate. This is the only place a native amount exists.
+      const amountNative = payUsd / nativeRate;
+      if (side === "Buy") {
+        const res = await trade.buy(amountNative, slippage);
+        setNote(`Submitted · ${res.signature.slice(0, 10)}…`);
+      } else {
+        const raw = await trade.tokensForSol(amountNative);
+        const res = await trade.sell(raw, slippage);
+        setNote(`Submitted · ${res.signature.slice(0, 10)}…`);
+      }
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : "The trade was refused.");
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, mint, nativeRate, payUsd, phase, refusal, side, slippage, trade]);
+
+  const cta = busy
+    ? "Submitting…"
+    : refusal
+      ? side === "Perpetuals"
+        ? "Perpetuals unavailable"
+        : "Unavailable — see below"
+      : !phase && mint
+        ? "Resolving token…"
+        : !trade.walletAddress
+          ? "Connect Wallet"
+          : side === "Buy"
+            ? `Buy ${token.ticker}`
+            : `Sell ${token.ticker}`;
 
   return (
     <aside className="flex w-[400px] shrink-0 flex-col gap-3 self-start">
       <div className="flex items-center gap-2">
         <div className="inline-flex items-center gap-1 rounded-xl border border-ink-700 p-1">
-          {(["Buy", "Sell", "Perpetuals"] as const).map((s2) => (
-            <button
-              key={s2}
-              type="button"
-              onClick={() => setSide(s2)}
-              aria-pressed={side === s2}
-              className={cn(
-                "inline-flex h-8 items-center rounded-lg px-3.5 text-[12.5px] font-bold transition-all duration-150 ease-out hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97]",
-                side === s2 ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]" : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
-              )}
-            >
-              {s2}
-            </button>
-          ))}
+          {(["Buy", "Sell", "Perpetuals"] as const).map((s2) => {
+            const dead = s2 === "Perpetuals";
+            return (
+              <button
+                key={s2}
+                type="button"
+                onClick={() => setSide(s2)}
+                aria-pressed={side === s2}
+                title={
+                  dead
+                    ? "Perpetuals have no backend on Sigma: no perp program, no funding, no margin engine."
+                    : undefined
+                }
+                className={cn(
+                  "inline-flex h-8 items-center rounded-lg px-3.5 text-[12.5px] font-bold transition-all duration-150 ease-out",
+                  dead
+                    ? "cursor-not-allowed text-ink-600"
+                    : "hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97]",
+                  side === s2 && !dead
+                    ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
+                    : !dead
+                      ? "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+                      : side === s2
+                        ? "bg-ink-800 text-ink-500"
+                        : ""
+                )}
+              >
+                {s2}
+              </button>
+            );
+          })}
         </div>
         <span className="ml-auto flex shrink-0 items-center gap-2 text-[11.5px] font-bold text-ink-400">
-          AUTO <span className="text-white">1%</span>
-          <button type="button" aria-label="Swap settings" className="grid h-7 w-7 place-items-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white">
-            <Settings size={14} />
-          </button>
+          SLIPPAGE <span className="text-white">{slippage}%</span>
+          <span className="relative">
+            <button
+              type="button"
+              aria-label="Swap settings"
+              aria-expanded={slipOpen}
+              onClick={() => setSlipOpen((o) => !o)}
+              className="grid h-7 w-7 place-items-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white"
+            >
+              <Settings size={14} />
+            </button>
+            {slipOpen && (
+              <span
+                role="menu"
+                className="absolute right-0 top-[calc(100%+6px)] z-50 block w-[180px] rounded-xl border border-ink-700 bg-ink-900 p-1.5 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]"
+              >
+                <span className="block px-1.5 pb-1.5 text-[10px] font-bold uppercase tracking-[0.12em] text-ink-500">
+                  Max slippage
+                </span>
+                {SLIPPAGES.map((s2) => (
+                  <button
+                    key={s2}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={slippage === s2}
+                    onClick={() => {
+                      setSlippage(s2);
+                      setSlipOpen(false);
+                    }}
+                    className={cn(
+                      "flex w-full rounded-md px-2 py-1.5 text-left text-[12px] font-semibold transition-colors",
+                      slippage === s2 ? "bg-white/[0.08] text-white" : "text-ink-300 hover:bg-white/[0.06] hover:text-white"
+                    )}
+                  >
+                    {s2}%
+                  </button>
+                ))}
+                <span className="mt-1 block border-t border-ink-700 px-1.5 pt-1.5 text-[10.5px] leading-relaxed text-ink-500">
+                  Reaches the chain as the swap&apos;s min-out guard.
+                </span>
+              </span>
+            )}
+          </span>
         </span>
       </div>
 
       <div className="relative flex flex-col gap-1.5">
-        {/* PAY WITH */}
+        {/* PAY WITH — USD. No asset picker: see this component's header. */}
         <div className="rounded-xl border border-ink-700 bg-ink-800 p-4">
-          <div className="text-[12px] font-bold text-ink-400">Pay with</div>
+          <div className="text-[12px] font-bold text-ink-400">
+            {side === "Sell" ? "Sell (USD worth)" : "Pay with"}
+          </div>
           <div className="mt-2 flex items-center gap-3">
+            <span className="shrink-0 text-[30px] font-extrabold leading-none text-ink-500">$</span>
             <input
               inputMode="decimal"
               value={pay}
               onChange={(e) => setPay(e.target.value.replace(/[^\d.]/g, ""))}
               placeholder="0"
-              aria-label="Amount to pay"
+              aria-label="Amount in USD"
               className="min-w-0 flex-1 bg-transparent text-[30px] font-extrabold tabular-nums text-white placeholder:text-ink-500 focus:outline-none"
             />
-            <button type="button" className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-900 px-2.5 text-[13px] font-bold text-white transition hover:border-white/20">
-              <span className="grid h-5 w-5 place-items-center rounded-full bg-green-400/20 text-[9px] font-black text-green-300">S</span>
-              SOL
-              <ChevronDown size={13} className="text-ink-400" />
-            </button>
+            <span className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-900 px-2.5 text-[13px] font-bold text-white">
+              USD
+            </span>
           </div>
           <div className="mt-2 flex items-center justify-between text-[12px] tabular-nums text-ink-400">
             <span className="flex items-center gap-1">
               {money(payUsd, currency)}
               <ArrowUpDown size={11} />
             </span>
-            <span>{(Number(pay) || 0).toFixed(2)} SOL</span>
+            {/* The quick-size row: percentages of nothing would be a lie, so
+                these are absolute USD steps. */}
+            <span className="flex items-center gap-1.5">
+              {[10, 50, 100].map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setPay(String(v))}
+                  className="rounded-md border border-ink-700 px-1.5 py-0.5 text-[10.5px] font-bold text-ink-300 transition hover:border-white/20 hover:text-white"
+                >
+                  ${v}
+                </button>
+              ))}
+            </span>
           </div>
         </div>
 
-        {/* The flip control straddling the two cards. */}
+        {/* The flip control straddling the two cards — a real direction flip. */}
         <button
           type="button"
           aria-label="Flip direction"
+          title={side === "Buy" ? "Switch to sell" : "Switch to buy"}
+          onClick={() => setSide((s2) => (s2 === "Buy" ? "Sell" : "Buy"))}
           className="absolute left-1/2 top-1/2 z-10 grid h-8 w-8 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-lg border border-ink-700 bg-ink-900 text-ink-300 transition hover:border-white/20 hover:text-white"
         >
           <ArrowDown size={14} />
@@ -1380,18 +3361,31 @@ function TokenSwapPanel({ currency }: { currency: Currency }) {
           <div className="text-[12px] font-bold text-ink-400">Receive</div>
           <div className="mt-2 flex items-center gap-3">
             <span className="min-w-0 flex-1 truncate text-[30px] font-extrabold tabular-nums text-ink-500">
-              {payUsd > 0 ? (payUsd / t.priceUsd).toLocaleString("en-US", { maximumFractionDigits: 0 }) : "—"}
+              {receive == null
+                ? WITHHELD
+                : receive.toLocaleString("en-US", { maximumFractionDigits: 0 })}
             </span>
-            <button type="button" className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-900 px-2.5 text-[13px] font-bold text-white transition hover:border-white/20">
-              <NftArt nft={c.items_[0]} className="h-5 w-5 rounded-full" />
-              {t.ticker}
-              <ChevronDown size={13} className="text-ink-400" />
-            </button>
+            {/* The TOKEN, which is what you receive — not a settlement asset
+                to choose. One token is pegged to a collection, so there is
+                nothing to pick between. */}
+            <span className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-900 px-2.5 text-[13px] font-bold text-white">
+              {token.imageUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={token.imageUrl} alt="" aria-hidden className="h-5 w-5 rounded-md object-cover" />
+              ) : (
+                <span className="grid h-5 w-5 place-items-center rounded-md bg-green-400/20 text-[9px] font-black text-green-300">
+                  {token.ticker.slice(0, 1)}
+                </span>
+              )}
+              {token.ticker}
+            </span>
           </div>
           <div className="mt-2 flex items-center justify-between text-[12px] tabular-nums text-ink-400">
             <span>{money(payUsd, currency)}</span>
             <span>
-              {payUsd > 0 ? (payUsd / t.priceUsd).toLocaleString("en-US", { maximumFractionDigits: 0 }) : "0.00"} {t.ticker}
+              {token.priceUsd == null
+                ? "No price — the token has no indexed price"
+                : `1 ${token.ticker} = ${usd(token.priceUsd)}`}
             </span>
           </div>
         </div>
@@ -1400,93 +3394,333 @@ function TokenSwapPanel({ currency }: { currency: Currency }) {
       {/* GREEN, not the reference's blue (founder 2026-10-08). */}
       <button
         type="button"
-        className="h-12 rounded-xl bg-green-400 text-[14px] font-extrabold text-ink-950 transition hover:bg-green-300 active:scale-[0.99]"
+        onClick={() => void submit()}
+        disabled={busy || side === "Perpetuals"}
+        className={cn(
+          "h-12 rounded-xl text-[14px] font-extrabold transition active:scale-[0.99]",
+          refusal
+            ? "cursor-not-allowed border border-ink-700 bg-ink-800 text-ink-400"
+            : "bg-green-400 text-ink-950 hover:bg-green-300"
+        )}
       >
-        Connect Wallet
+        {cta}
       </button>
+
+      {/* THE REASON, not a dead button. */}
+      {refusal && (
+        <p className="m-0 rounded-lg border border-amber-400/30 bg-amber-400/[0.07] p-3 text-[11.5px] leading-relaxed text-amber-200">
+          {refusal}
+        </p>
+      )}
+      {note && (
+        <p role="status" className="m-0 rounded-lg border border-ink-700 bg-ink-800/60 p-3 text-[11.5px] leading-relaxed text-ink-200">
+          {note}
+        </p>
+      )}
     </aside>
   );
 }
 
-function TokensTab({ currency }: { currency: Currency }) {
-  const t = DEMO_PEGGED_TOKEN;
-  const [tf, setTf] = useState<(typeof TF)[number]>("7d");
-  const buyShare = (t.buys7d / (t.buys7d + t.sells7d)) * 100;
+/** How the peg was arrived at, in words. The user must be able to tell a peg
+ *  DECLARED by a column from one INFERRED off a matching ticker — they are
+ *  different claims and only one of them is evidence. */
+function pegHowLabel(how: "column" | "symbol-heuristic" | "none" | undefined): {
+  label: string;
+  tone: string;
+  detail: string;
+} {
+  if (how === "column") {
+    return {
+      label: "Declared peg",
+      tone: "border-green-400/40 bg-green-400/10 text-green-300",
+      detail: "A column on the collection names this launch as its 404 pair.",
+    };
+  }
+  if (how === "symbol-heuristic") {
+    return {
+      label: "Inferred from ticker",
+      tone: "border-amber-400/40 bg-amber-400/10 text-amber-300",
+      detail:
+        "No peg column exists, so this launch was matched by its TICKER against the collection's symbol. Two unrelated creators can pick the same symbol — this is a guess, not a link.",
+    };
+  }
+  return {
+    label: "No peg resolved",
+    tone: "border-ink-700 bg-ink-800 text-ink-400",
+    detail:
+      "Nothing links a TokenLaunch to a Collection, and no launch matched this collection's symbol. The token below is the design fixture.",
+  };
+}
+
+function TokensTab({
+  collectionKey,
+  currency,
+  nativeRate,
+  nativeSymbol,
+}: {
+  collectionKey: string | null;
+  currency: Currency;
+  nativeRate: number | null;
+  nativeSymbol: string;
+}) {
+  const res = usePeggedToken(collectionKey);
+  const [tf, setTf] = useState<(typeof TF)[number]>(TF_SERVED);
+  const [areaFill, setAreaFill] = useState(true);
+  const [copied, setCopied] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+
+  const served: MarketPeggedToken | null =
+    collectionKey == null ? FIXTURE_TOKEN : (res.data?.token ?? null);
+  const how = collectionKey == null ? "none" : res.data?.how;
+  // A failed read is an error. A 200 with no token is also a failed read —
+  // the route sets `token: null` ONLY on a degraded read (a collection with
+  // no peg still gets a full payload stamped source:"mock").
+  if (!served && (res.failed || res.loaded)) {
+    return (
+      <div className="px-5 pb-8 pt-5" data-testid="tokens-404-tab">
+        <BlockError label="The pegged token" error={res.error} onRetry={res.reload} />
+      </div>
+    );
+  }
+  if (!served) {
+    return (
+      <div className="flex gap-6 px-5 pb-8 pt-5" data-testid="tokens-404-tab">
+        <div className="flex min-w-0 flex-1 flex-col gap-4">
+          <SkeletonBar h={24} w="280px" />
+          <SkeletonBar h={40} w="220px" />
+          <SkeletonBar h={340} />
+        </div>
+        <div className="w-[400px] shrink-0">
+          <SkeletonBar h={320} />
+        </div>
+      </div>
+    );
+  }
+
+  const t = served;
+  const hasSeries = t.series.length >= 2;
+  const buys = t.buys7d;
+  const sells = t.sells7d;
+  const buyShare =
+    buys != null && sells != null && buys + sells > 0 ? (buys / (buys + sells)) * 100 : null;
+  const peg = pegHowLabel(how);
+  const escrowGap = gapReason(t.gaps, "escrow404");
+  const change7Gap = gapReason(t.gaps, "change7dPct");
 
   return (
     <div className="flex gap-6 px-5 pb-8 pt-5" data-testid="tokens-404-tab">
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Token header. */}
         <div className="flex items-center gap-2.5">
-          <NftArt nft={c.items_[0]} className="h-7 w-7 shrink-0 rounded-full" />
+          {t.imageUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={t.imageUrl} alt="" aria-hidden className="h-7 w-7 shrink-0 rounded-md object-cover" />
+          ) : (
+            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-green-400/15 text-[11px] font-black text-green-300">
+              {t.ticker.slice(0, 2)}
+            </span>
+          )}
           <span className="truncate text-[17px] font-extrabold text-white">{t.name}</span>
           <span className="shrink-0 text-[17px] font-extrabold text-ink-400">{t.ticker}</span>
           {t.verified && <Seal size={15} />}
-          <button type="button" aria-label="Copy token address" className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:text-white">
+          {/* THE PEG'S PROVENANCE, rendered. */}
+          <span
+            title={peg.detail}
+            className={cn(
+              "inline-flex h-5 shrink-0 cursor-help items-center rounded-md border px-1.5 text-[10px] font-bold uppercase tracking-[0.1em]",
+              peg.tone
+            )}
+          >
+            {peg.label}
+          </span>
+          <SampleChip source={t.source} gaps={t.gaps} note={peg.detail} />
+
+          <button
+            type="button"
+            aria-label={t.mint ? (copied ? "Mint copied" : "Copy token address") : "No token address"}
+            title={
+              t.mint
+                ? copied
+                  ? "Copied"
+                  : t.mint
+                : "No mint resolved, so there is no address to copy."
+            }
+            disabled={!t.mint}
+            onClick={() => {
+              if (!t.mint) return;
+              void navigator.clipboard?.writeText(t.mint);
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1600);
+            }}
+            className={cn(
+              "grid h-7 w-7 shrink-0 place-items-center rounded-lg transition",
+              t.mint ? "text-ink-400 hover:text-white" : "cursor-not-allowed text-ink-700"
+            )}
+          >
             <Copy size={14} />
           </button>
-          <button type="button" aria-label="Chart settings" className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:text-white">
+          {/* CHART SETTINGS — a real display toggle on the chart beside it. */}
+          <button
+            type="button"
+            aria-label={areaFill ? "Hide area fill" : "Show area fill"}
+            aria-pressed={areaFill}
+            title={areaFill ? "Chart: hide the area fill" : "Chart: show the area fill"}
+            onClick={() => setAreaFill((v) => !v)}
+            className={cn(
+              "grid h-7 w-7 shrink-0 place-items-center rounded-lg transition",
+              areaFill ? "text-green-300" : "text-ink-400 hover:text-white"
+            )}
+          >
             <AlignJustify size={14} />
           </button>
-          <button type="button" aria-label="Telegram" className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:text-white">
+          <button
+            type="button"
+            aria-label="Telegram — unavailable"
+            disabled
+            title="A launch has no telegram / socials columns that this payload can read, and MarketPeggedToken carries no links. There is nothing to open."
+            className="grid h-7 w-7 shrink-0 cursor-not-allowed place-items-center rounded-lg text-ink-700"
+          >
             <Send size={14} />
           </button>
-          <button type="button" aria-label="More" className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:text-white">
-            <MoreHorizontal size={15} />
-          </button>
+          <span className="relative shrink-0">
+            <button
+              type="button"
+              aria-label="More"
+              aria-expanded={moreOpen}
+              onClick={() => setMoreOpen((o) => !o)}
+              className="grid h-7 w-7 place-items-center rounded-lg text-ink-400 transition hover:text-white"
+            >
+              <MoreHorizontal size={15} />
+            </button>
+            {moreOpen && (
+              <span
+                role="menu"
+                className="absolute right-0 top-[calc(100%+6px)] z-50 block w-[240px] rounded-xl border border-ink-700 bg-ink-900 p-1 text-left shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]"
+              >
+                {t.mint ? (
+                  <>
+                    <a
+                      role="menuitem"
+                      href={`https://solscan.io/token/${t.mint}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+                    >
+                      View mint on Solscan
+                      <ExternalLink size={11} />
+                    </a>
+                    <a
+                      role="menuitem"
+                      href={`/dex?token=${encodeURIComponent(t.mint)}`}
+                      className="flex rounded-md px-2.5 py-1.5 text-[12px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+                    >
+                      Open on the DEX
+                    </a>
+                  </>
+                ) : (
+                  <span className="block px-2.5 py-1.5 text-[11.5px] leading-relaxed text-ink-500">
+                    No mint resolved, so there is no explorer page and no DEX ticket to open.
+                  </span>
+                )}
+              </span>
+            )}
+          </span>
         </div>
 
         {/* Price + the timeframe strip on its eyeline. */}
         <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="text-[36px] font-extrabold leading-none tabular-nums tracking-[-0.02em] text-white">
-              ${t.priceUsd.toFixed(6)}
+              {t.priceUsd == null ? WITHHELD : `$${t.priceUsd.toFixed(6)}`}
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] text-ink-400">
               <span>
                 Market cap: <b className="font-bold text-white">{compactMoney(t.marketCapUsd, currency)}</b>
               </span>
-              <span>
+              <span title={t.change7dPct == null ? change7Gap ?? undefined : undefined}>
                 7d Change:{" "}
-                <b className={cn("font-bold", t.change7dPct >= 0 ? "text-green-400" : "text-rose-400")}>
-                  {t.change7dPct > 0 ? "+" : ""}
-                  {t.change7dPct}%
+                <b
+                  className={cn(
+                    "font-bold",
+                    t.change7dPct == null
+                      ? "text-ink-400"
+                      : t.change7dPct >= 0
+                        ? "text-green-400"
+                        : "text-rose-400"
+                  )}
+                >
+                  {fmtPct(t.change7dPct)}
                 </b>
               </span>
-              <span className="tabular-nums">Oct 8, 2026, 10:21 PM</span>
+              <span className="tabular-nums">7-day window · 48 buckets</span>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <div className="flex items-center gap-0.5 rounded-lg border border-ink-700 bg-ink-950/60 p-0.5">
-              {TF.map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  onClick={() => setTf(f)}
-                  aria-pressed={tf === f}
-                  className={cn(
-                    "h-7 rounded-md px-2 text-[11px] font-extrabold tabular-nums transition",
-                    tf === f ? "bg-[#242824] text-white" : "text-ink-500 hover:text-white"
-                  )}
-                >
-                  {f}
-                </button>
-              ))}
+              {TF.map((f) => {
+                const dead = f !== TF_SERVED;
+                return (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => !dead && setTf(f)}
+                    aria-pressed={tf === f}
+                    disabled={dead}
+                    title={dead ? TF_REFUSAL : "The window this series covers."}
+                    className={cn(
+                      "h-7 rounded-md px-2 text-[11px] font-extrabold tabular-nums transition",
+                      dead
+                        ? "cursor-not-allowed text-ink-700"
+                        : tf === f
+                          ? "bg-[#242824] text-white"
+                          : "text-ink-500 hover:text-white"
+                    )}
+                  >
+                    {f}
+                  </button>
+                );
+              })}
             </div>
-            <span className="inline-flex h-8 items-center gap-1 rounded-lg border border-ink-700 bg-ink-800 px-2 text-[11.5px] font-bold text-ink-200">
+            {/* The candle-interval chip. There are no candles. */}
+            <button
+              type="button"
+              disabled
+              title="No OHLC series exists: the payload carries normalised CLOSES only, so there is no interval to choose."
+              className="inline-flex h-8 cursor-not-allowed items-center gap-1 rounded-lg border border-ink-800 bg-ink-900 px-2 text-[11.5px] font-bold text-ink-700"
+            >
               1h <ChevronDown size={12} />
-            </span>
-            {[TrendingUp, BarChart3, Users].map((Icon, i) => (
+            </button>
+            {[
+              {
+                Icon: TrendingUp,
+                label: "Line",
+                dead: false as boolean,
+                why: "The series is a line of normalised closes.",
+              },
+              {
+                Icon: BarChart3,
+                label: "Candles",
+                dead: true,
+                why: "No OHLC series exists — the payload carries normalised closes only, so candles cannot be drawn without inventing opens, highs and lows.",
+              },
+              {
+                Icon: Users,
+                label: "Holders",
+                dead: true,
+                why: "Only a holder COUNT exists for a launch; nothing indexes the holder distribution over time, so there is no chart to draw.",
+              },
+            ].map(({ Icon, label, dead, why }) => (
               <button
-                key={i}
+                key={label}
                 type="button"
-                aria-label={["Line", "Candles", "Holders"][i]}
-                title={["Line", "Candles", "Holders"][i]}
+                aria-label={label}
+                title={why}
+                disabled={dead}
                 className={cn(
                   "grid h-8 w-8 place-items-center rounded-lg border transition",
-                  i === 0
-                    ? "border-green-400/50 bg-green-400/10 text-green-300"
-                    : "border-ink-700 bg-ink-800 text-ink-400 hover:border-white/20 hover:text-white"
+                  dead
+                    ? "cursor-not-allowed border-ink-800 bg-ink-900 text-ink-700"
+                    : "border-green-400/50 bg-green-400/10 text-green-300"
                 )}
               >
                 <Icon size={14} />
@@ -1496,43 +3730,87 @@ function TokensTab({ currency }: { currency: Currency }) {
         </div>
 
         <div className="mt-4 h-[340px] min-h-0">
-          <TokenAreaChart series={t.series} />
+          <TokenAreaChart series={t.series} label={t.ticker} fill={areaFill} />
         </div>
 
         {/* Metrics row. */}
         <div className="mt-5 grid grid-cols-4 gap-x-6 gap-y-5 border-t border-ink-700 pt-4 xl:grid-cols-8">
           <TokenMetric label="Market cap">{compactMoney(t.marketCapUsd, currency)}</TokenMetric>
-          <TokenMetric label="FDV">{compactMoney(t.fdvUsd, currency)}</TokenMetric>
-          <TokenMetric label="Holders">{t.holders.toLocaleString()}</TokenMetric>
+          <TokenMetric label="FDV" title={gapReason(t.gaps, "fdvUsd") ?? undefined}>
+            {compactMoney(t.fdvUsd, currency)}
+          </TokenMetric>
+          <TokenMetric label="Holders">{fmtCount(t.holders)}</TokenMetric>
           <TokenMetric label="1D volume">{compactMoney(t.vol1dUsd, currency)}</TokenMetric>
           <TokenMetric label="7D volume">{compactMoney(t.vol7dUsd, currency)}</TokenMetric>
-          <TokenMetric label="1D / 7D price">
-            <span className={t.change1dPct >= 0 ? "text-green-400" : "text-rose-400"}>{t.change1dPct}%</span>
+          <TokenMetric label="1D / 7D price" title={change7Gap ?? undefined}>
+            <span
+              className={
+                t.change1dPct == null
+                  ? "text-ink-400"
+                  : t.change1dPct >= 0
+                    ? "text-green-400"
+                    : "text-rose-400"
+              }
+            >
+              {fmtPct(t.change1dPct)}
+            </span>
             <span className="text-ink-600"> / </span>
-            <span className={t.change7dPct >= 0 ? "text-green-400" : "text-rose-400"}>{t.change7dPct}%</span>
+            <span
+              className={
+                t.change7dPct == null
+                  ? "text-ink-400"
+                  : t.change7dPct >= 0
+                    ? "text-green-400"
+                    : "text-rose-400"
+              }
+            >
+              {fmtPct(t.change7dPct)}
+            </span>
           </TokenMetric>
-          <TokenMetric label="7D change">
-            <span className={t.change7dPct >= 0 ? "text-green-400" : "text-rose-400"}>{t.change7dPct}%</span>
+          {/* THE 404 LEG ITSELF — escrow-based, not burn-based. */}
+          <TokenMetric
+            label="NFTs escrowed"
+            title={
+              escrowGap ??
+              "The 404 swap leg is escrow-based: the NFT is escrowed when swapped for tokens and released when the tokens come back. No escrow program or vault account exists yet."
+            }
+          >
+            {fmtCount(t.escrowedCount)}
           </TokenMetric>
           <div className="min-w-0">
             <div className="truncate text-[10px] font-bold uppercase tracking-[0.12em] text-ink-500">
               Buys / sells · 7D
             </div>
             <div className="mt-1.5 truncate text-[15px] font-extrabold tabular-nums">
-              <span className="text-green-400">{t.buys7d.toLocaleString()}</span>
+              <span className="text-green-400">{fmtCount(buys)}</span>
               <span className="text-ink-600"> / </span>
-              <span className="text-rose-400">{t.sells7d.toLocaleString()}</span>
+              <span className="text-rose-400">{fmtCount(sells)}</span>
             </div>
-            {/* The split bar under the pair — the reference's own device. */}
-            <div className="mt-1.5 flex h-[3px] w-full overflow-hidden rounded-full">
-              <span className="bg-green-400" style={{ width: `${buyShare}%` }} aria-hidden />
-              <span className="flex-1 bg-rose-400" aria-hidden />
-            </div>
+            {/* The split bar under the pair — the reference's own device. It
+                only draws when both legs are known. */}
+            {buyShare != null && (
+              <div className="mt-1.5 flex h-[3px] w-full overflow-hidden rounded-full">
+                <span className="bg-green-400" style={{ width: `${buyShare}%` }} aria-hidden />
+                <span className="flex-1 bg-rose-400" aria-hidden />
+              </div>
+            )}
           </div>
         </div>
+
+        {!hasSeries && (
+          <p className="m-0 pt-4 text-[11.5px] leading-relaxed text-ink-400">
+            No price series: nothing traded this mint inside the 7-day window the loader
+            scans.
+          </p>
+        )}
       </div>
 
-      <TokenSwapPanel currency={currency} />
+      <TokenSwapPanel
+        token={t}
+        currency={currency}
+        nativeRate={nativeRate}
+        nativeSymbol={nativeSymbol}
+      />
     </div>
   );
 }
@@ -1542,79 +3820,101 @@ function TokensTab({ currency }: { currency: Currency }) {
    ════════════════════════════════════════════════════════════════════
 
    The collection's bid side: trait-level bids on the left, the price-level
-   book on the right. Ported from the reference, with our palette and the
-   USD display rule — every figure here renders through money(), so the
-   footer's toggle is the only thing that ever names the underlying asset.
-   The swap behind a fill is silent and never surfaced. */
+   book on the right. Every figure renders through money(), so the footer's
+   toggle is the only thing that ever names the underlying asset, and the
+   swap behind a fill stays silent.
 
-/** Stacked bidder avatars. SQUARE rounded corners, not the reference's
- *  circles — Sigma has no circular avatar anywhere (the branding pass
- *  deleted CircleAvatar outright). Each one is its own link: a bidder is a
- *  Sigma account, so the face goes to their profile rather than being
- *  decoration on a row. */
-function BidderStack({ idx, count }: { idx: number[]; count: number }) {
-  const router = useRouter();
-  const shown = idx.slice(0, 4);
-  return (
-    <span className="flex items-center justify-end gap-2">
-      <span className="flex items-center">
-        {shown.map((i, k) => {
-          const p = PERSONAS[i % PERSONAS.length];
-          return (
-            <button
-              key={`${p.username}-${k}`}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                router.push(`/profile/${p.username}`);
-              }}
-              aria-label={`@${p.username}`}
-              title={`@${p.username}`}
-              className={cn(
-                "relative block h-6 w-6 shrink-0 overflow-hidden rounded-md ring-2 ring-ink-900 transition hover:z-10 hover:ring-green-400",
-                k > 0 && "-ml-2"
-              )}
-              style={{ zIndex: shown.length - k }}
-            >
-              {p.avatarUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={p.avatarUrl} alt="" aria-hidden className="h-full w-full object-cover" />
-              ) : (
-                <span className="flex h-full w-full items-center justify-center bg-ink-800 text-[10px] font-black text-ink-300">
-                  {p.username[0]?.toUpperCase()}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </span>
-      <span className="w-4 shrink-0 text-right text-[12.5px] font-bold tabular-nums text-ink-300">
-        {count}
-      </span>
-    </span>
-  );
-}
+   ⚠️ THERE IS NO OFFER MODEL. The book is synthesized and a placed offer
+   lives in the route's PROCESS MEMORY — it is gone on the next restart and it
+   escrows nothing. The tab is stamped accordingly, the write path is real
+   (POST / DELETE the offers route), and a refusal is rendered rather than
+   swallowed. */
 
 function OffersTab({
+  collectionKey,
   currency,
   onCollectionOffer,
 }: {
+  collectionKey: string | null;
   currency: Currency;
-  onCollectionOffer: () => void;
+  /** Opens the sheet, optionally narrowed to one trait. */
+  onCollectionOffer: (traitKey?: string | null) => void;
 }) {
+  const res = useOffers(collectionKey);
   const [q, setQ] = useState("");
+  const [cancelling, setCancelling] = useState<string | null>(null);
+  const [cancelled, setCancelled] = useState<string[]>([]);
+  const [note, setNote] = useState<string | null>(null);
+
+  const served = res.data?.offers ?? null;
+  const payload: MarketOffers | null =
+    collectionKey == null
+      ? FIXTURE_OFFERS
+      : served && served.book.length === 0 && served.source === "empty"
+        ? FIXTURE_OFFERS
+        : served;
+
   const traits = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    return DEMO_TRAIT_OFFERS.filter(
+    return (payload?.traitOffers ?? []).filter(
       (t) =>
         !needle ||
-        t.trait.toLowerCase().includes(needle) ||
+        t.value.toLowerCase().includes(needle) ||
         t.category.toLowerCase().includes(needle)
     );
-  }, [q]);
+  }, [payload, q]);
 
-  const maxVol = Math.max(...DEMO_OFFER_BOOK.map((l) => l.volumeUsd));
-  const COLS = "grid grid-cols-[minmax(0,88px)_minmax(0,1fr)_minmax(0,150px)_70px_minmax(0,120px)] items-center gap-x-4";
+  const cancel = useCallback(
+    async (offerId: string) => {
+      if (!collectionKey || cancelling) return;
+      setCancelling(offerId);
+      setNote(null);
+      // Optimistic: drop it from the list, then roll back on an explicit
+      // refusal. A network throw keeps the optimistic state — the next load
+      // is the truth.
+      setCancelled((c2) => [...c2, offerId]);
+      const out = await cancelOffer(collectionKey, offerId);
+      setCancelling(null);
+      if (!out.ok && out.error !== "NETWORK") {
+        setCancelled((c2) => c2.filter((id) => id !== offerId));
+        setNote(out.message ?? `Could not cancel (${out.error ?? "UNKNOWN"}).`);
+        return;
+      }
+      res.reload();
+    },
+    [collectionKey, cancelling, res]
+  );
+
+  if (!payload && (res.failed || res.loaded)) {
+    return (
+      <div className="px-5 pb-8 pt-4" data-testid="offers-tab">
+        <BlockError label="The offer book" error={res.error} onRetry={res.reload} />
+      </div>
+    );
+  }
+  if (!payload) {
+    return (
+      <div className="flex gap-6 px-5 pb-8 pt-4" data-testid="offers-tab">
+        <div className="w-[290px] shrink-0 space-y-2">
+          <SkeletonBar h={36} />
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <SkeletonBar key={i} h={40} />
+          ))}
+        </div>
+        <div className="min-w-0 flex-1">
+          <SkeletonRows
+            count={8}
+            cols="grid grid-cols-[minmax(0,88px)_minmax(0,1fr)_minmax(0,150px)_70px_minmax(0,120px)] items-center gap-x-4"
+          />
+        </div>
+      </div>
+    );
+  }
+
+  const maxVol = Math.max(1, ...payload.book.map((l) => l.volumeUsd));
+  const mine = payload.mine.filter((o) => !cancelled.includes(o.id));
+  const COLS =
+    "grid grid-cols-[minmax(0,88px)_minmax(0,1fr)_minmax(0,150px)_70px_minmax(0,120px)] items-center gap-x-4";
 
   return (
     <div className="flex gap-6 px-5 pb-8" data-testid="offers-tab">
@@ -1622,7 +3922,14 @@ function OffersTab({
       <aside className="flex w-[290px] shrink-0 flex-col self-start pt-4">
         <div className="flex items-center gap-1.5 pb-3">
           <span className="text-[14px] font-extrabold text-white">Traits</span>
-          <Info size={13} className="text-ink-500" />
+          {/* The tooltip lives on a wrapper, not the icon: lucide's props are
+              SVGAttributes, which carry no `title`. */}
+          <span
+            className="inline-flex cursor-help items-center text-ink-500"
+            title="Trait-level demand: the richest standing bid per trait. Click one to open a collection offer narrowed to it."
+          >
+            <Info size={13} />
+          </span>
         </div>
         <label className="flex h-9 items-center gap-2 rounded-lg border border-ink-700 bg-ink-800 px-3">
           <Search size={14} className="shrink-0 text-ink-500" />
@@ -1641,17 +3948,19 @@ function OffersTab({
         <div className="no-scrollbar max-h-[520px] min-h-0 overflow-y-auto" style={{ scrollbarWidth: "none" }}>
           {traits.map((t) => (
             <button
-              key={`${t.category}:${t.trait}`}
+              key={t.traitKey}
               type="button"
+              onClick={() => onCollectionOffer(t.traitKey)}
+              title={`Make a collection offer on ${t.value}`}
               className="flex w-full items-start justify-between gap-3 py-2.5 text-left transition-colors hover:bg-white/[0.03]"
             >
               <span className="min-w-0">
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="truncate text-[12.5px] font-extrabold uppercase text-white">{t.trait}</span>
+                  <span className="truncate text-[12.5px] font-extrabold uppercase text-white">{t.value}</span>
                   {/* The rarity pill — amber, the reference's own cue that
                       this is a scarcity figure and not a price. */}
                   <span className="shrink-0 rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-amber-300">
-                    {t.rarityPct}%
+                    {t.rarityPct.toFixed(2)}%
                   </span>
                 </span>
                 <span className="mt-0.5 block truncate text-[10.5px] font-bold uppercase tracking-wide text-ink-500">
@@ -1668,11 +3977,17 @@ function OffersTab({
               </span>
             </button>
           ))}
+          {traits.length === 0 && (
+            <EmptyState
+              title="No trait offers."
+              reason={gapReason(payload.gaps, "offers") ?? "Nothing is bidding on a trait here."}
+            />
+          )}
         </div>
 
         <button
           type="button"
-          onClick={onCollectionOffer}
+          onClick={() => onCollectionOffer(null)}
           className="mt-4 h-11 shrink-0 rounded-xl bg-green-400 text-[13.5px] font-extrabold text-ink-950 transition hover:bg-green-300 active:scale-[0.98]"
         >
           Make collection offer
@@ -1682,16 +3997,80 @@ function OffersTab({
       {/* ── THE BOOK ───────────────────────────────────────────────── */}
       <div className="min-w-0 flex-1 pt-4">
         <div className="flex flex-wrap items-baseline justify-between gap-3 pb-3">
-          <span className="text-[14px] font-extrabold tabular-nums text-white">
-            {DEMO_OFFER_TOTALS.count} offers
+          <span className="flex items-center gap-2 text-[14px] font-extrabold tabular-nums text-white">
+            {fmtCount(payload.totals.count)} offers
+            <SampleChip
+              source={payload.source}
+              gaps={payload.gaps}
+              note="There is no Offer model: this book is synthesized and a placed offer lives in process memory."
+            />
           </span>
           <span className="text-[12.5px] text-ink-400">
+            Top offer{" "}
+            <b className="font-extrabold tabular-nums text-white">
+              {money(payload.totals.topOfferUsd, currency)}
+            </b>
+            <span className="px-2 text-ink-600">·</span>
             Total collection offers{" "}
             <b className="font-extrabold tabular-nums text-white">
-              {money(DEMO_OFFER_TOTALS.volumeUsd, currency)}
+              {money(payload.totals.volumeUsd, currency)}
             </b>
           </span>
         </div>
+
+        {note && (
+          <p role="status" className="m-0 mb-3 rounded-lg border border-amber-400/30 bg-amber-400/[0.07] p-2.5 text-[11.5px] text-amber-200">
+            {note}
+          </p>
+        )}
+
+        {/* THE VIEWER'S OWN OFFERS — shown and cancellable. */}
+        {mine.length > 0 && (
+          <div className="mb-4 rounded-xl border border-ink-700 bg-ink-800/50 p-3">
+            <div className="pb-2 text-[11px] font-bold uppercase tracking-[0.12em] text-ink-400">
+              Your offers
+            </div>
+            {mine.map((o) => (
+              <div
+                key={o.id}
+                className="flex flex-wrap items-center gap-3 border-t border-ink-700/60 py-2 first:border-t-0"
+              >
+                <span className="text-[13px] font-extrabold tabular-nums text-white">
+                  {money(o.priceUsd, currency)}
+                </span>
+                <span className="text-[11.5px] text-ink-400">
+                  {o.scope === "collection"
+                    ? "Any item"
+                    : o.scope === "trait"
+                      ? (o.traitKey ?? "One trait")
+                      : `Item #${o.itemIndex ?? "?"}`}
+                </span>
+                <span className="text-[11.5px] tabular-nums text-ink-400">
+                  {o.remaining}/{o.quantity} fills left
+                </span>
+                <span className="text-[11.5px] tabular-nums text-ink-500">
+                  expires {monthYear(o.expiresIso)}
+                </span>
+                <span
+                  className={cn(
+                    "rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.1em]",
+                    o.status === "ACTIVE" ? "bg-green-400/15 text-green-300" : "bg-ink-700 text-ink-300"
+                  )}
+                >
+                  {o.status}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void cancel(o.id)}
+                  disabled={cancelling === o.id || o.status !== "ACTIVE"}
+                  className="ml-auto h-8 rounded-lg border border-ink-700 bg-ink-800 px-3 text-[12px] font-extrabold text-white transition hover:border-white/20 disabled:opacity-40"
+                >
+                  {cancelling === o.id ? "Cancelling…" : "Cancel"}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
 
         <div className={cn(COLS, "border-b border-ink-700 pb-2 text-[10px] font-bold uppercase tracking-[0.12em] text-ink-500")}>
           <span>Trait</span>
@@ -1702,16 +4081,16 @@ function OffersTab({
         </div>
 
         <div>
-          {DEMO_OFFER_BOOK.map((l, i) => (
+          {payload.book.map((l, i) => (
             <div
-              key={i}
+              key={`${l.priceUsd}-${l.traitKey ?? "any"}-${i}`}
               className={cn(COLS, "border-b border-ink-700/40 py-1.5 transition-colors hover:bg-white/[0.03]")}
             >
               {/* The trait column: a collection offer can be narrowed to one
                   trait, so a level says which — "Any" when it is not. */}
               <span className="truncate text-[11.5px] font-bold uppercase tracking-wide">
-                {l.trait ? (
-                  <span className="text-amber-300">{l.trait}</span>
+                {l.traitLabel ? (
+                  <span className="text-amber-300">{l.traitLabel}</span>
                 ) : (
                   <span className="text-ink-500">Any</span>
                 )}
@@ -1737,9 +4116,15 @@ function OffersTab({
               <span className="text-right text-[12.5px] font-bold tabular-nums text-ink-300">
                 {l.offers}
               </span>
-              <BidderStack idx={l.bidders} count={l.offers} />
+              <IdentityStack ids={l.bidders} count={l.offers} />
             </div>
           ))}
+          {payload.book.length === 0 && (
+            <EmptyState
+              title="No offers on this collection."
+              reason={gapReason(payload.gaps, "offers") ?? undefined}
+            />
+          )}
         </div>
       </div>
     </div>
@@ -1750,103 +4135,179 @@ function OffersTab({
    THE HOLDERS TAB
    ════════════════════════════════════════════════════════════════════
 
-   The collection's cap table. Ported from the reference, with two things it
-   does not have: Sigma identity on the rows (a holder with an account gets
-   their @handle, square avatar and badges; a bare wallet honestly prints
-   its address) and the USD display rule, so every figure runs through
-   money() and the footer toggle is the only thing that names the
-   underlying. */
+   The collection's cap table — counted over Mint.ownerWallet, which makes it
+   REAL CODE. ⚠️ AND THERE ARE ZERO MINT ROWS in the live database, so a real
+   collection genuinely has no owners and the block falls back to the fixture
+   with the reason said out loud. That is not the same as "we could not read
+   it", which is the error state below.
+
+   Sigma identity on every row — @handle, square avatar, badges through
+   BadgeRow — and a bare wallet prints its address with no anchor. */
 
 const HOLDER_SORTS = ["Most owned", "Least owned", "Highest value", "Largest portfolio %"] as const;
 type HolderSort = (typeof HOLDER_SORTS)[number];
 
-function HoldersTab({ currency }: { currency: Currency }) {
-  const router = useRouter();
+function HoldersTab({
+  collectionKey,
+  collection,
+  currency,
+  traits,
+}: {
+  collectionKey: string | null;
+  collection: MarketCollection;
+  currency: Currency;
+  traits: MarketTraits | null;
+}) {
+  const res = useHolders(collectionKey, 100);
   const [min, setMin] = useState("");
   const [max, setMax] = useState("");
   const [applied, setApplied] = useState<{ min: number; max: number } | null>(null);
-  const [profilesOnly, setProfilesOnly] = useState(true);
+  const [profilesOnly, setProfilesOnly] = useState(false);
   const [sort, setSort] = useState<HolderSort>("Most owned");
   const [sortOpen, setSortOpen] = useState(false);
   const [dense, setDense] = useState(false);
+  const [filtersHidden, setFiltersHidden] = useState(false);
 
-  const supply = c.items;
+  const served = res.data?.holders ?? null;
+  const payload: MarketHolders | null =
+    collectionKey == null
+      ? FIXTURE_HOLDERS
+      : served &&
+          served.holders.length === 0 &&
+          (served.source === "empty" || served.source === "mock")
+        ? FIXTURE_HOLDERS
+        : served;
+
+  const floorUsd = collection.floorUsd;
   const rows = useMemo(() => {
-    let r = DEMO_HOLDERS.filter((h) => (profilesOnly ? h.personaIdx !== null : true));
+    let r = payload?.holders ?? [];
+    if (profilesOnly) r = r.filter((h) => h.identity.handle != null);
     if (applied) r = r.filter((h) => h.owned >= applied.min && h.owned <= applied.max);
-    const valued = r.map((h) => ({ ...h, valueUsd: h.owned * c.floorUsd }));
+    // Est. value needs a floor. There is no floor, so this is null and
+    // money() prints an em dash — never owned × 0.
+    const valued = r.map((h) => ({
+      ...h,
+      valueUsd: floorUsd == null ? null : h.owned * floorUsd,
+    }));
     switch (sort) {
-      case "Least owned": return valued.sort((a, b) => a.owned - b.owned);
-      case "Highest value": return valued.sort((a, b) => b.valueUsd - a.valueUsd);
-      case "Largest portfolio %": return valued.sort((a, b) => b.portfolioPct - a.portfolioPct);
-      default: return valued.sort((a, b) => b.owned - a.owned);
+      case "Least owned":
+        return [...valued].sort((a, b) => a.owned - b.owned);
+      case "Highest value":
+        // With no floor every value is null, so this falls back to the count
+        // it would have ordered by anyway rather than shuffling at random.
+        return [...valued].sort((a, b) => (b.valueUsd ?? b.owned) - (a.valueUsd ?? a.owned));
+      case "Largest portfolio %":
+        return [...valued].sort((a, b) => (b.portfolioPct ?? -1) - (a.portfolioPct ?? -1));
+      default:
+        return [...valued].sort((a, b) => b.owned - a.owned);
     }
-  }, [profilesOnly, applied, sort]);
+  }, [payload, profilesOnly, applied, sort, floorUsd]);
 
   const COLS =
     "grid grid-cols-[minmax(0,1fr)_78px_84px_minmax(0,186px)_minmax(0,110px)_84px] items-center gap-x-4";
 
+  if (!payload && (res.failed || res.loaded)) {
+    return (
+      <div className="px-5 pb-8 pt-4" data-testid="holders-tab">
+        <BlockError label="The cap table" error={res.error} onRetry={res.reload} />
+      </div>
+    );
+  }
+
   return (
     <div className="flex gap-6 px-5 pb-8 pt-4" data-testid="holders-tab">
       {/* ── FILTERS ────────────────────────────────────────────────── */}
-      <aside className="w-[260px] shrink-0 self-start">
-        <div className="flex items-center justify-between pb-3">
-          <span className="text-[13.5px] font-extrabold text-white">Quantity owned</span>
-          <ChevronDown size={14} className="rotate-180 text-ink-400" />
-        </div>
-        <div className="flex items-center gap-2">
-          <input
-            inputMode="numeric"
-            value={min}
-            onChange={(e) => setMin(e.target.value.replace(/\D/g, ""))}
-            placeholder="Min"
-            aria-label="Minimum owned"
-            className="h-9 min-w-0 flex-1 rounded-lg border border-ink-700 bg-ink-800 px-2.5 text-[12.5px] font-bold tabular-nums text-white placeholder:text-ink-500 focus:outline-none"
-          />
-          <span className="shrink-0 text-[12px] text-ink-500">to</span>
-          <input
-            inputMode="numeric"
-            value={max}
-            onChange={(e) => setMax(e.target.value.replace(/\D/g, ""))}
-            placeholder="Max"
-            aria-label="Maximum owned"
-            className="h-9 min-w-0 flex-1 rounded-lg border border-ink-700 bg-ink-800 px-2.5 text-[12.5px] font-bold tabular-nums text-white placeholder:text-ink-500 focus:outline-none"
-          />
-        </div>
-        <button
-          type="button"
-          onClick={() =>
-            setApplied(
-              min === "" && max === ""
-                ? null
-                : { min: Number(min) || 0, max: Number(max) || Infinity }
-            )
-          }
-          className="mt-3 h-9 w-full rounded-lg border border-ink-700 bg-ink-800 text-[12.5px] font-extrabold text-white transition hover:border-white/20 active:scale-[0.98]"
-        >
-          Apply
-        </button>
+      {!filtersHidden && (
+        <aside className="w-[260px] shrink-0 self-start">
+          <div className="flex items-center justify-between pb-3">
+            <span className="text-[13.5px] font-extrabold text-white">Quantity owned</span>
+            <ChevronDown size={14} className="rotate-180 text-ink-400" />
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              inputMode="numeric"
+              value={min}
+              onChange={(e) => setMin(e.target.value.replace(/\D/g, ""))}
+              placeholder="Min"
+              aria-label="Minimum owned"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-ink-700 bg-ink-800 px-2.5 text-[12.5px] font-bold tabular-nums text-white placeholder:text-ink-500 focus:outline-none"
+            />
+            <span className="shrink-0 text-[12px] text-ink-500">to</span>
+            <input
+              inputMode="numeric"
+              value={max}
+              onChange={(e) => setMax(e.target.value.replace(/\D/g, ""))}
+              placeholder="Max"
+              aria-label="Maximum owned"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-ink-700 bg-ink-800 px-2.5 text-[12.5px] font-bold tabular-nums text-white placeholder:text-ink-500 focus:outline-none"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setApplied(
+                min === "" && max === ""
+                  ? null
+                  : { min: Number(min) || 0, max: Number(max) || Infinity }
+              )
+            }
+            className="mt-3 h-9 w-full rounded-lg border border-ink-700 bg-ink-800 text-[12.5px] font-extrabold text-white transition hover:border-white/20 active:scale-[0.98]"
+          >
+            Apply
+          </button>
+          <p className="m-0 pt-2 text-[10.5px] leading-relaxed text-ink-500">
+            Filters the top {fmtCount(payload?.holders.length ?? 0)} holders this route
+            returns — the holders route takes a `take`, not a quantity range, so a
+            deeper cap table is not re-queried.
+          </p>
 
-        <div className="mt-6 border-t border-ink-700 pt-4 text-[13.5px] font-extrabold text-white">
-          Traits
-        </div>
-        {c.traitCategories.map((t) => (
-          <Section key={t.name} title={t.name} count={t.count} />
-        ))}
-      </aside>
+          <div className="mt-6 border-t border-ink-700 pt-4 text-[13.5px] font-extrabold text-white">
+            Traits
+          </div>
+          {/* READ-ONLY on purpose: the holders route has no trait parameter,
+              so a toggle here would be a dead control. The counts are real. */}
+          {(traits?.categories ?? collection.traitCategories).map((t) => (
+            <Section key={t.name} title={t.name} count={t.count}>
+              <div className="flex flex-col gap-1">
+                {(traits?.cards ?? [])
+                  .filter((card) => card.category === t.name)
+                  .slice(0, 12)
+                  .map((card) => (
+                    <span
+                      key={card.key}
+                      className="flex items-center justify-between gap-2 px-2 text-[12px] text-ink-300"
+                    >
+                      <span className="truncate">{card.value}</span>
+                      <span className="shrink-0 tabular-nums text-ink-500">
+                        {fmtCount(card.count)}
+                      </span>
+                    </span>
+                  ))}
+                <p className="m-0 px-2 pt-1 text-[10.5px] leading-relaxed text-ink-500">
+                  The holders route takes no trait filter, so these are shown rather than
+                  offered as a toggle.
+                </p>
+              </div>
+            </Section>
+          ))}
+        </aside>
+      )}
 
       {/* ── THE TABLE ──────────────────────────────────────────────── */}
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2 pb-3">
           <button
             type="button"
-            aria-label="Hide filters"
+            aria-label={filtersHidden ? "Show filters" : "Hide filters"}
+            title={filtersHidden ? "Show filters" : "Hide filters"}
+            onClick={() => setFiltersHidden((h) => !h)}
             className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white"
           >
-            <ChevronsLeft size={15} />
+            <ChevronsLeft size={15} className={cn("transition-transform", filtersHidden && "rotate-180")} />
           </button>
-          {/* Profiles ⇄ All. Profiles is the default: a cap table of bare
-              addresses tells you nothing a block explorer doesn't. */}
+          {/* Profiles ⇄ All. A cap table of bare addresses tells you nothing a
+              block explorer doesn't — but most real wallets have no account,
+              so All is the default and Profiles is the narrowing. */}
           <button
             type="button"
             onClick={() => setProfilesOnly(true)}
@@ -1872,6 +4333,22 @@ function HoldersTab({ currency }: { currency: Currency }) {
             All
           </button>
 
+          <span className="flex items-center gap-2 pl-1 text-[12px] font-bold text-ink-400">
+            {fmtCount(payload?.total ?? null)} owners
+            {payload?.top10Pct != null && (
+              <span className="text-ink-500">
+                · top 10 hold {payload.top10Pct.toFixed(1)}%
+              </span>
+            )}
+            {payload && (
+              <SampleChip
+                source={payload.source}
+                gaps={payload.gaps}
+                note="No mints are recorded for this collection, so it has no owners to count."
+              />
+            )}
+          </span>
+
           <div className="relative ml-auto shrink-0">
             <button
               type="button"
@@ -1891,6 +4368,11 @@ function HoldersTab({ currency }: { currency: Currency }) {
                     type="button"
                     role="menuitemradio"
                     aria-checked={o === sort}
+                    title={
+                      o === "Highest value" && floorUsd == null
+                        ? "No floor price exists, so an estimated value cannot be computed — this orders by count instead."
+                        : undefined
+                    }
                     onClick={() => {
                       setSort(o);
                       setSortOpen(false);
@@ -1935,81 +4417,75 @@ function HoldersTab({ currency }: { currency: Currency }) {
         </div>
 
         <div>
-          {rows.map((h) => {
-            const p = h.personaIdx != null ? PERSONAS[h.personaIdx] : null;
-            const pct = (h.owned / supply) * 100;
-            return (
-              <button
-                key={h.handle}
-                type="button"
-                onClick={() => p && router.push(`/profile/${p.username}`)}
-                className={cn(
-                  COLS,
-                  "w-full border-b border-ink-700/40 text-left transition-colors hover:bg-white/[0.03]",
-                  dense ? "py-1.5" : "py-2.5"
+          {!payload && res.loading && <SkeletonRows count={10} cols={COLS} />}
+          {rows.map((h) => (
+            <div
+              key={`${h.rank}-${h.identity.wallet ?? h.identity.handle ?? h.rank}`}
+              className={cn(
+                COLS,
+                "w-full border-b border-ink-700/40 text-left transition-colors hover:bg-white/[0.03]",
+                dense ? "py-1.5" : "py-2.5"
+              )}
+            >
+              {/* The avatar and the handle are the link — not the row, which
+                  carries six other things a click could mean. */}
+              <IdentityCell id={h.identity} size={32} mono />
+
+              {/* OWNED — the lit box the reference uses, so the count is
+                  the row's anchor rather than one number among six. */}
+              <span className="inline-flex h-7 w-fit items-center rounded-md bg-green-500/[0.12] px-2.5 text-[12.5px] font-extrabold tabular-nums text-white">
+                {h.owned}
+              </span>
+
+              <span className="text-[12.5px] font-bold tabular-nums text-ink-200">
+                {h.ownedPct.toFixed(2)}%
+              </span>
+
+              {/* Four thumbs then the remainder as a count — the strip is
+                  a sample of the holding, not the holding. */}
+              <span className="flex items-center gap-1.5">
+                {h.items.slice(0, 4).map((item) => (
+                  <NftArt key={item.id} item={item} className="h-8 w-8 shrink-0 rounded-md" />
+                ))}
+                {h.owned > 4 && (
+                  <span className="shrink-0 text-[11.5px] font-bold tabular-nums text-ink-400">
+                    +{h.owned - 4}
+                  </span>
                 )}
+              </span>
+
+              <span
+                className="text-right text-[12.5px] font-extrabold tabular-nums text-white"
+                title={
+                  h.valueUsd == null
+                    ? "No floor price exists for this collection, so a holding cannot be valued."
+                    : undefined
+                }
               >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  {/* Square rounded avatar — the house shape. */}
-                  <span className="relative block h-8 w-8 shrink-0 overflow-hidden rounded-md bg-ink-800 ring-1 ring-ink-700">
-                    {p?.avatarUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={p.avatarUrl} alt="" aria-hidden className="h-full w-full object-cover" />
-                    ) : (
-                      <span className="flex h-full w-full items-center justify-center text-[11px] font-black text-ink-400">
-                        {h.handle[0]?.toUpperCase()}
-                      </span>
-                    )}
-                  </span>
-                  <span className="min-w-0 leading-tight">
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate text-[13px] font-bold text-white">
-                        {p ? `@${p.username}` : h.handle}
-                      </span>
-                      {p && p.badges.length > 0 && <BadgeRow badges={p.badges} size={12} max={2} />}
-                    </span>
-                    <span className="mt-0.5 block truncate font-mono text-[10.5px] text-ink-500">
-                      {h.wallet}
-                    </span>
-                  </span>
-                </span>
-
-                {/* OWNED — the lit box the reference uses, so the count is
-                    the row's anchor rather than one number among six. */}
-                <span className="inline-flex h-7 w-fit items-center rounded-md bg-green-500/[0.12] px-2.5 text-[12.5px] font-extrabold tabular-nums text-white">
-                  {h.owned}
-                </span>
-
-                <span className="text-[12.5px] font-bold tabular-nums text-ink-200">
-                  {pct.toFixed(2)}%
-                </span>
-
-                {/* Four thumbs then the remainder as a count — the strip is
-                    a sample of the holding, not the holding. */}
-                <span className="flex items-center gap-1.5">
-                  {h.items.map((ix, k) => (
-                    <NftArt key={k} nft={c.items_[ix]} className="h-8 w-8 shrink-0 rounded-md" />
-                  ))}
-                  {h.owned > 4 && (
-                    <span className="shrink-0 text-[11.5px] font-bold tabular-nums text-ink-400">
-                      +{h.owned - 4}
-                    </span>
-                  )}
-                </span>
-
-                <span className="text-right text-[12.5px] font-extrabold tabular-nums text-white">
-                  {money(h.valueUsd, currency)}
-                </span>
-                <span className="text-right text-[12.5px] font-bold tabular-nums text-ink-200">
-                  {h.portfolioPct}%
-                </span>
-              </button>
-            );
-          })}
-          {rows.length === 0 && (
-            <div className="px-4 py-12 text-center text-[12.5px] text-ink-400">
-              No holders in that range.
+                {money(h.valueUsd, currency)}
+              </span>
+              <span
+                className="text-right text-[12.5px] font-bold tabular-nums text-ink-200"
+                title={gapReason(payload?.gaps, "portfolioBreadth") ?? undefined}
+              >
+                {fmtPct(h.portfolioPct)}
+              </span>
             </div>
+          ))}
+          {payload && rows.length === 0 && (
+            <EmptyState
+              title={
+                applied || profilesOnly
+                  ? "No holders match that filter."
+                  : "No owners recorded for this collection."
+              }
+              reason={
+                applied || profilesOnly
+                  ? "Widen the quantity range, or switch Profiles back to All — most real wallets have no Sigma account."
+                  : (gapReason(payload.gaps, "holders") ??
+                    "There are no Mint rows for this collection, so there is nobody holding it yet. This is an answer, not a failure.")
+              }
+            />
           )}
         </div>
       </div>
@@ -2022,15 +4498,19 @@ function HoldersTab({ currency }: { currency: Currency }) {
    ════════════════════════════════════════════════════════════════════
 
    A board of every trait in the collection — thumbnail mosaic, name, type,
-   floor and top offer, with the carrying count in the corner. Built from
-   traitCards(), which reads the collection's OWN items, so the number of
-   cards and the groupings follow whatever that collection happens to have
-   rather than any hand-kept list.
+   floor and top offer, with the carrying count in the corner.
 
-   Clicking a card hands its trait to the Items tab's search, which already
-   matches on traits — one filter path, not a second one. */
+   ⚠️ THIS IS ONE OF THE TWO GENUINELY REAL TABS. The counts, the percentages
+   and the sample art are counted over GeneratedItem.traits — the floor and
+   the top offer beside them are not, and they print an em dash rather than a
+   plausible number.
 
-const TRAIT_SORTS = ["Highest floor", "Lowest floor", "Rarest", "Most common", "Top offer"] as const;
+   Clicking a card hands its `<category>:<value>` key to the ITEMS QUERY as a
+   server-side `traits` parameter, so the grid, the header count and the sweep
+   all follow it. It used to stuff the trait's VALUE into the free-text search
+   box, which filtered only the page already in memory. */
+
+const TRAIT_SORTS = ["Rarest", "Most common", "Highest floor", "Lowest floor", "Top offer"] as const;
 type TraitSort = (typeof TRAIT_SORTS)[number];
 
 function TraitCard({
@@ -2039,32 +4519,36 @@ function TraitCard({
   width,
   onPick,
 }: {
-  card: DemoTraitCard;
+  card: MarketTraitCard;
   currency: Currency;
   width: string;
   onPick: () => void;
 }) {
   const pad = [...card.samples];
-  while (pad.length < 4) pad.push(pad[pad.length - 1] ?? 0);
+  while (pad.length > 0 && pad.length < 4) pad.push(pad[pad.length - 1]);
   return (
     <button
       type="button"
       onClick={onPick}
       style={{ width }}
-      title={`Show ${card.value} items`}
+      title={`Filter the Items tab to ${card.category}: ${card.value}`}
       className="group block overflow-hidden rounded-xl border border-ink-700 bg-ink-800 text-left transition hover:border-white/20"
     >
       <span className="relative block">
         {/* 2×2 mosaic — four of the items that carry it, which says more
             about a trait than one example does. */}
         <span className="grid grid-cols-2">
-          {pad.map((ix, k) => (
-            <NftArt key={k} nft={c.items_[ix]} className="block aspect-square w-full" />
-          ))}
+          {pad.length === 0 ? (
+            <span className="col-span-2 block aspect-[2/1] w-full bg-ink-700/40" aria-hidden />
+          ) : (
+            pad.map((item, k) => (
+              <NftArt key={`${item.id}-${k}`} item={item} className="block aspect-square w-full" />
+            ))
+          )}
         </span>
         {/* How many items carry it, in the corner the reference uses. */}
         <span className="absolute right-2 top-2 rounded-md bg-black/65 px-1.5 py-0.5 text-[11px] font-extrabold tabular-nums text-white backdrop-blur-sm">
-          +{card.count}
+          +{fmtCount(card.count)}
         </span>
       </span>
       <span className="block px-3 py-2.5">
@@ -2075,15 +4559,21 @@ function TraitCard({
           <span className="truncate text-[13px] font-extrabold text-white">{card.value}</span>
         </span>
         <span className="mt-2 flex items-baseline justify-between gap-2">
-          <span className="text-[10px] font-bold uppercase tracking-[0.12em] text-ink-500">Floor</span>
+          <span className="text-[10px] font-bold uppercase tracking-[0.12em] text-ink-500">Carried by</span>
           <span className="text-[12.5px] font-extrabold tabular-nums text-white">
-            {card.floorUsd == null ? "—" : money(card.floorUsd, currency)}
+            {card.pct.toFixed(2)}%
+          </span>
+        </span>
+        <span className="mt-1 flex items-baseline justify-between gap-2">
+          <span className="text-[10px] font-bold uppercase tracking-[0.12em] text-ink-500">Floor</span>
+          <span className="text-[12.5px] font-bold tabular-nums text-ink-300">
+            {money(card.floorUsd, currency)}
           </span>
         </span>
         <span className="mt-1 flex items-baseline justify-between gap-2">
           <span className="text-[10px] font-bold uppercase tracking-[0.12em] text-ink-500">Top offer</span>
           <span className="text-[12.5px] font-bold tabular-nums text-ink-300">
-            {card.topOfferUsd == null ? "—" : money(card.topOfferUsd, currency)}
+            {money(card.topOfferUsd, currency)}
           </span>
         </span>
       </span>
@@ -2092,24 +4582,30 @@ function TraitCard({
 }
 
 function TraitsTab({
+  traits,
+  res,
   currency,
   onPickTrait,
 }: {
+  traits: MarketTraits | null;
+  res: Resource<unknown>;
   currency: Currency;
-  onPickTrait: (value: string) => void;
+  onPickTrait: (traitKey: string) => void;
 }) {
   const [q, setQ] = useState("");
-  const [sort, setSort] = useState<TraitSort>("Highest floor");
+  const [sort, setSort] = useState<TraitSort>("Rarest");
   const [sortOpen, setSortOpen] = useState(false);
+  const [onlyCategories, setOnlyCategories] = useState<string[]>([]);
+  const [density, setDensity] = useState<0 | 1 | 2>(1);
   const gridRef = useRef<HTMLDivElement>(null);
-  const [cols, setCols] = useState(6);
+  const [measured, setMeasured] = useState(6);
 
   useEffect(() => {
     const el = gridRef.current;
     if (!el) return;
     const compute = () => {
       const w = el.getBoundingClientRect().width;
-      setCols(w >= 1080 ? 6 : w >= 860 ? 5 : w >= 640 ? 4 : 3);
+      setMeasured(w >= 1080 ? 6 : w >= 860 ? 5 : w >= 640 ? 4 : 3);
     };
     compute();
     const ro = new ResizeObserver(compute);
@@ -2117,52 +4613,101 @@ function TraitsTab({
     return () => ro.disconnect();
   }, []);
 
+  // Density shifts the MEASURED column count rather than replacing it, which
+  // is the app's responsive rule: one scale factor per block, same design
+  // smaller, never a breakpoint hop.
+  const cols = Math.max(2, measured + (density === 0 ? -2 : density === 2 ? 2 : 0));
+
   const cards = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const all = traitCards(c).filter(
+    const all = (traits?.cards ?? []).filter(
       (t) =>
-        !needle ||
-        t.value.toLowerCase().includes(needle) ||
-        t.category.toLowerCase().includes(needle)
+        (onlyCategories.length === 0 || onlyCategories.includes(t.category)) &&
+        (!needle ||
+          t.value.toLowerCase().includes(needle) ||
+          t.category.toLowerCase().includes(needle))
     );
     const hi = (n: number | null) => (n == null ? -1 : n);
     const lo = (n: number | null) => (n == null ? Infinity : n);
     switch (sort) {
-      case "Lowest floor": return all.sort((a, b) => lo(a.floorUsd) - lo(b.floorUsd));
-      case "Rarest": return all.sort((a, b) => a.count - b.count);
-      case "Most common": return all.sort((a, b) => b.count - a.count);
-      case "Top offer": return all.sort((a, b) => hi(b.topOfferUsd) - hi(a.topOfferUsd));
-      default: return all.sort((a, b) => hi(b.floorUsd) - hi(a.floorUsd));
+      case "Lowest floor":
+        return [...all].sort((a, b) => lo(a.floorUsd) - lo(b.floorUsd));
+      case "Highest floor":
+        return [...all].sort((a, b) => hi(b.floorUsd) - hi(a.floorUsd));
+      case "Most common":
+        return [...all].sort((a, b) => b.count - a.count);
+      case "Top offer":
+        return [...all].sort((a, b) => hi(b.topOfferUsd) - hi(a.topOfferUsd));
+      default:
+        return [...all].sort((a, b) => a.count - b.count);
     }
-  }, [q, sort]);
+  }, [traits, q, sort, onlyCategories]);
 
   const cardWidth = `calc((100% - ${(cols - 1) * 12}px) / ${cols})`;
 
+  if (!traits && (res.failed || res.loaded)) {
+    return (
+      <div className="px-5 pb-8 pt-4" data-testid="traits-tab">
+        <BlockError label="The trait board" error={res.error} onRetry={res.reload} />
+      </div>
+    );
+  }
+
   return (
     <div className="flex gap-6 px-5 pb-8 pt-4" data-testid="traits-tab">
-      {/* The Holders tab's own filter panel. */}
+      {/* The category filter — local, because the whole board is one payload. */}
       <aside className="w-[260px] shrink-0 self-start">
-        <div className="pb-1 text-[13.5px] font-extrabold text-white">Traits</div>
-        {c.traitCategories.map((t) => (
-          <Section key={t.name} title={t.name} count={t.count} />
-        ))}
+        <div className="flex items-center justify-between pb-1">
+          <span className="text-[13.5px] font-extrabold text-white">Categories</span>
+          {onlyCategories.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setOnlyCategories([])}
+              className="text-[11.5px] font-bold text-ink-400 transition hover:text-white"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+        {(traits?.categories ?? []).map((t) => {
+          const on = onlyCategories.includes(t.name);
+          return (
+            <button
+              key={t.name}
+              type="button"
+              aria-pressed={on}
+              onClick={() =>
+                setOnlyCategories((c2) =>
+                  c2.includes(t.name) ? c2.filter((n) => n !== t.name) : [...c2, t.name]
+                )
+              }
+              className={cn(
+                "flex w-full items-center justify-between gap-2 border-b border-ink-700/70 py-3 text-left text-[13px] font-bold transition",
+                on ? "text-green-300" : "text-white hover:text-green-300"
+              )}
+            >
+              <span className="truncate">{t.name}</span>
+              <span className="shrink-0 text-[12px] font-semibold tabular-nums text-ink-400">
+                {t.count}
+              </span>
+            </button>
+          );
+        })}
+        {(traits?.categories ?? []).length === 0 && (
+          <p className="m-0 pt-3 text-[11.5px] leading-relaxed text-ink-400">
+            No trait layers on this collection.
+          </p>
+        )}
       </aside>
 
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2 pb-3">
-          <button
-            type="button"
-            aria-label="Hide filters"
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white"
-          >
-            <ChevronsLeft size={15} />
-          </button>
           <label className="flex h-8 w-[340px] shrink-0 items-center gap-2 rounded-lg border border-ink-700 bg-ink-800 px-3">
             <Search size={14} className="shrink-0 text-ink-500" />
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Search by item or trait"
+              placeholder="Search by trait"
               className="min-w-0 flex-1 bg-transparent text-[13px] text-white placeholder:text-ink-500 focus:outline-none"
             />
           </label>
@@ -2179,13 +4724,18 @@ function TraitsTab({
               <ChevronDown size={13} className="text-ink-400" />
             </button>
             {sortOpen && (
-              <div role="menu" className="absolute right-0 top-[calc(100%+6px)] z-50 w-[170px] overflow-hidden rounded-xl border border-ink-700 bg-ink-900 p-1 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+              <div role="menu" className="absolute right-0 top-[calc(100%+6px)] z-50 w-[180px] overflow-hidden rounded-xl border border-ink-700 bg-ink-900 p-1 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
                 {TRAIT_SORTS.map((o) => (
                   <button
                     key={o}
                     type="button"
                     role="menuitemradio"
                     aria-checked={o === sort}
+                    title={
+                      o.includes("floor") || o === "Top offer"
+                        ? "Trait floors and top offers have no source, so every value is an em dash and this ordering has nothing to separate."
+                        : undefined
+                    }
                     onClick={() => {
                       setSort(o);
                       setSortOpen(false);
@@ -2207,11 +4757,12 @@ function TraitsTab({
                 key={i}
                 type="button"
                 aria-label={["Large", "Default", "Compact"][i]}
-                aria-pressed={i === 1}
-                onClick={() => setCols(i === 0 ? 4 : i === 1 ? 6 : 8)}
+                title={["Large", "Default", "Compact"][i]}
+                aria-pressed={density === i}
+                onClick={() => setDensity(i as 0 | 1 | 2)}
                 className={cn(
                   "grid h-7 w-7 place-items-center rounded-md transition-colors",
-                  i === 1 ? "bg-ink-700 text-white" : "text-ink-400 hover:text-white"
+                  density === i ? "bg-ink-700 text-white" : "text-ink-400 hover:text-white"
                 )}
               >
                 <Icon size={14} />
@@ -2220,23 +4771,41 @@ function TraitsTab({
           </div>
         </div>
 
-        <div className="pb-3 text-[12px] font-bold uppercase tracking-wide text-ink-400">
-          {cards.length.toLocaleString()} traits
+        <div className="flex items-center gap-2 pb-3">
+          <span className="text-[12px] font-bold uppercase tracking-wide text-ink-400">
+            {fmtCount(cards.length)} traits
+          </span>
+          {traits && (
+            <SampleChip
+              source={traits.source}
+              gaps={traits.gaps}
+              note="Counts and percentages are counted over real items; floors and offers have no source."
+            />
+          )}
         </div>
 
         <div ref={gridRef} data-testid="traits-grid" className="flex flex-wrap gap-3">
+          {!traits && res.loading && <SkeletonCards count={cols * 2} cols={cols} />}
           {cards.map((card) => (
             <TraitCard
               key={card.key}
               card={card}
               currency={currency}
               width={cardWidth}
-              onPick={() => onPickTrait(card.value)}
+              onPick={() => onPickTrait(card.key)}
             />
           ))}
-          {cards.length === 0 && (
-            <div className="w-full px-4 py-12 text-center text-[12.5px] text-ink-400">
-              No traits match “{q}”.
+          {traits && cards.length === 0 && (
+            <div className="w-full">
+              <EmptyState
+                title={q ? `No traits match “${q}”.` : "No traits on this collection."}
+                reason={
+                  q
+                    ? undefined
+                    : (gapReason(traits.gaps, "traits") ??
+                      "This collection has no TraitLayer rows, so there is nothing to count.")
+                }
+              />
             </div>
           )}
         </div>
@@ -2249,19 +4818,20 @@ function TraitsTab({
    THE ACTIVITY TAB
    ════════════════════════════════════════════════════════════════════
 
-   The collection's tape. Ported from the reference, with Sigma identity on
-   the From / To cells — square avatar, real @handle, badges — and the USD
-   display rule throughout.
+   The collection's tape, with Sigma identity on the From / To cells and the
+   USD display rule throughout.
 
-   IT IS A LIVE FEED, so it PAUSES ON HOVER: rows arrive on an interval, and
-   a feed that reshuffles under the cursor makes the row you were reading
-   unclickable. The banner says so while it is held, which is the
-   reference's own device. */
+   ⚠️ OF TEN EVENT KINDS, EXACTLY ONE HAS A SOURCE. Mint rows are real;
+   a secondary sale, a transfer, a listing and the three offer kinds are
+   events this schema never records. The payload splits availableEvents from
+   unavailableEvents precisely so the filter bar can DISABLE what cannot
+   appear instead of offering a filter that always returns nothing.
 
-const EVENT_FILTERS = ["Sale", "Mint", "Transfer"] as const;
-const SUB_FILTERS = ["Listing", "Item Offer", "Collection Offer", "Trait Offer", "Airdrop"] as const;
+   IT IS A LIVE FEED, so it PAUSES ON HOVER — a tape that reshuffles under the
+   cursor makes the row you were reading unclickable. The pause stops the
+   POLL, not an animation. */
 
-const EVENT_ICON: Record<ActivityEvent, { icon: typeof Tag; tone: string }> = {
+const EVENT_ICON: Record<MarketActivityEvent, { icon: typeof Tag; tone: string }> = {
   Sale: { icon: ShoppingCart, tone: "text-green-300" },
   Mint: { icon: Sparkles, tone: "text-sky-300" },
   Transfer: { icon: ArrowUpDown, tone: "text-ink-300" },
@@ -2270,52 +4840,34 @@ const EVENT_ICON: Record<ActivityEvent, { icon: typeof Tag; tone: string }> = {
   "Collection Offer": { icon: Gem, tone: "text-violet-300" },
   "Trait Offer": { icon: Gem, tone: "text-fuchsia-300" },
   Airdrop: { icon: Send, tone: "text-ink-300" },
+  Bid: { icon: TrendingUp, tone: "text-violet-300" },
+  Auction: { icon: Gavel, tone: "text-amber-300" },
 };
 
-function ActivityParty({ idx, label }: { idx: number | null; label: string }) {
-  const router = useRouter();
-  const p = idx != null ? PERSONAS[idx % PERSONAS.length] : null;
-  const go = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (p) router.push(`/profile/${p.username}`);
-  };
-  return (
-    <button
-      type="button"
-      onClick={go}
-      disabled={!p}
-      aria-label={p ? `@${p.username}` : label}
-      className={cn(
-        "flex min-w-0 items-center gap-2 text-left",
-        p ? "transition-colors hover:text-white" : "cursor-default"
-      )}
-    >
-      <span className="relative block h-7 w-7 shrink-0 overflow-hidden rounded-md bg-ink-800 ring-1 ring-ink-700">
-        {p?.avatarUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={p.avatarUrl} alt="" aria-hidden className="h-full w-full object-cover" />
-        ) : (
-          <span className="flex h-full w-full items-center justify-center text-[10px] font-black text-ink-400">
-            {label[0]?.toUpperCase()}
-          </span>
-        )}
-      </span>
-      <span className="flex min-w-0 items-center gap-1.5">
-        <span className="truncate text-[12.5px] font-bold text-ink-200">
-          {p ? `@${p.username}` : label}
-        </span>
-        {p && p.badges.length > 0 && <BadgeRow badges={p.badges} size={11} max={2} />}
-      </span>
-    </button>
-  );
-}
+const ACTIVITY_POLL_MS = 20_000;
 
-function ActivityTab({ currency }: { currency: Currency }) {
-  const router = useRouter();
-  const [events, setEvents] = useState<Set<string>>(new Set(["Sale", "Mint"]));
+function ActivityTab({
+  collectionKey,
+  currency,
+  onOpenItem,
+}: {
+  collectionKey: string | null;
+  currency: Currency;
+  onOpenItem: (item: MarketItem) => void;
+}) {
+  const [events, setEvents] = useState<MarketActivityEvent[]>([]);
   const [paused, setPaused] = useState(false);
-  const [feed, setFeed] = useState(DEMO_COLLECTION_ACTIVITY);
+  const [filtersHidden, setFiltersHidden] = useState(false);
+  const [dense, setDense] = useState(false);
   const tapeRef = useRef<HTMLDivElement>(null);
+
+  const res = useActivity(collectionKey, {
+    take: 60,
+    events,
+    // PAUSE STOPS THE POLL. There is no other animation to stop: rows arrive
+    // from the server, so holding the cursor has to hold the refresh.
+    refreshMs: paused ? 0 : ACTIVITY_POLL_MS,
+  });
 
   /** NATIVE mouseenter/mouseleave, not React's onMouseEnter. React
    *  synthesises those two from delegated mouseover/mouseout at the root and
@@ -2335,94 +4887,108 @@ function ActivityTab({ currency }: { currency: Currency }) {
     };
   }, []);
 
-  const toggle = (e: string) =>
-    setEvents((s) => {
-      const next = new Set(s);
-      if (next.has(e)) next.delete(e);
-      else next.add(e);
-      return next;
-    });
+  const served = res.data?.activity ?? null;
+  const payload: MarketActivity | null =
+    collectionKey == null
+      ? FIXTURE_ACTIVITY
+      : served && served.rows.length === 0 && served.source === "empty" && events.length === 0
+        ? {
+            ...FIXTURE_ACTIVITY,
+            availableEvents: served.availableEvents,
+            unavailableEvents: served.unavailableEvents,
+          }
+        : served;
 
-  /** The tape moves. Held while the cursor is over it — see the note up
-   *  top; this is the whole reason the banner exists. */
-  useEffect(() => {
-    if (paused) return;
-    const id = window.setInterval(() => {
-      setFeed((f) => {
-        const next = [...f];
-        const row = next.pop();
-        if (!row) return f;
-        return [{ ...row, id: `${row.id}-${Date.now()}`, agoMin: 1 }, ...next];
-      });
-    }, 3200);
-    return () => window.clearInterval(id);
-  }, [paused]);
-
-  const rows = useMemo(
-    () => (events.size === 0 ? feed : feed.filter((r) => events.has(r.event))),
-    [feed, events]
-  );
+  const toggle = (e: MarketActivityEvent) =>
+    setEvents((s) => (s.includes(e) ? s.filter((x) => x !== e) : [...s, e]));
 
   const COLS =
     "grid grid-cols-[112px_minmax(0,1fr)_minmax(0,110px)_44px_minmax(0,92px)_minmax(0,150px)_minmax(0,150px)_82px] items-center gap-x-4";
 
+  if (!payload && (res.failed || res.loaded)) {
+    return (
+      <div className="px-5 pb-8 pt-4" data-testid="activity-tab">
+        <BlockError label="The activity tape" error={res.error} onRetry={res.reload} />
+      </div>
+    );
+  }
+
+  const available = payload?.availableEvents ?? [];
+  const unavailable = payload?.unavailableEvents ?? [];
+  const unavailableReason =
+    gapReason(payload?.gaps, "secondarySales") ??
+    "This schema never records that event, so a filter on it would always return nothing.";
+
   return (
     <div className="flex gap-6 px-5 pb-8 pt-4" data-testid="activity-tab">
       {/* ── FILTERS ────────────────────────────────────────────────── */}
-      <aside className="w-[260px] shrink-0 self-start">
-        <div className="flex items-center justify-between pb-3">
-          <span className="text-[13.5px] font-extrabold text-white">Status</span>
-          <ChevronDown size={14} className="rotate-180 text-ink-400" />
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          <button
-            type="button"
-            onClick={() => setEvents(new Set())}
-            aria-pressed={events.size === 0}
-            className={cn(
-              "inline-flex h-7 items-center rounded-lg px-3 text-[12px] font-bold transition",
-              events.size === 0 ? "bg-ink-700 text-white" : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
-            )}
-          >
-            All
-          </button>
-          {[...EVENT_FILTERS, ...SUB_FILTERS].map((e) => (
+      {!filtersHidden && (
+        <aside className="w-[260px] shrink-0 self-start">
+          <div className="flex items-center justify-between pb-3">
+            <span className="text-[13.5px] font-extrabold text-white">Event</span>
+            <ChevronDown size={14} className="rotate-180 text-ink-400" />
+          </div>
+          <div className="flex flex-wrap gap-1.5">
             <button
-              key={e}
               type="button"
-              onClick={() => toggle(e)}
-              aria-pressed={events.has(e)}
+              onClick={() => setEvents([])}
+              aria-pressed={events.length === 0}
               className={cn(
                 "inline-flex h-7 items-center rounded-lg px-3 text-[12px] font-bold transition",
-                events.has(e) ? "bg-ink-700 text-white" : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+                events.length === 0 ? "bg-ink-700 text-white" : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
               )}
             >
-              {e}
+              All
             </button>
-          ))}
-        </div>
+            {available.map((e) => (
+              <button
+                key={e}
+                type="button"
+                onClick={() => toggle(e)}
+                aria-pressed={events.includes(e)}
+                className={cn(
+                  "inline-flex h-7 items-center rounded-lg px-3 text-[12px] font-bold transition",
+                  events.includes(e) ? "bg-ink-700 text-white" : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+                )}
+              >
+                {e}
+              </button>
+            ))}
+            {/* The kinds that CANNOT appear, disabled with the reason. */}
+            {unavailable.map((e) => (
+              <span
+                key={e}
+                aria-disabled
+                title={`${e}: ${unavailableReason}`}
+                className="inline-flex h-7 cursor-not-allowed items-center gap-1 rounded-lg px-3 text-[12px] font-bold text-ink-700"
+              >
+                {e}
+                <AlertTriangle size={10} />
+              </span>
+            ))}
+          </div>
 
-        <div className="mt-5">
-          <Section title="Marketplaces" />
-        </div>
-
-        <div className="mt-4 pt-1 text-[13.5px] font-extrabold text-white">Traits</div>
-        {c.traitCategories.map((t) => (
-          <Section key={t.name} title={t.name} count={t.count} />
-        ))}
-      </aside>
+          <p className="m-0 pt-4 text-[10.5px] leading-relaxed text-ink-500">
+            {available.length} of {available.length + unavailable.length} event kinds have a
+            source in this schema. The rest are shown disabled rather than offered as a
+            filter that returns nothing.
+          </p>
+        </aside>
+      )}
 
       {/* ── THE TAPE ───────────────────────────────────────────────── */}
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2 pb-3">
           <button
             type="button"
-            aria-label="Hide filters"
+            aria-label={filtersHidden ? "Show filters" : "Hide filters"}
+            title={filtersHidden ? "Show filters" : "Hide filters"}
+            onClick={() => setFiltersHidden((h) => !h)}
             className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white"
           >
-            <ChevronsLeft size={15} />
+            <ChevronsLeft size={15} className={cn("transition-transform", filtersHidden && "rotate-180")} />
           </button>
-          {[...events].map((e) => (
+          {events.map((e) => (
             <button
               key={e}
               type="button"
@@ -2433,25 +4999,45 @@ function ActivityTab({ currency }: { currency: Currency }) {
               <X size={12} className="text-ink-400" />
             </button>
           ))}
-          {events.size > 0 && (
+          {events.length > 0 && (
             <button
               type="button"
-              onClick={() => setEvents(new Set())}
+              onClick={() => setEvents([])}
               className="inline-flex h-8 shrink-0 items-center rounded-lg px-3 text-[12.5px] font-bold text-ink-300 transition hover:text-white"
             >
               Clear
             </button>
           )}
+          {payload && (
+            <SampleChip
+              source={payload.source}
+              gaps={payload.gaps}
+              note="No mints are recorded for this collection, so its tape is empty."
+            />
+          )}
+          {res.failed && payload && (
+            <span
+              title={res.error ?? undefined}
+              className="inline-flex h-6 items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/10 px-1.5 text-[10px] font-bold uppercase tracking-[0.1em] text-rose-300"
+            >
+              <AlertTriangle size={10} />
+              Refresh failed
+            </span>
+          )}
+          <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-500">
+            {paused ? "Paused" : "Live"}
+          </span>
           <div className="ml-auto inline-flex shrink-0 items-center rounded-lg border border-ink-700 p-0.5">
             {[Rows3, AlignJustify].map((Icon, i) => (
               <button
                 key={i}
                 type="button"
                 aria-label={i === 0 ? "Comfortable" : "Dense"}
-                aria-pressed={i === 0}
+                aria-pressed={dense === (i === 1)}
+                onClick={() => setDense(i === 1)}
                 className={cn(
                   "grid h-7 w-7 place-items-center rounded-md transition-colors",
-                  i === 0 ? "bg-ink-700 text-white" : "text-ink-400 hover:text-white"
+                  dense === (i === 1) ? "bg-ink-700 text-white" : "text-ink-400 hover:text-white"
                 )}
               >
                 <Icon size={14} />
@@ -2477,19 +5063,25 @@ function ActivityTab({ currency }: { currency: Currency }) {
           data-testid="activity-tape"
           data-paused={paused ? "true" : "false"}
         >
-          {rows.map((r) => {
-            const E = EVENT_ICON[r.event];
-            const item = c.items_[r.itemIdx];
+          {!payload && res.loading && <SkeletonRows count={12} cols={COLS} />}
+          {(payload?.rows ?? []).map((r) => {
+            const E = EVENT_ICON[r.event] ?? EVENT_ICON.Mint;
+            const item = r.item;
             return (
               <div
                 key={r.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => router.push(`/preview?view=nft&id=${item.id}`)}
+                role={item ? "button" : undefined}
+                tabIndex={item ? 0 : undefined}
+                onClick={() => item && onOpenItem(item)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") router.push(`/preview?view=nft&id=${item.id}`);
+                  if (e.key === "Enter" && item) onOpenItem(item);
                 }}
-                className={cn(COLS, "cursor-pointer border-b border-ink-700/40 py-2 transition-colors hover:bg-white/[0.03]")}
+                className={cn(
+                  COLS,
+                  "border-b border-ink-700/40 transition-colors hover:bg-white/[0.03]",
+                  dense ? "py-1" : "py-2",
+                  item && "cursor-pointer"
+                )}
               >
                 <span className="flex min-w-0 items-center gap-2">
                   <span className={cn("grid h-7 w-7 shrink-0 place-items-center rounded-md border border-ink-700 bg-ink-800", E.tone)}>
@@ -2499,34 +5091,67 @@ function ActivityTab({ currency }: { currency: Currency }) {
                 </span>
 
                 <span className="flex min-w-0 items-center gap-2.5">
-                  <NftArt nft={item} className="h-8 w-8 shrink-0 rounded-md" />
-                  <span className="truncate text-[12.5px] font-bold text-white">
-                    {c.name} #{item.num}
-                  </span>
+                  {item ? (
+                    <>
+                      <NftArt item={item} className="h-8 w-8 shrink-0 rounded-md" />
+                      <span className="truncate text-[12.5px] font-bold text-white">{item.name}</span>
+                    </>
+                  ) : (
+                    <span className="truncate text-[12.5px] text-ink-500">
+                      Collection-wide event
+                    </span>
+                  )}
                 </span>
 
                 <span className="truncate text-[12.5px] font-extrabold tabular-nums text-white">
-                  {r.priceUsd == null ? "—" : money(r.priceUsd, currency)}
+                  {money(r.priceUsd, currency)}
                 </span>
                 <span className="text-[12.5px] tabular-nums text-ink-300">{r.qty}</span>
                 <span className="truncate text-[12.5px] font-bold tabular-nums" style={{ color: rarityTone(r.rank) }}>
-                  #{r.rank.toLocaleString()}
+                  {r.rank == null ? WITHHELD : `#${r.rank.toLocaleString()}`}
                 </span>
 
-                <ActivityParty idx={r.fromIdx} label={r.fromLabel} />
-                <ActivityParty idx={r.toIdx} label={r.toLabel} />
+                <IdentityCell id={r.from} size={28} badgeSize={11} />
+                <IdentityCell id={r.to} size={28} badgeSize={11} />
 
                 <span className="flex items-center justify-end gap-1 text-[11.5px] tabular-nums text-ink-400">
                   {ago(r.agoMin)}
-                  <ArrowUpRight size={12} className="shrink-0 text-ink-600" />
+                  {r.txHash ? (
+                    <a
+                      href={`https://solscan.io/tx/${r.txHash}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      title="Open the transaction"
+                      className="shrink-0 text-ink-500 transition hover:text-white"
+                    >
+                      <ArrowUpRight size={12} />
+                    </a>
+                  ) : (
+                    <span
+                      className="shrink-0 text-ink-700"
+                      title="No transaction signature recorded for this row."
+                      aria-hidden
+                    >
+                      <ArrowUpRight size={12} />
+                    </span>
+                  )}
                 </span>
               </div>
             );
           })}
-          {rows.length === 0 && (
-            <div className="px-4 py-12 text-center text-[12.5px] text-ink-400">
-              No activity for that filter.
-            </div>
+          {payload && payload.rows.length === 0 && (
+            <EmptyState
+              title={
+                events.length > 0 ? "No activity for that filter." : "No activity on this collection."
+              }
+              reason={
+                events.length > 0
+                  ? "Clear the filter — only Mint events have a source in this schema."
+                  : (gapReason(payload.gaps, "activity") ??
+                    "No mints are recorded for this collection, so its tape has nothing in it yet.")
+              }
+            />
           )}
 
           {/* The reference's own banner — it appears only while held, so it
@@ -2546,56 +5171,64 @@ function ActivityTab({ currency }: { currency: Currency }) {
    THE ANALYTICS TAB
    ════════════════════════════════════════════════════════════════════
 
-   Three headline cards over two charts, ported from the reference. The one
-   colour change the founder called: the series are Sigma green, not blue.
+   Four series, each carrying its OWN provenance, title and subtitle — and the
+   subtitle is rendered, because the distinction it draws is the whole point:
 
-   Everything is derived from the SAME fixtures the rest of the page reads —
-   DEMO_FLOOR for the floor line, DEMO_SALES for the scatter — so the
-   Analytics tab cannot tell a different story from the header strip or the
-   Pro panel. A dashboard that disagrees with the page it is on is the first
-   thing a reader catches. */
+     VOLUME and SALES are PRIMARY MINT figures. Calling a mint count "Sales"
+     without saying so is a unit lie — a reader would take it for secondary
+     trade count, which this schema cannot produce at all.
+     FLOOR has no source whatsoever: a floor is the cheapest ACTIVE listing
+     and there is no Listing model.
 
-const ANALYTICS_TF = ["1h", "1d", "7d", "30d", "1y", "All"] as const;
-type AnalyticsTf = (typeof ANALYTICS_TF)[number];
+   Charts stay Sigma green (founder 2026-10-08). A series with no points
+   renders its own reason rather than a flat line at zero, because a flat line
+   at zero is a claim. */
 
-/** How many samples a window takes off the fixtures. Shorter windows show
- *  fewer points rather than the same curve relabelled — the alternative is
- *  a "1h" chart that is secretly a week. */
-const TF_POINTS: Record<AnalyticsTf, number> = {
-  "1h": 12, "1d": 28, "7d": 80, "30d": 120, "1y": 160, All: 180,
+/** ⚠️ MUST MATCH analytics.ts ANALYTICS_RANGES EXACTLY. The route refuses a
+ *  range outside the set with a named 400 rather than clamping it silently —
+ *  "a chip that silently resolves to a different window is worse than one
+ *  that errors" — and analytics.ts is server-only, so the set is restated
+ *  here and nowhere else on the client. */
+const ANALYTICS_RANGES = [7, 30, 90, 365] as const;
+const RANGE_LABEL: Record<(typeof ANALYTICS_RANGES)[number], string> = {
+  7: "7d",
+  30: "30d",
+  90: "90d",
+  365: "1y",
 };
 
-function TfPills({ value, onChange }: { value: AnalyticsTf; onChange: (t: AnalyticsTf) => void }) {
-  return (
-    <div className="flex items-center gap-0.5 rounded-lg border border-ink-700 bg-ink-950/60 p-0.5">
-      {ANALYTICS_TF.map((t) => (
-        <button
-          key={t}
-          type="button"
-          onClick={() => onChange(t)}
-          aria-pressed={value === t}
-          className={cn(
-            "h-7 rounded-md px-2.5 text-[11.5px] font-extrabold tabular-nums transition",
-            value === t ? "bg-[#242824] text-white" : "text-ink-500 hover:text-white"
-          )}
-        >
-          {t}
-        </button>
-      ))}
-    </div>
-  );
+/** Whether a series' headline is a SUM over the window or its LAST value.
+ *  Volume and mint count accumulate; a floor and an owner count are levels,
+ *  and summing a level is meaningless. */
+const SERIES_CUMULATIVE: Record<MarketSeries["key"], boolean> = {
+  volume: true,
+  sales: true,
+  floor: false,
+  owners: false,
+};
+
+function seriesHeadline(s: MarketSeries, currency: Currency): string {
+  if (s.points.length === 0) return WITHHELD;
+  const v = SERIES_CUMULATIVE[s.key]
+    ? s.points.reduce((sum, p) => sum + p.v, 0)
+    : s.points[s.points.length - 1].v;
+  return s.unit === "usd" ? compactMoney(v, currency) : fmtCount(Math.round(v));
 }
 
-function CardWindow({ value }: { value: AnalyticsTf }) {
-  return (
-    <span className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-ink-700 px-2 text-[11.5px] font-bold text-ink-300">
-      {value}
-      <ChevronDown size={12} />
-    </span>
-  );
+/** Change across the window, as a percent — null when the first point is zero
+ *  (a division by zero is not an infinite gain) or there is nothing to span. */
+function seriesChangePct(s: MarketSeries): number | null {
+  if (s.points.length < 2) return null;
+  const first = s.points[0].v;
+  const last = s.points[s.points.length - 1].v;
+  if (first === 0) return null;
+  return ((last - first) / first) * 100;
 }
 
-function StatSpark({ points }: { points: number[] }) {
+function SeriesSpark({ points }: { points: number[] }) {
+  if (points.length < 2) {
+    return <div className="mt-4 h-[38px]" aria-hidden />;
+  }
   const lo = Math.min(...points);
   const hi = Math.max(...points);
   const d = points
@@ -2608,208 +5241,495 @@ function StatSpark({ points }: { points: number[] }) {
   );
 }
 
-/** Volume & Price — the price line over a volume histogram, one time axis
- *  shared by both so a spike in bars lines up with the move above it. */
-function VolumePriceChart({ prices, vols, currency }: { prices: number[]; vols: number[]; currency: Currency }) {
+function SeriesCard({ series, currency }: { series: MarketSeries; currency: Currency }) {
+  const change = seriesChangePct(series);
+  return (
+    <div className="rounded-xl border border-ink-700 bg-ink-800 p-4">
+      <div className="flex items-start justify-between gap-2">
+        <span className="min-w-0">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-[11px] font-bold uppercase tracking-[0.14em] text-ink-400">
+              {series.title}
+            </span>
+            <SampleChip source={series.source} gaps={series.gaps} note={series.subtitle} />
+          </span>
+        </span>
+      </div>
+      <div className="mt-2 flex items-baseline gap-2">
+        <span className="truncate text-[34px] font-extrabold leading-none tabular-nums tracking-[-0.02em] text-white">
+          {seriesHeadline(series, currency)}
+        </span>
+        {change != null && (
+          <span
+            className={cn(
+              "shrink-0 text-[13px] font-extrabold tabular-nums",
+              change >= 0 ? "text-green-400" : "text-rose-400"
+            )}
+          >
+            {fmtPct(change)}
+          </span>
+        )}
+      </div>
+      {/* THE SERIES' OWN SENTENCE. "Primary mint volume", not "volume". */}
+      <p className="m-0 mt-1.5 text-[11px] leading-relaxed text-ink-400">{series.subtitle}</p>
+      {series.points.length === 0 ? (
+        <p className="m-0 mt-3 rounded-lg border border-ink-700 bg-ink-900/60 p-2.5 text-[11px] leading-relaxed text-ink-400">
+          {series.gaps[0]?.reason ?? "No points in this window. This is not zero."}
+        </p>
+      ) : (
+        <SeriesSpark points={series.points.map((p) => p.v)} />
+      )}
+    </div>
+  );
+}
+
+/** One series, large. Bars for a cumulative series, a line for a level —
+ *  the mark follows the unit rather than the other way round. */
+function SeriesChart({ series, currency }: { series: MarketSeries; currency: Currency }) {
   const W = 1000;
   const H = 300;
-  const VOL_H = 70;
-  const LINE_H = H - VOL_H - 22;
-  const lo = Math.min(...prices);
-  const hi = Math.max(...prices);
-  const vMax = Math.max(...vols);
-  const y = (p: number) => LINE_H - ((p - lo) / Math.max(1e-6, hi - lo)) * (LINE_H - 16) - 8;
-  const ticks = [0, 0.33, 0.66, 1].map((f) => lo + (hi - lo) * f);
-  const bw = W / vols.length;
+  const pts = series.points;
+  if (pts.length === 0) {
+    return (
+      <div className="grid h-[300px] place-items-center rounded-lg border border-ink-700 bg-ink-900/40 px-6 text-center">
+        <span className="max-w-[560px] text-[12px] leading-relaxed text-ink-400">
+          {series.gaps[0]?.reason ??
+            `No ${series.title.toLowerCase()} points in this window. Nothing is drawn, because a flat line at zero would be a claim.`}
+        </span>
+      </div>
+    );
+  }
+  const values = pts.map((p) => p.v);
+  const lo = Math.min(...values, 0);
+  const hi = Math.max(...values);
+  const span = Math.max(1e-6, hi - lo);
+  const y = (v: number) => H - 22 - ((v - lo) / span) * (H - 44);
+  const ticks = [0, 0.33, 0.66, 1].map((f) => lo + span * f);
+  const bars = SERIES_CUMULATIVE[series.key];
+  const bw = W / Math.max(1, pts.length);
+
   return (
     <div className="relative">
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="block h-[300px] w-full" role="img" aria-label="Volume and price">
-        {ticks.map((p, i) => (
-          <line key={i} x1="0" x2={W} y1={y(p)} y2={y(p)} stroke="#232723" strokeWidth="1" />
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="block h-[300px] w-full" role="img" aria-label={`${series.title} — ${series.subtitle}`}>
+        {ticks.map((v, i) => (
+          <line key={i} x1="0" x2={W} y1={y(v)} y2={y(v)} stroke="#232723" strokeWidth="1" />
         ))}
-        <polyline
-          points={prices.map((p, i) => `${(i / (prices.length - 1)) * W},${y(p)}`).join(" ")}
-          fill="none"
-          stroke="#4ADE80"
-          strokeWidth="1.8"
-          strokeLinejoin="round"
-        />
-        {vols.map((v, i) => {
-          const h = (v / vMax) * (VOL_H - 8);
-          return (
-            <rect
-              key={i}
-              x={i * bw + bw * 0.2}
-              y={H - 22 - h}
-              width={Math.max(1, bw * 0.6)}
-              height={Math.max(0.5, h)}
-              fill="#4ADE80"
-              opacity=".3"
-            />
-          );
-        })}
+        {bars ? (
+          pts.map((p, i) => {
+            const top = y(p.v);
+            return (
+              <rect
+                key={p.t}
+                x={i * bw + bw * 0.2}
+                y={top}
+                width={Math.max(1, bw * 0.6)}
+                height={Math.max(0.5, H - 22 - top)}
+                fill="#4ADE80"
+                opacity=".45"
+              />
+            );
+          })
+        ) : (
+          <polyline
+            points={pts.map((p, i) => `${(i / Math.max(1, pts.length - 1)) * W},${y(p.v)}`).join(" ")}
+            fill="none"
+            stroke="#4ADE80"
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+        )}
       </svg>
       {/* Axis labels sit OUTSIDE the stretched svg — a preserveAspectRatio
           of none would squash the type with the drawing. */}
-      <div className="pointer-events-none absolute inset-y-0 left-0 flex w-full flex-col justify-start">
-        {ticks
-          .slice()
-          .reverse()
-          .map((p, i) => (
-            <span
-              key={i}
-              className="absolute left-0 -translate-y-1/2 bg-ink-900/70 px-1 text-[10px] tabular-nums text-ink-500"
-              style={{ top: `${(y(p) / H) * 100}%` }}
-            >
-              {money(p, currency)}
-            </span>
-          ))}
-      </div>
-    </div>
-  );
-}
-
-/** Sales & Floor Price — every fill as a dot, with the floor drawn through
- *  them. Dots, not a line: these are discrete trades. */
-function SalesFloorChart({ floor, currency }: { floor: number[]; currency: Currency }) {
-  const W = 1000;
-  const H = 300;
-  const sales = DEMO_SALES;
-  const all = [...sales.map((s) => s.priceUsd), ...floor];
-  const lo = Math.min(...all);
-  const hi = Math.max(...all);
-  const y = (p: number) => H - 22 - ((p - lo) / Math.max(1e-6, hi - lo)) * (H - 54);
-  const ticks = [0, 0.33, 0.66, 1].map((f) => lo + (hi - lo) * f);
-  return (
-    <div className="relative">
-      <svg viewBox={`0 0 ${W} ${H}`} className="block h-[300px] w-full" role="img" aria-label="Sales and floor price">
-        {ticks.map((p, i) => (
-          <line key={i} x1="0" x2={W} y1={y(p)} y2={y(p)} stroke="#232723" strokeWidth="1" />
-        ))}
-        {sales.map((s, i) => (
-          <circle key={i} cx={6 + s.t * (W - 12)} cy={y(s.priceUsd)} r="2.6" fill="none" stroke="#4ADE80" strokeWidth="1.1" opacity=".7" />
-        ))}
-        <polyline
-          points={floor.map((p, i) => `${(i / (floor.length - 1)) * W},${y(p)}`).join(" ")}
-          fill="none"
-          stroke="#86EFAC"
-          strokeWidth="2"
-          strokeLinejoin="round"
-        />
-      </svg>
       <div className="pointer-events-none absolute inset-0">
-        {ticks.map((p, i) => (
+        {ticks.map((v, i) => (
           <span
             key={i}
             className="absolute left-0 -translate-y-1/2 bg-ink-900/70 px-1 text-[10px] tabular-nums text-ink-500"
-            style={{ top: `${(y(p) / H) * 100}%` }}
+            style={{ top: `${(y(v) / H) * 100}%` }}
           >
-            {money(p, currency)}
+            {series.unit === "usd" ? compactMoney(v, currency) : fmtCount(Math.round(v))}
           </span>
         ))}
+      </div>
+      <div className="flex justify-between px-1 pt-1 text-[10.5px] tabular-nums text-ink-500">
+        <span>{new Date(pts[0].t).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span>
+        <span>
+          {new Date(pts[pts.length - 1].t).toLocaleDateString("en-US", {
+            month: "short",
+            day: "numeric",
+          })}
+        </span>
       </div>
     </div>
   );
 }
 
-function AnalyticsTab({ currency }: { currency: Currency }) {
-  const [tf, setTf] = useState<AnalyticsTf>("7d");
-  const n = TF_POINTS[tf];
+function AnalyticsTab({
+  collectionKey,
+  currency,
+}: {
+  collectionKey: string | null;
+  currency: Currency;
+}) {
+  const [rangeDays, setRangeDays] = useState<(typeof ANALYTICS_RANGES)[number]>(30);
+  const res = useAnalytics(collectionKey, rangeDays);
 
-  const floor = useMemo(() => {
-    const src = DEMO_FLOOR.map((p) => p.priceUsd);
-    const step = src.length / n;
-    return Array.from({ length: n }, (_, i) => src[Math.min(src.length - 1, Math.floor(i * step))]);
-  }, [n]);
+  const served = res.data?.analytics ?? null;
+  const allEmpty = !!served && served.series.every((s) => s.points.length === 0);
+  const payload: MarketAnalytics | null =
+    collectionKey == null
+      ? { ...FIXTURE_ANALYTICS, rangeDays }
+      : served && allEmpty && served.source === "empty"
+        ? { ...FIXTURE_ANALYTICS, rangeDays }
+        : served;
 
-  const vols = useMemo(
-    () => Array.from({ length: n }, (_, i) => 400 + hashPoint(`vol:${tf}:${i}`) * 5600),
-    [n, tf]
-  );
+  if (!payload && (res.failed || res.loaded)) {
+    return (
+      <div className="px-5 pb-8 pt-4" data-testid="analytics-tab">
+        <BlockError label="Analytics" error={res.error} onRetry={res.reload} />
+      </div>
+    );
+  }
 
-  const totalVolume = vols.reduce((s, v) => s + v, 0);
-  const salesCount = Math.round(84 + n * 6.35);
-  const floorNow = floor[floor.length - 1];
-  const floorChange = ((floorNow - floor[0]) / floor[0]) * 100;
-
-  const dates = ["Oct 3", "Oct 4", "Oct 5", "Oct 6", "Oct 7", "Oct 8"];
+  const big = payload?.series.filter((s) => s.key === "volume" || s.key === "floor") ?? [];
 
   return (
     <div className="px-5 pb-8 pt-4" data-testid="analytics-tab">
-      <div className="flex justify-end pb-4">
-        <TfPills value={tf} onChange={setTf} />
-      </div>
-
-      {/* Three headline cards. */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <div className="rounded-xl border border-ink-700 bg-ink-800 p-4">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-400">Volume</span>
-            <CardWindow value={tf} />
-          </div>
-          <div className="mt-2 truncate text-[34px] font-extrabold leading-none tabular-nums tracking-[-0.02em] text-white">
-            {compactMoney(totalVolume, currency)}
-          </div>
-          <StatSpark points={vols} />
-        </div>
-
-        <div className="rounded-xl border border-ink-700 bg-ink-800 p-4">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-400">Sales</span>
-            <CardWindow value={tf} />
-          </div>
-          <div className="mt-2 truncate text-[34px] font-extrabold leading-none tabular-nums tracking-[-0.02em] text-white">
-            {salesCount.toLocaleString()}
-          </div>
-          {/* No sparkline here — the reference leaves this card as the bare
-              count, and a second curve would imply a series it is not. */}
-        </div>
-
-        <div className="rounded-xl border border-ink-700 bg-ink-800 p-4">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-400">Floor price</span>
-            <CardWindow value={tf} />
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="truncate text-[34px] font-extrabold leading-none tabular-nums tracking-[-0.02em] text-white">
-              {money(floorNow, currency)}
-            </span>
-            <span className={cn("shrink-0 text-[13px] font-extrabold tabular-nums", floorChange >= 0 ? "text-green-400" : "text-rose-400")}>
-              {floorChange >= 0 ? "+" : ""}
-              {floorChange.toFixed(1)}%
-            </span>
-          </div>
-          <StatSpark points={floor} />
+      <div className="flex items-center justify-between gap-3 pb-4">
+        {payload && (
+          <SampleChip
+            source={payload.source}
+            gaps={payload.gaps}
+            note="Every series here sums Mint rows, and this collection has none."
+          />
+        )}
+        <div className="ml-auto flex items-center gap-0.5 rounded-lg border border-ink-700 bg-ink-950/60 p-0.5">
+          {ANALYTICS_RANGES.map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => setRangeDays(d)}
+              aria-pressed={rangeDays === d}
+              className={cn(
+                "h-7 rounded-md px-2.5 text-[11.5px] font-extrabold tabular-nums transition",
+                rangeDays === d ? "bg-[#242824] text-white" : "text-ink-500 hover:text-white"
+              )}
+            >
+              {RANGE_LABEL[d]}
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* The two large charts. */}
-      <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <section className="rounded-xl border border-ink-700 bg-ink-800 p-4">
-          <div className="flex items-center justify-between gap-2 pb-2">
-            <h3 className="m-0 text-[14px] font-extrabold text-white">Volume &amp; Price</h3>
-            <CardWindow value={tf} />
-          </div>
-          <VolumePriceChart prices={floor} vols={vols} currency={currency} />
-          <div className="flex justify-between px-1 pt-1 text-[10.5px] tabular-nums text-ink-500">
-            {dates.map((d) => (
-              <span key={d}>{d}</span>
+      {!payload && res.loading ? (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="rounded-xl border border-ink-700 bg-ink-800 p-4">
+              <SkeletonBar h={11} w="40%" />
+              <div className="mt-3">
+                <SkeletonBar h={34} w="65%" />
+              </div>
+              <div className="mt-4">
+                <SkeletonBar h={38} />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-4">
+            {payload?.series.map((s) => (
+              <SeriesCard key={s.key} series={s} currency={currency} />
             ))}
           </div>
-        </section>
 
-        <section className="rounded-xl border border-ink-700 bg-ink-800 p-4">
-          <div className="flex items-center justify-between gap-2 pb-2">
-            <h3 className="m-0 text-[14px] font-extrabold text-white">Sales &amp; Floor Price</h3>
-            <CardWindow value={tf} />
-          </div>
-          <SalesFloorChart floor={floor} currency={currency} />
-          <div className="flex justify-between px-1 pt-1 text-[10.5px] tabular-nums text-ink-500">
-            {dates.map((d) => (
-              <span key={d}>{d}</span>
+          <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
+            {big.map((s) => (
+              <section key={s.key} className="rounded-xl border border-ink-700 bg-ink-800 p-4">
+                <div className="flex items-center justify-between gap-2 pb-2">
+                  <h3 className="m-0 flex items-center gap-2 text-[14px] font-extrabold text-white">
+                    {s.title}
+                    <SampleChip source={s.source} gaps={s.gaps} note={s.subtitle} />
+                  </h3>
+                  <span className="inline-flex h-7 shrink-0 items-center rounded-lg border border-ink-700 px-2 text-[11.5px] font-bold text-ink-300">
+                    {RANGE_LABEL[rangeDays]}
+                  </span>
+                </div>
+                <p className="m-0 pb-2 text-[11px] text-ink-400">{s.subtitle}</p>
+                <SeriesChart series={s} currency={currency} />
+              </section>
             ))}
           </div>
-        </section>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ════════════════════════════════════════════════════════════════════
+   THE ABOUT TAB
+   ════════════════════════════════════════════════════════════════════
+
+   Was a "not wired on this mount yet" placeholder. It is built from the real
+   MarketCollection now — and it is the one tab where the NULLS are the
+   content: there are no website, X or royalty columns on Collection, so this
+   says so in words instead of rendering empty chrome that looks like a
+   loading state.
+
+   The blockers list at the bottom is GET /api/marketplace/blockers — the
+   registry every loader stamps its gaps from, which makes this the one place
+   on the page where "what is not real yet" is enumerated rather than
+   scattered across nine tabs. */
+
+function AboutRow({
+  label,
+  children,
+  reason,
+}: {
+  label: string;
+  children: React.ReactNode;
+  reason?: string | null;
+}) {
+  return (
+    <div className="contents">
+      <dt className="border-t border-ink-700/60 py-2.5 text-[12px] font-bold uppercase tracking-[0.1em] text-ink-500">
+        {label}
+      </dt>
+      <dd className="m-0 border-t border-ink-700/60 py-2.5 text-[13px] text-white">
+        <span className="flex flex-wrap items-center gap-2">{children}</span>
+        {reason && (
+          <span className="mt-1 block text-[11px] leading-relaxed text-ink-500">{reason}</span>
+        )}
+      </dd>
+    </div>
+  );
+}
+
+function AboutTab({
+  collection,
+  traits,
+}: {
+  collection: MarketCollection;
+  traits: MarketTraits | null;
+}) {
+  const c = collection;
+  const [copied, setCopied] = useState<"address" | "id" | null>(null);
+  const blockers = useBlockers();
+  const socialsGap = gapReason(c.gaps, "socials");
+  const royaltyGap = gapReason(c.gaps, "royaltyPct");
+  const categoryGap = gapReason(c.gaps, "category");
+
+  const copy = (what: "address" | "id", value: string | null) => {
+    if (!value) return;
+    void navigator.clipboard?.writeText(value);
+    setCopied(what);
+    window.setTimeout(() => setCopied(null), 1600);
+  };
+
+  const categories = traits?.categories ?? c.traitCategories;
+
+  return (
+    <div className="px-5 pb-10 pt-5" data-testid="about-tab">
+      <div className="flex flex-col gap-6 lg:flex-row">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 pb-2">
+            <h2 className="m-0 text-[18px] font-extrabold text-white">About {c.name}</h2>
+            <SampleChip source={c.source} gaps={c.gaps} />
+          </div>
+          <p className="m-0 max-w-[720px] text-[13px] leading-relaxed text-ink-200">
+            {c.about ?? (
+              <span className="text-ink-400">
+                No description. Collection has an about column and this row left it empty —
+                nothing is being hidden here.
+              </span>
+            )}
+          </p>
+
+          <dl className="m-0 mt-6 grid grid-cols-[minmax(0,160px)_minmax(0,1fr)] gap-x-6">
+            <AboutRow label="Creator">
+              <IdentityCell id={c.creator} size={28} />
+              {c.creator.href == null && (
+                <span className="text-[11px] text-ink-500">
+                  (no Sigma account resolved for this wallet)
+                </span>
+              )}
+            </AboutRow>
+            <AboutRow label="Chain">
+              {c.chain ?? <span className="text-ink-400">{WITHHELD}</span>}
+              {!c.chain && (
+                <span className="text-[11px] text-ink-500">
+                  Not deployed yet — a DB-only collection has no chain.
+                </span>
+              )}
+            </AboutRow>
+            <AboutRow label="Standard">{c.standard ?? WITHHELD}</AboutRow>
+            <AboutRow label="Contract">
+              {c.address ? (
+                <>
+                  <span className="break-all font-mono text-[12px] text-ink-200">{c.address}</span>
+                  <button
+                    type="button"
+                    onClick={() => copy("address", c.address)}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-2 text-[11.5px] font-bold text-white transition hover:border-white/20"
+                  >
+                    <Copy size={11} />
+                    {copied === "address" ? "Copied" : "Copy"}
+                  </button>
+                  {c.explorerUrl && (
+                    <a
+                      href={c.explorerUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-2 text-[11.5px] font-bold text-white transition hover:border-white/20"
+                    >
+                      {c.explorer ?? "Explorer"}
+                      <ExternalLink size={11} />
+                    </a>
+                  )}
+                </>
+              ) : (
+                <span className="text-ink-400">{WITHHELD}</span>
+              )}
+            </AboutRow>
+            <AboutRow label="Collection id">
+              <span className="break-all font-mono text-[12px] text-ink-200">{c.id}</span>
+              <button
+                type="button"
+                onClick={() => copy("id", c.id)}
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-2 text-[11.5px] font-bold text-white transition hover:border-white/20"
+              >
+                <Copy size={11} />
+                {copied === "id" ? "Copied" : "Copy"}
+              </button>
+            </AboutRow>
+            <AboutRow label="Created">{monthYear(c.createdIso)}</AboutRow>
+            <AboutRow label="Status">{c.status.replace("_", " ")}</AboutRow>
+            <AboutRow label="Supply">
+              {fmtCount(c.minted)} minted of {fmtCount(c.supply)}
+            </AboutRow>
+            <AboutRow label="Mint price">
+              {c.mintPriceUsd == null ? WITHHELD : usd(c.mintPriceUsd)}
+            </AboutRow>
+            <AboutRow
+              label="Creator fee"
+              reason={c.royaltyPct == null ? (royaltyGap ?? undefined) : undefined}
+            >
+              {c.royaltyPct == null ? WITHHELD : `${c.royaltyPct}%`}
+            </AboutRow>
+            <AboutRow
+              label="Category"
+              reason={categoryGap ?? undefined}
+            >
+              {c.category}
+            </AboutRow>
+            <AboutRow
+              label="Links"
+              reason={
+                !c.website && !c.x
+                  ? (socialsGap ??
+                    "Collection has no website / x / discord columns, so there is nothing to link to. The row is shown rather than hidden, because an absent row reads as an oversight.")
+                  : undefined
+              }
+            >
+              {c.website ? (
+                <a
+                  href={`https://${c.website}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 text-[12.5px] font-bold text-green-300 hover:underline"
+                >
+                  {c.website}
+                  <ExternalLink size={11} />
+                </a>
+              ) : null}
+              {c.x ? (
+                <a
+                  href={`https://x.com/${c.x}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 text-[12.5px] font-bold text-green-300 hover:underline"
+                >
+                  @{c.x}
+                  <ExternalLink size={11} />
+                </a>
+              ) : null}
+              {!c.website && !c.x && <span className="text-ink-400">{WITHHELD}</span>}
+            </AboutRow>
+            <AboutRow label="Trait layers">
+              {categories.length === 0 ? (
+                <span className="text-ink-400">{WITHHELD}</span>
+              ) : (
+                categories.map((t) => (
+                  <span
+                    key={t.name}
+                    className="inline-flex h-6 items-center gap-1.5 rounded-md border border-ink-700 bg-ink-800 px-2 text-[11.5px] font-bold text-ink-200"
+                  >
+                    {t.name}
+                    <span className="tabular-nums text-ink-500">{t.count}</span>
+                  </span>
+                ))
+              )}
+            </AboutRow>
+          </dl>
+        </div>
+
+        {/* WHAT IS NOT REAL YET, enumerated from the registry rather than
+            remembered. If the route is unavailable this block says so instead
+            of implying everything is wired. */}
+        <aside className="w-full shrink-0 lg:w-[380px]">
+          <div className="rounded-xl border border-ink-700 bg-ink-800 p-4">
+            <div className="flex items-center gap-2 pb-1">
+              <AlertTriangle size={14} className="shrink-0 text-amber-300" />
+              <h3 className="m-0 text-[13.5px] font-extrabold text-white">
+                What is not real yet
+              </h3>
+            </div>
+            <p className="m-0 pb-3 text-[11px] leading-relaxed text-ink-400">
+              Straight from GET /api/marketplace/blockers — the registry every loader
+              stamps its gaps from.
+            </p>
+            {blockers.failed && !blockers.data ? (
+              <BlockError
+                label="The blockers report"
+                error={blockers.error}
+                onRetry={blockers.reload}
+              />
+            ) : !blockers.data ? (
+              <div className="flex flex-col gap-2">
+                <SkeletonBar h={14} />
+                <SkeletonBar h={14} w="80%" />
+                <SkeletonBar h={14} w="60%" />
+              </div>
+            ) : (
+              <ul className="m-0 list-none space-y-2.5 p-0">
+                {blockers.data.blockers.map((g) => (
+                  <li key={g.field} className="border-t border-ink-700/60 pt-2.5 first:border-t-0 first:pt-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11.5px] font-bold text-amber-300">
+                        {g.field}
+                      </span>
+                      {g.mocked && (
+                        <span className="rounded-md bg-amber-400/15 px-1.5 text-[9.5px] font-bold uppercase tracking-[0.1em] text-amber-300">
+                          fixtures served
+                        </span>
+                      )}
+                    </div>
+                    <p className="m-0 mt-1 text-[11px] leading-relaxed text-ink-300">{g.reason}</p>
+                    <p className="m-0 mt-1 text-[11px] leading-relaxed text-ink-500">
+                      <b className="font-bold text-ink-400">Needs:</b> {g.needs}
+                    </p>
+                  </li>
+                ))}
+                {blockers.data.blockers.length === 0 && (
+                  <li className="text-[12px] text-ink-400">
+                    The registry is empty — every capability this page reads is backed.
+                  </li>
+                )}
+              </ul>
+            )}
+          </div>
+        </aside>
       </div>
     </div>
   );
@@ -2820,13 +5740,8 @@ function AnalyticsTab({ currency }: { currency: Currency }) {
    ════════════════════════════════════════════════════════════════════
 
    A COLLECTION offer is not an offer on an item. It is one bid that ANY
-   holder in the collection can fill with ANY qualifying NFT — the mechanic
-   both references share, and the reason this sheet looks nothing like the
-   item ticket:
+   holder in the collection can fill with ANY qualifying NFT:
 
-     • It is funded in the chain's WRAPPED token (wSOL / WETH), because the
-       seller accepts it later and a native coin cannot sit behind an
-       allowance. The form says so rather than printing "SOL".
      • QUANTITY is how many fills the bid can take, not how many offers are
        sent. Each acceptance consumes one.
      • A TRAIT FILTER narrows which items qualify — and shrinks the eligible
@@ -2834,30 +5749,96 @@ function AnalyticsTab({ currency }: { currency: Currency }) {
        very different bid from one against 2,494.
      • DURATION defaults to 30 days and is capped at 6 months.
 
-   DESIGN MOUNT: nothing is signed. */
+   ⚠️ NO SETTLEMENT ASSET IS NAMED, AND NONE MAY BE ADDED. This sheet used to
+   say the bid was funded in the chain's WRAPPED token (wSOL / WETH), which is
+   true of OpenSea and Magic Eden and wrong about this product: the front end
+   is denominated in USD, the real asset is USDC, and the swap behind a fill
+   is silent. MarketOffer carries a USD amount and nothing else.
+
+   SIGN OFFER IS WIRED — POST to the offers route. It can succeed, and what it
+   writes is PROCESS MEMORY on the server: there is no Offer model and no
+   escrow, so nothing is signed on a chain and nothing is reserved. The sheet
+   says so where the commitment is agreed to, not after. */
 
 function CollectionOfferSheet({
+  collection,
+  collectionKey,
+  traits,
   currency,
+  initialTraitKey,
+  offersGaps,
   onClose,
+  onPlaced,
 }: {
+  collection: MarketCollection;
+  collectionKey: string | null;
+  traits: MarketTraits | null;
   currency: Currency;
+  initialTraitKey: string | null;
+  offersGaps: MarketGap[] | undefined;
   onClose: () => void;
+  onPlaced: () => void;
 }) {
-  const traits = useMemo(() => traitOptions(c), []);
+  const c = collection;
+  const floorUsd = c.floorUsd;
   // Open just under the floor — the only number on screen a bidder is
-  // anchoring to. Never AT the floor: that is a buy, not an offer.
-  const [priceUsd, setPriceUsd] = useState(() => (c.floorUsd * 0.95).toFixed(2));
+  // anchoring to. Never AT the floor: that is a buy, not an offer. With no
+  // floor there is nothing to anchor to, so the field opens empty.
+  const [priceUsd, setPriceUsd] = useState(() =>
+    floorUsd == null ? "" : (floorUsd * 0.95).toFixed(2)
+  );
   const [qty, setQty] = useState(1);
-  const [trait, setTrait] = useState<string>("");
+  const [trait, setTrait] = useState<string>(initialTraitKey ?? "");
   const [duration, setDuration] = useState<string>(DEFAULT_OFFER_DURATION);
   const [review, setReview] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [placed, setPlaced] = useState(false);
 
   const n = Number(priceUsd) || 0;
-  const pctOfFloor = ((n - c.floorUsd) / c.floorUsd) * 100;
-  const eligible = trait
-    ? c.items_.filter((it) => it.traits.some((t) => `${t.label}:${t.value}` === trait)).length
-    : c.items;
+  const pctOfFloor = floorUsd == null || floorUsd === 0 ? null : ((n - floorUsd) / floorUsd) * 100;
+  const traitCard = trait ? (traits?.cards ?? []).find((t) => t.key === trait) ?? null : null;
+  const eligible = traitCard ? traitCard.count : c.items;
   const total = n * qty;
+  const durationDays = OFFER_DURATIONS.find((d) => d.label === duration)?.days ?? 30;
+  const offersGapReason = gapReason(offersGaps, "offers");
+
+  const sign = useCallback(async () => {
+    if (busy) return;
+    setNote(null);
+    if (!collectionKey) {
+      setNote("No collection resolved, so there is nothing to bid on.");
+      return;
+    }
+    setBusy(true);
+    const out = await createOffer(collectionKey, {
+      scope: trait ? "trait" : "collection",
+      traitKey: trait || null,
+      priceUsd: n,
+      quantity: qty,
+      durationDays,
+    });
+    setBusy(false);
+    if (!out.ok) {
+      // The route answers a CODE; map the ones that mean something to the
+      // user and show the rest verbatim rather than swallowing them.
+      setNote(
+        out.message ??
+          (out.error === "PRICE_TOO_LOW"
+            ? "That is below the minimum offer."
+            : out.error === "BAD_DURATION"
+              ? "Durations run from one hour to six months."
+              : out.error === "BAD_QUANTITY"
+                ? "A collection offer can be good for 1 to 50 fills."
+                : out.error === "UNAUTHORIZED"
+                  ? "Sign in to place an offer."
+                  : `The offer was refused (${out.error ?? "UNKNOWN"}).`)
+      );
+      return;
+    }
+    setPlaced(true);
+    onPlaced();
+  }, [busy, collectionKey, durationDays, n, onPlaced, qty, trait]);
 
   return (
     <div className="absolute inset-0 z-[60] grid place-items-center p-4" data-testid="collection-offer-sheet">
@@ -2866,7 +5847,7 @@ function CollectionOfferSheet({
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ink-700 px-4 py-3">
           <div className="min-w-0">
             <div className="truncate text-[14px] font-extrabold text-white">
-              {review ? "Review offer" : "Make collection offer"}
+              {placed ? "Offer placed" : review ? "Review offer" : "Make collection offer"}
             </div>
             <div className="truncate text-[11.5px] text-ink-400">
               {c.name} · any holder can accept
@@ -2878,14 +5859,30 @@ function CollectionOfferSheet({
         </div>
 
         <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto p-4" style={{ scrollbarWidth: "none" }}>
-          {review ? (
+          {placed ? (
+            <div className="flex flex-col gap-3">
+              <p className="m-0 rounded-lg border border-green-400/30 bg-green-400/[0.07] p-3 text-[12.5px] leading-relaxed text-green-200">
+                Your offer of <b className="font-extrabold">{money(n, currency)}</b> is on the book
+                for {duration}.
+              </p>
+              <p className="m-0 rounded-lg border border-amber-400/30 bg-amber-400/[0.07] p-3 text-[11.5px] leading-relaxed text-amber-200">
+                {offersGapReason ??
+                  "⚠️ It is held in the server's process memory: there is no Offer model and no escrow, so nothing was signed, nothing is reserved, and the book resets when the server restarts."}
+              </p>
+            </div>
+          ) : review ? (
             <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-2.5 text-[12.5px]">
               {[
                 ["Offer per item", money(n, currency)],
                 ["Quantity", `${qty} ${qty === 1 ? "fill" : "fills"}`],
-                ["Applies to", trait ? `${trait.split(":")[1]} · ${eligible.toLocaleString()} items` : `All ${c.items.toLocaleString()} items`],
+                [
+                  "Applies to",
+                  traitCard
+                    ? `${traitCard.value} · ${fmtCount(eligible)} items`
+                    : `All ${fmtCount(c.items)} items`,
+                ],
                 ["Duration", duration],
-                ["Creator fee", `${c.royaltyPct}%`],
+                ["Creator fee", c.royaltyPct == null ? WITHHELD : `${c.royaltyPct}%`],
                 ["Total committed", money(total, currency)],
               ].map(([k, v]) => (
                 <div key={k} className="contents">
@@ -2896,32 +5893,39 @@ function CollectionOfferSheet({
             </dl>
           ) : (
             <div className="flex flex-col gap-4">
-              {/* PRICE — in the wrapped token, with the floor as the anchor. */}
+              {/* PRICE — in USD, with the floor as the anchor when one exists. */}
               <label className="block">
                 <span className="mb-1.5 flex items-baseline justify-between text-[11.5px] font-bold text-ink-400">
                   Offer per item
                   <span className="tabular-nums text-ink-500">
-                    Floor {money(c.floorUsd, currency)}
+                    Floor {money(floorUsd, currency)}
                   </span>
                 </span>
                 <span className="flex h-11 items-center gap-2 rounded-lg border border-ink-700 bg-ink-800 px-3">
+                  <span className="shrink-0 text-[16px] font-extrabold text-ink-500">$</span>
                   <input
                     inputMode="decimal"
                     value={priceUsd}
                     onChange={(e) => setPriceUsd(e.target.value.replace(/[^\d.]/g, ""))}
-                    aria-label="Offer per item"
+                    aria-label="Offer per item in USD"
                     className="min-w-0 flex-1 bg-transparent text-[16px] font-extrabold tabular-nums text-white focus:outline-none"
                   />
                 </span>
                 <span
                   className={cn(
                     "mt-1.5 block text-[11px] font-bold tabular-nums",
-                    pctOfFloor < 0 ? "text-ink-400" : "text-amber-300"
+                    pctOfFloor == null
+                      ? "text-ink-500"
+                      : pctOfFloor < 0
+                        ? "text-ink-400"
+                        : "text-amber-300"
                   )}
                 >
-                  {pctOfFloor < 0
-                    ? `${Math.abs(pctOfFloor).toFixed(1)}% below floor`
-                    : `${pctOfFloor.toFixed(1)}% above floor — this bids over the cheapest listing`}
+                  {pctOfFloor == null
+                    ? "No floor price exists for this collection, so there is nothing to compare this bid to."
+                    : pctOfFloor < 0
+                      ? `${Math.abs(pctOfFloor).toFixed(1)}% below floor`
+                      : `${pctOfFloor.toFixed(1)}% above floor — this bids over the cheapest listing`}
                 </span>
               </label>
 
@@ -2933,13 +5937,15 @@ function CollectionOfferSheet({
                     <Minus size={14} />
                   </button>
                   <span className="min-w-[44px] text-center text-[14px] font-extrabold tabular-nums text-white">{qty}</span>
+                  {/* FIFTY is the ceiling the offer validator enforces, so the
+                      stepper cannot ask for a quantity the route will refuse. */}
                   <button type="button" aria-label="One more" onClick={() => setQty((q) => Math.min(50, q + 1))} className="grid h-10 w-10 place-items-center text-ink-300 transition hover:text-white">
                     <Plus size={14} />
                   </button>
                 </span>
               </label>
 
-              {/* TRAIT FILTER. */}
+              {/* TRAIT FILTER — the real trait distribution. */}
               <label className="block">
                 <span className="mb-1.5 flex items-baseline justify-between text-[11.5px] font-bold text-ink-400">
                   Trait <span className="text-ink-500">optional</span>
@@ -2949,13 +5955,19 @@ function CollectionOfferSheet({
                   onChange={(e) => setTrait(e.target.value)}
                   className="h-10 w-full rounded-lg border border-ink-700 bg-ink-800 px-2.5 text-[12.5px] font-bold text-white focus:outline-none"
                 >
-                  <option value="">Any trait — all {c.items.toLocaleString()} items</option>
-                  {traits.map((t) => (
-                    <option key={`${t.label}:${t.value}`} value={`${t.label}:${t.value}`}>
-                      {t.label}: {t.value} ({t.count})
+                  <option value="">Any trait — all {fmtCount(c.items)} items</option>
+                  {(traits?.cards ?? []).map((t) => (
+                    <option key={t.key} value={t.key}>
+                      {t.category}: {t.value} ({t.count})
                     </option>
                   ))}
                 </select>
+                {(traits?.cards ?? []).length === 0 && (
+                  <span className="mt-1.5 block text-[10.5px] text-ink-500">
+                    No trait layers on this collection, so the offer can only be
+                    collection-wide.
+                  </span>
+                )}
               </label>
 
               {/* DURATION. */}
@@ -2976,26 +5988,47 @@ function CollectionOfferSheet({
               <p className="m-0 rounded-lg border border-ink-700 bg-ink-800/60 p-3 text-[11.5px] leading-relaxed text-ink-300">
                 One offer across{" "}
                 <b className="font-bold text-white">
-                  {trait ? `${eligible.toLocaleString()} qualifying items` : `all ${c.items.toLocaleString()} items`}
+                  {traitCard ? `${fmtCount(eligible)} qualifying items` : `all ${fmtCount(c.items)} items`}
                 </b>
                 . Each acceptance fills <b className="font-bold text-white">one NFT</b>
                 {qty === 1
                   ? " — and at quantity 1 that expires the offer for the rest of the collection."
                   : ` and consumes one of your ${qty} fills; the offer ends when the last one is taken.`}{" "}
-Funds are committed for {duration}.
+                Funds are committed for {duration}.
+              </p>
+
+              {/* WHAT ACTUALLY HAPPENS WHEN YOU SIGN, before you sign. */}
+              <p className="m-0 rounded-lg border border-amber-400/30 bg-amber-400/[0.07] p-3 text-[11.5px] leading-relaxed text-amber-200">
+                {offersGapReason ??
+                  "There is no Offer model and no escrow: this writes to the server's process memory, signs nothing on a chain and reserves none of your balance."}
               </p>
             </div>
+          )}
+
+          {note && (
+            <p role="status" className="m-0 mt-3 rounded-lg border border-rose-500/40 bg-rose-500/[0.07] p-3 text-[11.5px] leading-relaxed text-rose-200">
+              {note}
+            </p>
           )}
         </div>
 
         <div className="flex shrink-0 gap-2.5 border-t border-ink-700 p-4">
-          {review ? (
+          {placed ? (
+            <button type="button" onClick={onClose} className="h-10 flex-1 rounded-lg bg-green-400 text-[13px] font-extrabold text-ink-950 transition hover:bg-green-300">
+              Done
+            </button>
+          ) : review ? (
             <>
               <button type="button" onClick={() => setReview(false)} className="h-10 flex-1 rounded-lg border border-ink-700 bg-ink-800 text-[13px] font-extrabold text-white transition hover:border-white/20">
                 Back
               </button>
-              <button type="button" className="h-10 flex-1 rounded-lg bg-green-400 text-[13px] font-extrabold text-ink-950 transition hover:bg-green-300">
-                Sign offer
+              <button
+                type="button"
+                onClick={() => void sign()}
+                disabled={busy}
+                className="h-10 flex-1 rounded-lg bg-green-400 text-[13px] font-extrabold text-ink-950 transition hover:bg-green-300 disabled:opacity-40"
+              >
+                {busy ? "Placing…" : "Sign offer"}
               </button>
             </>
           ) : (
@@ -3018,20 +6051,18 @@ Funds are committed for {duration}.
    PRO MODE
    ════════════════════════════════════════════════════════════════════
 
-   The footer's Collector/Pro switch swaps the whole working area, which is
-   what the reference does and what "Pro" has to mean to be worth a toggle:
+   The footer's Collector/Pro switch swaps the whole working area:
 
      COLLECTOR — the 6-across card grid. Browsing.
      PRO       — a dense table beside a live panel. Trading.
 
-   The panel is Sales / Depth / Floor over an activity feed, and the Crypto /
-   USD switch moves every price in BOTH columns at once (default USD, founder
-   2026-10-08) — one `money()` call site per figure, so the two can never
-   drift apart.
+   ⚠️ THE THREE CHARTS IN THIS PANEL ARE FIXTURES, ALL THREE, AND THEY ARE
+   MARKED. Sales needs a secondary-sale table, Depth needs an offer book AND a
+   listing book, Floor needs a listing model — none of which exist. The dense
+   TABLE beside them is real: it renders the same server page the grid does.
 
-   Charts are hand-drawn SVG against ONE scale each, with the axis labels
-   naming values the chart actually reaches. No library: three small plots do
-   not justify one, and a CDN script is not available to this route anyway. */
+   Charts are hand-drawn SVG against ONE scale each. No library: three small
+   plots do not justify one, and a CDN script is not available to this route. */
 
 const PRO_TABS = ["Sales", "Depth", "Floor"] as const;
 type ProTab = (typeof PRO_TABS)[number];
@@ -3039,11 +6070,15 @@ type ProTab = (typeof PRO_TABS)[number];
 const CHART_W = 380;
 const CHART_H = 150;
 
+const PRO_CHART_NOTE =
+  "Fixture series. A sale scatter needs a secondary-sale table, depth needs a listing and " +
+  "offer book, and a floor line needs a Listing model — none of the three exist, so these " +
+  "are the design fixtures rather than a flat line at zero.";
+
 /** Sales — a scatter of individual fills over a volume histogram, with a
  *  tooltip on every dot. Dots, not a line: these are discrete trades at
  *  discrete moments, and joining them would invent a continuous price that
- *  never existed. The histogram shares the same time axis, so a cluster of
- *  fills sits above the bar that counted them. */
+ *  never existed. */
 function SalesChart({ currency, tall = false }: { currency: Currency; tall?: boolean }) {
   const [hover, setHover] = useState<number | null>(null);
   const lo = Math.min(...DEMO_SALES.map((s) => s.priceUsd));
@@ -3064,11 +6099,11 @@ function SalesChart({ currency, tall = false }: { currency: Currency; tall?: boo
   const bw = CHART_W / BUCKETS;
 
   const hovered = hover == null ? null : DEMO_SALES[hover];
-  const item = hover != null ? c.items_[hover % c.items_.length] : null;
+  const item = hover != null ? FIXTURE_ITEMS[hover % FIXTURE_ITEMS.length] : null;
 
   return (
     <div className="relative">
-      <svg viewBox={`0 0 ${CHART_W} ${H}`} className="block w-full" role="img" aria-label="Individual sale prices over the last 7 days">
+      <svg viewBox={`0 0 ${CHART_W} ${H}`} className="block w-full" role="img" aria-label="Individual sale prices over the last 7 days (fixture)">
         {[0.25, 0.5, 0.75].map((f) => (
           <line key={f} x1="0" x2={CHART_W} y1={PLOT * f} y2={PLOT * f} stroke="#232723" strokeWidth="1" />
         ))}
@@ -3113,15 +6148,10 @@ function SalesChart({ currency, tall = false }: { currency: Currency; tall?: boo
             transform: "translateY(-100%)",
           }}
         >
-          <NftArt nft={item} className="block aspect-square w-full rounded-lg" />
-          <div className="mt-2 truncate text-[12px] font-extrabold text-white">
-            {c.name} #{item.num}
-          </div>
+          <NftArt item={item} className="block aspect-square w-full rounded-lg" />
+          <div className="mt-2 truncate text-[12px] font-extrabold text-white">{item.name}</div>
           <div className="mt-1 text-[11px] tabular-nums text-ink-300">
             Price: <b className="font-bold text-white">{money(hovered.priceUsd, currency)}</b>
-          </div>
-          <div className="text-[11px] tabular-nums text-ink-300">
-            Vol: <b className="font-bold text-white">{money(hovered.priceUsd, currency)}</b>
           </div>
           <div className="mt-1 text-[10.5px] tabular-nums text-ink-500">
             {new Date(Date.now() - (1 - hovered.t) * 7 * 864e5).toLocaleString("en-US", {
@@ -3142,7 +6172,7 @@ function SalesChart({ currency, tall = false }: { currency: Currency; tall?: boo
 
 /** Depth — bid depth accumulating to the left of the floor in green, ask
  *  depth to the right in red, both against one price axis. */
-function DepthChart({ currency }: { currency: Currency }) {
+function DepthChart({ currency, floorUsd }: { currency: Currency; floorUsd: number }) {
   const all = [...DEMO_DEPTH.bids, ...DEMO_DEPTH.asks];
   const pLo = Math.min(...all.map((d) => d.priceUsd));
   const pHi = Math.max(...all.map((d) => d.priceUsd));
@@ -3155,16 +6185,16 @@ function DepthChart({ currency }: { currency: Currency }) {
     ` L ${x(levels[levels.length - 1].priceUsd)} ${CHART_H} Z`;
   return (
     <div>
-      <svg viewBox={`0 0 ${CHART_W} ${CHART_H}`} className="block w-full" role="img" aria-label="Order depth by price level">
+      <svg viewBox={`0 0 ${CHART_W} ${CHART_H}`} className="block w-full" role="img" aria-label="Order depth by price level (fixture)">
         <path d={area(DEMO_DEPTH.bids)} fill="#4ADE80" opacity=".22" />
         <polyline points={DEMO_DEPTH.bids.map((l) => `${x(l.priceUsd)},${y(l.depth)}`).join(" ")} fill="none" stroke="#4ADE80" strokeWidth="1.6" />
         <path d={area(DEMO_DEPTH.asks)} fill="#F87171" opacity=".2" />
         <polyline points={DEMO_DEPTH.asks.map((l) => `${x(l.priceUsd)},${y(l.depth)}`).join(" ")} fill="none" stroke="#F87171" strokeWidth="1.6" />
-        <line x1={x(c.floorUsd)} x2={x(c.floorUsd)} y1="0" y2={CHART_H} stroke="#8B98A5" strokeWidth="1" strokeDasharray="3 3" />
+        <line x1={x(floorUsd)} x2={x(floorUsd)} y1="0" y2={CHART_H} stroke="#8B98A5" strokeWidth="1" strokeDasharray="3 3" />
       </svg>
       <div className="mt-1 flex justify-between text-[10px] tabular-nums text-ink-500">
         <span>{money(pLo, currency)}</span>
-        <span className="text-ink-300">{money(c.floorUsd, currency)}</span>
+        <span className="text-ink-300">{money(floorUsd, currency)}</span>
         <span>{money(pHi, currency)}</span>
       </div>
     </div>
@@ -3180,7 +6210,7 @@ function FloorChart({ currency }: { currency: Currency }) {
   const pts = DEMO_FLOOR.map((s) => `${s.t * CHART_W},${y(s.priceUsd)}`).join(" ");
   return (
     <div>
-      <svg viewBox={`0 0 ${CHART_W} ${CHART_H}`} className="block w-full" role="img" aria-label="Collection floor price over the last 7 days">
+      <svg viewBox={`0 0 ${CHART_W} ${CHART_H}`} className="block w-full" role="img" aria-label="Collection floor price over the last 7 days (fixture)">
         {[0.25, 0.5, 0.75].map((f) => (
           <line key={f} x1="0" x2={CHART_W} y1={CHART_H * f} y2={CHART_H * f} stroke="#232723" strokeWidth="1" />
         ))}
@@ -3199,12 +6229,11 @@ const ACTIVITY_FILTERS = ["Sale, Mint", "Sale", "Mint"] as const;
 
 /** A counterparty in the insights feed.
  *
- *  A SIGMA ACCOUNT gets its square avatar and its FULL handle — no
- *  truncation, which is the founder's point: a half-read handle is not an
- *  identity. Hover reveals the card with the graphic. A wallet that has
- *  never signed up has no identity to show, so it falls back to the
- *  address, and THAT is what gets truncated — the thing with no meaning to
- *  lose. */
+ *  FIXTURE IDENTITIES, deterministically assigned — the feed above them is a
+ *  fixture, so these are too. A SIGMA ACCOUNT gets its square avatar and its
+ *  FULL handle (a half-read handle is not an identity) and navigates; a wallet
+ *  that never signed up falls back to the address, and THAT is what gets
+ *  truncated — the thing with no meaning to lose. */
 function InsightParty({ seed, fallback }: { seed: number; fallback: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -3214,7 +6243,7 @@ function InsightParty({ seed, fallback }: { seed: number; fallback: string }) {
   if (!onSigma) {
     return (
       <span className="truncate font-mono text-[10.5px] text-ink-400" title={fallback}>
-        {fallback.slice(0, 6)}…
+        {shortWallet(fallback)}
       </span>
     );
   }
@@ -3261,11 +6290,16 @@ function InsightParty({ seed, fallback }: { seed: number; fallback: string }) {
 
 function ProPanel({
   currency,
+  floorUsd,
   expanded = false,
   onExpand,
   onClose,
 }: {
   currency: Currency;
+  /** The dashed floor marker on the depth chart. Falls back to the fixture's
+   *  own floor when the collection has none — the chart IS the fixture, so a
+   *  marker outside its axis would be the only wrong thing on it. */
+  floorUsd: number;
   /** Filling the middle column rather than sitting in the dock — the
    *  charts get the height, the activity feed gets the width. */
   expanded?: boolean;
@@ -3303,11 +6337,23 @@ function ProPanel({
           </button>
         ))}
         <span className="ml-auto flex items-center gap-1.5">
-          <span className="inline-flex h-6 items-center gap-1 rounded-md border border-ink-700 px-2 text-[11px] font-bold text-ink-300">
+          <SampleChip source="mock" note={PRO_CHART_NOTE} />
+          {/* The window chip. The fixtures ARE a 7-day window and there is no
+              other to switch to, so it states the window instead of pretending
+              to choose one. */}
+          <span
+            title="These fixture series cover seven days. There is no other window to switch to until the underlying tables exist."
+            className="inline-flex h-6 cursor-help items-center gap-1 rounded-md border border-ink-700 px-2 text-[11px] font-bold text-ink-300"
+          >
             7d
-            <ChevronDown size={11} />
           </span>
-          <button type="button" aria-label="More" className="grid h-6 w-6 place-items-center rounded-md text-ink-400 transition hover:text-white">
+          <button
+            type="button"
+            aria-label="Panel options — unavailable"
+            disabled
+            title="Nothing to configure: every series in this panel is a fixture, so there is no source, interval or venue to choose."
+            className="grid h-6 w-6 cursor-not-allowed place-items-center rounded-md text-ink-700"
+          >
             <MoreHorizontal size={14} />
           </button>
           {onExpand && (
@@ -3330,7 +6376,13 @@ function ProPanel({
       </div>
 
       <div className="px-4 pb-3 pt-4">
-        {tab === "Sales" ? <SalesChart currency={currency} tall={expanded} /> : tab === "Depth" ? <DepthChart currency={currency} /> : <FloorChart currency={currency} />}
+        {tab === "Sales" ? (
+          <SalesChart currency={currency} tall={expanded} />
+        ) : tab === "Depth" ? (
+          <DepthChart currency={currency} floorUsd={floorUsd} />
+        ) : (
+          <FloorChart currency={currency} />
+        )}
       </div>
 
       <div className="flex items-center justify-between gap-2 border-t border-ink-700 px-4 py-2.5">
@@ -3382,7 +6434,7 @@ function ProPanel({
       <div className={cn("no-scrollbar overflow-y-auto", expanded ? "min-h-0 flex-1" : "max-h-[330px]")} style={{ scrollbarWidth: "none" }}>
         {rows.map((a, i) => (
           <div key={a.id} className="grid grid-cols-[28px_minmax(0,86px)_52px_minmax(0,1fr)_minmax(0,1fr)_34px] items-center gap-x-2 px-4 py-1.5 text-[11px] transition-colors hover:bg-white/[0.03]">
-            <NftArt nft={c.items_[a.itemIndex]} className="h-5 w-5 rounded-[3px]" />
+            <NftArt item={FIXTURE_ITEMS[a.itemIndex % FIXTURE_ITEMS.length]} className="h-5 w-5 rounded-[3px]" />
             <span className={cn("truncate font-bold tabular-nums", a.up ? "text-green-400" : "text-rose-400")}>
               {money(a.priceUsd, currency)}
             </span>
@@ -3397,16 +6449,36 @@ function ProPanel({
   );
 }
 
-/** The Pro items table — the same listings as the grid, at trading density.
- *  Columns are the reference's: item, rarity, price, top offer, owner, and
- *  how long it has been listed. */
-function ItemTable({ items, currency, onOpen }: { items: DemoNft[]; currency: Currency; onOpen: (n: DemoNft) => void }) {
-  const shown = items;
-  const COLS = "grid grid-cols-[minmax(0,1fr)_74px_92px_84px_minmax(0,88px)_58px] items-center gap-x-3";
+/** The Pro items table — the SAME server page the grid renders, at trading
+ *  density. Columns are the reference's: item, rarity, price, top offer,
+ *  owner, and how long it has been listed.
+ *
+ *  ⚠️ THE OWNER COLUMN IS A REAL IDENTITY NOW. It used to print one of twelve
+ *  hardcoded handle strings cycled by row index — a fabricated cap table on a
+ *  table with prices on it. An unminted item has no owner, and that prints as
+ *  an em dash.
+ *
+ *  ⚠️ THE ROW CLICK OPENS THE MODAL. It used to hard-navigate to the item
+ *  page, bypassing the semi-expanded view entirely — the grid and the table
+ *  are the same list and must have the same way in. */
+function ItemTable({
+  items,
+  total,
+  currency,
+  onOpen,
+  loading,
+}: {
+  items: MarketItem[];
+  total: number;
+  currency: Currency;
+  onOpen: (item: MarketItem) => void;
+  loading: boolean;
+}) {
+  const COLS = "grid grid-cols-[minmax(0,1fr)_74px_92px_84px_minmax(0,120px)_58px] items-center gap-x-3";
   return (
     <div className="min-w-0 flex-1">
       <div className={cn(COLS, "border-b border-ink-700 px-2 py-2.5 text-[10px] uppercase tracking-[0.1em] text-ink-500")}>
-        <span>{shown.length.toLocaleString()} items</span>
+        <span>{fmtCount(total)} items</span>
         <span className="text-right">Rarity</span>
         <span className="text-right">Price</span>
         <span className="text-right">Top offer</span>
@@ -3414,41 +6486,53 @@ function ItemTable({ items, currency, onOpen }: { items: DemoNft[]; currency: Cu
         <span className="text-right">Listed</span>
       </div>
       <div className="no-scrollbar pb-4" style={{ scrollbarWidth: "none" }}>
-        {shown.map((n, i) => (
-          <button
+        {loading && items.length === 0 && <SkeletonRows count={14} cols={COLS} />}
+        {items.map((n) => (
+          <div
             key={n.id}
-            type="button"
+            role="button"
+            tabIndex={0}
             onClick={() => onOpen(n)}
-            className={cn(COLS, "w-full px-2 py-1.5 text-left transition-colors hover:bg-white/[0.04]")}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") onOpen(n);
+            }}
+            className={cn(COLS, "w-full cursor-pointer px-2 py-1.5 text-left transition-colors hover:bg-white/[0.04]")}
           >
             <span className="flex min-w-0 items-center gap-2.5">
-              <NftArt nft={n} className="h-7 w-7 shrink-0 rounded-md" />
-              <span className="truncate text-[12.5px] font-bold text-white">
-                {c.name} #{n.num}
-              </span>
+              <NftArt item={n} className="h-7 w-7 shrink-0 rounded-md" />
+              <span className="truncate text-[12.5px] font-bold text-white">{n.name}</span>
             </span>
-            <span className="text-right text-[11.5px] tabular-nums text-ink-400">#{n.rank.toLocaleString()}</span>
+            <span className="text-right text-[11.5px] tabular-nums text-ink-400">
+              {n.rank == null ? WITHHELD : `#${n.rank.toLocaleString()}`}
+            </span>
             <span className="text-right text-[12.5px] font-extrabold tabular-nums text-white">{money(n.priceUsd, currency)}</span>
             <span className="text-right text-[11.5px] tabular-nums text-ink-300">{money(n.topOfferUsd, currency)}</span>
-            <span className="truncate text-[11.5px] text-ink-300">{HANDLE_FOR[i % HANDLE_FOR.length]}</span>
+            {n.owner ? (
+              <IdentityCell id={n.owner} size={20} badgeSize={10} />
+            ) : (
+              <span
+                className="truncate text-[11.5px] text-ink-500"
+                title="Not minted yet, so nobody owns it."
+              >
+                {WITHHELD}
+              </span>
+            )}
             <span className="text-right text-[11px] tabular-nums text-ink-500">
-              {n.listedAgoMin === null
-                ? "—"
+              {n.listedAgoMin == null
+                ? WITHHELD
                 : n.listedAgoMin < 60
                   ? `${n.listedAgoMin}m`
                   : `${Math.round(n.listedAgoMin / 60)}h`}
             </span>
-          </button>
+          </div>
         ))}
+        {!loading && items.length === 0 && (
+          <EmptyState title="No items match this filter." reason="Clear a trait or widen the range." />
+        )}
       </div>
     </div>
   );
 }
-
-const HANDLE_FOR = [
-  "SmartFlipDe…", "42702", "294693", "BidsHub_org…", "Cloverlord", "dd12341",
-  "cryptomistery", "eac0fb", "Thevido99", "kulbic", "exceptme2", "b02ec2",
-];
 
 /* ════════════════════════════════════════════════════════════════════
    THE VIEW
@@ -3466,19 +6550,17 @@ function MiniToggle({
   value: string;
   onChange: (v: string) => void;
 }) {
-  const on = value;
-  const setOn = onChange;
   return (
     <span className="inline-flex shrink-0 items-center rounded-md border border-ink-700 p-0.5">
       {options.map((o) => (
         <button
           key={o}
           type="button"
-          onClick={() => setOn(o)}
-          aria-pressed={on === o}
+          onClick={() => onChange(o)}
+          aria-pressed={value === o}
           className={cn(
             "rounded-[3px] px-1.5 py-0.5 text-[10.5px] font-bold transition-colors",
-            on === o ? "bg-ink-700 text-white" : "text-ink-400 hover:text-white"
+            value === o ? "bg-ink-700 text-white" : "text-ink-400 hover:text-white"
           )}
         >
           {o}
@@ -3488,21 +6570,28 @@ function MiniToggle({
   );
 }
 
-/** The marketplace footer, ported from the reference: live/aggregation state
- *  on the left, the legal run, the socials, and the viewer's balance on the
- *  right. PINNED — it sits outside the scroll region, so it is on screen the
- *  whole time the way the reference's is, and the banner's height arithmetic
- *  already accounts for the ~36px it takes. */
+/** The marketplace footer. PINNED — it sits outside the scroll region, so it
+ *  is on screen the whole time and the banner's height arithmetic already
+ *  accounts for the ~36px it takes.
+ *
+ *  The legal run, the socials and Support have no destinations on this build;
+ *  they say so on hover rather than looking like links. The balance figure was
+ *  a hardcoded "$2,418.93" — there is no balance reader on this surface, so it
+ *  withholds. */
 function MarketplaceFooter({
   pro,
   onPro,
   currency,
   onCurrency,
+  rate,
+  symbol,
 }: {
   pro: boolean;
   onPro: (v: boolean) => void;
   currency: Currency;
   onCurrency: (v: Currency) => void;
+  rate: number | null;
+  symbol: string;
 }) {
   const legal = [
     "Platform Terms",
@@ -3522,35 +6611,61 @@ function MarketplaceFooter({
         <span className="h-1.5 w-1.5 rounded-full bg-green-400" />
         Live
       </span>
-      <span className="flex shrink-0 items-center gap-1.5">
+      {/* AGGREGATING is a claim, so it says what is actually aggregated. */}
+      <span
+        className="flex shrink-0 cursor-help items-center gap-1.5"
+        title="Sigma's own catalog only. Nothing aggregates another marketplace: there is no Listing model to aggregate into."
+      >
         <Zap size={12} className="text-green-400" />
-        Aggregating
+        Sigma only
       </span>
-      <span className="flex shrink-0 items-center gap-1.5">
+      <span
+        className="flex shrink-0 cursor-help items-center gap-1.5"
+        title={
+          rate == null
+            ? `The ${symbol}/USD oracle has not answered, so every Crypto-view figure is withheld.`
+            : `1 ${symbol} = ${usd(rate)} — the live rate every Crypto-view figure is rendered through.`
+        }
+      >
         <Radio size={12} />
-        Networks
+        {rate == null ? `${symbol} rate —` : `1 ${symbol} ${usd(rate)}`}
       </span>
       {legal.map((l) => (
-        <button key={l} type="button" className="shrink-0 transition hover:text-white">
+        <span
+          key={l}
+          className="shrink-0 cursor-help text-ink-600"
+          title="No legal pages are published on this build, so there is nothing to open."
+        >
           {l}
-        </button>
+        </span>
       ))}
       <span className="ml-auto flex shrink-0 items-center gap-3.5">
         <span className="flex items-center gap-2.5">
           {socials.map((so) => (
-            <button key={so.label} type="button" aria-label={so.label} title={so.label} className="transition hover:text-white">
+            <span
+              key={so.label}
+              aria-label={so.label}
+              title={`No ${so.label} URL is configured for the platform on this build.`}
+              className="cursor-help text-ink-600"
+            >
               {so.icon}
-            </button>
+            </span>
           ))}
         </span>
-        <span className="flex items-center gap-1.5 font-bold tabular-nums text-white">
+        <span
+          className="flex cursor-help items-center gap-1.5 font-bold tabular-nums text-white"
+          title="No balance reader is wired to this surface — the viewer's spendable balance lives behind the wallet session, not the marketplace payloads."
+        >
           <span className="inline-grid h-3.5 w-3.5 place-items-center rounded-sm bg-green-400/15 text-[8px] font-black text-green-300">Σ</span>
-          $2,418.93
+          {WITHHELD}
         </span>
-        <button type="button" className="flex items-center gap-1 transition hover:text-white">
+        <span
+          className="flex cursor-help items-center gap-1 text-ink-600"
+          title="No support route exists on this build."
+        >
           <LifeBuoy size={12} />
           Support
-        </button>
+        </span>
         {/* The reference's bottom-right pair, both real toggles. */}
         <MiniToggle
           options={["Collector", "Pro"] as const}
@@ -3567,35 +6682,171 @@ function MarketplaceFooter({
   );
 }
 
-function CollectionBody() {
-  const router = useRouter();
-  const { setDockExtended, setDockOverride } = useDockUx();
+/* ────────────────────────────────────────────────────────────────────
+   THE DOCK-MOUNTED INSIGHTS PANEL, AND WHY IT READS A STORE
+   ────────────────────────────────────────────────────────────────────
 
-  /** CLICKING AN ITEM OPENS THE SEMI MODAL IN THE DOCK, not the full page —
-   *  the token pattern exactly (founder 2026-10-08): the card click extends
-   *  the dock and populates it, and the modal's own expand control is the
-   *  second click that lands on the full item view. */
-  const openNft = useCallback(
-    (n: DemoNft) => {
-      setDockExtended(true);
-      setDockOverride(
-        <DockNftSemiView
-          key={n.id}
-          nft={n}
-          // Netizens launched on Sigma, so this is the full-identity variant.
-          // Pass false to see the aggregated one — no banner, no stagger, no
-          // Follow, because an aggregated listing's seller is an address.
-          sigmaLaunched
-          onExpand={() => {
-            setDockOverride(null);
-            router.push(`/preview?view=nft&id=${n.id}`);
-          }}
-          onClose={() => setDockOverride(null)}
-        />
-      );
-    },
-    [router, setDockExtended, setDockOverride]
+   ⚠️ THIS FIXES A REAL COLLISION. The Insights effect writes the dock's ONE
+   shared override slot, and it used to carry `currency` in its dependency
+   array with `return () => setDockOverride(null)` as its cleanup. So flipping
+   the currency toggle re-ran the effect, whose cleanup blanked whatever was in
+   that slot — including an open NFT modal that had taken it in the meantime.
+
+   Two changes, both needed:
+
+     1. The panel reads the currency from a tiny module store instead of a
+        prop, so the toggle updates it WITHOUT re-arming the effect that owns
+        the slot. A prop cannot reach it: the panel renders inside the dock
+        column, outside this component's tree, so neither props nor context
+        get there.
+     2. The release is GUARDED on node identity — it clears the slot only when
+        the node sitting in it is the one this surface put there. */
+
+const dockCurrencyStore = {
+  value: "USD" as Currency,
+  subs: new Set<() => void>(),
+};
+
+function setDockCurrency(c: Currency) {
+  dockCurrencyStore.value = c;
+  for (const fn of dockCurrencyStore.subs) fn();
+}
+
+function useDockCurrency(): Currency {
+  const [v, setV] = useState<Currency>(dockCurrencyStore.value);
+  useEffect(() => {
+    const fn = () => setV(dockCurrencyStore.value);
+    dockCurrencyStore.subs.add(fn);
+    // Sync on mount: the toggle may have moved before this subscribed.
+    fn();
+    return () => {
+      dockCurrencyStore.subs.delete(fn);
+    };
+  }, []);
+  return v;
+}
+
+function InsightsDockMount({
+  onExpand,
+  onClose,
+}: {
+  onExpand: () => void;
+  onClose: () => void;
+}) {
+  const currency = useDockCurrency();
+  return (
+    <div className="flex h-full min-h-0 flex-col p-1">
+      <ProPanel
+        currency={currency}
+        /* The depth chart's dashed marker belongs to the FIXTURE's own axis —
+           see ProPanel's floorUsd note. */
+        floorUsd={DEMO_COLLECTION.floorUsd}
+        onExpand={onExpand}
+        onClose={onClose}
+      />
+    </div>
   );
+}
+
+/* ────────────────────────────────────────────────────────────────────
+   THE FIXTURE PIPELINE
+   ────────────────────────────────────────────────────────────────────
+
+   ⚠️ CLIENT-SIDE FILTERING EXISTS HERE AND ONLY HERE. The real grid filters
+   and sorts on the SERVER, because a collection pages at 48 with a 200
+   ceiling and a client filter would describe the loaded page while the header
+   counted something else. The fixture is sixty items held entirely in memory,
+   so filtering it in the client is not that mistake — it is the whole
+   collection. */
+
+function sortFixtureItems(items: MarketItem[], sort: Sort): MarketItem[] {
+  const out = [...items];
+  const asc = (a: number | null, b: number | null) => {
+    if (a === null && b === null) return 0;
+    if (a === null) return 1;
+    if (b === null) return -1;
+    return a - b;
+  };
+  switch (SORT_KEYS[sort]) {
+    case "price-asc":
+      return out.sort((a, b) => asc(a.priceUsd, b.priceUsd));
+    case "price-desc":
+      return out.sort((a, b) => (b.priceUsd ?? -1) - (a.priceUsd ?? -1));
+    case "rank-asc":
+      return out.sort((a, b) => asc(a.rank, b.rank));
+    case "rank-desc":
+      return out.sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1));
+    case "recent-listed":
+      return out.sort((a, b) => asc(a.listedAgoMin, b.listedAgoMin));
+    case "recent-created":
+      return out.sort((a, b) => asc(a.createdAgoMin, b.createdAgoMin));
+    default:
+      return out;
+  }
+}
+
+function filterFixtureItems(opts: {
+  status: Status;
+  traits: string[];
+  minPriceUsd?: number;
+  maxPriceUsd?: number;
+  q: string;
+  sort: Sort;
+}): MarketItem[] {
+  const needle = opts.q.trim().toLowerCase();
+  const base = FIXTURE_ITEMS.filter((n) => {
+    if (opts.status === "Listed" && !n.listed) return false;
+    if (opts.status === "Not Listed" && n.listed) return false;
+    if (opts.minPriceUsd != null && (n.priceUsd ?? 0) < opts.minPriceUsd) return false;
+    if (opts.maxPriceUsd != null && (n.priceUsd ?? 0) > opts.maxPriceUsd) return false;
+    if (opts.traits.length > 0) {
+      const keys = n.traits.map((t) => `${t.label}:${t.value}`);
+      if (!opts.traits.every((k) => keys.includes(k))) return false;
+    }
+    if (!needle) return true;
+    // Item OR TRAIT, which is what the field promises.
+    return (
+      n.name.toLowerCase().includes(needle) ||
+      n.traits.some(
+        (t) => t.value.toLowerCase().includes(needle) || t.label.toLowerCase().includes(needle)
+      )
+    );
+  });
+  return sortFixtureItems(base, opts.sort);
+}
+
+/** One page of the items grid, and the ceiling the route enforces. */
+const ITEMS_PAGE = 48;
+const ITEMS_MAX_TAKE = 200;
+
+function CollectionBody() {
+  const { setDockExtended, setDockOverride, dockOverride } = useDockUx();
+  const { openNftSemi, portal } = useOpenNftSemi();
+
+  /* ── IDENTITY ──────────────────────────────────────────────────────
+     The page is REAL BY DEFAULT: `?collection=<id-or-slug>` names one, and
+     with no parameter the first row of the real collections feed stands in.
+     The fixture is the last resort and only when the feed ANSWERED and was
+     empty — never when it failed. */
+  const search = useSearchParams();
+  const paramKey = search.get("collection");
+  const feed = useCollections({ take: 1, enabled: !paramKey });
+  const collectionKey = paramKey ?? feed.data?.collections?.[0]?.id ?? null;
+  const colRes = useCollection(collectionKey);
+  const servedCollection = colRes.data?.collection ?? null;
+  const feedAnsweredEmpty =
+    !paramKey && feed.loaded && (feed.data?.collections.length ?? 0) === 0;
+  const collection: MarketCollection | null =
+    servedCollection ?? (feedAnsweredEmpty ? FIXTURE_COLLECTION : null);
+
+  /** ⚠️ MOUNTED ONCE, HIGH, AND IT IS LOAD-BEARING. This owns the oracle
+   *  subscription and pushes the live native/USD rate into money(), which
+   *  every figure on this page formats through. Without it every Crypto-view
+   *  figure is an em dash — and it takes the COLLECTION'S OWN CHAIN, because
+   *  quoting a Robinhood collection at the SOL rate is a fabricated number,
+   *  not an approximation. */
+  const { rate, symbol } = useMarketMoney(collection?.chain ?? null);
+
   const [status, setStatus] = useState<Status>("All");
   // The footer's two switches live here because they drive the page, not the
   // footer: Pro swaps the whole working area, and the currency re-renders
@@ -3604,9 +6855,10 @@ function CollectionBody() {
   const [currency, setCurrency] = useState<Currency>("USD");
   // EXPLORE is the landing (founder 2026-10-08) — the curated rails,
   // not the full grid.
-  const [tab, setTab] = useState<string>("Explore");
+  const [tab, setTab] = useState<PageTab>("Explore");
   const [sort, setSort] = useState<Sort>("Price low to high");
   const [view, setView] = useState<ViewId>("grid");
+  const [display, setDisplay] = useState<DisplaySettings>(DISPLAY_DEFAULTS);
   const [insights, setInsights] = useState(false);
   // Expanded = the panel fills the middle column instead of the dock.
   const [insightsExpanded, setInsightsExpanded] = useState(false);
@@ -3614,29 +6866,148 @@ function CollectionBody() {
   const [filtersHidden, setFiltersHidden] = useState(false);
   const [bannerCollapsed, setBannerCollapsed] = useState(false);
   const [offerOpen, setOfferOpen] = useState(false);
+  const [offerTrait, setOfferTrait] = useState<string | null>(null);
+  const [traitFilter, setTraitFilter] = useState<string[]>([]);
+  const [priceDraft, setPriceDraft] = useState({ min: "", max: "" });
+  const [price, setPrice] = useState<{ min?: number; max?: number } | null>(null);
+  const [skip, setSkip] = useState(0);
+  const [take, setTake] = useState(ITEMS_PAGE);
 
-  // ONE pipeline — status, then the search, then the sort — so the count in
-  // the header, the grid, the table and the sweep all read the same list.
-  const items = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const base = c.items_.filter((n) => {
-      if (status === "Listed" && !n.listed) return false;
-      if (status === "Not Listed" && n.listed) return false;
-      if (!q) return true;
-      // Item OR TRAIT, which is what the field promises.
-      return (
-        `${c.name} #${n.num}`.toLowerCase().includes(q) ||
-        n.traits.some(
-          (t) =>
-            t.value.toLowerCase().includes(q) || t.label.toLowerCase().includes(q)
-        )
-      );
-    });
-    return sortItems(base, sort);
-  }, [status, query, sort]);
+  const debouncedQuery = useDebounced(query, 300);
+  const sortKey = SORT_KEYS[sort];
+
+  /* ── THE ONE ITEMS PIPELINE ────────────────────────────────────────
+     Filter, sort, search and paging are SERVER query parameters, and this one
+     resource feeds the grid, the Pro table, the header count and the sweep
+     bar. The client useMemo that used to do this described the loaded page
+     while the header counted something else. */
+  const itemsRes = useItems(collectionKey, {
+    skip,
+    take,
+    sort: sortKey ?? undefined,
+    traits: traitFilter,
+    status: status === "Listed" ? "listed" : status === "Not Listed" ? "unlisted" : undefined,
+    minPriceUsd: price?.min,
+    maxPriceUsd: price?.max,
+    q: debouncedQuery.trim() || undefined,
+  });
+
+  // A changed filter is a new result set, so the window goes back to the top.
+  useEffect(() => {
+    setSkip(0);
+    setTake(ITEMS_PAGE);
+  }, [status, traitFilter, price, sortKey, debouncedQuery]);
+
+  const servedItems = itemsRes.data;
+  const itemsFixtureMode =
+    collectionKey == null ||
+    (servedItems != null && servedItems.total === 0 && servedItems.source === "empty");
+  const fixtureItems = useMemo(
+    () =>
+      filterFixtureItems({
+        status,
+        traits: traitFilter,
+        minPriceUsd: price?.min,
+        maxPriceUsd: price?.max,
+        q: debouncedQuery,
+        sort,
+      }),
+    [status, traitFilter, price, debouncedQuery, sort]
+  );
+  const items: MarketItem[] = itemsFixtureMode
+    ? fixtureItems.slice(0, take)
+    : (servedItems?.items ?? []);
+  // THE SERVER'S total, never the loaded page's length.
+  const itemsTotal = itemsFixtureMode ? fixtureItems.length : (servedItems?.total ?? 0);
+  const itemsSource: DataSource | null = itemsFixtureMode
+    ? "mock"
+    : (servedItems?.source ?? null);
+  const itemsGaps = itemsFixtureMode ? FIXTURE_COLLECTION.gaps : servedItems?.gaps;
+  const itemsFailed = !itemsFixtureMode && itemsRes.failed && !servedItems;
+  // Grow the page up to the route's ceiling, then advance the window — and
+  // only while the SERVER says there is a next page, so a window past the end
+  // cannot keep incrementing.
+  const canLoadMore = itemsFixtureMode
+    ? items.length < itemsTotal
+    : take < ITEMS_MAX_TAKE
+      ? items.length < itemsTotal
+      : servedItems?.nextSkip != null;
+  const loadMore = useCallback(() => {
+    if (take < ITEMS_MAX_TAKE) {
+      setTake((t) => Math.min(ITEMS_MAX_TAKE, t + ITEMS_PAGE));
+      return;
+    }
+    // At the route's page ceiling the window ADVANCES rather than growing —
+    // 200 is where getMarketItems caps one read.
+    setSkip((s) => s + ITEMS_MAX_TAKE);
+  }, [take]);
+  const moreLabel =
+    take < ITEMS_MAX_TAKE
+      ? `Load more · ${fmtCount(itemsTotal - items.length)} left`
+      : `Next ${ITEMS_MAX_TAKE} · ${fmtCount(itemsTotal - items.length)} left`;
+
+  /* ── TRAITS, shared by three surfaces ──────────────────────────────
+     The Items sidebar, the Traits board and the Holders sidebar all read one
+     payload (the client caches by URL, so this is one request). */
+  const traitsRes = useTraits(collectionKey);
+  const servedTraits = traitsRes.data?.traits ?? null;
+  const traits: MarketTraits | null =
+    collectionKey == null
+      ? FIXTURE_TRAITS
+      : servedTraits && servedTraits.cards.length === 0 && servedTraits.source === "empty"
+        ? FIXTURE_TRAITS
+        : servedTraits;
+
+  // The offer sheet needs the offers payload's own gap text, and only while
+  // it is open — a closed sheet must not fetch the book.
+  const offersForSheet = useOffers(offerOpen ? collectionKey : null);
+
+  const listingsNote =
+    gapReason(itemsGaps, "listings") ??
+    (itemsSource != null && !isReal(itemsSource)
+      ? "There is no Listing model, so every price, listing and floor figure on this page is synthesized."
+      : null);
+
+  /** CLICKING AN ITEM OPENS THE SEMI MODAL IN THE DOCK, not the full page —
+   *  the token pattern exactly (founder 2026-10-08): the card click extends
+   *  the dock and populates it, and the modal's own expand control is the
+   *  second click that lands on the full item view. The opener is shared with
+   *  the modal surface (useOpenNftSemi), so the sub-1200px branch and the dock
+   *  branch cannot drift apart — and its `portal` is rendered below. */
+  const openNft = useCallback(
+    (item: MarketItem) => {
+      openNftSemi({
+        collectionKey: collectionKey ?? collection?.slug ?? "",
+        itemIndex: item.index,
+        lister: item.owner?.handle ?? item.owner?.wallet ?? null,
+        // Every collection on this surface was minted through Sigma, so the
+        // full-identity variant is the right one.
+        sigmaLaunched: true,
+      });
+    },
+    [openNftSemi, collectionKey, collection?.slug]
+  );
 
   // The two row views hand off to the dense table; Pro does too.
   const asTable = pro || view === "rows" || view === "table";
+
+  /* ── THE DOCK SLOT, GUARDED ────────────────────────────────────────
+     See InsightsDockMount's header: the currency reaches the panel through a
+     store so this effect does not re-arm on a toggle, and the release only
+     ever clears a node THIS surface owns. */
+  const myDockNode = useRef<ReactNode | null>(null);
+  const dockOverrideRef = useRef(dockOverride);
+  dockOverrideRef.current = dockOverride;
+  const releaseDockIfMine = useCallback(() => {
+    if (myDockNode.current !== null && dockOverrideRef.current === myDockNode.current) {
+      myDockNode.current = null;
+      setDockOverride(null);
+    }
+  }, [setDockOverride]);
+
+  useEffect(() => {
+    setDockCurrency(currency);
+  }, [currency]);
 
   /** INSIGHTS LIVES IN THE DOCKING STATION (founder 2026-10-08), not as a
    *  floating overlay and not as a third column: it is the dock's content
@@ -3644,21 +7015,21 @@ function CollectionBody() {
    *  hands it to the middle column instead and gives the dock back. */
   useEffect(() => {
     if (!insights || insightsExpanded) {
-      setDockOverride(null);
+      releaseDockIfMine();
       return;
     }
     setDockExtended(true);
-    setDockOverride(
-      <div className="flex h-full min-h-0 flex-col p-1">
-        <ProPanel
-          currency={currency}
-          onExpand={() => setInsightsExpanded(true)}
-          onClose={() => setInsights(false)}
-        />
-      </div>
+    const node = (
+      <InsightsDockMount
+        onExpand={() => setInsightsExpanded(true)}
+        onClose={() => setInsights(false)}
+      />
     );
-    return () => setDockOverride(null);
-  }, [insights, insightsExpanded, currency, setDockExtended, setDockOverride]);
+    myDockNode.current = node;
+    setDockOverride(node);
+    return () => releaseDockIfMine();
+  }, [insights, insightsExpanded, releaseDockIfMine, setDockExtended, setDockOverride]);
+
   const colOffset = VIEWS.find((v) => v.id === view)?.cols ?? 0;
 
   // RETRACTED ON ARRIVAL, not locked: this runs once, so the orb still works
@@ -3666,6 +7037,39 @@ function CollectionBody() {
   useEffect(() => {
     setDockExtended(false);
   }, [setDockExtended]);
+
+  /* ── THE PAGE-LEVEL STATES ─────────────────────────────────────────
+     Every hook above runs unconditionally; only the RENDER branches below
+     depend on whether a collection resolved. */
+  const identityFailed =
+    !collection && ((!paramKey && feed.failed) || colRes.failed || !!colRes.error);
+
+  if (!collection) {
+    return (
+      <div className="relative -mx-4 lg:-mt-4 lg:flex lg:flex-1 lg:min-h-0 lg:flex-col">
+        <BleedColumn className="lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
+          <div className="p-5">
+            {identityFailed ? (
+              <BlockError
+                label={paramKey ? `Collection “${paramKey}”` : "The collections feed"}
+                error={colRes.error ?? feed.error}
+                onRetry={() => {
+                  colRes.reload();
+                  feed.reload();
+                }}
+              />
+            ) : (
+              <div className="flex flex-col gap-4">
+                <SkeletonBar h={240} />
+                <SkeletonBar h={40} w="60%" />
+                <SkeletonCards count={6} cols={6} />
+              </div>
+            )}
+          </div>
+        </BleedColumn>
+      </div>
+    );
+  }
 
   return (
     // `-mt-4` cancels <main>'s own lg:pt-4. Without it the banner started
@@ -3682,6 +7086,7 @@ function CollectionBody() {
           style={{ scrollbarWidth: "none" }}
         >
           <CollectionHeader
+            collection={collection}
             currency={currency}
             collapsed={bannerCollapsed}
             onToggle={() => setBannerCollapsed((v) => !v)}
@@ -3691,86 +7096,197 @@ function CollectionBody() {
             // The rails take the full column: no filter sidebar and no
             // control row, because neither acts on a curated rail.
             <div className="px-5">
-              <ExploreTab currency={currency} onOpen={openNft} />
+              <ExploreTab collectionKey={collectionKey} currency={currency} onOpen={openNft} />
             </div>
           ) : tab === "404 Tokens" ? (
-            <TokensTab currency={currency} />
+            <TokensTab
+              collectionKey={collectionKey}
+              currency={currency}
+              nativeRate={rate}
+              nativeSymbol={symbol}
+            />
           ) : tab === "Analytics" ? (
-            <AnalyticsTab currency={currency} />
+            <AnalyticsTab collectionKey={collectionKey} currency={currency} />
           ) : tab === "Activity" ? (
-            <ActivityTab currency={currency} />
+            <ActivityTab
+              collectionKey={collectionKey}
+              currency={currency}
+              onOpenItem={openNft}
+            />
           ) : tab === "Traits" ? (
             <TraitsTab
+              traits={traits}
+              res={traitsRes}
               currency={currency}
-              onPickTrait={(v) => {
-                // Hand it to the Items tab's own search, which already
-                // matches traits — one filter path, not a parallel one.
-                setQuery(v);
+              onPickTrait={(key) => {
+                // SERVER-SIDE: the trait key becomes the items query's
+                // `traits` parameter, so the grid, the header count and the
+                // sweep all follow it. It used to be stuffed into the
+                // free-text search box, which only filtered the loaded page.
+                setTraitFilter([key]);
+                setQuery("");
                 setTab("Items");
               }}
             />
           ) : tab === "Holders" ? (
-            <HoldersTab currency={currency} />
+            <HoldersTab
+              collectionKey={collectionKey}
+              collection={collection}
+              currency={currency}
+              traits={traits}
+            />
           ) : tab === "Offers" ? (
-            <OffersTab currency={currency} onCollectionOffer={() => setOfferOpen(true)} />
-          ) : tab !== "Items" ? (
-            <div className="px-5 py-16 text-center text-[13px] text-ink-400">
-              {tab} is not wired on this mount yet.
-            </div>
+            <OffersTab
+              collectionKey={collectionKey}
+              currency={currency}
+              onCollectionOffer={(traitKey) => {
+                setOfferTrait(traitKey ?? null);
+                setOfferOpen(true);
+              }}
+            />
+          ) : tab === "About" ? (
+            <AboutTab collection={collection} traits={traits} />
           ) : (
-          <div className="flex gap-6 px-5">
-            {!filtersHidden && <FilterSidebar status={status} onStatus={setStatus} />}
-            <div className="flex min-w-0 flex-1 flex-col">
-              <ItemControls
-                value={query}
-                onChange={setQuery}
-                collapsed={filtersHidden}
-                onCollapse={() => setFiltersHidden((h) => !h)}
-                sort={sort}
-                onSort={setSort}
-                view={view}
-                onView={setView}
-                insights={insights}
-                onInsights={setInsights}
-              />
-              {insights && insightsExpanded ? (
-                // The expanded state from the second screenshot: the panel
-                // takes the middle column, same three tabs, taller charts.
-                <div className="flex min-h-[560px] min-w-0 flex-1 flex-col pb-6">
-                  <ProPanel
-                    currency={currency}
-                    expanded
-                    onExpand={() => setInsightsExpanded(false)}
-                    onClose={() => {
-                      setInsightsExpanded(false);
-                      setInsights(false);
-                    }}
-                  />
-                </div>
-              ) : (
-                <div className="flex min-w-0 gap-6">
-                  {asTable ? (
-                    <ItemTable items={items} currency={currency} onOpen={openNft} />
-                  ) : (
-                    <ItemGrid items={items} currency={currency} colOffset={colOffset} onOpen={openNft} />
-                  )}
-                  {/* Pro keeps its own inline panel; Insights is in the dock. */}
-                  {pro && !insights && <ProPanel currency={currency} />}
-                </div>
+            <div className="flex gap-6 px-5">
+              {!filtersHidden && (
+                <FilterSidebar
+                  status={status}
+                  onStatus={setStatus}
+                  sort={sort}
+                  onSort={setSort}
+                  traits={traits}
+                  traitsRes={traitsRes}
+                  selectedTraits={traitFilter}
+                  onToggleTrait={(key) =>
+                    setTraitFilter((t) => (t.includes(key) ? t.filter((k) => k !== key) : [...t, key]))
+                  }
+                  onClearTraits={() => setTraitFilter([])}
+                  priceDraft={priceDraft}
+                  onPriceDraft={setPriceDraft}
+                  onApplyPrice={() =>
+                    setPrice(
+                      priceDraft.min === "" && priceDraft.max === ""
+                        ? null
+                        : {
+                            min: priceDraft.min === "" ? undefined : Number(priceDraft.min),
+                            max: priceDraft.max === "" ? undefined : Number(priceDraft.max),
+                          }
+                    )
+                  }
+                  priceActive={price != null}
+                  priceNote={listingsNote}
+                  listingsNote={listingsNote}
+                />
               )}
+              <div className="flex min-w-0 flex-1 flex-col">
+                <ItemControls
+                  value={query}
+                  onChange={setQuery}
+                  collapsed={filtersHidden}
+                  onCollapse={() => setFiltersHidden((h) => !h)}
+                  sort={sort}
+                  onSort={setSort}
+                  sortGaps={itemsGaps}
+                  view={view}
+                  onView={setView}
+                  insights={insights}
+                  onInsights={setInsights}
+                  display={display}
+                  onDisplay={setDisplay}
+                />
+                {insights && insightsExpanded ? (
+                  // The expanded state: the panel takes the middle column,
+                  // same three tabs, taller charts.
+                  <div className="flex min-h-[560px] min-w-0 flex-1 flex-col pb-6">
+                    <ProPanel
+                      currency={currency}
+                      floorUsd={DEMO_COLLECTION.floorUsd}
+                      expanded
+                      onExpand={() => setInsightsExpanded(false)}
+                      onClose={() => {
+                        setInsightsExpanded(false);
+                        setInsights(false);
+                      }}
+                    />
+                  </div>
+                ) : itemsFailed ? (
+                  <BlockError
+                    label="The items grid"
+                    error={itemsRes.error}
+                    onRetry={itemsRes.reload}
+                  />
+                ) : (
+                  <div className="flex min-w-0 gap-6">
+                    {asTable ? (
+                      <ItemTable
+                        items={items}
+                        total={itemsTotal}
+                        currency={currency}
+                        onOpen={openNft}
+                        loading={itemsRes.loading}
+                      />
+                    ) : (
+                      <ItemGrid
+                        items={items}
+                        total={itemsTotal}
+                        currency={currency}
+                        colOffset={colOffset}
+                        onOpen={openNft}
+                        display={display}
+                        loading={itemsRes.loading}
+                        sample={!isReal(itemsSource)}
+                        sampleSource={itemsSource}
+                        sampleGaps={itemsGaps}
+                        onMore={loadMore}
+                        canLoadMore={canLoadMore}
+                        moreLabel={moreLabel}
+                      />
+                    )}
+                    {/* Pro keeps its own inline panel; Insights is in the dock. */}
+                    {pro && !insights && (
+                      <ProPanel currency={currency} floorUsd={DEMO_COLLECTION.floorUsd} />
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
           )}
         </div>
-        <SweepBar currency={currency} onCollectionOffer={() => setOfferOpen(true)} />
-        {offerOpen && <CollectionOfferSheet currency={currency} onClose={() => setOfferOpen(false)} />}
+        <SweepBar
+          currency={currency}
+          items={items}
+          collectionKey={collectionKey}
+          onCollectionOffer={() => {
+            setOfferTrait(null);
+            setOfferOpen(true);
+          }}
+          sample={!isReal(itemsSource)}
+          sampleNote={listingsNote}
+        />
+        {offerOpen && (
+          <CollectionOfferSheet
+            collection={collection}
+            collectionKey={collectionKey}
+            traits={traits}
+            currency={currency}
+            initialTraitKey={offerTrait}
+            offersGaps={offersForSheet.data?.offers?.gaps ?? FIXTURE_OFFERS.gaps}
+            onClose={() => setOfferOpen(false)}
+            onPlaced={() => offersForSheet.reload()}
+          />
+        )}
         <MarketplaceFooter
           pro={pro}
           onPro={setPro}
           currency={currency}
           onCurrency={setCurrency}
+          rate={rate}
+          symbol={symbol}
         />
       </BleedColumn>
+      {/* The semi-modal's sub-1200px branch mounts here. Without this the
+          opener has nowhere to render on a narrow viewport. */}
+      {portal}
     </div>
   );
 }

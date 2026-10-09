@@ -16,6 +16,22 @@
 // props (rail columns, community rows, feed items, the profile stub) rather
 // than by flipping NEXT_PUBLIC_DEMO_MODE — that flag is app-wide and must
 // stay at 0.
+//
+// ⚠️ THE FIXTURE VIEWER IS CHROME ONLY — THIS ROUTE IS NOT SESSIONLESS.
+// Each view mounts AppShell with a hardcoded username="degen" /
+// userId="preview-user" (inside the view's own client file, not here), which
+// decides what the shell DRAWS and nothing else. Every write a view fires is a
+// separate HTTP request that carries the dev browser's real Supabase cookies,
+// so requireUser() on /api/* resolves the actually-signed-in developer: offers,
+// hearts, follows and buy attempts are genuinely exercisable here, and a 401
+// means nobody is signed in — not that /preview cannot write.
+//
+// The one thing the fiction does break is any read KEYED BY THE VIEWER'S
+// HANDLE — /api/marketplace/holdings/<handle> asked for "degen" resolves that
+// handle or 404s, rather than resolving you. Fixing that means threading a real
+// viewer identity from this server component through PreviewShell into each
+// view's AppShell call, which is a change across files the marketplace wiring
+// pass does not own; it is recorded rather than half-done.
 
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
