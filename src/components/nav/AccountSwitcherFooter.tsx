@@ -1046,6 +1046,11 @@ export function AccountSwitcherFooter({
                       //     still has, and costing 20px of viewport fit.
                       className={walletMe ? undefined : "pt-[21px]"}
                       showDashboard
+                      // Close on navigate. The panel is portaled to
+                      // document.body and this component is a sibling of the
+                      // routed children, so it survives the route change and
+                      // would otherwise sit over the page you just opened.
+                      onNavigate={() => setPortfolioOpen(false)}
                       me={walletMe}
                       accountMenu={accountMenu}
                     />

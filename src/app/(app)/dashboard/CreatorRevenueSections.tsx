@@ -6,7 +6,7 @@
 // app: there is no earnings-history table, no referral-performance aggregate,
 // no subscriber roster endpoint and no payout ledger. They are therefore a
 // DEMO_MODE-only band rendered by the page shell — the same pattern
-// FounderBlacklistSection already uses — rather than data threaded through
+// FounderToolsSection already uses — rather than data threaded through
 // DashboardData.
 //
 // ⚠️ GATING. getCreatorRevenueDemo() returns null unless NEXT_PUBLIC_DEMO_MODE

@@ -17,7 +17,7 @@ import { prisma } from "@/lib/prisma";
 import { getDashboardDemo } from "@/lib/dashboard/demo";
 import type { CreatorLaunchVM, LaunchPhase } from "@/lib/dashboard/types";
 import { DashboardView } from "@/components/dashboard/DashboardView";
-import { FounderBlacklistSection } from "./FounderBlacklistSection";
+import { FounderToolsSection } from "./FounderToolsSection";
 import { CreatorRevenueSections } from "./CreatorRevenueSections";
 import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
@@ -143,7 +143,8 @@ export default async function DashboardPage() {
         ? demo
         : { ...demo, launches: [], demo: false };
 
-  // Founder-only handle-reservation tools, appended below the creator hub.
+  // Founder-only tools, appended below the creator hub: reserved handles,
+  // organization badges, platform Δ badges and account freeze/delete.
   // Same gate the Founder Dashboard uses (`isAdminUser` — DB isAdmin flag OR
   // FOUNDER_EMAIL, which has no hardcoded fallback by design, so on a
   // deployment that never set it nobody is founder and this simply never
@@ -160,7 +161,7 @@ export default async function DashboardPage() {
           the flag off and the component renders nothing), because none of the
           four has a read layer — see CreatorRevenueSections. */}
       <CreatorRevenueSections />
-      {founder ? <FounderBlacklistSection /> : null}
+      {founder ? <FounderToolsSection /> : null}
     </>
   );
 }

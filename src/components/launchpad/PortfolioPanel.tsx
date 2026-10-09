@@ -94,7 +94,24 @@ export function PortfolioPanel({
   showDashboard = false,
   me = null,
   accountMenu,
+  onNavigate,
 }: {
+  /** Called when a link in this panel NAVIGATES, so the owner can close it.
+   *
+   *  ⚠️ WITHOUT THIS THE PANEL'S LINKS READ AS DEAD BUTTONS, which is exactly
+   *  how the Dashboard one was reported. It is `position: fixed`, z-120 and
+   *  320px wide, and its owner (AccountSwitcherFooter) is a SIBLING of the
+   *  routed children inside AppShell — so an in-group navigation never
+   *  unmounts it. The route changes underneath while the panel stays painted
+   *  over the top-left of the new page, with the pointer still inside it so
+   *  the 160ms mouse-leave timer never fires. Nothing appears to happen.
+   *
+   *  The file already had this reflex for its three account-action BUTTONS
+   *  (`closePortfolioThen`, AccountSwitcherFooter) and the gear menu has it
+   *  for every item (`onSelect`). The two navigating LINKS were the only menu
+   *  items in the nav with no close path. Optional, so the Terminal top-right
+   *  mount — which does not own a `portfolioOpen` — can keep ignoring it. */
+  onNavigate?: () => void;
   /** Positioning + any extra classes for the floating panel. The caller
    *  owns where it anchors (e.g. open down/right vs up/left). */
   className?: string;
@@ -430,6 +447,7 @@ export function PortfolioPanel({
           <Link
             href="/dashboard"
             aria-label="Dashboard"
+            onClick={onNavigate}
             className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.05] border border-ink-700 hover:bg-white/[0.09] hover:border-green-400/40 text-white font-bold text-[14px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px"
           >
             <LayoutDashboard size={18} strokeWidth={2.25} />
@@ -448,6 +466,7 @@ export function PortfolioPanel({
       <Link
         href="/referrals"
         aria-label="Referrals"
+        onClick={onNavigate}
         className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black font-extrabold text-[15px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px shadow-[0_10px_28px_-12px_rgba(74,222,128,0.7)]"
       >
         <Gift size={18} strokeWidth={2.75} />
