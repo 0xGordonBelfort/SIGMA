@@ -448,7 +448,20 @@ export function LeftSidebar({
     // the special-case below; lucide Rocket is just a placeholder to
     // satisfy NavItem.icon's type contract.
     { ...SIGMA_DEX_NAV, icon: Rocket },
-    { href: "/portfolio", label: "Portfolio", icon: Wallet },
+        /* LABEL "Dashboard", HREF /portfolio (founder 2026-10-09).
+       ⚠️ THE LABEL IS AHEAD OF THE SURFACE, DELIBERATELY. The design pass
+       specified merging /portfolio and /dashboard into ONE page called
+       Dashboard, but that merge was NOT in the approved build list and has
+       not been built: /portfolio still holds the holdings metrics (overview ·
+       tokens · diamonds · collectibles · liquidity · activity) and
+       /dashboard is still the separate creator hub (launches · Big Red ·
+       liquidity · earnings · founder tools).
+       So right now TWO surfaces answer to "Dashboard": this row → /portfolio,
+       and the Σ wallet bubble's Dashboard button → /dashboard. Repointing
+       this row instead would have hidden the holdings metrics from the nav
+       entirely, which is worse. When the merge lands, this href moves and
+       the bubble's button collapses into it. */
+    { href: "/portfolio", label: "Dashboard", icon: Wallet },
     // Marketplace — secondary market for earned reward diamonds.
     { href: "/diamonds", label: "Marketplace", icon: Gem },
     // Bag Work — the SOL/USDC/meme-coin bounty board. Sits at the end

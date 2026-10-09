@@ -334,7 +334,20 @@ export function MobileNavDrawer({
     // LeftSidebar). Lucide Rocket is a placeholder for the NavItem.icon
     // type contract.
     { ...SIGMA_DEX_NAV, icon: Rocket },
-    { href: "/portfolio", label: "Portfolio", icon: Wallet },
+        /* LABEL "Dashboard", HREF /portfolio (founder 2026-10-09).
+       ⚠️ THE LABEL IS AHEAD OF THE SURFACE, DELIBERATELY. The design pass
+       specified merging /portfolio and /dashboard into ONE page called
+       Dashboard, but that merge was NOT in the approved build list and has
+       not been built: /portfolio still holds the holdings metrics (overview ·
+       tokens · diamonds · collectibles · liquidity · activity) and
+       /dashboard is still the separate creator hub (launches · Big Red ·
+       liquidity · earnings · founder tools).
+       So right now TWO surfaces answer to "Dashboard": this row → /portfolio,
+       and the Σ wallet bubble's Dashboard button → /dashboard. Repointing
+       this row instead would have hidden the holdings metrics from the nav
+       entirely, which is worse. When the merge lands, this href moves and
+       the bubble's button collapses into it. */
+    { href: "/portfolio", label: "Dashboard", icon: Wallet },
     { href: "/diamonds", label: "Marketplace", icon: Gem },
     { href: "/bag-work", label: "Bag Work", icon: MoneyBagIcon },
     {
