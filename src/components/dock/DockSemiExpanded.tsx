@@ -1842,21 +1842,55 @@ function SemiTokenWatchlistControl({
   mint,
   ticker,
   subject,
+  favoriteKey,
 }: {
   mint: string;
   ticker: string;
   subject: "pre-sale" | "token";
+  /** THE IDENTITY THIS STAR WRITES, when it differs from `mint`.
+   *
+   *  ⚠️ ONE TOKEN MUST HAVE ONE WATCHLIST KEY, AND FOR AN AGGREGATED PAIR
+   *  THAT KEY IS NOT ITS MINT. `sigma:dex-favorites` is shared with the DEX
+   *  screener and the For You board, and both of those key an external row by
+   *  `chain:address` — dexScreenerData's row mapper literally sets
+   *  `mint: `${chain}:${tokenAddress}`` and the board filters on the matching
+   *  `key`. The semi, however, is opened for those rows by useCenterDockOpen,
+   *  which passes the BARE address as `mint` on purpose (a `chain:address`
+   *  string is a malformed pubkey and broke sigma.buy() — see that file's
+   *  2026-08-28 note).
+   *
+   *  So without this prop the star wrote the bare address, no other surface
+   *  could read it, and the token silently never appeared on the watchlist it
+   *  had just confirmed adding. Trading keeps the bare mint; favourites take
+   *  the chain-scoped key. Omitted → `mint`, which is correct for every
+   *  Sigma-launched subject, where the two are the same string. */
+  favoriteKey?: string;
 }) {
   const favorites = useLocalFavorites();
-  const watched = favorites.has(mint);
+  /** The favourites identity. See the prop's note — NOT interchangeable with
+   *  `mint` on an aggregated pair. */
+  const favKey = favoriteKey ?? mint;
+  const watched = favorites.has(favKey);
   return (
     <button
       type="button"
       aria-pressed={watched}
       onClick={() => {
-        const nowOn = favorites.toggle(mint);
+        // ⚠️ BRANCH ON THE PRE-CLICK STATE, NOT ON toggle()'s RETURN.
+        // `toggle` returns false for BOTH "removed" and "refused at the 500
+        // cap", so trusting it told a user at the cap "Removed from your
+        // watchlist" about a token that was never on it — a confirmation of
+        // something that did not happen. TokensPanel already branches this
+        // way; this now matches it.
+        if (watched) {
+          favorites.toggle(favKey);
+          flashItemToast("Removed from your watchlist");
+          return;
+        }
         flashItemToast(
-          nowOn ? "Added to your watchlist" : "Removed from your watchlist"
+          favorites.toggle(favKey)
+            ? "Added to your watchlist"
+            : "Your watchlist is full (500). Remove one to star another."
         );
       }}
       aria-label={
@@ -5510,8 +5544,12 @@ function DockTokenSemiRedesign({
   presale = false,
   aggregated,
   ads,
+  favoriteKey,
 }: {
   token: Tv2TokenData;
+  /** Forwarded to the watchlist star — see SemiTokenWatchlistControl's note
+   *  on why an aggregated pair's favourites key is not its mint. */
+  favoriteKey?: string;
   onExpand: () => void;
   onClose?: () => void;
   /** AGGREGATED PAIR — a token Sigma lists but did not launch (a
@@ -6665,6 +6703,7 @@ function DockTokenSemiRedesign({
                 mint={l.mint}
                 ticker={l.ticker}
                 subject={presale ? "pre-sale" : "token"}
+                favoriteKey={favoriteKey}
               />
               {/* ◆ + ♥ — same eyeline as the tabs (round 6). The ♥ is the
                   engagement bar's own EngagementButton on the same
@@ -7359,7 +7398,12 @@ export function DockTokenSemiView({
   onClose,
   aggregated,
   ads,
+  favoriteKey,
 }: {
+  /** The watchlist identity, when it differs from the mint. Hosts that open
+   *  this view on an AGGREGATED row must pass it — see
+   *  SemiTokenWatchlistControl's note. Sigma-launched subjects omit it. */
+  favoriteKey?: string;
   /** Prepared by the Terminal via its entryToTv2Token mapper — the same
    *  value the r29 rail fed Tv2TokenProvider. */
   token: Tv2TokenData;
@@ -7401,6 +7445,7 @@ export function DockTokenSemiView({
       onClose={onClose}
       presale={isPresale}
       aggregated={aggregated}
+      favoriteKey={favoriteKey}
       ads={ads}
     />
   );

@@ -1910,7 +1910,30 @@ function TerminalHeader({
             whole row: Swap mode's `liquidityControls` sit beside it with
             their own popovers, and overflow-x:auto forces overflow-y to
             auto, which would clip them. */}
-        <div className="flex min-w-0 overflow-x-auto no-scrollbar [scrollbar-width:none]">
+        {/* ⚠️ CENTRING MIRROR (2026-10-09 fix): this row is
+            `justify-center`, so what gets centred is THIS scroller's box —
+            and the Perps note is a flex sibling of the tray inside it
+            (ml-1.5 + w-[92px] = 98px). That made the centred box 98px wider
+            than the tray on EVERY tab, parking the whole tablist ~49px left
+            of true centre. `pl-[98px]` mirrors the note's 98px on the other
+            side, so the box is symmetric about the tray and the TRAY is what
+            reads as centred. Keep the two numbers in step: if the note's
+            width changes in PerpsComingSoonScribble, change this to match.
+            Why padding and not a negative margin / translate / absolute
+            note: padding lives INSIDE the clip box, so (a) nothing is ever
+            drawn outside the scroller — the arc and the words stay exactly
+            where they were proven to fit the 40px band — and (b) the box
+            never extends past this centered row, which is what the overflow
+            guard above exists to prevent. The empty 98px is transparent
+            (the plate is the tray's own bg), and on a column too narrow for
+            the whole thing it simply scrolls away. Not applied in Swap mode,
+            where the note isn't rendered. */}
+        <div
+          className={cn(
+            "flex min-w-0 overflow-x-auto no-scrollbar [scrollbar-width:none]",
+            !liquidityMode && "pl-[98px]"
+          )}
+        >
           <div
             role="tablist"
             aria-label="Sigma Terminal sections"
@@ -2031,7 +2054,10 @@ function TerminalHeader({
               Perps pill it annotates. It is sized to live entirely within
               the scroller's 40px band because overflow-x:auto above forces
               overflow-y:auto, which clips anything taller. Hidden in Swap
-              mode, where the Perps tab isn't rendered at all. */}
+              mode, where the Perps tab isn't rendered at all.
+              ⚠️ Its 98px (ml-1.5 + w-[92px]) is mirrored as the scroller's
+              pl-[98px] above — that is what keeps the TRAY centred in this
+              row. Change one and you must change the other. */}
           {!liquidityMode && <PerpsComingSoonNote />}
         </div>
 

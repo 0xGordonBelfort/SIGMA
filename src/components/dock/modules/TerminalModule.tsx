@@ -45,6 +45,15 @@
 //               (serializeForCard stamps it from liveAt ?? createdAt).
 //   mid       ← live, and older than that.                      REAL.
 //
+// ⚠️ THE OPENING BUCKET IS SEEDED FROM THE DATA, NOT HARDCODED. It used to be
+// a literal "new", which opened the Terminal — the dock's ONLY Fast Buy
+// surface — on an empty panel: under DEMO_MODE the fixture set is six live
+// launches stamped months ago, so bucketForRow puts all six in "mid" and
+// "new" has nothing in it. The first bucket of new → mid → graduated that
+// actually has rows wins, ONCE. After that the user's own pick stands even
+// when it is empty: an empty bucket the user chose is a true answer, an empty
+// bucket chosen for them is a bug.
+//
 // ⚠️ WHY NOT THE BONDING FILL, which is what the board itself splits New from
 // Rising on. /api/launchpad/live serializes `raisedSol: null` for every FAIR
 // launch (it is populated for PUMP_MAX only), so this payload carries no
@@ -136,7 +145,20 @@ function bucketForRow(row: FakeSigmaLaunch & { status?: string }): TerminalBucke
 export function TerminalModule() {
   const { launches, failed, retry } = useLiveLaunches();
   const router = useRouter();
+  // "new" is only the PRE-DATA placeholder — the seeding effect below moves it
+  // to the first bucket that actually has rows, once, before the user has
+  // touched the selector. See the header.
   const [bucket, setBucket] = useState<TerminalBucket>("new");
+
+  // ⚠️ Latched the moment the bucket stops being ours to choose: either the
+  // user picked one, or we already seeded from the first batch of rows. A ref,
+  // not state — it gates the seed, and nothing renders from it, so flipping it
+  // must not cost a render pass of the row stack.
+  const bucketSettled = useRef(false);
+  const chooseBucket = useCallback((next: TerminalBucket) => {
+    bucketSettled.current = true;
+    setBucket(next);
+  }, []);
 
   // ── The bucket selector, in the STRIP'S TOP RIGHT ─────────────────
   // The founder asked for it "in the top right" rather than inside the panel,
@@ -152,11 +174,11 @@ export function TerminalModule() {
         icon={<TerminalIcon size={11} />}
         value={bucket}
         options={BUCKET_OPTIONS}
-        onChange={setBucket}
+        onChange={chooseBucket}
       />
     );
     return () => setStripControls(null);
-  }, [setStripControls, bucket]);
+  }, [setStripControls, bucket, chooseBucket]);
 
   // ── Fast Buy — verbatim the Terminal's quick-buy flow ────────────
   // Mirrors LaunchpadPageLayout.handleFastBuy line-for-line (the amount read
@@ -307,6 +329,24 @@ export function TerminalModule() {
       usingFixtures: fromFixture && rows.length > 0,
     };
   }, [launches]);
+
+  // ── OPENING BUCKET, SEEDED FROM THE ROWS ─────────────────────────
+  // One shot: the first time rows exist, point the selector at the first
+  // bucket (board order, New → Rising → Graduated) that HAS any, so the view
+  // never opens on a bucket that is empty by construction. Nothing happens
+  // once `bucketSettled` is latched, which is what keeps a user's explicit
+  // pick — empty or not — from being overwritten by the next 45s refetch.
+  // An entries array that is still null or wholly empty leaves the latch
+  // open, so a later batch can still seed.
+  useEffect(() => {
+    if (bucketSettled.current) return;
+    if (!entries || entries.length === 0) return;
+    bucketSettled.current = true;
+    const seeded = BUCKET_OPTIONS.find((o) =>
+      entries.some((e) => e.bucket === o.id)
+    );
+    if (seeded) setBucket(seeded.id);
+  }, [entries]);
 
   const shown = useMemo(
     () => (entries ?? []).filter((e) => e.bucket === bucket).slice(0, MAX_ROWS),

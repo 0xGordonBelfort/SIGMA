@@ -935,11 +935,39 @@ export function AccountSwitcherFooter({
               guard treats this subtree as "inside"; if the trigger ever
               leaves it, clicking the trigger closes the panel it opened.
               See the guard effect above. */}
+          {/* ⚠️ HOVER IS GATED TO A REAL MOUSE, AND THAT GATE IS THE WHOLE
+              REASON TAPPING WORKS.
+
+              These were `onMouseEnter`/`onMouseLeave`, which browsers also
+              synthesise for a TAP: the compat sequence is
+              mouseover → mouseenter → … → mousedown → mouseup → click. So a
+              single tap ran openPortfolio() (state := true) and then the
+              button's own `setPortfolioOpen((v) => !v)` on the SAME gesture,
+              which flipped it straight back to false. The Σ visibly did
+              nothing on the first tap; only a second tap opened it, because
+              sticky hover meant mouseenter no longer re-fired.
+
+              That was load-bearing rather than cosmetic: this commit removed
+              the address row, the chain logo and the ⋯ menu, so the panel
+              behind this tile is now the ONLY route to the wallet address,
+              the balance, deposit/withdraw, add-account, connect-wallet and
+              the app's only sign-out control.
+
+              Note the functional updater is what made it unrecoverable —
+              `setPortfolioOpen((v) => !v)` reads the queued `true`, so React
+              batching does not save it. Gating on pointerType is the fix
+              rather than de-bouncing the click, because it removes the
+              phantom hover entirely instead of racing it. Mouse behaviour is
+              unchanged: hover opens, click dismisses. */}
           <div
             ref={portfolioRootRef}
             className="relative shrink-0"
-            onMouseEnter={openPortfolio}
-            onMouseLeave={schedulePortfolioClose}
+            onPointerEnter={(e) => {
+              if (e.pointerType === "mouse") openPortfolio();
+            }}
+            onPointerLeave={(e) => {
+              if (e.pointerType === "mouse") schedulePortfolioClose();
+            }}
           >
             {/* Sigma tile — square with rounded corners, the Σ painted in
                 brand green (blue in Liquidity mode). The tile background

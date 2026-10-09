@@ -40,10 +40,28 @@ type SemiViewProps = {
   presale?: boolean;
   onExpand: () => void;
   onClose?: () => void;
+  favoriteKey?: string;
+  aggregated?: boolean;
 };
 
+/** Identity a host knows and the launch shape cannot carry.
+ *
+ *  ⚠️ BOTH BRANCHES NEED THIS, which is the whole reason it lives on the
+ *  opener rather than at one call site. The dock branch and the sub-1200px
+ *  MODAL branch render the same ticket; wiring only the dock one left the
+ *  watchlist star writing an unreadable key on every laptop under 1200px —
+ *  the exact width where the modal branch exists. */
+export interface OpenTokenSemiOpts {
+  /** The `sigma:dex-favorites` key, when it differs from the mint. An
+   *  aggregated pair is keyed `chain:address` by the DEX screener and the For
+   *  You board, while its `mint` here is the bare address. */
+  favoriteKey?: string;
+  /** Authoritative aggregation, rather than the semi's mint-shape guess. */
+  aggregated?: boolean;
+}
+
 export function useOpenTokenSemi(): {
-  openTokenSemi: (launch: FakeSigmaLaunch) => void;
+  openTokenSemi: (launch: FakeSigmaLaunch, opts?: OpenTokenSemiOpts) => void;
   /** Render once in the caller's tree — hosts the no-dock modal branch. */
   portal: ReactNode;
 } {
@@ -54,6 +72,7 @@ export function useOpenTokenSemi(): {
     token: Tv2TokenData;
     presale: boolean;
     mint: string;
+    opts?: OpenTokenSemiOpts;
   } | null>(null);
   // The dynamically-loaded ticket component — kept in a ref-backed state so
   // the modal branch can render it after the async click resolves.
@@ -68,7 +87,7 @@ export function useOpenTokenSemi(): {
   }, [close]);
 
   const openTokenSemi = useCallback(
-    (launch: FakeSigmaLaunch) => {
+    (launch: FakeSigmaLaunch, opts?: OpenTokenSemiOpts) => {
       const seq = ++openSeq.current;
       void (async () => {
         const [semiMod, convMod, termMod] = await Promise.all([
@@ -101,11 +120,13 @@ export function useOpenTokenSemi(): {
                 presale={presale}
                 onClose={dismiss}
                 onExpand={expand}
+                favoriteKey={opts?.favoriteKey}
+                aggregated={opts?.aggregated}
               />
             </DockTakeoverFrame>
           );
         } else {
-          setModalTicket({ token, presale, mint: launch.mint });
+          setModalTicket({ token, presale, mint: launch.mint, opts });
           openModal();
         }
       })();

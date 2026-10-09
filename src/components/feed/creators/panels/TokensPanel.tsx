@@ -14,7 +14,11 @@
 // below. Three files would have been three copies of that, drifting.
 //
 // ── THREE STATES, NEVER CONFLATED (the house fixture rule) ──
-//   loading with no data → a spinner, never an empty state.
+//   loading with no data → a spinner, never an empty state. ⚠️ "Loading" means
+//                          waiting on data THIS chip's answer depends on. A
+//                          chip whose answer is known without the request
+//                          (MEMES_UNBACKED, NFTS_UNBACKED) is not loading, so
+//                          it answers immediately — see the gate order below.
 //   failed               → says so, with a Retry that actually re-requests.
 //   genuinely empty      → says WHY it is empty, in its own words. "Nothing
 //                          here" is a claim about the market; "we don't have
@@ -305,18 +309,23 @@ export function MemesPanel({
   // token fetch would spin a panel that is not waiting on anything.
   if (chip === "alerts") return <AlertsPanel chip="all" />;
 
+  // ⚠️ AND THE UNBACKED CHIPS FOR THE SAME REASON — THIS MUST STAY ABOVE THE
+  // SPINNER. A chip with no data source says WHY, in its own words ("No tokens
+  // match" would blame the market for something that is missing on our side),
+  // and that answer is already known without /api/market-tokens: Most held has
+  // no holder-count source whatever the feed returns. Gated behind the fetch it
+  // spun on every cold load, and spun FOREVER if the request hung rather than
+  // rejecting — an indefinite spinner over an answer we had all along.
+  if (MEMES_UNBACKED[chip]) {
+    return <PanelEmpty title="Not available yet" body={MEMES_UNBACKED[chip]} />;
+  }
+
   if (!loaded && loading) {
     return (
       <div className="flex h-full items-center justify-center text-ink-400">
         <Loader2 size={16} className="animate-spin" />
       </div>
     );
-  }
-
-  // A chip with no data source says WHY, in its own words. "No tokens
-  // match" would blame the market for something that is missing on our side.
-  if (MEMES_UNBACKED[chip]) {
-    return <PanelEmpty title="Not available yet" body={MEMES_UNBACKED[chip]} />;
   }
 
   const newPairs = chip === "newpairs";
