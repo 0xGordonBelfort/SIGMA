@@ -3846,9 +3846,11 @@ quote side, so at a **\$20,000 pool**:
 | \$5,000 | 25% | **56.2%** |
 
 **So the 5% test is met only by buys under about \$500.** Per chain at open, the
-same pool reads very differently in native units — *"roughly 8 ETH"* means a
-**1 ETH buy moves the price 26.6%**, while *"roughly 180 SOL"* means a 1 SOL buy
-moves it **1.1%** — which is an artefact of the unit, not of the design, and is
+same pool reads very differently in native units — **9 ETH** means a **1 ETH buy
+moves the price 23.5%**, while **180 SOL** means a 1 SOL buy moves it **1.1%**
+*(corrected 2026-10-10: this read "roughly 8 ETH … 26.6%", an intermediate
+figure withdrawn when the floor settled at 9 ETH; 23.5% is `(10/9)² − 1` and
+agrees with the depth table above)* — which is an artefact of the unit, not of the design, and is
 exactly why the dollar framing is the one to quote.
 
 **This is an accepted cost now rather than a contradiction** (the 200 ETH figure
@@ -4021,14 +4023,27 @@ out of the vault at launch rather than accruing with mint progress. So thin mint
 participation cannot thin the pool's tokens.
 
 **But the ETH side is the binding constraint, and it is the one that stays
-thin.** §21.4's arithmetic is the squeeze in numbers: with 20 ETH on the quote
-side, the first 1 ETH of real buying moves the price 10% whatever the token side
-holds. **A constant-product pool's depth is set by the smaller side in value
-terms**, and at open both sides are equal by construction (that is what "opens at
-the peg" means) — so 20 ETH of quote is 20 ETH of depth, and 200 million tokens
-does not change it. **D30's optional scaling is therefore the squeeze
-fix too**, and the 200-million figure is what stops the token side from being
-*worse*, not what makes the pool deep. With the minimum at 20 ETH, the squeeze
+thin.** §21.4's arithmetic is the squeeze in numbers: with **9 ETH** on the
+quote side, the first 1 ETH of real buying moves the price **23.5%** whatever the
+token side holds. **A constant-product pool's depth is set by the smaller side in
+value terms**, and at open both sides are equal by construction (that is what
+"opens at the peg" means) — so 9 ETH of quote is 9 ETH of depth, and 200 million
+tokens does not change it. **D30's optional scaling is therefore the squeeze fix
+too**, and the 200-million figure is what stops the token side from being
+*worse*, not what makes the pool deep.
+>
+> ⚠️ **Corrected 2026-10-10, and the correction makes this worse rather than
+> better.** This paragraph was computed on **20 ETH**, a figure withdrawn twice
+> over (§21.4 records the 200 ETH and 20 ETH framings as both dead), and quoted
+> its impact as **10%** — which is right for a 20 ETH pool, `(21/20)² − 1 =
+> 10.25%`. The live floor is **9 ETH**, less than half, so the true impact of the
+> same 1 ETH buy is **23.5%** — `(10/9)² − 1`, agreeing with §21.4's depth table.
+> **The squeeze this section calls "accepted by design" is therefore more than
+> twice what the section measured.** Nothing about the decision changes — D30
+> closed on the thin pool knowingly, and §21.4 already quotes the \$494-moves-5%
+> figure from the 9 ETH table — but the number here was understating it.
+
+With the floor at 9 ETH, the squeeze
 on the quote side is **accepted by design** — the pool fires **late** and
 shallow (R27), and §21.5's arbitrage is what has to hold the price once it is
 live. *(§21.8's mechanism 2 therefore has a timing qualifier: the band exists
@@ -4592,6 +4607,16 @@ say, and why:**
 
 ## Appendix A7 — the pool decision, verbatim (2026-10-09, revision 7)
 
+> ⚠️ **VERBATIM, AND ITS NUMBERS WERE SUPERSEDED LATER THE SAME DAY — do not
+> quote figures from this appendix.** The messages below say *"the first 20 ETH
+> raised"*, *"the pool fires at 20 ETH"* and *"the minimum raise is 20 ETH, not
+> 200"*. All three framings are dead: the rule is **\$20,000 — 9 ETH on EVM or
+> 180 SOL on Solana**, committed native constants (D32(b), §21.4). The pool's
+> **trigger** moved again on 2026-10-10: it fires when the mint is over, not when
+> the floor clears (R27). Kept word-for-word because this appendix's whole
+> purpose is to record what was actually said, including the figures that were
+> corrected — the live rules are §§21.1–21.8.
+
 > The supply is a billion tokens, one-to-one with NFTs. Every NFT minted to the
 > public mints one NFT to the vault. That one-to-one is mandatory — no creator
 > choice, no toggle. The vaulted half is locked inventory that only enters
@@ -4652,9 +4677,12 @@ say, and why:**
   pool, because the vault is 0.2 N slices short by construction. What binds is a
   **count**: at most 0.3 N NFTs may ever leave the vault (§21.2).
 - **"a 1 ETH buy moves the price more than 5%"** → kept as the measure even though
-  the 200 ETH figure it justified is withdrawn: a 20 ETH pool has a **10.25%**
-  impact on a 1 ETH buy, so the thin pool is an **accepted cost** of firing early
-  rather than a reconciliation problem (§21.4, D30).
+  the 200 ETH figure it justified is withdrawn — but the figure under it moved
+  twice. At the live **9 ETH** floor a 1 ETH buy has a **23.5%** impact
+  (`(10/9)² − 1`); this entry said **10.25%**, which is a **20 ETH** pool
+  (`(21/20)² − 1`), itself a withdrawn framing. So the thin pool is an
+  **accepted cost** — of firing **late** now, not early (R27) — and the cost is
+  twice what this line claimed (§21.4, §21.6, D30).
 - **the peg's two arbitrage directions** → **transposed in the decision** and
   corrected in §21.5: above the peg you buy an NFT and redeem it; below it you
   buy tokens and peg in.
