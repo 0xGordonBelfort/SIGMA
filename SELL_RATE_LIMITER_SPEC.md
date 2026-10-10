@@ -2902,6 +2902,22 @@ public bids, because the secret that matters is the one that rejects.
 ### 18.4 What the auction is for, and when it runs
 
 - **Subject:** the NFT, or the token supply — a creation-time choice per auction.
+  > ⚠️ **UNRESOLVED AGAINST §21 (found 2026-10-10), and D19 depends on it.**
+  > §18 is revision-4 work and is **absent from the supersession table** above,
+  > but revision 7 may have removed this choice without noticing. A7 makes the
+  > 1:1 public/vault mint **mandatory — "no creator choice, no toggle"** — and
+  > §21.1's split allocates **no raw tokens to an auction**: every token is
+  > either public (5e8), vault (3e8) or pool (2e8). A token-denominated
+  > settlement therefore has no source, and worse, it breaks R19n at launch:
+  > paying out tokens does not grow `NFTs(vault)` while `tokens(pool)` is still
+  > 2e8, so `tokens(vault) + tokens(pool) = slice × NFTs(vault)` cannot be
+  > established — the same failure §21.1 names when it refuses a market-funded
+  > vault under D14. §21.4 independently reads the auction as the **NFT mint**
+  > mechanism (*"a mint that cleared below the peg would be instantly
+  > drainable"*). **So this needs settling before D19 can be answered**, because
+  > D19's gap is conditional on exactly this subject: if the token subject is
+  > dead, D19 shrinks to the second auction's NFT lot and is a much smaller
+  > question.
 - **Timing:** on the initial mint, **before the liquidity pool goes live**, so the
   auction is the launch's first price-forming event and does not have to compose
   with a live market. The second auction fires when the creator chooses, at the
@@ -2926,17 +2942,40 @@ public bids, because the secret that matters is the one that rejects.
 > large unmetered position at launch, bought in public at a price above a hidden
 > reserve.
 >
+> ⚠️ **ONE NARROWING, 2026-10-10: "unmetered" is not what the auction uniquely
+> confers.** D29 closed as option (b), so 100% of **any** stack reaches a fresh
+> row-less wallet in one transfer and sells unmetered (§20.2, §20.8, and §12's
+> first row on both chains). §20.8 promised to strike each over-wide sentence
+> *where it sits*, but that sweep was scoped to §§0–14's promises and §18.4 sits
+> outside it, so this sentence survived it. The real gap between (a) and (b) is
+> therefore **a 20%-per-24 h brake on the convenient exit for a winner who does
+> not bother to transfer** — not metered versus unmetered. That is a smaller
+> difference than the paragraph implies, and the founder should pick knowing it.
+>
 > Two defensible answers, and the founder picks: **(a) leave it out of scope** —
 > the winner paid a market price in a public auction rather than swapping an
 > NFT, and the wall's subject is swap-credited stacks; or **(b) credit the winner
-> through the same path the swap uses**, which puts the stack in the escrow vault
-> at 20% per 24 h and makes the auction a metered entry.
+> through the same path the swap uses**, making the auction a metered entry.
+> *(⚠️ Corrected 2026-10-10: this read "puts the stack in the escrow vault at
+> 20% per 24 h". **There is no escrow vault on this path** — §20.5 closes D9 as
+> E1 and retires R15, R16's bracket, N33 and N42 as rules "written about an
+> escrow vault that no longer exists on this path". Under E1 option (b) writes
+> a **row**; it escrows nothing and paces no delivery. A founder picking (b)
+> buys a row, not a release schedule — and under E1 that row meters the
+> winner's **entire balance** of the token from then on, not just the auctioned
+> stack, which is more than revision 4's wording implied.)*
 >
 > **⚠️ (b) is NOT one line, and revision 4 said it was.** `note_swap_credit` is
 > *"CPI only, the 404 swap's PDA signing"* (§9.1.3) and
 > `Config.swap_program_authority` is *"the only CPI signer that may credit"*
 > (§9.1.1), so a call from the auction contract **reverts as this spec stands**.
-> (b) costs three things: a **second credit authority** in `Config` — a fifth
+> (b) costs **four** things, and revision 4 listed three. The one it omitted is
+> **R1 itself** — the rule the gap is diagnosed with. R1 is two sentences and
+> (b) falsifies the second: *"The row is written only by the 404 swap, in the
+> transaction that credits the tokens"* (§2), as does §3's opening (*"the
+> crediting transaction is the only thing that can put a wallet in scope"*).
+> Leave R1 as it stands and §2's rule table contradicts §9's instruction table.
+> Then the three revision 4 did name: a **second credit authority** in `Config` — a fifth
 > field, re-growing the box revision 3 shrank to four; a **new row in §9.1.3's
 > caller column**, against its own *"every instruction is either CPI-only from
 > the swap or signed by the wallet whose own stack it moves"*; and a **restated
@@ -3934,10 +3973,23 @@ price 5%, a **\$2,000** buy moves it 21%.
 
 **The three supports, checked:**
 
-1. **✓ The vesting meters new supply, and that is accurate.** There is no cliff
-   to absorb: the vault's 0.3 N enters circulation **only by creator-initiated
-   release** after `earliestReleaseAt` (R18), at the creator's pace, and the
-   0.2 N behind the pool **never leaves at all** (R19n). So the thin pool is
+1. **⚠️ The vesting CAPS new supply at 0.3 N — but "at the creator's pace" is a
+   total, not a rate, and the release is not the only path.** *(Corrected
+   2026-10-10.)* The 0.2 N behind the pool **never leaves at all** (R19n, N59),
+   and that half is solid. The 0.3 N is where the claim overreaches, two ways.
+   **One: nothing paces it.** R18 and N46 bound the quantity, not the rate —
+   N46's own words are *"in as many tranches as asked up to the creator's 0.3 N
+   lot"*, and one is a number of tranches, so the whole 3e8 may be released in a
+   single call the moment `earliestReleaseAt` passes. **Two: §18's second
+   auction is a second path**, and A7 calls that lot *"the creator's secondary
+   **auction** inventory"* — §18.2 even records the incentive to fire it *"when
+   the floor is high"*. §21.8 cites no part of §18, and §18 is not subordinated
+   to R18's date gate or R19n's cap anywhere. So the honest form of mechanism 1
+   is **"the total is capped at 0.3 N"**, not "there is never an unlock event":
+   3e8 tokens can reach circulation in one settlement against a pool where
+   §21.4 says a \$2,000 buy moves the price 21%. Whether §18's auction must
+   route through the release path — inheriting its gate and its cap — is the
+   open question this leaves, and it is the same question as D19's subject. So the thin pool is
    never facing an unlock event — a real structural answer rather than a hope.
    *One qualification, because the claim is about **new** supply:* the public's
    0.5 N is already circulating from mint, and for those holders the brake is
