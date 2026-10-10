@@ -677,7 +677,6 @@ name.
 | **R26** | **The LP leg is split pro rata; the protocol's share is Sigma's REVENUE, never reinvested.** The 0.2 (R25) divides by liquidity share. **The protocol's share goes to Sigma as revenue** and **the pool stays exactly as seeded — no compounding, no reinvestment** (corrected 2026-10-09, superseding the compounding reading of the same day). Outside providers' shares are theirs and claimable as normal, so the leg "flips to them" **gradually and automatically** as outside liquidity grows — pro rata, with no threshold to detect. **Consequence: the pool never deepens by itself, so §21.4's thinness is permanent and D30 is reopened.** |
 | **R27** | **The pool fires when the mint is OVER, and "over" is a disjunction.** `publicMinted == 0.5 N` **or** `now >= MINT_DEADLINE`, whichever comes first; `MINT_DEADLINE` is a mandatory immutable creation-time constant and the firing call is **permissionless and authority-free** — nobody can accelerate, veto or skip it. The \$20,000 floor keeps its other two jobs (fail threshold, pool funding) but **is no longer the trigger**. The second arm is not a safety net: the floor is **40% of a mint-out**, so a 40–99% mint — the modal outcome — clears the floor and never completes, and without a deadline the pool would never fire at all (§21.4, D37, N61). A mint that stalls above the floor **fires rather than refunds**, which §21.4's escrow-ordering invariant already forces. |
 | **R28** | **Every auction refund is PULL, never push — and the reveal pays only for the reveal.** The reveal transaction (or a void under D23) **records entitlements and sends nothing**: each losing bidder claims their own refund in their own transaction and pays their own gas. **Two reasons, the second stronger.** *The founder's:* pushing refunds from the reveal makes the winner pay gas for every losing bid, which scales with bidder count and is the wrong incentive — the winner pays for the reveal, nothing else. *The repo's, already stated for `SigmaNFTCollection.sol`:* it *"holds proceeds as `claimable` entries and pays them **pull, not push** (so one reverting recipient cannot brick a drop)"* — a push loop is a **liveness hazard**, because one bidder who is a contract rejecting value, or whose fallback burns the gas, reverts the settlement for everyone, for ever. That is a griefing vector any bidder can arm for the price of one bid, and no deadline fixes it. The claim path carries **N55's counterparty gate** (no venue account, vault or protocol address may claim) and R24's two-balance discipline where the bid asset differs from the refund asset. An unclaimed refund stays claimable indefinitely and the escrow cannot close while any remains — which is correct: a claim that never expires is the opposite of a strand (R20, D23, N63). |
-| **R29** | **A 404 × Golden Hour launch must compute its waiver from the RESOLVED split, never from the compiled constants.** `SigmaBondingCurve._goldWaived` returns `(fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS + (fee * REFERRAL_FEE_BPS) / TRADE_FEE_BPS` — a hard-wired **70/130** that was safe only while no launch kind changed the creator leg's *size* (§15.2). A 404's leg is **50 gross** (D17), so the hour would refund 20 bps the creator is not owed, taken from the LP and Sigma legs. Either the waiver reads the resolved tier, or a 404 may not be a Gold launch — and **D12's composition question now has a second instance**, on EVM rather than Solana and about the fee rather than the hook slot. Found while closing D17a; no gate catches it, because `verify-fee-invariants` asserts the *split* sums and not the *waiver's* basis (N65). |
 
 **The un-conflation, in one line:** a 20% outflow succeeds; a 20%-plus-one
 outflow reverts and moves nothing; a wallet with no row is never asked either
@@ -1920,7 +1919,8 @@ assumption:
 
 `CLAUDE.md`: *"Before changing a contract, check the other contracts and the
 gates that encode their assumptions. One contract's design must not silently
-break another's assumptions."* Four findings, one of them blocking.
+break another's assumptions."* Five findings, one of them blocking — and the
+fifth (§10.5) is a note rather than a finding against either contract.
 
 ### 10.1 ◻ RESOLVED FOR THE HOOK SLOT, REOPENED FOR THE VAULT — decision 2 and what it was really hiding
 
@@ -2061,6 +2061,41 @@ SELL_RATE_LIMITER scripts/ docs/` returns nothing. Every number in it is
 unpinned prose until the suite in §11 exists. The repo's own idiom applies:
 measured, not read.
 
+### 10.5 A cross-contract invariant the 404 creates, and neither contract is wrong
+
+**The 404 is the first launch kind whose creator leg differs in SIZE rather than
+in destination.** §15.2 states the old invariant plainly: Cashback, Gold and Big
+Red *"change only **where** the creator's leg goes, never its size"*. A 404's leg
+is **50 bps gross** on both chains (D17), against 70 on a plain Robinhood launch.
+
+**So the invariant to record is about arithmetic, not about any one contract:**
+
+> **Any fee-waiver or fee-derivation logic that divides by a COMPILED creator
+> leg will miscalculate on a 404.** It must read the **resolved** leg for the
+> launch it is pricing.
+
+That is a note rather than a defect, and deliberately so. `SigmaBondingCurve`'s
+Golden Hour waiver computes `(fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS + (fee *
+REFERRAL_FEE_BPS) / TRADE_FEE_BPS` — a hard-wired 70/130 — and that was correct
+for every launch kind that existed when it was written, because none of them
+moved the leg's size. **Golden Hour is a separate contract and this document has
+no standing to legislate its internals**; an earlier revision of this section
+wrote the requirement as a 404 rule (R29) and a 404 test name (N65), and both
+were out of scope and have been withdrawn. Nor is the 404 at fault for having a
+different leg — that is D17's settled decision.
+
+**What the 404 owes, and it is the only obligation on this side:** publish its
+resolved split where a consumer can read it, so no other contract has to assume
+70/130. The composition question itself — whether a 404 may be a Gold launch at
+all, and if so which contract adapts — belongs to **D12**, which already holds
+the Solana instance of exactly this shape (the hook slot). This is its EVM
+instance, about the fee rather than the slot, and it is recorded here so that
+whichever contract is changed, it is changed knowingly.
+
+*(No gate catches this today: `verify-fee-invariants` asserts that a split sums
+to its total, never what a waiver divides by. Noting the absence rather than
+prescribing the gate, for the same scope reason.)*
+
 ## 11. Invariants, and the test that will pin each
 
 **None of these tests exists.** EVM rows land in
@@ -2133,7 +2168,6 @@ N24a, N25, N25a, N29, N30) are gone with their subject.
 | N45 | `initialize` refuses a collection size failing **either** clause of R19n, by name — `1e9 % N == 0` **and** `N % 10 == 0`, so no remainder is rounded, routed or stranded and 0.5 N / 0.3 N / 0.2 N are all whole NFT counts (**R19n, §21.2** — *not* §17.3's single-clause `vaultedBaseUnits % collectionSize`, which §21.2 replaced) | `test_initialize_refusesAnIndivisibleCollectionSize_byName` |
 | N46 | the release is creator-signed and date-gated: a non-creator reverts, a call before `earliestReleaseAt` reverts by its own name, and after it a release succeeds in as many tranches as asked **up to the creator's `0.3 N` lot and no further** — **and no authority anywhere can approve, veto or accelerate one** (R18, §17.2). ⚠️ Revision 4's wording was *"any amount up to the locked balance"*, which under the withdrawn 50% toggle meant the vault's whole holding; written that way the test would pin a handler with no cap and green-light draining the pool's backing (R19n, N59) | `test_release_isCreatorSigned_dateGated_andUnapproved` |
 | N59 | **the count floor is a scalar check, and it is the one thing standing between a creator and the pool's backing**: cumulative releases succeed to exactly `0.3 N` and the tranche that would take the inventory vault's NFT count below `0.2 N` **reverts by its own name** — asserted as a count against N, and the test must FAIL against a binding that checks a per-NFT label or the current vaulted balance instead (R18, R19n, §21.2) | `test_release_refusesBelowThePoolLockedFloor_byName` |
-| N65 | **the Golden Hour waiver tracks the RESOLVED creator leg, not a compiled constant** (R29): on a 404 × Gold launch the hour refunds exactly the creator's own leg — 50 bps gross, not 70 — and the test must FAIL against a binding that computes it from `CREATOR_FEE_BPS + REFERRAL_FEE_BPS` over `TRADE_FEE_BPS`, which is what `_goldWaived` does today and what no existing gate catches (`verify-fee-invariants` checks that the split sums, never what the waiver divides by) | `test_goldHour_waiverTracksResolvedLeg_notCompiledConstants` |
 | N64 | **the `0.2 N` floor is checked on EVERY egress path, not only on a release** (D39): the test drives the vault down with **peg-back-ins** rather than releases — `settle_roll` and the plain Path 4 pull — and asserts the count never crosses `0.2 N`, reverting by name at the boundary. It must **FAIL** against a binding that checks the floor only in the release handler, which is what N59 alone would admit: N59 scopes it to *"cumulative releases"*, and a release is not how the below-peg arbitrage loop takes NFTs out. Also asserts an **earmarked** id (N62) is never drawable, since D38's pre-fixed token must survive until its auction settles (R18, R19n, N59, N62) | `test_vault_floorHoldsOnEveryEgressPath_notJustRelease` |
 | N63 | **refunds are pull and the reveal is cheap** (R28): the reveal records every losing entitlement and **transfers nothing**, each loser's claim pays its own gas, and the test must FAIL against a push binding — including the griefing case, where **one bidder whose receive path reverts or burns its gas must not be able to block the reveal, the settlement, or any other bidder's refund**. Also pins N55's counterparty gate on the claim path, and that an unclaimed refund stays claimable rather than expiring | `test_auction_refundsArePull_andOneHostileBidderCannotBrickIt` |
 | N62 | **an armed auction can always settle, and a bid always has an exit** (D36): arming reverts by name before `earliestReleaseAt` and reverts by name for a lot exceeding the unreleased remainder of the 0.3 N; an armed lot is **earmarked by TOKEN ID, not merely by count** (D38: the winner's token is pre-fixed, so the ids are part of what arming commits to — a count-only earmark would let a creator substitute tokens after bids are in), and an ordinary R18 release can neither take the vault below what the auction owes nor release an earmarked id; settlement delivers from *locked* **directly to the winning bidder**, never into released-but-unpulled inventory; and the test must FAIL against a binding where a correctly revealed auction can revert on the date gate or the count floor — the state that strands escrowed bids with no refund trigger (R18, R19n, R20, D23, N59) | `test_auction_armTimeGates_earmark_andNoStrandableBid` |
@@ -2268,14 +2302,16 @@ restatements**, which is why the order mattered:
   a rule *"written about an escrow vault that no longer exists on this path"*.
   The constraint that survives needs no appeal to it: the limiter never touches
   the royalty — it meters, and the swap charges.
-- **GOLDEN HOUR BREAKS ON A 404, and no gate catches it.**
-  `SigmaBondingCurve._goldWaived` computes its refund from the **compiled**
-  `(fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS + (fee * REFERRAL_FEE_BPS) /
-  TRADE_FEE_BPS` — a hard-wired 70/130 that was safe only while no launch kind
-  changed the creator leg's *size*. A 404's leg is 50 gross, so the hour would
-  refund 20 bps the creator is not owed, out of the LP and Sigma legs. **R29 and
-  N65** are new because of it, and D12's composition question now has a second
-  instance — on EVM, about the fee rather than the hook slot.
+- **A CROSS-CONTRACT INVARIANT, and it is a note rather than a defect in either
+  contract.** The 404 is the first launch kind whose creator leg differs in
+  **size** (50 gross) rather than in destination, so any fee-waiver logic that
+  divides by a **compiled** creator leg miscalculates on a 404 by 20 bps.
+  `SigmaBondingCurve`'s Golden Hour waiver does exactly that, and was correct for
+  every kind that existed when it was written. **Recorded as §10.5.** An earlier
+  version of this pass wrote it as a 404 rule (R29) and test name (N65); both
+  were out of scope — Golden Hour is a separate contract and this document does
+  not legislate its internals — and both are withdrawn. The composition question
+  belongs to **D12**, which already holds the Solana instance of the same shape.
 - **§15.3 said the non-vacuity gate fails SILENTLY. It does not.** `check`
   increments `failures` and prints `FAIL`; the script exits 1. Corrected,
   because "silent" would justify a different fix.
@@ -2528,16 +2564,13 @@ Gold, Big Red) change only **where the creator's leg goes**, never its size.
 **There is no field a 404 launch could set to get a different schedule.**
 `FeeTierId` is a closed union of eight ids.
 
-> ⚠️ **AND THAT INVARIANT IS WHY GOLDEN HOUR BREAKS ON A 404 — found
-> 2026-10-10 while closing D17a, and it needs its own rule.** Because no kind has
-> ever changed the leg's *size*, `SigmaBondingCurve._goldWaived` was free to
-> compute its refund from the **compiled** constants rather than from the
-> resolved split: `(fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS + (fee *
-> REFERRAL_FEE_BPS) / TRADE_FEE_BPS` — **70/130 of the fee, hard-wired**. A 404
-> is the first kind that *does* change the size (creator 50 gross, D17), so on a
-> 404 the waiver and the creator's actual entitlement diverge by **20 bps**: the
-> hour would refund a 70 bps leg the creator does not have, and the difference
-> comes out of the LP and Sigma legs. **See R29.**
+> ⚠️ **AND THE 404 IS THE FIRST KIND TO BREAK THAT INVARIANT — which has a
+> consequence outside this contract.** Because no kind ever changed the leg's
+> *size*, logic elsewhere was free to divide by the **compiled** creator
+> constant rather than the resolved split. A 404's leg is 50 gross (D17), so any
+> such calculation is off by 20 bps on a 404. **§10.5 records it as a
+> cross-contract note** — not as a rule here, because the contracts that do the
+> dividing are not this one's to legislate.
 
 What the 404 needs **in `fees.ts`** is **a sixth keying field** (the launch
 kind) and **two new tier ids** — a ninth and a tenth, because there are *two*
