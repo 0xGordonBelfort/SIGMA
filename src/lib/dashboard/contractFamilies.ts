@@ -238,17 +238,45 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
     note: "Being specced in another window. The marketplace's 404 category is an art classifier, not a peg.",
   },
   {
-    key: "nft2",
+    key: "nftdrops",
     lane: "nft",
-    title: null,
-    subtitle: "The second NFT contract.",
-    evm: { ...NOT_BUILT, label: "Not built" },
+    // Confirmed by the founder 2026-10-09 as one of the two unnamed NFT
+    // contracts. It was previously surfaced as a footnote precisely because
+    // guessing would have put a deployed-looking card under a name he had
+    // not given it — now it has one.
+    title: "NFT Drops",
+    subtitle:
+      "Your own ERC-721 collection: fixed supply, your mint price, minted straight to collectors.",
+    evm: {
+      state: "code",
+      label: "Written, not deployed",
+      ref: null,
+      unverified: false,
+    },
+    // No Solana mint program exists under programs/, and no Metaplex,
+    // Bubblegum or account-compression dependency appears anywhere.
     solana: { ...NOT_BUILT, label: "Not built" },
-    headline: { kind: "empty", sentence: "Not built." },
+    headline: {
+      kind: "facts",
+      lines: [
+        "Fixed max supply, set once at deploy",
+        "5% platform fee on each mint",
+        "Robinhood Chain (4663) — Ethereum uses the same contract",
+      ],
+    },
+    // ⚠️ THIS CARD MUST NOT SHOW A MINTED COUNT, FLOOR, VOLUME OR REVENUE.
+    // No collection has ever been deployed, NEXT_PUBLIC_COLLECTIONS_ONCHAIN is
+    // unset so every on-chain Collection column is null by construction, and
+    // the marketplace figures on beta are DEMO_MODE fixtures. "0 minted" would
+    // be indistinguishable from a deployed collection nobody bought.
+    note: "No collection deployed yet, and the app has read-only access — mint, claim and freeze have no caller.",
   },
   {
     key: "nft3",
     lane: "nft",
+    // Still genuinely unnamed — the founder named three NFT contracts and has
+    // now identified two of them (the 404, and NFT Drops). This is the one
+    // that remains. Do not invent a label for it.
     title: null,
     subtitle: "The third NFT contract.",
     evm: { ...NOT_BUILT, label: "Not built" },

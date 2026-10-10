@@ -38,6 +38,7 @@ import {
   Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { TokenArt } from "@/components/ui/TokenArt";
 import { EarningsHero } from "./EarningsHero";
 import { useUsdDisplay } from "@/lib/launchpad/usdDisplay";
 import { formatUsd, formatCompactUsd } from "@/lib/portfolio/format";
@@ -80,24 +81,26 @@ const ROW_HOVER =
 
 /* ── Shared primitives ─────────────────────────────────────────────── */
 
+/** Thin shim over the shared TokenArt so all seven call sites in this file
+ *  pick up real logos at once.
+ *
+ *  ⚠️ `colorRgb` IS ACCEPTED AND IGNORED. It used to BE the graphic — a hash
+ *  of the mint picked one of five hues and `ticker.slice(0, 3)` was stamped
+ *  on it. The founder's call is real logos where they exist and a NEUTRAL
+ *  fallback where they do not, so the generated hue no longer draws anything.
+ *  The prop stays so the call sites keep compiling and because other surfaces
+ *  still tint with it; drop it from the VM only when nothing reads it. */
 function TokenAvatar({
   ticker,
-  colorRgb,
+  logoUrl,
   size = 28,
 }: {
   ticker: string;
-  colorRgb: string;
+  colorRgb?: string;
+  logoUrl?: string | null;
   size?: number;
 }) {
-  return (
-    <span
-      aria-hidden
-      className="avatar-square grid shrink-0 place-items-center text-[10px] font-bold text-white"
-      style={{ width: size, height: size, background: `rgb(${colorRgb})` }}
-    >
-      {ticker.slice(0, 3)}
-    </span>
-  );
+  return <TokenArt ticker={ticker} logoUrl={logoUrl} size={size} />;
 }
 
 const PHASE_META: Record<LaunchPhase, { label: string; rgb: string }> = {
@@ -224,7 +227,7 @@ function LaunchRow({
       )}
     >
       <div className="flex min-w-0 items-center gap-2.5">
-        <TokenAvatar ticker={launch.ticker} colorRgb={launch.colorRgb} />
+        <TokenAvatar ticker={launch.ticker} logoUrl={launch.logoUrl} />
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[13px] font-bold text-white">
             <span className="truncate">${launch.ticker}</span>
@@ -350,7 +353,7 @@ function TokenSelector({
               active ? "bg-ink-700 text-white" : "text-ink-400 hover:text-white"
             )}
           >
-            <TokenAvatar ticker={l.ticker} colorRgb={l.colorRgb} size={18} />
+            <TokenAvatar ticker={l.ticker} logoUrl={l.logoUrl} size={18} />
             ${l.ticker}
           </button>
         );
@@ -383,7 +386,7 @@ function BigRedSummaryCard({
         "flex w-full flex-wrap items-center gap-3 p-3 text-left transition-colors hover:bg-[#1e221e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
       )}
     >
-      <TokenAvatar ticker={launch.ticker} colorRgb={launch.colorRgb} size={32} />
+      <TokenAvatar ticker={launch.ticker} logoUrl={launch.logoUrl} size={32} />
       <span className="min-w-0">
         <span className="flex items-center gap-2">
           <span className="h-2 w-2 shrink-0 rounded-full bg-[#fb3b3b] shadow-[0_0_0_3px_rgba(251,59,59,0.18)]" />
@@ -535,7 +538,7 @@ function BigRedCard({
                   : "text-ink-400 opacity-70 hover:text-white hover:opacity-100"
               )}
             >
-              <TokenAvatar ticker={l.ticker} colorRgb={l.colorRgb} size={18} />
+              <TokenAvatar ticker={l.ticker} logoUrl={l.logoUrl} size={18} />
               ${l.ticker}
             </button>
           );
@@ -552,7 +555,7 @@ function BigRedCard({
         <div className={cn(CARD, "p-3.5")}>
           {/* ── Header: the token, stated once and large. ── */}
           <div className="mb-3 flex flex-wrap items-center gap-2.5">
-            <TokenAvatar ticker={launch.ticker} colorRgb={launch.colorRgb} size={32} />
+            <TokenAvatar ticker={launch.ticker} logoUrl={launch.logoUrl} size={32} />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="h-2 w-2 shrink-0 rounded-full bg-[#fb3b3b] shadow-[0_0_0_3px_rgba(251,59,59,0.18)]" />
@@ -1596,7 +1599,7 @@ export function EngagementPanel({ data }: { data: DashboardData }) {
             )}
           >
             <div className="flex min-w-0 items-center gap-2.5">
-              <TokenAvatar ticker={r.launch.ticker} colorRgb={r.launch.colorRgb} />
+              <TokenAvatar ticker={r.launch.ticker} logoUrl={r.launch.logoUrl} />
               <div className="min-w-0">
                 <div className="truncate text-[13px] font-bold text-white">
                   ${r.launch.ticker}

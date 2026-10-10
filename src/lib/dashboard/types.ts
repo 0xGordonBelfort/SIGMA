@@ -68,6 +68,11 @@ export interface CreatorLaunchVM {
   name: string;
   /** "r,g,b" tint for the fallback avatar. */
   colorRgb: string;
+  /** TokenLaunch.imageUrl — the logo the creator uploaded at launch. null for
+   *  most launches; TokenArt falls back to a NEUTRAL square rather than a
+   *  generated colour, so `colorRgb` is no longer what draws the graphic.
+   *  (colorRgb is kept: other surfaces still tint with it.) */
+  logoUrl: string | null;
   phase: LaunchPhase;
   kind: LaunchKind;
   priceUsd: number | null;

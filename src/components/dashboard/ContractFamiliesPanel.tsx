@@ -152,19 +152,6 @@ export function ContractFamiliesPanel() {
         </div>
       </section>
 
-      {/* ⚠️ A NINTH CONTRACT-SHAPED THING EXISTS AND IS NOT ONE OF THE EIGHT.
-          contracts/evm/SigmaNFTCollection.sol is a real, code-complete,
-          undeployed ERC-721 creator drop — 202 lines, OZ ERC721, Robinhood
-          Chain 4663 — with no app write path at all (the only ABI the app
-          holds for it is read-only). It is not the 404 and it was not one of
-          the three NFT contracts named. Surfaced here rather than silently
-          filed as one of the two unnamed slots, because guessing would put a
-          deployed-looking card under a name the founder did not give it. */}
-      <p className="text-[10px] leading-snug text-ink-600">
-        Also on disk: <span className="text-ink-500">SigmaNFTCollection.sol</span>, a
-        finished ERC-721 creator drop for Robinhood Chain — undeployed, and not one of
-        the eight above. Say the word if it is one of the two unnamed NFT contracts.
-      </p>
     </div>
   );
 }

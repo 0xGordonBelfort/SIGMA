@@ -50,6 +50,8 @@ function loadLaunches(userId: string) {
       mint: true,
       name: true,
       ticker: true,
+      // The real token logo. Nullable by schema — most launches have none.
+      imageUrl: true,
       kind: true,
       status: true,
       lastPriceUsd: true,
@@ -94,6 +96,7 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
     ticker: row.ticker,
     name: row.name,
     colorRgb: tintFromMint(row.mint),
+    logoUrl: row.imageUrl,
     phase,
     kind: row.kind === "PUMP_MAX" ? "PUMP_MAX" : "FAIR_LAUNCH",
     priceUsd: row.lastPriceUsd != null ? Number(row.lastPriceUsd) : null,

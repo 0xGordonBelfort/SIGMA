@@ -27,6 +27,7 @@ import {
   Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { TokenArt } from "@/components/ui/TokenArt";
 import { TierDiamondVideo } from "@/components/diamonds/TierDiamondVideo";
 import { TIERS, TIER_LIST, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
 import { VAULT_COST_BY_TIER, VAULT_COST_MAX } from "@/lib/diamonds/vault";
@@ -46,38 +47,23 @@ import type { PortfolioTab } from "./PortfolioTabs";
 
 /* ── Shared primitives ─────────────────────────────────────────────── */
 
+/** Thin shim over the shared TokenArt.
+ *
+ *  ⚠️ THIS ONE ALREADY RENDERED REAL LOGOS — but with `rounded-avatar`, so a
+ *  holding WITH a logo was round while the same holding's fallback was
+ *  square. Two shapes for one slot. TokenArt uses `.avatar-square` for both.
+ *  `colorRgb` is accepted and ignored; see the note in DashboardPanels. */
 function TokenAvatar({
   ticker,
-  colorRgb,
   logoUrl,
   size = 30,
 }: {
   ticker: string;
-  colorRgb: string;
-  logoUrl: string | null;
+  colorRgb?: string;
+  logoUrl?: string | null;
   size?: number;
 }) {
-  if (logoUrl) {
-    // eslint-disable-next-line @next/next/no-img-element
-    return (
-      <img
-        src={logoUrl}
-        alt=""
-        width={size}
-        height={size}
-        className="shrink-0 rounded-avatar object-cover"
-      />
-    );
-  }
-  return (
-    <span
-      aria-hidden
-      className="avatar-square grid shrink-0 place-items-center text-[11px] font-bold text-white"
-      style={{ width: size, height: size, background: `rgb(${colorRgb})` }}
-    >
-      {ticker.slice(0, 3)}
-    </span>
-  );
+  return <TokenArt ticker={ticker} logoUrl={logoUrl} size={size} />;
 }
 
 const PHASE_META: Record<TokenPhase, { label: string; rgb: string }> = {

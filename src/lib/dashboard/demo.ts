@@ -194,6 +194,8 @@ function canonicalLaunches(): CreatorLaunchVM[] {
     return [
       {
         mint: row.mint,
+        // Real fixture artwork where the canonical cohort has it.
+        logoUrl: row.imageUrl ?? null,
         ticker: row.ticker,
         name: row.name,
         colorRgb: c.colorRgb,
@@ -390,6 +392,8 @@ const LEGACY_SAMPLE: DashboardData = {
       ticker: "WOJAK",
       name: "Wojak",
       colorRgb: "59,109,17",
+      // No fixture artwork for the legacy sample — neutral fallback.
+      logoUrl: null,
       phase: "graduated",
       kind: "FAIR_LAUNCH",
       priceUsd: 0.00792,
@@ -421,6 +425,8 @@ const LEGACY_SAMPLE: DashboardData = {
       ticker: "SIGMA",
       name: "Sigma",
       colorRgb: "24,95,165",
+      // No fixture artwork for the legacy sample — neutral fallback.
+      logoUrl: null,
       phase: "live",
       kind: "PUMP_MAX",
       priceUsd: 0.01523,
@@ -452,6 +458,8 @@ const LEGACY_SAMPLE: DashboardData = {
       ticker: "PUMP",
       name: "Pump",
       colorRgb: "153,53,86",
+      // No fixture artwork for the legacy sample — neutral fallback.
+      logoUrl: null,
       phase: "presale",
       kind: "PUMP_MAX",
       priceUsd: null,
