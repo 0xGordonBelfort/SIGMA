@@ -3361,10 +3361,27 @@ is buying:
 | | cost |
 |---|---|
 | leg 1 | up to 5% royalty + 1.3% |
-| leg 3 | **50,000 tokens** |
+| leg 3 | **`slice × r`** — i.e. **`r` of one NFT's backing**, 5% at the cap, at any collection size (R21, §21.7) |
 | leg 2, *if they sell* | 1.3% + the wall's 20%/24h cap + slippage, twice |
+| **the full cycle** | **`2r + 1.3%`** — 11.3% at the cap, 3.3% at 1%, **1.3% at `r = 0`** (§21.7) |
 
-> **⚠️ ONE PRECISION ON THE FOUNDER'S OWN SENTENCE.** *"A grinder trying to
+> ⚠️ **Corrected 2026-10-10, and this correction cuts the other way from
+> §21.6's.** The leg-3 row read **"50,000 tokens"**, the **flat** fee that §21.7
+> replaced with a proportional one. The flat figure was not merely stale, it was
+> **enormously stronger**: at N = 10,000 a slice is 100,000 tokens, so 50,000 was
+> **half an NFT's entire backing**, and at N = 100,000 it was **five slices —
+> 500%**. The live fee is `r` of a slice, **5% at the cap**. So this table
+> overstated the per-attempt brake by roughly **10× at N = 10,000 and 100× at
+> N = 100,000** — a withdrawn constant making the design look *safer* than it is,
+> where §21.6's made it look *better defended* than it is. **The conclusion below
+> survives and is unchanged** — the fee binds on every attempt and the wall only
+> on exit — but the magnitude it rests on is a twentieth to a hundredth of what
+> was written, and at `r = 0` leg 3 costs **nothing at all** (D33), which is the
+> coupling D33 accepted explicitly.
+
+> **⚠️ ONE PRECISION ON THE FOUNDER'S OWN SENTENCE** — whose *"50,000 tokens"*
+> is itself the withdrawn flat fee; read it as *"`r` of one NFT's backing"*
+> (§21.7). *"A grinder trying to
 > cycle the vault for a good trait pays 50,000 tokens per attempt, plus the
 > wall's 20% cap on how fast they can sell, plus price movement on the token
 > leg."* The first and third bind every cycle. **The wall binds only if the
