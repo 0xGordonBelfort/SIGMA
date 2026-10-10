@@ -1968,7 +1968,7 @@ N24a, N25, N25a, N29, N30) are gone with their subject.
 | N44 | neither a peg redemption nor a peg-back-in is metered: each opens no window, consumes no cap, re-anchors no clock — **and a wallet whose 20% is exhausted may still redeem and still peg back in** (R22, §20.2) | `test_vaultLegs_areUnmetered_evenWithTheCapSpent` |
 | N44b | **only a market sale is metered**: the same quantity of tokens leaves a wallet by transfer (unmetered), by redemption-return (unmetered) and by sale into the pool (metered), and the test asserts all three polarities in one wallet (R22, D29) | `test_onlyAMarketSale_isMetered` |
 | N44a | **the roll's output is a draw, not a choice**: `nft_out` cannot be named by the caller, and a `request_roll` whose outcome is resolvable in the same transaction is refused — the test must fail against both the caller-named and the atomically-drawn variants (R17, D25) | `test_roll_outputIsADraw_notAChoice_andNotSameTx` |
-| N45 | `initialize` refuses a collection size that does not divide the vaulted supply exactly, by name — no remainder is rounded, routed or stranded (R19, §17.3) | `test_initialize_refusesAnIndivisibleCollectionSize_byName` |
+| N45 | `initialize` refuses a collection size failing **either** clause of R19n, by name — `1e9 % N == 0` **and** `N % 10 == 0`, so no remainder is rounded, routed or stranded and 0.5 N / 0.3 N / 0.2 N are all whole NFT counts (**R19n, §21.2** — *not* §17.3's single-clause `vaultedBaseUnits % collectionSize`, which §21.2 replaced) | `test_initialize_refusesAnIndivisibleCollectionSize_byName` |
 | N46 | the release is creator-signed and date-gated: a non-creator reverts, a call before `earliestReleaseAt` reverts by its own name, and after it any amount up to the locked balance succeeds in as many tranches as asked — **and no authority anywhere can approve, veto or accelerate one** (R18, §17.2) | `test_release_isCreatorSigned_dateGated_andUnapproved` |
 | N47 | the dashboard's countdown and date derive from the **on-chain** `earliestReleaseAt`, not a database mirror — a drifted mirror must not enable a button the contract reverts (§19.3) | `test_dashboard_countdownDerivesFromChain_notTheMirror` |
 | N48 | the fee disclosure for a 404 launch on Robinhood reads the **404** tier — not `bonding_evm` (overstates the creator by 20 bps) and not the bare Solana constant (right only by coincidence) — and the four-term sum still equals 130 with the creator leg's net at 40 (§15.2) | `test_feeDisclosure_404OnRobinhood_readsThe404Tier` |
@@ -2054,7 +2054,7 @@ better outcome than an answer:
 | **D18** | **⚠️ NEW — the creator's 0.5% and the "up to 5%" royalty are two numbers, not one** (§16.1): a fixed 50 bps trading leg inside the 130 stack, and a separate `royaltyBps` 0–500 charged only on the NFT-into-vault exit | **two numbers, default 50 bps.** One number cannot be both: a 5% cap on a trading leg inside a 1.3% total breaks the constructor sum. The default is what makes both of the founder's sentences true at once |
 | **D19** | **⚠️ NEW — is an auction winner's token stack inside the wall?** (§18.4) R1's *iff* says no, because an auction payout is not a swap credit — so the auction is currently a route to an unmetered launch-sized position | **the founder picks**; silence is the one unacceptable answer. (a) out of scope (the winner paid market price in public), or (b) credit the winner through the swap's own path, making the auction a metered entry — **not one line**: `note_swap_credit` is swap-PDA-only, so (b) adds a second credit authority to `Config`, a row to §9.1.3's caller column, a restated R7 and N50 |
 | **D20** | **NEW — does a roll charge the royalty?** (§16.4) | **no.** The royalty is a slice of an exit's proceeds and a roll has no proceeds. It also keeps the pitch intact: the only cost of a roll is the DEX and swap fee, which is the brake on trait-hunting |
-| **D21** | **NEW — collection size must divide the vaulted supply exactly** (§17.3) | **refuse at creation, by name.** 10,000 and 100,000 divide 1e9 cleanly; 7,777 does not. Rounding or routing a remainder creates a slice with no NFT, which is the thing R19 exists to forbid |
+| **D21** | **NEW — collection size must divide the WHOLE supply exactly, and be divisible by 10** (R19n, §21.2 — restated from §17.3's *"divides the vaulted supply"*, which §21.1's split superseded) | **refuse at creation, by name.** `1e9 % N == 0` **and** `N % 10 == 0`: 10,000 and 100,000 pass both; 7,777 fails the first. Rounding or routing a remainder creates a slice with no NFT, which is the thing R19 exists to forbid; the second clause keeps the 50/30/20 split whole |
 | **D22** | **NEW — blind bids, or only a blind floor?** (§18.3) | **public bids, hidden reserve.** The secret that matters is the one that rejects. Sealed bids need a second commit–reveal over every bid and a second non-reveal fallback |
 | **D23** | **NEW — the non-reveal fallback for a committed reserve** (§18.3) | **void and refund, with the slot SPENT** (R20). The alternative — non-reveal waives the reserve and settles at the top bid — deletes the creator's free option but turns a lost salt into a forced sale below their floor, which is the one thing a blind auction exists to prevent. Bounding the option at two slots is the cheaper trade |
 | **D24** | **⚠️ NEW — does a graduated Solana 404 follow the $15M fee cliff?** (§15.1) Reusing `dex_standard` means a 404 above it resolves to `dex_large` — 30 bps total, creator **5** instead of 50 — which contradicts "1.3% total, the same on Solana and on EVM… all set at token creation" | **the founder picks, and the answers cost differently.** (a) the 404 follows the cliff: the reuse stands, but "1.3% on both chains" holds only below $15M and the disclosure must say so; (b) the 404 is cap-invariant: it needs its **own Solana tier**, so "no new Solana tier at all" is false and it is a `sigma-dex` change, because the program derives the split from `Pool.large_cap` with no 404 exemption. **Silence ships (a) by accident** |
@@ -2649,6 +2649,13 @@ document's own vocabulary honest (R18).
 > A deposit releases one slice; a withdrawal absorbs one. A roll (R17) exchanges
 > an NFT for an NFT and moves no slice at all.
 
+⚠️ **SUPERSEDED DENOMINATOR — read §21.2 before implementing from this
+subsection.** The derivation below is revision 4's, and its *reasoning* still
+holds exactly; only the denominator moved. §21.1 settled the peg as `1e9 / N`
+over the whole supply and §21.2 replaced R19 with **R19n**, whose refusal has
+two clauses (`1e9 % N == 0` and `N % 10 == 0`). Everything about why a remainder
+is intolerable survives unchanged.
+
 `slice = vaultedBaseUnits / collectionSize`. **That division must be exact, and
 nothing makes it exact today.** The launch supply is 1e9 tokens — 1e15 base
 units at Solana's 6 decimals, 1e27 at EVM's 18 — so a vaulted half is 5e14 /
@@ -3155,9 +3162,12 @@ Escrow404 model recording which items are held against which supply."*
 
 Three things follow that no earlier revision had:
 
-1. **"Peg" names a fixed ratio, and §17.3's R19 is that ratio.** One NFT ⇄ one
-   slice, `slice = vaultedBaseUnits / collectionSize`, exact or refused at
-   creation (D21). **That is what makes the redemption a peg rather than a
+1. **"Peg" names a fixed ratio, and R19n is that ratio.** One NFT ⇄ one slice,
+   `slice = 1e9 / N` over the **whole** supply and the **whole** collection,
+   exact or refused at creation (D21, as restated by R19n). ⚠️ Earlier
+   revisions of this point read `vaultedBaseUnits / collectionSize`; §21.1
+   settled the denominator as the whole billion and §21.2 replaced R19
+   outright. **That is what makes the redemption a peg rather than a
    trade**, and it is why the redemption needs no price read: the rate is
    structural, not quoted. The peg and the no-oracle property are the same fact.
 2. **Nothing is burned**, so the NFT the vault holds is the same NFT that comes
