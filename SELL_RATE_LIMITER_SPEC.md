@@ -292,7 +292,7 @@ on public code alone (item 8).
 > | Was | Is |
 > |---|---|
 > | "a sixth keying field and a ninth tier id — both client-side; neither is a contract change" | **false, and the largest error in the revision.** The Robinhood legs are compiled constants in **two** deployed contracts with no per-market fee storage, so the schedule is a **contract change** and the tier is only its disclosure (§15.2, **D17a**) |
-> | "the 404 needs no new Solana tier at all" | **false above $15M.** `dex_standard` is a bounded band; past the cliff a Solana 404 resolves to `dex_large` — creator **5** bps, 30 total — while Robinhood is flat forever by design (§15.1, **D24**) |
+> | "the 404 needs no new Solana tier at all" | **false at every cap, and for a broader reason than first recorded.** It was first marked false *above \$15M* — `dex_standard` is a bounded band, so past the cliff a Solana 404 would resolve to `dex_large`, creator **5** bps and 30 total. ☑️ **D24 then closed as cap-invariance**, which needs a new Solana tier id **whatever the market cap**, so the claim is false everywhere rather than only past the cliff. The *legs* are still the `STD_*` numbers, so §15.1's "byte-identical to the Solana tiers' legs" survives (§15.1, **D24**) |
 > | "exactly one new tier on EVM" | **two** — `bonding_evm` *and* `dex_evm` both depart, so a graduated Robinhood 404 needs its own tier too (§15.2) |
 > | "`verify-fee-invariants`' `MODEL` is what fails" | it also fails at a hardcoded 4/4 non-vacuity count, a stage check and a reachability list — **three deliberate edits, not one** (§15.3.3) |
 > | the roll is "atomic, in one instruction" | **two instructions.** The output must be a **draw, not a choice**, and an atomic draw is grindable by simulate-then-submit (§16.4, R17, **D25** — and this repo has no randomness primitive at all) |
@@ -655,7 +655,7 @@ name.
 | **R6** | **Inflows are never measured.** A buy from the curve or the AMM, a transfer received, and a swap credit itself neither open a window, count against one, nor re-base a live one (§4.4). |
 | **R7** | **The venue's own accounts are counterparties, not wallets** — Bagwork A9. The curve reserve, the AMM pool, the Big Red vault and the token's own address are never in scope, never measured, and never refused. **Under E2 they are unreachable rather than exempted**: only the swap's credit creates a row, and it never credits them (§10.2). |
 | ~~**R8**~~ | **WITHDRAWN 2026-10-09 — there is no lift.** The row is kept rather than renumbered so that nothing in §§8–14 cites a rule that silently changed meaning. What replaces it: **the wall is permanent** (R8n). |
-| **R8n** | **The wall never lifts.** No threshold, no latch, no dwell, no reading, no elapsed time, no *in-program* authority and no market state ends enforcement. **⚠️ The one thing outside the rule that can end it is the program's own upgrade authority — §9.1.6, D16. Every claim of permanence in this document is a claim about the deployed bytecode, and is subject to that key until it is burned.** A row, once created, is consulted on every release for the life of the launch (§5, §6). |
+| **R8n** | **The wall never lifts.** No threshold, no latch, no dwell, no reading, no elapsed time, no *in-program* authority and no market state ends enforcement. **⚠️ The one thing outside the rule that can end it is the program's own upgrade authority — §9.1.6, D16. Every claim of permanence in this document is a claim about the deployed bytecode of **three** programs — the limiter plus the two venues whose sell paths call it — and is subject to those keys **permanently**, because D16 closed on separating them rather than burning them (§9.1.6).** A row, once created, is consulted on every release for the life of the launch (§5, §6). |
 | ~~**R9**~~ | **WITHDRAWN 2026-10-09 — nothing is read, so nothing can be unreadable.** Its whole purpose was to make a failed reading fail *closed*; with no reading there is no failure mode to direct. The limiter's inputs are its own row and the clock, both of which it owns. |
 | ~~**R10**~~ | **WITHDRAWN 2026-10-09 — there is no transition to be retroactive about.** The half worth keeping is folded into R2: **a refused release moves nothing and records nothing**, so a refusal is not a fact about the wallet and leaves the window exactly as it found it. |
 | **R11** | **Scope is per wallet and permanent while anything is escrowed — and permanence is not reach** (D29): a row binds the wallet that holds it and is worth nothing against a wallet that never had one (§20.8). The row is never zeroed and never inherited: releasing does not clear scope, and a transfer out does not put it on the receiver (§4.5, D3). The one deletion is `close_row` at `escrowed == 0` (§9.1.3), which grants nothing — a later credit opens a fresh window on the newly credited stack, which is what R3's snapshot would have done anyway. |
@@ -667,7 +667,7 @@ name.
 | ~~**R17**~~ | **WITHDRAWN 2026-10-09 (revision 5) — a roll is not an instruction.** It said a roll was an atomic NFT-for-NFT exchange touching no tokens. Revision 5 forbids a direct NFT→NFT path (R23), charges a token fee on the way back in (R21), and routes the loop through the market (§20.3). Struck in place; what survives of it is R21–R23. The withdrawn text: **A roll is an NFT-for-NFT exchange and touches no tokens.** `roll(nft_in) → nft_out`, atomic: no token moves, no row is read or written, no window opens, no cap is consumed, no clock re-anchors, no royalty is charged. It is not an outflow, because the wall meters tokens reaching a holder and a roll delivers none. **A roll funded from escrowed tokens is forbidden** — that variant is a 100%-per-day exit (§16.4, N43, N44). |
 | **R18** | **The inventory vault's release is creator-signed and UNAPPROVED — not "permissionless".** Two contract gates, neither an authority: the signer is the launch's creator, and the clock is at or after the immutable `earliestReleaseAt`. Nobody can approve, veto, accelerate or block it; an any-caller release would let a stranger dump a creator's locked inventory (§17.2, N46). **And a QUANTITY bound, which revision 4 omitted and §21.2 requires:** cumulative releases may never take the inventory vault's NFT count below **`0.2 N`** — at most the creator's **`0.3 N`** lot may ever leave — enforced as a scalar count check against N, never as a per-NFT label (R19n, N59). Without it the two gates above are satisfied by a release that drains the pool's backing. |
 | ~~**R19**~~ | **REPLACED 2026-10-09 (revision 7) by R19n — the identity was VAULT-LOCAL, and §21.1's split makes it false by construction.** It said: every NFT the vault holds is backed by exactly one slice *inside the vault*, with `vaultedBaseUnits % collectionSize == 0` refused at creation. The vault holds **0.5 N** NFTs against **0.3 N** slices — short by 0.2 N deliberately, because that 2e8 **is** the pool's token side — so no vault-local identity can hold. Kept struck rather than renumbered so no later citation quietly changes meaning. |
-| **R19n** | **One NFT, one slice — held across the vault AND the pool TOGETHER.** `tokens(vault) + tokens(pool) = slice × NFTs(vault)`, with `slice = 1e9 / N` over the **whole** supply and the **whole** collection. **What binds is a COUNT, not a label:** slices are fungible, so no particular NFT is "the pool-locked one" and no per-row label can enforce this — the invariant is that **the inventory vault's NFT count never falls below `0.2 N`** (equivalently: at most `0.3 N`, the creator's lot, may ever leave). A deposit releases one slice, a withdrawal absorbs one, and **a roll conserves the vault's count** — one NFT in, one out — so rolls never consume release allowance. Creation-time divisibility is refused on **two** clauses: `1e9 % N == 0` **and** `N % 10 == 0`, so that 0.5 N / 0.3 N / 0.2 N are all whole NFT counts (§21.2, D21, N45, N59, N60). |
+| **R19n** | **One NFT, one slice — held across the vault AND the pool TOGETHER.** `tokens(vault) + tokens(pool) = slice × NFTs(vault)`, with `slice = 1e9 / N` over the **whole** supply and the **whole** collection. **What binds is a COUNT, not a label:** slices are fungible, so no particular NFT is "the pool-locked one" and no per-row label can enforce this — the invariant is that **the inventory vault's NFT count never falls below `0.2 N`** (equivalently: at most `0.3 N`, the creator's lot, may ever leave). A deposit releases one slice, a withdrawal absorbs one, and **a roll conserves the vault's COUNT** — one NFT in, one out, which is a statement about the count and not about identity: the id that leaves need not be the id that arrived, and under D39 it may be any id the vault holds. So rolls never consume release allowance, and the floor is what stops them reaching the pool's backing (N60, N64). Creation-time divisibility is refused on **two** clauses: `1e9 % N == 0` **and** `N % 10 == 0`, so that 0.5 N / 0.3 N / 0.2 N are all whole NFT counts (§21.2, D21, N45, N59, N60). |
 | **R20** | **A voided auction slot is spent.** There are exactly two auction slots, both fixed at creation. A creator who does not reveal by the deadline voids that auction — every bid refunded — and **cannot re-run it**: no fresh hidden reserve, no second attempt at the same slot. This bounds the creator's free option at two, and it is the reason the non-reveal fallback is void-and-refund rather than settle-at-top-bid (§18.3). |
 | **R21** | **The roll fee is the royalty rate applied to the peg value** — `ROLL_FEE = slice × royaltyBps / 10_000` tokens, where `slice = TOTAL_SUPPLY / collectionSize` (§21.7, decided 2026-10-09; the flat 50,000 is withdrawn). Both inputs are creation-time constants, so the fee is one too: **public, immutable, no oracle, no price read**. Charged on the peg-back-in leg and nowhere else, at `request_roll` rather than `settle_roll` (a fee refundable by not settling is no brake). ⚠️ **REVERSED BY D41 (2026-10-10):** this row said *"the roll leg carries this and nothing else — no Sigma 1.3% (decided 2026-10-09): Sigma's fee applies to the swap and market legs only"*. D41 makes the 1.3% a transactional tax wherever a trade happens, and a roll is a trade — so **the roll leg carries the royalty-rate fee AND the 1.3%**, which is what makes the below-peg loop `2r + 3.9%` rather than `2r + 2.6%` (§21.5). Destination: D27, **the creator**. |
 | **R22** | **The wall meters market sales and nothing else.** The 20% per rolling 24 h applies only to tokens sold into the market by a wallet in scope. A peg redemption is a vault redemption: unmetered. A roll delivers no tokens to keep: unmetered. A transfer is not a sale: unmetered (D29). **This reverses the destination-blind reading the founder set on 2026-09-29, and §20.2 states the cost.** |
@@ -677,6 +677,7 @@ name.
 | **R26** | **The LP leg is split pro rata; the protocol's share is Sigma's REVENUE, never reinvested.** The 0.2 (R25) divides by liquidity share. **The protocol's share goes to Sigma as revenue** and **the pool stays exactly as seeded — no compounding, no reinvestment** (corrected 2026-10-09, superseding the compounding reading of the same day). Outside providers' shares are theirs and claimable as normal, so the leg "flips to them" **gradually and automatically** as outside liquidity grows — pro rata, with no threshold to detect. **Consequence: the pool never deepens by itself, so §21.4's thinness is permanent and D30 is reopened.** |
 | **R27** | **The pool fires when the mint is OVER, and "over" is a disjunction.** `publicMinted == 0.5 N` **or** `now >= MINT_DEADLINE`, whichever comes first; `MINT_DEADLINE` is a mandatory immutable creation-time constant and the firing call is **permissionless and authority-free** — nobody can accelerate, veto or skip it. The \$20,000 floor keeps its other two jobs (fail threshold, pool funding) but **is no longer the trigger**. The second arm is not a safety net: the floor is **40% of a mint-out**, so a 40–99% mint — the modal outcome — clears the floor and never completes, and without a deadline the pool would never fire at all (§21.4, D37, N61). A mint that stalls above the floor **fires rather than refunds**, which §21.4's escrow-ordering invariant already forces. |
 | **R28** | **Every auction refund is PULL, never push — and the reveal pays only for the reveal.** The reveal transaction (or a void under D23) **records entitlements and sends nothing**: each losing bidder claims their own refund in their own transaction and pays their own gas. **Two reasons, the second stronger.** *The founder's:* pushing refunds from the reveal makes the winner pay gas for every losing bid, which scales with bidder count and is the wrong incentive — the winner pays for the reveal, nothing else. *The repo's, already stated for `SigmaNFTCollection.sol`:* it *"holds proceeds as `claimable` entries and pays them **pull, not push** (so one reverting recipient cannot brick a drop)"* — a push loop is a **liveness hazard**, because one bidder who is a contract rejecting value, or whose fallback burns the gas, reverts the settlement for everyone, for ever. That is a griefing vector any bidder can arm for the price of one bid, and no deadline fixes it. The claim path carries **N55's counterparty gate** (no venue account, vault or protocol address may claim) and R24's two-balance discipline where the bid asset differs from the refund asset. An unclaimed refund stays claimable indefinitely and the escrow cannot close while any remains — which is correct: a claim that never expires is the opposite of a strand (R20, D23, N63). |
+| **R29** | **A 404 × Golden Hour launch must compute its waiver from the RESOLVED split, never from the compiled constants.** `SigmaBondingCurve._goldWaived` returns `(fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS + (fee * REFERRAL_FEE_BPS) / TRADE_FEE_BPS` — a hard-wired **70/130** that was safe only while no launch kind changed the creator leg's *size* (§15.2). A 404's leg is **50 gross** (D17), so the hour would refund 20 bps the creator is not owed, taken from the LP and Sigma legs. Either the waiver reads the resolved tier, or a 404 may not be a Gold launch — and **D12's composition question now has a second instance**, on EVM rather than Solana and about the fee rather than the hook slot. Found while closing D17a; no gate catches it, because `verify-fee-invariants` asserts the *split* sums and not the *waiver's* basis (N65). |
 
 **The un-conflation, in one line:** a 20% outflow succeeds; a 20%-plus-one
 outflow reverts and moves nothing; a wallet with no row is never asked either
@@ -1649,38 +1650,59 @@ limitation, not a coverage gap. **Revision 3 makes this the only
 environment-dependent part of the suite**, since nothing else in the program
 depends on anything outside it.
 
-**9.1.6 ⚠️ The one authority this rule cannot reach — the BPF upgrade key.**
-Every claim in §2, §11 and §12 is a claim about **this program's code**. On
-Solana the code behind the vault PDA can be replaced by the program's upgrade
-authority, and replacement code can both end enforcement and move the whole
-vault — the vault's only signer is the program. **This is not hypothetical in
-this repo:** `docs/ops-secrets.md:130-136` and `:179-186` record a live upgrade
-authority on all six deployed Sigma programs, two rotated to keeper keys on
-2026-10-06 and **none burned**; `:211` calls bytecode replacement "the more
-dangerous power", and `docs/custom-pairs.md:835` states the consequence — the
-keyholder "can deploy an instruction that moves anything".
+**9.1.6 ⚠️ The three bytecodes this rule depends on, and the keys over them.**
+*(Rewritten 2026-10-10 by D16's close. The previous version was written in E2
+custody vocabulary — "the code behind the vault PDA", "can … move the whole
+vault — the vault's only signer is the program", and an "under E2 that key also
+controls every holder's escrowed stack" premise. D9 closed as **E1**: there is no
+escrow vault on this path, so none of that describes the exposure.)*
 
-So R8n, R12, N17p, N28 and N35 are assertions about the deployed bytecode, not
-about the deployment. **Under E2 that key also controls every holder's escrowed
-stack**, which is a strictly larger exposure than revision 2 had, because
-revision 2 left the tokens in the wallet under E1 and had no vault under E2
-either way until this revision recommended one. Two ways to close it, and the
-choice is **D16**:
+Every claim in §2, §11 and §12 is a claim about **deployed bytecode**, and under
+E1 it is about **three programs rather than one**, because the venue meters the
+sale: `sigma-404-limiter`, which holds the rule, plus `sigma_launchpad` and
+`sigma_dex`, whose sell paths call it. A wall nobody calls is not a wall.
 
-1. **Burn the upgrade authority after the suite is green** — which makes
-   "permanent" mean what §2 says, and makes every later fix a redeploy with a
-   migration. `docs/KEY-MIGRATION.md` is the precedent for stating this
-   explicitly rather than leaving it to inference.
-2. **Keep it, and say so wherever permanence is claimed** — the honest version
-   of the status quo: the wall is permanent *subject to the upgrade authority*,
-   on the same footing as every other Sigma program.
+**What each key can actually do, and the distinction is the whole point.**
 
-Until D16 is taken, option 2 is what this document asserts. **On EVM the
-equivalent requirement is one sentence and it is not optional: the escrow must
-be non-proxied and ownerless** — no `Ownable`, no upgrade beacon, no
-`delegatecall` — or the same hole exists with a different name
-(`contracts/evm/SigmaBagworkToken.sol:73-82`, "IMMUTABLE. NO ADMIN. NO
-UPGRADE.", is the shape to copy).
+| | what replacing its bytecode can do |
+|---|---|
+| **the limiter's key** | **the gate, never the property.** End the wall, invert it into a refusal — of one wallet or of every caller — or move a `Row`'s window state. It cannot move a token: under E1 it holds no vault, has authority over no token account, and signs no transfer |
+| **the launchpad's and the DEX's keys** | **everything, including the money.** These hold curve and pool funds, and `docs/custom-pairs.md` says the consequence without hedging — the keyholder *"can deploy an instruction that moves anything"* |
+
+So the honest form is narrower than the old text in one way and **wider in
+another**: the limiter's own key cannot take a holder's tokens, and the two
+money-path keys can take them whether or not the wall exists.
+
+**This is not hypothetical in this repo.** `docs/ops-secrets.md` records a live
+upgrade authority on **all six** deployed Sigma programs — `sigma_launchpad`,
+`sigma_dex`, `sigma_marketing`, `sigma_bagwork`, `sigma_gold`, `sigma_paperhands`
+— with two rotated to keeper keys and **none burned**; it calls bytecode
+replacement *"the more dangerous power"* and notes it *"now sits on keys that can
+be kept offline"*. Of those six, three carry this wall.
+
+So **R8n, R12, N17p and N28** are assertions about deployed bytecode rather than
+about the deployment. **N35 is not** — it is an E2-only row (*"there is no sweep
+… no path moves another wallet's escrow anywhere"*) and has no referent under E1,
+on the same footing as R15, R16's bracket, N33 and N42 (§20.5).
+
+**☑️ D16 closed 2026-10-10: option 2, and the authority is SEPARATED rather than
+burned.** The wall is permanent *subject to the upgrade authority on three
+programs*, and the document says so wherever it claims permanence. Burning was
+withdrawn because a burned key cannot **fix** a wall that is refusing honest
+sellers, and `docs/KEY-MIGRATION.md` prices that outcome already: the six
+original devnet programs *"can never be upgraded"*, with 207.53 devnet SOL
+permanently inaccessible. What replaces it is separation — config authority apart
+from upgrade authority on all three, following the precedent `ops-secrets` records
+for `sigma_marketing` against `sigma_launchpad` and `sigma_dex`, with the upgrade
+key on a keeper rather than the deploy wallet.
+
+**On EVM the equivalent is one sentence and it is not optional: the limiter
+contract must be non-proxied and ownerless** — no `Ownable`, no upgrade beacon,
+no `delegatecall`. *(This read "the escrow must be non-proxied and ownerless";
+under E1 there is no EVM escrow, so the requirement attaches to the limiter
+itself.)* `contracts/evm/SigmaBagworkToken.sol`'s *"IMMUTABLE. NO ADMIN. NO
+UPGRADE."* is the shape to copy — and note it forecloses the same fix on that
+chain, which is the price of saying it.
 
 ### 9.2 Robinhood Chain (eip155:4663)
 
@@ -2097,7 +2119,7 @@ N24a, N25, N25a, N29, N30) are gone with their subject.
 | ~~N41~~ | **WITHDRAWN (revision 5) — there is no release path under E1.** R15 was a property of custody; with the tokens in the holder's wallet there is no release instruction to constrain. Struck rather than renumbered (§20.5) | — |
 | N50 | **D19(b) only:** a second credit authority may credit **only the address that signed the winning bid** — no other address, no other amount than the auction settled at, and never twice for one auction (§18.4, §9.1.1's trip condition) | `test_auctionCredit_canOnlyCreditTheWinningBidder` |
 | N51 | the `ROLL_FEE` is charged at `request_roll`, is public before signing, and cannot be avoided by abandoning the settle step (R21) | `test_rollFee_isChargedOnRequest_notOnSettle` |
-| N52 | path 1 charges the royalty and the 1.3% and **no wall**; path 3 charges the 1.3% and **the wall** and **no royalty** — one test per cell of §20's matrix, because the matrix is the product (§20.2) | `test_feeIncidence_matchesTheThreePaths` |
+| N52 | **one test per cell of §20's matrix, and the matrix now has FOUR rows** *(restated 2026-10-10 by D18 × D40 × D41; the cell enumerated only paths 1 and 3)*: **path 1** charges the royalty **and** the 1.3%, no wall; **path 2** charges the royalty **and** the 1.3% (D40), no wall; **path 3** charges the 1.3% **and** the wall, no royalty — the only path with no royalty, because no NFT crosses; **path 4** charges the royalty-rate roll fee **and** the 1.3% (D41 reversed its exemption), no wall. The matrix is the product (§20.2), so every cell is a test | `test_feeIncidence_matchesTheFourPaths` |
 | N58 | **the pool is never added to after seeding**: no path credits the pool's reserves from a fee leg, and the protocol's LP share lands in Sigma's balance instead — the test fails against a compounding binding (R26) | `test_pool_staysExactlyAsSeeded` |
 | N57 | the three legs sum to 130 bps in every configuration: with a pool (0.5 / 0.2 / 0.6) and without one (0.5 / 0.8), and at every outside-LP share in between the LP leg splits pro rata and nothing is uncollected (R25, §15.5) | `test_feeStack_totalsAlways130_whoeverTakesTheLpLeg` |
 | N53 | **two balances, never merged**: after any mix of redemptions, rolls and marketplace sales, the token pot and the quote pot are each exactly the sum of their own sources, and **no instruction exists that moves value between them** (R24(1)) | `test_claim_twoBalances_neverConvert` |
@@ -2111,6 +2133,7 @@ N24a, N25, N25a, N29, N30) are gone with their subject.
 | N45 | `initialize` refuses a collection size failing **either** clause of R19n, by name — `1e9 % N == 0` **and** `N % 10 == 0`, so no remainder is rounded, routed or stranded and 0.5 N / 0.3 N / 0.2 N are all whole NFT counts (**R19n, §21.2** — *not* §17.3's single-clause `vaultedBaseUnits % collectionSize`, which §21.2 replaced) | `test_initialize_refusesAnIndivisibleCollectionSize_byName` |
 | N46 | the release is creator-signed and date-gated: a non-creator reverts, a call before `earliestReleaseAt` reverts by its own name, and after it a release succeeds in as many tranches as asked **up to the creator's `0.3 N` lot and no further** — **and no authority anywhere can approve, veto or accelerate one** (R18, §17.2). ⚠️ Revision 4's wording was *"any amount up to the locked balance"*, which under the withdrawn 50% toggle meant the vault's whole holding; written that way the test would pin a handler with no cap and green-light draining the pool's backing (R19n, N59) | `test_release_isCreatorSigned_dateGated_andUnapproved` |
 | N59 | **the count floor is a scalar check, and it is the one thing standing between a creator and the pool's backing**: cumulative releases succeed to exactly `0.3 N` and the tranche that would take the inventory vault's NFT count below `0.2 N` **reverts by its own name** — asserted as a count against N, and the test must FAIL against a binding that checks a per-NFT label or the current vaulted balance instead (R18, R19n, §21.2) | `test_release_refusesBelowThePoolLockedFloor_byName` |
+| N65 | **the Golden Hour waiver tracks the RESOLVED creator leg, not a compiled constant** (R29): on a 404 × Gold launch the hour refunds exactly the creator's own leg — 50 bps gross, not 70 — and the test must FAIL against a binding that computes it from `CREATOR_FEE_BPS + REFERRAL_FEE_BPS` over `TRADE_FEE_BPS`, which is what `_goldWaived` does today and what no existing gate catches (`verify-fee-invariants` checks that the split sums, never what the waiver divides by) | `test_goldHour_waiverTracksResolvedLeg_notCompiledConstants` |
 | N64 | **the `0.2 N` floor is checked on EVERY egress path, not only on a release** (D39): the test drives the vault down with **peg-back-ins** rather than releases — `settle_roll` and the plain Path 4 pull — and asserts the count never crosses `0.2 N`, reverting by name at the boundary. It must **FAIL** against a binding that checks the floor only in the release handler, which is what N59 alone would admit: N59 scopes it to *"cumulative releases"*, and a release is not how the below-peg arbitrage loop takes NFTs out. Also asserts an **earmarked** id (N62) is never drawable, since D38's pre-fixed token must survive until its auction settles (R18, R19n, N59, N62) | `test_vault_floorHoldsOnEveryEgressPath_notJustRelease` |
 | N63 | **refunds are pull and the reveal is cheap** (R28): the reveal records every losing entitlement and **transfers nothing**, each loser's claim pays its own gas, and the test must FAIL against a push binding — including the griefing case, where **one bidder whose receive path reverts or burns its gas must not be able to block the reveal, the settlement, or any other bidder's refund**. Also pins N55's counterparty gate on the claim path, and that an unclaimed refund stays claimable rather than expiring | `test_auction_refundsArePull_andOneHostileBidderCannotBrickIt` |
 | N62 | **an armed auction can always settle, and a bid always has an exit** (D36): arming reverts by name before `earliestReleaseAt` and reverts by name for a lot exceeding the unreleased remainder of the 0.3 N; an armed lot is **earmarked by TOKEN ID, not merely by count** (D38: the winner's token is pre-fixed, so the ids are part of what arming commits to — a count-only earmark would let a creator substitute tokens after bids are in), and an ordinary R18 release can neither take the vault below what the auction owes nor release an earmarked id; settlement delivers from *locked* **directly to the winning bidder**, never into released-but-unpulled inventory; and the test must FAIL against a binding where a correctly revealed auction can revert on the date gate or the count floor — the state that strands escrowed bids with no refund trigger (R18, R19n, R20, D23, N59) | `test_auction_armTimeGates_earmark_andNoStrandableBid` |
@@ -2162,7 +2185,7 @@ and §6 keeps the note for whoever builds the next price-reading contract.
 | **E2: strand the stack by never releasing** | the holder controls release; the only thing that can block it is the cap, and the dust clause is what guarantees the last of it leaves (R14) |
 | A delegate signs a sale out of an account it does not own | **E1** must attribute it to the owner, not the `user` slot — the four sell paths constrain neither (§9.0); N38 |
 | Wait for an operator, a cron or a market condition to unlock the stack | **nothing ever unlocks it.** There is no keeper, no cron and no condition — the exit is 20% per window plus the dust clause, and that is the product (R8n, §4.8) |
-| **Replace the program's bytecode via the upgrade authority** | **⚠️ ENDS THE WALL AND CAN MOVE THE WHOLE VAULT.** No in-program path stops it; it is the one exposure §2's permanence claims are subject to, and D16/§9.1.6 is the decision that closes it |
+| **Replace the bytecode of the limiter, or of either venue that calls it** | **⚠️ ENDS THE WALL — and on the two venues, moves the money too.** No in-program path stops it. The limiter's own key is **gate-only** under E1 (no vault, no token authority, no transfer it can sign); `sigma_launchpad`'s and `sigma_dex`'s keys hold curve and pool funds and can *"deploy an instruction that moves anything"*. This is the exposure §2's permanence claims are subject to, and **D16 closed it as separation rather than a burn** (§9.1.6) — so it is permanent, not pending |
 | Re-point the window, the cap or `DUST_UNITS` on a live launch | no such in-program path exists on any chain — and after revision 3 there are only three constants and no mutable contract-level state at all (R12, §9.2) |
 
 ---
@@ -2228,15 +2251,46 @@ better outcome than an answer:
 
 ---
 
-## 13a. What the closes force — the restatement list
+## 13a. What the closes forced — ☑️ WORKED THROUGH 2026-10-10
 
-Every decision in §13 is closed. **This section is the work the closes create**,
-and it is a list rather than a set of applied edits on purpose: each item is a
-restatement derived from a close, and this document's own rule is that a claim
-goes in **after** it is checked against the tree, not before. The six closes and
-the five statements they directly falsified are already applied — R21's roll-leg
-exemption, D20, §16.1's two "only on the NFT-into-vault" sites and §15.1's
-cliff note. These remain.
+Every decision in §13 is closed, and **this list is now exhausted**: each item
+below was checked against the tree and applied in the order the dependencies
+required — D16's §9.1.6 items first, because anything written against that
+subsection before its correction inherits a custody model that no longer exists;
+D35's gate numbers last, because `verify-fee-invariants`' literal has to be read
+at the moment of editing.
+
+**Three items turned out to be defects in the document rather than
+restatements**, which is why the order mattered:
+
+- **§16.2 reasoned from a RETIRED RULE.** Its *"the royalty must sit on the entry
+  leg for ever"* bullet rested on **R15**, which §20.5 struck with D9's close as
+  a rule *"written about an escrow vault that no longer exists on this path"*.
+  The constraint that survives needs no appeal to it: the limiter never touches
+  the royalty — it meters, and the swap charges.
+- **GOLDEN HOUR BREAKS ON A 404, and no gate catches it.**
+  `SigmaBondingCurve._goldWaived` computes its refund from the **compiled**
+  `(fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS + (fee * REFERRAL_FEE_BPS) /
+  TRADE_FEE_BPS` — a hard-wired 70/130 that was safe only while no launch kind
+  changed the creator leg's *size*. A 404's leg is 50 gross, so the hour would
+  refund 20 bps the creator is not owed, out of the LP and Sigma legs. **R29 and
+  N65** are new because of it, and D12's composition question now has a second
+  instance — on EVM, about the fee rather than the hook slot.
+- **§15.3 said the non-vacuity gate fails SILENTLY. It does not.** `check`
+  increments `failures` and prints `FAIL`; the script exits 1. Corrected,
+  because "silent" would justify a different fix.
+
+**What was applied, by close.** The six closes themselves; the five statements
+they directly falsified (R21's roll-leg exemption, D20, §16.1's two sites,
+§15.1's cliff note); §9.1.6 rewritten out of E2 vocabulary with N35 dropped from
+its bytecode-assertion list and the limiter/venue key distinction stated; R8n's
+*"until it is burned"*; the attack-surface row; §17.1's state machine and its
+second exit from *locked*; §21.8 mechanism 1's quota language; R19n's count
+framing; §19.4's panel; §15.2's launch-kinds invariant plus the tier-id count;
+§15.3 item 1's per-leg basis; §16.2; N52's four-row matrix; §14 item 3's ordering;
+the front cross-reference row; §15.1's two NFT rows; and §15.3 item 3.
+
+**The original list follows, as the record of what was derived.**
 
 **From D39 (the draw reaches the whole vault).** §17.1's *"the `0.2 N`
 pool-locked NFTs never leave *locked*"* and §21.8 mechanism 1's *"the 0.2 N
@@ -2282,10 +2336,13 @@ at all"* row changes verdict **and** reason. §15.2's tier-id count moves again.
 **One standing instruction for whoever picks this up.** A fan-out analysis
 produced roughly eighty candidate restatements for these six closes, and its own
 adversarial pass found misresolving citations in every one of the six proposals
-it checked. The list above is what survived independent verification against the
-tree. Treat anything beyond it as a lead, not a finding, and apply §START HERE
-item 9's rule to each: the record keeps the old figure, live arithmetic must not,
-and do not tune the check toward pessimism.
+it checked. Everything applied above was re-verified against the tree first, and
+three of its items turned out to be document defects rather than restatements.
+Treat anything you find beyond this list as a lead, not a finding, and apply
+§START HERE item 9's rule to each: the record keeps the old figure, live
+arithmetic must not, and do not tune the check toward pessimism. **The one live
+instruction that remains** is §15.3 item 3's: read `verify-fee-invariants`'
+literal at the moment you edit it, never from this document.
 
 ---
 
@@ -2324,8 +2381,13 @@ In order, and nothing here is started.
    10 referral). Then the **deliberate** `verify-fee-invariants` edits, which are
    three and not one: the hardcoded 4/4 non-vacuity count, the `solanaTierIds`
    stage check, and the tier reachability list (§15.3.3). **Never a change to the
-   Robinhood numbers**, which the fence forbids. D24 decides whether a Solana 404
-   also needs a cap-invariant tier.
+   Robinhood numbers**, which the fence forbids. ☑️ **D24 closed: a Solana 404
+   needs a cap-invariant tier, so this is no longer a client-side job alone** —
+   `fee_split` derives everything from `p.large_cap`, so the program needs a
+   per-pool flag that suppresses the `large_cap` branch, appended to `Pool`
+   (D24's row for why that satisfies Rule 2). The on-chain edit comes **first**:
+   a client tier that promises 130 bps above \$15M while the program charges 30
+   is the misquote this ordering exists to prevent.
 4. **Commit–reveal, which the repo has never built** (§18.3): a committed
    reserve per auction, a reveal deadline, the void-and-refund fallback (D23),
    and on-chain bid escrow with refunds — plus the UI consequence that the
@@ -2412,7 +2474,9 @@ Today that total is split **by chain**:
 | Robinhood (curve) | **70** | 20 | **40** | 130 | `bonding_evm` (`:382-389`) |
 | Robinhood (AMM) | **70** | 20 | **40** | 130 | `dex_evm` (`:426-434`) |
 | Solana (AMM, past the **$15M cliff**) | **5** | 20 | **5** | **30** | `dex_large` (`:466-473`) |
-| **404, both chains** | **50** | **20** | **60** | **130** | **new — see §15.2** |
+| **404, both chains** | **50** | **20** | **60** | **130** | **new — three ids, §15.2; cap-invariant (D24)** |
+| **404 NFT sale** (Path 2, platform) | **50** | **0** | **80** | **130** | **new (D35)** — R25's split under D28's no-LP rule: an NFT sale has no pool, so the LP leg routes to Sigma |
+| **aggregated NFT sale** (not launched with us) | **0** | **0** | **50** (EVM) / **70** (Solana) | **50 / 70** | **new (D35)** — the existing `nonplatform_evm` / `nonplatform_solana` figures, creator 0 because the collection is not ours |
 
 **So the 404 stack is byte-identical to the Solana tiers' legs**, which inverts
 the usual cost of a new product here: every other launch kind needed a Solana
@@ -2459,17 +2523,39 @@ tier *and* an EVM twin, and the 404's Solana numbers already exist.
 
 `FeeStageInput` accepts exactly five keying fields — `graduated`, `bucket`,
 `marketCapUsd`, `chain`, `isPlatformLaunch` (`fees.ts:650-667`) — and
-`resolveFeeTier` reads only those (`:728-750`). The three launch kinds that
-exist (Cashback, Gold, Big Red) change only **where the creator's leg goes**,
-never its size. **There is no field a 404 launch could set to get a different
-schedule.** `FeeTierId` is a closed union of eight ids (`:196-204`).
+`resolveFeeTier` reads only those. The three launch kinds that exist (Cashback,
+Gold, Big Red) change only **where the creator's leg goes**, never its size.
+**There is no field a 404 launch could set to get a different schedule.**
+`FeeTierId` is a closed union of eight ids.
+
+> ⚠️ **AND THAT INVARIANT IS WHY GOLDEN HOUR BREAKS ON A 404 — found
+> 2026-10-10 while closing D17a, and it needs its own rule.** Because no kind has
+> ever changed the leg's *size*, `SigmaBondingCurve._goldWaived` was free to
+> compute its refund from the **compiled** constants rather than from the
+> resolved split: `(fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS + (fee *
+> REFERRAL_FEE_BPS) / TRADE_FEE_BPS` — **70/130 of the fee, hard-wired**. A 404
+> is the first kind that *does* change the size (creator 50 gross, D17), so on a
+> 404 the waiver and the creator's actual entitlement diverge by **20 bps**: the
+> hour would refund a 70 bps leg the creator does not have, and the difference
+> comes out of the LP and Sigma legs. **See R29.**
 
 What the 404 needs **in `fees.ts`** is **a sixth keying field** (the launch
 kind) and **two new tier ids** — a ninth and a tenth, because there are *two*
 EVM platform tiers at 70/20/40 and the §15.1 table prints both: `bonding_evm`
 for the curve and `dex_evm` for the AMM. A graduated Robinhood 404 resolves to
 `dex_evm`, so one new tier would leave the post-graduation half of the token's
-life quoting the plain Robinhood split. Those edits are client-side.
+life quoting the plain Robinhood split.
+
+> ☑️ **And the count moved twice on 2026-10-10, so read it here rather than
+> above.** **D24** adds a **cap-invariant Solana tier** — a third id — because
+> `fee_split` derives every bps from `p.large_cap` and a 404 must not drop to
+> `LARGE_FEE_BPS 30` past the cliff. **D35** adds the **NFT pair** — a platform
+> NFT tier at 130 (`creator 50 / lp 0 / house 80`, R25 under D28's no-LP rule)
+> and an aggregated one at the existing non-platform figures — which is a fifth
+> id and a new `FeeStage`, since `nonplatform_*` already exists for tokens and
+> the NFT rates cannot reuse a token tier's `stage`. **These edits are no longer
+> all client-side:** D24's is a `sigma-dex` append, and it ships **before** the
+> client tier, not after.
 
 > **⚠️ RETRACTED — "neither is a contract change" was false, and it was the
 > largest error in revision 4.** The EVM leg that actually *pays* is not
@@ -2534,7 +2620,14 @@ creator 60 gross.
 1. **On Robinhood a 404 launch pays the creator 20 bps less and Sigma 20 bps
    more than a plain launch** (0.7 → 0.5 creator, 0.4 → 0.6 Sigma). The trader
    pays the same 1.3% either way. That is a revenue shift between two parties,
-   and it is a decision rather than a side effect (**D17**).
+   and it is a decision rather than a side effect — **☑️ D17 closed it as
+   INTENDED**, by derivation from §15's own *"0.5% on both chains"* rather than
+   by a separate utterance. **The basis, stated because the headline understates
+   it:** the 20 bps is **per leg of notional**, and D41 makes the 1.3% a
+   transactional tax on **both sides of every trade** — so a round trip moves 40
+   bps, and the shift compounds with volume rather than with launches. Below the
+   \$15M cliff on Solana nothing moves, because the Solana creator is already on
+   50 (D24 then makes the 404 cap-invariant, so it stays there).
 2. **The launch referral takes a bigger bite of a 404 creator's leg on
    Robinhood.** The referral is 0.1 carved **out of the creator's own cut** —
    *"0.1 of the 0.5 on Solana, 0.1 of the 0.7 on Robinhood"*
@@ -2546,8 +2639,21 @@ creator 60 gross.
    **hardcoded 4/4 non-vacuity count** (`:167`), at the `solanaTierIds` stage
    check (`:1006-1016`) and at the tier **reachability list** (`:1100`). A
    per-kind branch in the model repairs none of those three — each needs its own
-   deliberate edit, and the non-vacuity count in particular will fail *silently
-   in the wrong direction* if a new tier id is added without it. This is
+   deliberate edit.
+   > ⚠️ **Two corrections, 2026-10-10.** First, *"the non-vacuity count will
+   > fail **silently** in the wrong direction"* is **false**: `check` increments
+   > `failures` and prints `FAIL`, and the script exits 1 when `failures` is
+   > non-zero. It fails **loudly** — better than this passage claimed, and worth
+   > correcting because "silent" would justify a different fix. Second, the
+   > standing instruction: **read the literal at the moment you edit it, never
+   > from this document.** As of 2026-10-10 it is `flagged.length === 4 &&
+   > unflagged.length === 4` and `solanaTierIds` lists five ids — `bonding`,
+   > `dex_standard`, `dex_large`, `bonding_evm`, `dex_evm` — with everything else
+   > falling into `extra` and facing the stage check. Each new tier moves one or
+   > both: the 4/4 count by whether that tier carves the referral out of the
+   > creator's leg, and `solanaTierIds` by whether it is a Solana platform tier.
+   > **Do not compute the new values from the counts printed here** — this
+   > document has written that count wrong before, and D24 and D35 both add ids. This is
    `CLAUDE.md`'s Cashback situation (*"it needs updating deliberately rather
    than being read as a break"*), and the edits are **never a change to the
    Robinhood numbers**, which the fence forbids.
@@ -2695,12 +2801,23 @@ one. Hence R16 below, and N42.
 - **The royalty cannot live in the limiter at all.** §0: *"Not a tax… no fee
   surface, no reflections, no claim path, no treasury."* The whole fee stack and
   the royalty belong to the 404 swap; the limiter only ever meters.
-- **It is a one-way design choice.** A creator wallet on the *release* path
-  would fail N18p's closed allowlist (*"nothing else — no venue, no oracle, no
-  creator-supplied account"*) and R15 (a release has no `to` parameter). So the
-  royalty must sit on the entry leg **for ever**. This is consistent with "the
-  buy-in leg is free" — but it means the charge can never be moved to the exit
-  later without re-opening the wall's account list.
+- **It is a one-way design choice — for the LIMITER's path, and that is a
+  narrower claim than this bullet used to make.** A creator wallet on the
+  *release* path would fail N18p's closed allowlist (*"nothing else — no venue,
+  no oracle, no creator-supplied account"*) and R15 (a release has no `to`
+  parameter), so **on the limiter's own path** the royalty cannot move to the
+  exit without re-opening the wall's account list.
+  > ⚠️ **This bullet read "the royalty must sit on the entry leg FOR EVER … the
+  > charge can never be moved to the exit later", and that is now false twice
+  > over (corrected 2026-10-10 by D18's close).** First, the royalty already sits
+  > on **three** legs rather than one — Path 1, Path 2 and Path 4 (§15's table,
+  > §21.7's *"one number does three jobs"*) — so "the entry leg" is not where it
+  > lives. Second, R15 is **retired**: §20.5 struck it with D9's close as a rule
+  > *"written about an escrow vault that no longer exists on this path"*, so the
+  > release path this bullet reasons about is itself gone under E1. What survives
+  > is the real constraint: **the limiter never touches the royalty at all** — it
+  > meters, and the 404 swap charges — which is the sentence above this one and
+  > needs no appeal to a retired rule.
 - **The limiter's telemetry records the net.** `swapped_total` is *"provenance,
   monotone"*, and it will hold `slice − royalty`. The creator's royalty is
   invisible to the limiter, so nobody should reconcile a creator's earnings
@@ -2860,12 +2977,26 @@ stages, so the inventory has **three** states and a tranche crosses two gates:
 
 ```
 LOCKED ──(the creator's release call, after earliestReleaseAt)──▶ IN THE VAULT ──(a user swaps in and pulls one)──▶ CIRCULATING
+  └─────────────(a Path 4 pull: tokens in, NFT out — no release call)───────────────────▶
 ```
 
-⚠️ **Under §21.1's split only the creator's `0.3 N` lot traverses these gates
-at all.** The `0.2 N` pool-locked NFTs never leave *locked* — their tokens are
-the pool's side — so "every vaulted unit passes through both gates" is true of
-revision 4's 50% vault and false now (R19n, N59).
+⚠️ **Rewritten 2026-10-10 by D39's close, and the second arrow is the point.**
+This passage said *"only the creator's `0.3 N` lot traverses these gates at all —
+the `0.2 N` pool-locked NFTs never leave *locked*"*. **That is true of the
+QUANTITY and false of any particular NFT.** D39 closed as the whole vault:
+slices are fungible, no id is labelled pool-locked, so the `0.2 N` is a **quota,
+not a cohort** — which ids sit behind the pool rotates with every roll, and the
+draw reaches all of them (§21.6's *"same 20% doing two jobs"*).
+
+**So the state machine has a second exit from *locked*, and R18's date gate does
+not govern it.** A Path 4 pull — tokens in, NFT out — takes an NFT from the vault
+with no release call, no creator signature and no `earliestReleaseAt`, and under
+D25/N44a its output is a **draw** rather than a choice, so the roller cannot
+even aim at a released id. What caps NFTs reaching circulation is therefore the
+**`0.2 N` floor** rather than the release gate: the same `0.3 N` ceiling, enforced
+at a different door (N64). §17's *"the creator controls how much inventory
+exists"* survives only as a claim about **token supply**, which a Path 4 pull
+leaves neutral — a slice in for an NFT out.
 
 The creator's release does **not** put tokens or NFTs into anyone's hands — it
 moves a tranche from *locked* to *available as inventory*. A unit becomes
@@ -3295,8 +3426,12 @@ On a 404 launch a creator can be looking at three numbers that are all called
 inventory vault's **releasable `0.3 N` lot** (revision 4 called this "the locked
 half", i.e. 50% — withdrawn with the toggle, §21.2), and the
 released-but-unpulled inventory. The panel names all three or it is misleading
-— and it must not show the `0.2 N` pool-locked NFTs as releasable, because they
-are not (R19n).
+— and it must show the `0.2 N` as a **floor on the count** rather than as a
+separate holding of particular NFTs, because D39 closed the draw over the whole
+vault: no id is reserved, so a panel that lists "the pool-locked NFTs" as a
+distinct, unreachable set would be describing a cohort the contract does not
+have. What it must not imply is that the `0.2 N` is **releasable** — it is not
+(R19n, N59, N64).
 
 ### 19.6 The royalty claim — one more source, and ⚠️ one correction to the premise
 
@@ -4355,8 +4490,10 @@ price 5%, a **\$2,000** buy moves it 21%.
 
 1. **⚠️ The vesting CAPS new supply at 0.3 N — but "at the creator's pace" is a
    total, not a rate, and the release is not the only path.** *(Corrected
-   2026-10-10.)* The 0.2 N behind the pool **never leaves at all** (R19n, N59),
-   and that half is solid. The 0.3 N is where the claim overreaches, two ways.
+   2026-10-10.)* The 0.2 N behind the pool is **never drawn below** (R19n, N59,
+   N64) — a quota rather than a cohort, since D39 closed the draw over the whole
+   vault, so no particular NFT is reserved and the *count* is what holds. That
+   half is solid; the gate that holds it is the floor, not the release. The 0.3 N is where the claim overreaches, two ways.
    **One: nothing paces it.** R18 and N46 bound the quantity, not the rate —
    N46's own words are *"in as many tranches as asked up to the creator's 0.3 N
    lot"*, and one is a number of tranches, so the whole 3e8 may be released in a
