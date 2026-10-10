@@ -104,6 +104,34 @@ test that passed.
 >    `FloorEmptyBag`) rather than by line; treat every `:NNN` below as pinned to
 >    the private tree as of 2026-10-09.
 
+> 9. **WHEN YOU WITHDRAW A CONSTANT, SWEEP THE LIVE ARITHMETIC FOR IT.** This
+>    document appends rather than renumbering, so a withdrawn figure keeps
+>    living in the sections that were written around it — and five instances
+>    have now been found, each one a number that had already been corrected
+>    somewhere else in the same document:
+>
+>    | withdrawn | survived in | the distortion |
+>    |---|---|---|
+>    | 200 / 20 / 8 ETH pool floor | §21.3, §21.4's native reading, §21.6's squeeze, Appendix A's reconciliation | §21.6 measured a **2.3× shallower** squeeze than the real one |
+>    | the flat 50,000 roll fee | §20's grinder table | overstated the per-attempt brake **10× at N=10,000, 100× at N=100,000** |
+>    | the 50% vault toggle | §17's header, §19.4, §19.5, N46 | a test name that **green-lit draining the pool's backing** |
+>    | `vaultedBaseUnits / collectionSize` | R19, D21, N45, §20.1 | the wrong divisibility predicate in a test someone would write |
+>    | the lift thresholds | — *(clean: every mention records the deletion)* | — |
+>
+>    **The rule, in three parts.** (a) The *record* keeps the old figure —
+>    revision headers, verbatim appendices and correction notes are supposed to
+>    say what was withdrawn, and rewriting them falsifies the history. (b) *Live
+>    arithmetic* must not: any sentence that computes, compares or quotes a
+>    number for a reader to act on carries the current constant. (c) **Do not
+>    tune the sweep to hunt pessimism.** The pool floor made the design look
+>    *better defended* than it is; the flat roll fee made its brake look
+>    *stronger* than it is. A stale constant flatters in whichever direction the
+>    arithmetic happens to run, so the test is "is this figure current", never
+>    "does this figure look too good".
+>
+>    **Next candidates: `MINT_DEADLINE` (R27) and whatever D37 settles** — they
+>    are the newest constants here and so the ones most likely to move.
+
 > 8. **What this document reasons from — and how much of it you can open.**
 >    Read this before the argument, because it bounds what the argument is worth
 >    to you. Of **73** distinct file paths cited here, **41 open on
