@@ -64,9 +64,35 @@ test that passed.
 >    for exactly this reason; the other eight were left as they are.
 >    **Clean:** no deployed program ID, contract address, key or RPC URL appears
 >    anywhere in this document — scanned for base58 and 20-byte hex, zero hits.
->    Note also that line-number citations into `sigma-launchpad` are stale
->    against the public file, which is ~2,500 lines where this spec cites past
->    4,500. **If this repo is ever made public, scrub those passages first.**
+>    **If this repo is ever made public, scrub those passages first.**
+>
+> 7. **Every line-number citation here assumes the private tree, and without it
+>    they misresolve silently.** The two programs this spec cites most are much
+>    shorter on `origin/main` than on the branch it was written against —
+>    `sigma-launchpad/src/lib.rs` is 2,505 lines public against 5,974 local
+>    (58% shorter), `sigma-dex/src/lib.rs` 1,387 against 3,730 (63%) — so the
+>    citations below fail in three ways, and only the first two are visible:
+>    - **Dead link.** 31 of the 71 paths cited do not exist on `origin/main` at
+>      all. Unverifiable, but obviously so.
+>    - **Past the end.** 19 citations across four public files point beyond the
+>      public file's length: `sigma-dex/src/lib.rs` (9 citations, worst
+>      overshoot 1,846 lines), `sigma-launchpad/src/lib.rs` (7, overshoot
+>      2,106), `scripts/verify-fee-invariants.ts` (2), `src/lib/solana/programs.ts`
+>      (1). Also obviously broken.
+>    - **In range and wrong — the dangerous one.** `:948-955` is cited as
+>      `sigma-launchpad`'s mint-shape `require!`s, which is exactly right on the
+>      private tree; on `origin/main` those lines are the tail of a Big Red
+>      config event plus a doc comment about permissionless secondary funding.
+>      The reader gets real, unrelated, plausible-looking code — so the
+>      citation reads as **fabricated** rather than stale, which costs the
+>      document its authority instead of merely inconveniencing the reader.
+>
+>    This is a **credibility** problem, not a leak — it is the one item here
+>    that bites whether or not the repo ever goes public, because any reader
+>    without the private branches hits it immediately. When revising, cite by
+>    **symbol name** (`create_launch_marketing`, `throttle_core`,
+>    `FloorEmptyBag`) rather than by line; treat every `:NNN` below as pinned to
+>    the private tree as of 2026-10-09.
 
 > ## Revision 4 — 2026-10-09. The hybrid model: fee stack, royalty, vault supply, blind auction.
 >
