@@ -420,7 +420,7 @@ pinned
 (`BAGWORK_CONTRACT_SPEC.md` §4, `contracts/evm/SigmaBagworkToken.sol`,
 `programs/sigma-bagwork/src/lib.rs`). The *cohort* shape — a rule that measures
 only wallets a sibling program credited, with no venue check and no allowlist —
-is sigma-paperhands'. The *custody* shape, if D9 lands on it, is
+is sigma-paperhands'. The *custody* shape — which D9's closure as E1 ruled out — was
 sigma-marketing's allocation vault. (Revision 2 also leaned on `SigmaBigRed.marketCapQuote()` for the market-cap
 read; revision 3 deletes the read, and §6 keeps the one lesson that outlived
 it.) Where this spec departs from any of them, it says so and why, in that
@@ -499,8 +499,16 @@ vault's release, and the backing invariant) — they govern the 404 contract
 around the wall rather than the wall itself, and §§15–19 are where they are
 argued.
 
-**☑️ D9 IS CLOSED (E1, §20.5), so the model-dependence note is now history
-rather than a caveat** — but it is kept, because eleven rows were written in
+**☑️ D9 IS CLOSED (E1, §20.5), and `peg.ts` independently forces the same
+answer** — a second basis found 2026-10-10, public where the first was not. D9
+was closed on the founder's *"credited to the seller's wallet"* plus the
+liquidity requirement; `GAP_404_ESCROW` settles that **the NFT** is what sits in
+escrow, so the tokens are necessarily in the wallet, and the two custodies are
+**disjoint systems that never share state**: the inventory vault holds NFTs, and
+the limiter reads wallet token balances only. That is also why R2a's *"depends on
+that answer and on nothing else"* holds rather than being a hostage — under E1
+the base reads a wallet balance, and no NFT-side event can move it. **So the
+model-dependence note is now history rather than a caveat** — but it is kept, because eleven rows were written in
 custody vocabulary and §20.5 names which lose their referent: R2a and R5 read
 in their **E1** form; R7 is satisfied by the absence of a row rather than by a
 stored list; R15, R16's bracket, N33, N41 and N42 were **properties of an escrow
@@ -704,7 +712,7 @@ than a concession:
    rests on argument 1 — the brief's own scoping sentence — not on being
    uniformly tighter, and revision 2 over-claimed that it was.
 
-**The two consequences of E1's wider base, if D9 lands there:**
+**The two consequences of E1's wider base, which D9's closure makes live:**
 
 1. **Buying widens the wall in absolute terms** — at the next window open, not
    inside the live one. Bagwork's A1 property, and self-taxing: the buyer pays
@@ -783,7 +791,8 @@ would be metering the holder's own property. So R5's "one window, both routes"
 collapses into "one window, one route" under E2, and the rule gets simpler
 rather than weaker.
 
-**The rest of this section is E1's**, and it is kept because D9 is open.
+**The rest of this section is E1's**, which D9's closure makes the operative
+case rather than one of two.
 
 Under E1 a transfer out is an outflow (R5). The receiver gets **no** row: scope
 is not inherited (R11).
@@ -1568,7 +1577,7 @@ what ties the two together.)
 above that breaks the packing, so the constructor must refuse it
 (`SupplyTooLargeForPacking`, N32).
 
-**Under E1′ (if D9 lands there): fourteen registration points, not one
+**Under E1′ (and D9 closed there): fourteen registration points, not one
 contract.** The 404 token would be a new variant whose `_update` calls the
 limiter — and that is the only EVM shape that closes the raw-transfer hole,
 because `SigmaLaunchToken` has no override to hang a check on
@@ -2066,7 +2075,10 @@ better outcome than an answer:
 
 In order, and nothing here is started.
 
-1. **D9, then the 404 swap.** The swap does not exist in this repo — no Solana
+1. **The 404 swap** (D9 is closed — E1, see §20.5). **Its first check is
+   `source !== "mock"` on the resolved peg** — §21.1's boxed precondition, taken
+   verbatim from `peg.ts`; a swap built on a guessed peg escrows a real NFT
+   against a mint that may not exist. The swap does not exist in this repo — no Solana
    program, no Solidity contract, nothing matching `noteSwapCredit` /
    `note_swap_credit` / `swapCredit` anywhere under `programs/`, `contracts/`,
    `src/` or `scripts/`; the only `404` in either contract tree is the number
@@ -3490,6 +3502,33 @@ is **the whole billion over the whole collection**, not the vaulted half.
 > the five is right and the 10,000 is the slip — it is a **100,000-item**
 > collection. One line of confirmation closes D26 completely, and §21.5 is why
 > the ratio matters more than the fee.
+
+> ## ⚠️ A PRECONDITION ON EVERY MONEY-MOVING PATH, FROM `peg.ts` ITSELF
+>
+> **`source !== "mock"` must gate every path that moves an NFT or a token.**
+> `src/lib/marketplace/peg.ts` states this twice, in its own warnings, and this
+> document carried neither until 2026-10-10:
+>
+> - `peg.ts:46-49` — *"NOTHING THAT MOVES MONEY MAY READ A MOCKED PEG… a swap
+>   quote built on a guessed peg would send a user's NFT to the wrong vault.
+>   Check `source !== "mock"` before quoting, always."*
+> - `peg.ts:516-519` — *"`source === "mock"` must gate every execution path."*
+>
+> **Why it bites this design specifically.** §21.1's split is denominated in
+> `slice = 1e9 / N` against *a particular* pegged mint, and §14's swap takes an
+> NFT into the inventory vault and credits that mint. But the peg **does not
+> exist in the data model** (`GAP_404_PEG`), so `resolvePeggedMint` falls through
+> to a *guess* — a hash of the mint string, `unit(mint, 341) > 0.7` — and stamps
+> the payload `source: "mock"`. A swap built on that guess escrows a real NFT
+> against a coin-flip mint, which is unrecoverable: the NFT is in a vault keyed
+> to a token that may not exist.
+>
+> **So the swap's first check is not a limiter check.** Before any credit call,
+> before the royalty withholding of R16, before anything in §§1–14 runs, the
+> resolved peg must carry `source !== "mock"` or the instruction must refuse.
+> This is a build precondition, not a decision — there is nothing to decide,
+> because `peg.ts` already decided it and this document simply had not carried
+> it across. Added to §14 item 1 as well, where a builder will look for it.
 
 ### 21.2 The backing invariant, restated — R19 was vault-local and had to become system-wide
 
