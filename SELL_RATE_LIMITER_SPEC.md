@@ -3722,8 +3722,28 @@ through the pool at all:
 | a token holder | sell into the pool (path 3) | depth, and the wall rate-limits it |
 | …or the same holder | **peg into an NFT and sell that** (path 4 then path 2) | the roll fee, and **nothing from the pool** |
 
-**So the NFT market is the exit and the pool is the peg's instrument** — two
-different jobs, and only one of them needs depth measured in ETH. The NFT side's
+> **☑️ PRECISED 2026-10-10:** *"Both the pool and the NFT side are exits — the
+> design accepts that. The wall meters the pool leg, the NFT market absorbs the
+> other, and the peg arb holds the band between them."*
+>
+> Earlier drafts of this section said "the NFT market is the exit and the pool is
+> the peg's instrument", which is too strong in one direction: **the pool plainly
+> is an exit** — path 3 is selling tokens into it. The accurate statement is
+> **two exits, metered differently, linked by the peg**:
+>
+> | exit | what meters it | what it costs the pool |
+> |---|---|---|
+> | the **pool leg** (sell tokens) | **the wall** — 20% of the balance per 24 h, through a Sigma venue | depth |
+> | the **NFT leg** (sell the NFT) | the marketplace's own liquidity — collector bids | nothing |
+> | **the band between them** | **the peg arbitrage**, ~5–6% either way (§21.5) | — |
+>
+> So the pool is **an exit the wall rate-limits**, not an exit the design
+> pretends away — and the NFT market is the one that needs no ETH depth at all.
+> The peg is what keeps the two prices honest against each other, which is why
+> a holder choosing between them is choosing a route rather than a discount.
+
+**So they are two exits with two different meters, and only one of them needs
+depth measured in ETH.** The NFT side's
 capacity is the number of collectors, not 9 ETH, and the "squeeze" is that
 selling pressure lands on NFT bids rather than on a constant-product curve.
 
