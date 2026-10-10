@@ -26,10 +26,20 @@ test that passed.
 >    **D16** (burn the upgrade authority, or state permanence as subject to it),
 >    **D17 / D17a** (the Robinhood revenue shift, and the fact that the 404's EVM
 >    fee split is a **contract** change on two deployed contracts — so the client
->    fee tier must not ship first), **D18**, **D19** (an auction winner currently
->    sits outside the wall), **D24** (the Solana \$15M fee cliff), **D25** (the
->    roll's randomness source — the repo has no VRF, Switchboard or entropy
->    primitive at all).
+>    fee tier must not ship first), **D18**, **D19** (whether an auction winner
+>    is inside the wall — **blocked on D36**), **D24** (the Solana \$15M fee
+>    cliff), **D25** (the roll's randomness source — no *on-chain* primitive
+>    exists, though the product already draws off-chain and an audit finding
+>    accepts it; see D25's own row), **D35** (`GAP_NFT_FEE_MODEL`, asked by the
+>    repo rather than by a decision) and **D36** (does an auction settle in NFTs
+>    or in token supply, and must it route through the release path — **answer
+>    this before D19**).
+>
+>    *Revision 7 note on the count:* this block said **seven**. D35 had no row at
+>    all until revision 7 and D36 was opened by it, so the list is longer than
+>    the count claimed — and D19 moved from *"currently sits outside the wall"*
+>    to a narrower question, because D29's accepted transfer bypass means an
+>    unmetered position is not what the auction uniquely confers (§18.4).
 > 4. **It is a rate limiter, not a fortress.** The wall prices and paces the
 >    convenient exit; a transfer to a fresh wallet steps around it **by design**
 >    (D29, §20.8). Making it unbreakable costs a transfer hook the DEX refuses to
@@ -2067,7 +2077,7 @@ better outcome than an answer:
 | **D17** | **⚠️ NEW — on Robinhood a 404 launch pays the creator 20 bps less and Sigma 20 bps more than a plain launch** (0.7 → 0.5 creator, 0.4 → 0.6 Sigma; the trader pays the same 1.3%). §15.3 | **confirm it is intended.** It follows directly from "0.5% on both chains", and it is a revenue shift between two parties rather than a side effect. `verify-fee-invariants` then needs a per-kind branch — **never a change to the Robinhood numbers**, which the scope fence forbids |
 | **D17a** | **⚠️ NEW — how the 404's EVM split reaches the chain** (§15.2). The Robinhood legs are compiled constants in **two** deployed contracts with no per-market fee storage, so the schedule is a contract change and the client tier is only its disclosure | **(a) a separately deployed 404 curve/pool pair** with its own constants, or **(b) per-market fee state** on the existing contracts (`isGold[token]` is the precedent). Rule 2 forbids editing the constants in place and the fence forbids moving the Robinhood numbers. **Until one ships, the client tier must not** — it would misquote the chain by 20 bps per leg |
 | **D18** | **⚠️ NEW — the creator's 0.5% and the "up to 5%" royalty are two numbers, not one** (§16.1): a fixed 50 bps trading leg inside the 130 stack, and a separate `royaltyBps` 0–500 charged only on the NFT-into-vault exit | **two numbers, default 50 bps.** One number cannot be both: a 5% cap on a trading leg inside a 1.3% total breaks the constructor sum. The default is what makes both of the founder's sentences true at once |
-| **D19** | **⚠️ NEW — is an auction winner's token stack inside the wall?** (§18.4) R1's *iff* says no, because an auction payout is not a swap credit — so the auction is currently a route to an unmetered launch-sized position | **the founder picks**; silence is the one unacceptable answer. (a) out of scope (the winner paid market price in public), or (b) credit the winner through the swap's own path, making the auction a metered entry — **not one line**: `note_swap_credit` is swap-PDA-only, so (b) adds a second credit authority to `Config`, a row to §9.1.3's caller column, a restated R7 and N50 |
+| **D19** | **⚠️ NEW — is an auction winner's token stack inside the wall?** (§18.4) — **⚠️ BLOCKED ON D36:** this question is conditional on the auction settling in *tokens*, which §21.1's split may have removed. Answer D36 first. R1's *iff* says no, because an auction payout is not a swap credit — so the auction is currently a route to an unmetered launch-sized position | **the founder picks**; silence is the one unacceptable answer. (a) out of scope (the winner paid market price in public), or (b) credit the winner through the swap's own path, making the auction a metered entry — **not one line**: `note_swap_credit` is swap-PDA-only, so (b) adds a second credit authority to `Config`, a row to §9.1.3's caller column, a restated R7 and N50 |
 | **D20** | **NEW — does a roll charge the royalty?** (§16.4) | **no.** The royalty is a slice of an exit's proceeds and a roll has no proceeds. It also keeps the pitch intact: the only cost of a roll is the DEX and swap fee, which is the brake on trait-hunting |
 | **D21** | **NEW — collection size must divide the WHOLE supply exactly, and be divisible by 10** (R19n, §21.2 — restated from §17.3's *"divides the vaulted supply"*, which §21.1's split superseded) | **refuse at creation, by name.** `1e9 % N == 0` **and** `N % 10 == 0`: 10,000 and 100,000 pass both; 7,777 fails the first. Rounding or routing a remainder creates a slice with no NFT, which is the thing R19 exists to forbid; the second clause keeps the 50/30/20 split whole |
 | **D22** | **NEW — blind bids, or only a blind floor?** (§18.3) | **public bids, hidden reserve.** The secret that matters is the one that rejects. Sealed bids need a second commit–reveal over every bid and a second non-reveal fallback |
@@ -2087,6 +2097,7 @@ better outcome than an answer:
 | ~~**D7**~~ | **☑️ CLOSED (revision 2) — standalone, not in-token.** Row added revision 7; the closure was prose-only |
 | ~~**D8**~~ | **☑️ CLOSED (revision 2).** Row added revision 7; the closure was prose-only |
 | ~~**D26a**~~ | **☑️ CLOSED by §21.1 — the peg's denominator is the whole billion over the whole collection**, not the vaulted half. Row added revision 7; the closure was prose-only |
+| **D36** | **⚠️ NEW (revision 7) — does an auction settle in NFTs or in token supply, and must it route through the release path?** §18.4 offers *"the NFT, or the token supply — a creation-time choice per auction"*, but §21.1's split allocates no raw tokens to an auction and A7 makes the 1:1 public/vault mint mandatory with no toggle, so a token settlement has no source and cannot establish R19n at launch (the same failure §21.1 names refusing a market-funded vault under D14). §21.4 independently reads the auction as the NFT **mint** mechanism. Separately, §18's second auction is a path from the 0.3 N lot to circulation that is nowhere subordinated to R18's date gate or R19n's count cap — which is what makes §21.8's mechanism 1 a cap rather than a pace | **OPEN, and it BLOCKS D19** — D19's gap is conditional on exactly this subject, so answer D36 first: if the token subject is dead, D19 shrinks to the second auction's NFT lot and is a far smaller question. Recommended: NFT-only settlement, routed through the release path so it inherits the gate and the cap |
 | **D35** | **`GAP_NFT_FEE_MODEL`, the one question on this list that comes from the repo rather than from a founder message** (§20.1) — and it had **no row at all** until revision 7, an open decision missing from the list of open decisions, referenced once in prose | **OPEN.** Recorded here so the open set is actually enumerable; nothing in §14 is blocked on it |
 
 ---
