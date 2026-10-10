@@ -308,7 +308,7 @@ test that passed.
 > | **1. Peg redemption** — NFT into the vault, tokens out | up to **5%** | **1.3%** | **no** | no |
 > | **2. Marketplace sale** — the NFT changes hands for real money | up to **5%** | **1.3%** *(D40, 2026-10-10 — this cell read “— (D28)”, which was an omission, not a royalty-only answer)* | **no** | no |
 > | **3. Token sale into the market** | **none** — "the royalty only fires when an NFT is involved" | **1.3%** | **YES** | no |
-> | **4. Peg back in** (the roll leg) — tokens in, NFT out | **the royalty rate × the peg** — this *is* the roll fee (R21, §21.7) | **none** — no Sigma leg on this path (decided 2026-10-09) | **no** | — |
+> | **4. Peg back in** (the roll leg) — tokens in, NFT out | **the royalty rate × the peg** — this *is* the roll fee (R21, §21.7) | **1.3%** — ⚠️ **REVERSED by D41 (2026-10-10).** This read *"none — no Sigma leg on this path (decided 2026-10-09)"*. D41 makes the 1.3% a **transactional tax wherever a trade happens**, and a roll is a trade (tokens in, NFT out). The reversal is not incidental: it is what makes D41's own below-peg figure of `2r + 3.9%` arithmetically true, and without it that loop costs `2r + 2.6%` | **no** | — |
 >
 > Path 1 totals **6.3%**, and *"the royalty comes out of the token proceeds
 > credited to the seller's wallet, so they never pay out of pocket."* **Path 2
@@ -2158,7 +2158,7 @@ better outcome than an answer:
 | ~~**D37**~~ | **☑️ CLOSED 2026-10-10 — 90 DAYS, matching `STALL_PERIOD_SECONDS`.** *Founder:* **"D37 closes at 90 days, matching STALL_PERIOD_SECONDS."** So R27's predicate is concrete: **the pool fires when `publicMinted == 0.5 N` or 90 days after the mint opens, whichever comes first** — permissionless on both arms, no authority. The number is deliberately **not new**: `programs/sigma-launchpad/src/constants.rs:226` already carries `STALL_PERIOD_SECONDS = 90 * 24 * 60 * 60` for the same hazard in the same codebase (*"a bucket whose only exit is a threshold most launches never cross is a permanent loss"*, `lib.rs:3275`), so a 404 inherits a period the launchpad already reasons about rather than introducing a second one to keep in sync. **Its cost, stated:** the escrowed floor can sit for up to 90 days on a mint that never completes, and `earliestReleaseAt` is an independent creation-time constant — a creator may set it earlier, in which case released inventory sits as available-but-unpullable until tokens exist to pull it with (§21.8's mechanism 1). The question as it stood: R27 makes the deadline mandatory because the \$20,000 floor is only 40% of a mint-out, so the 40–99% band — the ordinary outcome — would otherwise strand: floor cleared so no refund, mint incomplete so no pool. The length is the one free parameter and it trades two ways: too short and a slow-but-real mint gets a shallow pool against a partial float; too long and holders wait with a peg but no venue | **the founder picks**, and the repo's own precedent is **90 days** (`STALL_PERIOD_SECONDS`, `programs/sigma-launchpad/src/constants.rs:226`), chosen for the same hazard — *"a bucket whose only exit is a threshold most launches never cross is a permanent loss"* (`lib.rs:3275`). Recommended: **90 days**, for consistency with the stall period already shipped rather than a new number |
 | ~~**D36**~~ | **☑️ CLOSED 2026-10-10 — NFT-ONLY. The auction sells the NFT itself, never token supply.** *Founder:* **"the reveal is the art-project reveal: the NFT is the reveal, the winner's claim is on the NFT from the moment of reveal, and the credit row arrives only when they peg in, which is the swap path the wall was always meant to meter. R1's iff never fires at settlement because the winner holds an NFT and no tokens."** So §18.4's *"or the token supply"* choice is **withdrawn**, which also removes the R19n break a token settlement would have caused (no source in §21.1's split, and `NFTs(vault)` not growing while `tokens(pool)` stays 2e8). **This closes D19 as well — see its row.** The question as it stood: §18.4 offers *"the NFT, or the token supply — a creation-time choice per auction"*, but §21.1's split allocates no raw tokens to an auction and A7 makes the 1:1 public/vault mint mandatory with no toggle, so a token settlement has no source and cannot establish R19n at launch (the same failure §21.1 names refusing a market-funded vault under D14). §21.4 independently reads the auction as the NFT **mint** mechanism. Separately, §18's second auction is a path from the 0.3 N lot to circulation that is nowhere subordinated to R18's date gate or R19n's count cap — which is what makes §21.8's mechanism 1 a cap rather than a pace | **OPEN, and it BLOCKS D19** — D19's gap is conditional on exactly this subject, so answer D36 first: if the token subject is dead, D19 shrinks to the second auction's NFT lot and is a far smaller question. **Recommended answer, revised 2026-10-10 after a prep pass killed the first version.** The first version read *"NFT-only settlement, routed through the release path so it inherits the gate and the cap"* and was wrong in three ways, each of which would have been built: <br><br> **(i) The release path cannot deliver to anybody.** §17.1 is explicit — *"the creator's release does **not** put tokens or NFTs into anyone's hands — it moves a tranche from locked to available as inventory"* — and its state machine's only exit from that middle state is *"a user swaps in and pulls one"*. It is a **supply mechanic with no recipient**, which is also why §14 item 4's auction build list names a reserve, a reveal deadline, void-and-refund and bid escrow but **no delivery instruction**. Routed that way, a winner who has already paid holds no claim on any particular NFT: anyone can pull the just-released inventory by swapping in a slice, and the winner would have to pay a slice per NFT **on top of the bid**. So settle through a **release-with-recipient variant** that moves the lot from *locked* straight to the winning bidder in the settling transaction — reusing R18's signer and date gate and N59's count check, consuming the same allowance, and bypassing the released-but-unpulled state and the swap pull entirely. Make the winner **claim** rather than be pushed to, per §14 item 2's pull-not-push pattern. <br><br> **(ii) Both inherited gates must be checked at ARM time, not at settlement.** Nothing in §18 forbids arming slot 2 before `earliestReleaseAt` (*"fires when the creator chooses"*), and N46 permits the entire 3e8 in a single tranche, so a plain R18 release between arming and settlement can drain the allowance from under a live auction. Refuse at arming on both counts, by name, and **earmark** the lot out of the allowance at arming, restoring it if the auction voids. An arm-time refusal must **not** spend the slot — R20's *"a voided auction slot is spent"* applies to a voided live auction, not to a refused arming. <br><br> **(iii) D23 must widen, or bids strand for ever.** D23's void-and-refund is keyed **solely** to a missed reveal, so a correctly and punctually revealed auction whose settlement reverts on the date gate or the count floor leaves the slot unvoided, R20 unreached, and the escrowed bids with **neither a settle path nor a refund path** — nobody at fault and no fallback callable by anyone. That is precisely the hazard `sigma-launchpad` states as a standing rule (*"a bucket whose only exit is a threshold most launches never cross is a permanent loss"*). Widen D23 to: **any settlement that cannot complete by the deadline, for any reason, voids the slot and refunds every bid.** <br><br> The **NFT-only** half of the answer survived unchanged — a dedicated test found nothing in the fee paths, the peg, the royalty, the dashboard, the wall's scope or any rule or test row that depends on an auction paying out tokens. Pinned by **N62** |
 | ~~**D40**~~ | **☑️ CLOSED 2026-10-10 — YES, the 1.3% applies.** *Founder:* **"the 1.3% applies to Path 2 NFT sales, same as every other trade on the platform. The creator's royalty stacks on top, up to 5%. The §15 dash was an omission, not an intended royalty-only answer."** So Path 2 totals **6.3%** like Path 1, R25's split governs it, and §15.5's no-LP flip question applies to it as to every other leg. ➕ **Propagated, because the close moves live arithmetic (item 9):** §21.5's below-peg band goes from `2r + 1.3%` to **`2r + 2.6%`** (12.6% at the cap, and 2.6% rather than 1.3% at a zero royalty) because that loop *ends* on a Path 2 sale; §21.8's mechanism 2 and §§20/21.7's grinder cycle move with it. **What stays unsettled is incidence — D41**, which is what decides whether the *above*-peg loop also gains the point. The question as it stood: §15's path table gives Path 2 — *the NFT changes hands for real money* — **“— (D28)”** in the 1.3% column, so as written a marketplace sale charges the royalty (up to 5%) and **no platform fee**. That is either the intended answer or a 130 bps omission, and the table does not say which. **This is the half of D35 that is decidable from §15 alone**, without `gaps.ts` and without the marketplace-wide tiering policy | **the founder picks, and it is cheap either way because nothing is deployed.** (a) **Royalty only** — then say so in the table rather than leaving a dash, and note that a 404 NFT sale is the one path in this design Sigma takes nothing from, which is a deliberate choice worth stating; or (b) **the stack applies** — then Path 2 gains 130 bps, R25's split governs it, and §15.5's no-LP flip question applies to it as it does to the other legs. Split out from D35 because D35's remainder (the aggregated-collection tier, the Big Red routing) reaches past this spec while this does not |
-| **D41** | **⚠️ NEW (revision 8) — who bears Path 2's 1.3%, the buyer or the seller?** D40 settles that a marketplace sale carries the stack; it does not say which side pays it, and unlike a pool trade there are **two parties** rather than one trader. §15's only incidence note covers the royalty on Path 1 (*"the royalty comes out of the token proceeds credited to the seller's wallet, so they never pay out of pocket"*) and says nothing about Path 2's stack | **the founder picks, and it is arithmetic rather than bookkeeping.** The **above-peg** arbitrage loop begins with a marketplace **buy**, so: if the stack is **buyer-borne**, that loop costs `r + 3.9%` (**8.9%** at the cap) and the peg's upper band widens by a further 1.3 points; if **seller-borne**, the arb does not pay it on that leg and the loop stays `r + 2.6%` (**7.6%**). The below-peg loop is unaffected either way, because the arb is the seller there and bears the charge under both answers. Recommended: **seller-borne**, matching Path 1's royalty incidence — one rule for "the party receiving the proceeds pays out of them" is easier to state in product copy and keeps the upper band tighter, which is the side D30's thin pool leans on |
+| ~~**D41**~~ | **☑️ CLOSED 2026-10-10 — BOTH. The 1.3% is a transactional tax on every trade, charged on the buy and the sell alike, so there is no incidence question to settle.** *Founder:* **"the arb loops are the product, not a side effect… the peg isn't a defense mechanism — it's the thing that keeps the loops firing, and the loops are the revenue engine. Sigma is a DEX for tokens and a DEX for NFTs, and the 1.3% applies everywhere a trade happens."** ➕ **Two consequences, both propagated.** (1) **It reverses the roll leg's exemption** — §15's Path 4 read *"none — no Sigma leg on this path (decided 2026-10-09)"*, and a roll is a trade; the reversal is load-bearing rather than incidental, because it is what makes this close's own `2r + 3.9%` figure true (Path 4 untaxed gives `2r + 2.6%`). (2) **The band's floor is now the tax, not the royalty:** `r + 3.9%` above and `2r + 3.9%` below — 8.9% and 13.9% at the cap, and **3.9% either way at a zero royalty**, where the peg was once called *"enforced exactly"*. The question as it stood: D40 settles that a marketplace sale carries the stack; it does not say which side pays it, and unlike a pool trade there are **two parties** rather than one trader. §15's only incidence note covers the royalty on Path 1 (*"the royalty comes out of the token proceeds credited to the seller's wallet, so they never pay out of pocket"*) and says nothing about Path 2's stack | **the founder picks, and it is arithmetic rather than bookkeeping.** The **above-peg** arbitrage loop begins with a marketplace **buy**, so: if the stack is **buyer-borne**, that loop costs `r + 3.9%` (**8.9%** at the cap) and the peg's upper band widens by a further 1.3 points; if **seller-borne**, the arb does not pay it on that leg and the loop stays `r + 2.6%` (**7.6%**). The below-peg loop is unaffected either way, because the arb is the seller there and bears the charge under both answers. Recommended: **seller-borne**, matching Path 1's royalty incidence — one rule for "the party receiving the proceeds pays out of them" is easier to state in product copy and keeps the upper band tighter, which is the side D30's thin pool leans on |
 | **D39** | **⚠️ NEW (revision 8) — what does a roll DRAW FROM?** D25's close describes the pool as *"whatever's in the vault above the floor — the 0.3 N releasable plus whatever's been cashed back in"*, which **excludes the pool-locked 0.2 N**. §§21.2 and 21.6 say the opposite and treat it as a feature: a roll conserves the count, *"which is why the traits of pool-locked NFTs stay reachable without the accounting breaking"*, and *"the 0.2 N NFTs whose slices fund the pool stay in the vault as **rollable inventory**, so the pool's backing and the trait lottery are the **same** 20% of the collection doing two jobs… the neatest part of this revision"* | **the founder picks — a PRODUCT choice, not an accounting one.** Both readings are safe: a roll conserves the vault's count either way, so R19n, N59 and N60 hold under both. What differs is **which traits a roller can ever reach**. (a) **Whole vault** (the document as written): the rarest traits are reachable even if they sit in the pool-locked 20%, and no labelling is needed — which is what the count-not-label argument buys. (b) **Above the floor only** (D25's phrasing): the 0.2 N becomes unreachable inventory, and the draw must identify *which* NFTs are the floor's — reintroducing the per-NFT label R19n says cannot carry the invariant, though it can serve a draw pool. **If (b) wins, §21.6's "same 20% doing two jobs" paragraph must be struck**: it is load-bearing prose, not decoration. Both readings agree on the remainder — NFTs pegged back in by holders land in the vault and are rollable. ➕ **FOUNDER'S LEAN, 2026-10-10 — open, but not evenly open:** *"the 'same 20% doing two jobs' paragraph stays; striking it would cost more than the draw-pool change is worth."* So **(a) is the standing default** and the document as written is correct until someone argues (b) past that paragraph. Anyone picking (b) therefore owes two things rather than one: the label mechanism for the draw pool, and a reason the lost product property is worth less than what (b) buys |
 | **D35** | **`GAP_NFT_FEE_MODEL`, the one question on this list that comes from the repo rather than from a founder message** (§20.1) — and it had **no row at all** until revision 7, an open decision missing from the list of open decisions, referenced once in prose | **OPEN — and §20.1 narrows it to its last clause, which is the wrong question to answer.** ➕ **Scoped 2026-10-10.** `GAP_NFT_FEE_MODEL`'s `needs` asks **four** things, and §20.1 paraphrases only the fourth: *"A marketplace fee tier inside `src/lib/launchpad/fees.ts` (never a constant in the marketplace code), **split by launched-with-us vs aggregated**, plus the creator-royalty split it has to compose with — and a decision on whether Big Red's creator-fee routing applies to an NFT sale as it does to a pool."* Its `reason` carries the fact §20.1 drops: *"CLAUDE.md's fee model is TIERED on whether the asset launched with us, **which is a policy decision nobody has made for NFTs**."* So the lead question is **what the platform fee on an NFT sale IS, and whether it is tiered** — not only where the royalty routes. ➕ **And this document has already taken a position on the 404 half without saying so:** §15's path table gives Path 2 (*the NFT changes hands for real money*) **“— (D28)”** in the 1.3% column, i.e. **royalty up to 5% and no platform fee at all**. If that is intended it is an *answer* to D35 for 404 collections and should be stated as one rather than left as a dash; if it is an omission, Path 2 is under-priced by 130 bps. What stays open either way is the **general** marketplace tier (aggregated collections, where CLAUDE.md's launched-with-us axis has never been decided for NFTs) and the Big Red routing question — both of which reach beyond this spec. Nothing in §14 is blocked on it |
 
@@ -3446,9 +3446,9 @@ is buying:
 | | cost |
 |---|---|
 | leg 1 | up to 5% royalty + 1.3% |
-| leg 3 | **`slice × r`** — i.e. **`r` of one NFT's backing**, 5% at the cap, at any collection size (R21, §21.7) |
+| leg 3 | **`slice × r` + 1.3%** — `r` of one NFT's backing (5% at the cap, at any collection size) **plus the transactional tax D41 added to this leg** (R21, §21.7, D41) |
 | leg 2, *if they sell* | 1.3% + the wall's 20%/24h cap + slippage, twice |
-| **the full cycle** | **`2r + 2.6%`** — 12.6% at the cap, 4.6% at 1%, **2.6% at `r = 0`** (§21.7, as widened by D40) |
+| **the full cycle** | **`2r + 3.9%`** — 13.9% at the cap, 5.9% at 1%, **3.9% at `r = 0`** (§21.7, as widened by D40 then D41) |
 
 > ⚠️ **Corrected 2026-10-10, and this correction cuts the other way from
 > §21.6's.** The leg-3 row read **"50,000 tokens"**, the **flat** fee that §21.7
@@ -4074,22 +4074,26 @@ mechanism, and a transposed description gets copied into comments and tests.
 `fee = slice × r` (R21, §21.7) that ratio cancels:
 
 ```
-cost of the below-peg loop   c = 2r + 2.6%     (pool buy 1.3% + roll fee r + NFT sale: royalty r AND 1.3%)
+cost of the below-peg loop   c = 2r + 3.9%     (three taxed legs: pool buy 1.3% + roll fee r AND 1.3% + NFT sale royalty r AND 1.3%)
 hard arb pays once           P / p  >  1 + c   →  the pool is  c/(1+c)  below the peg
 ```
 
-| royalty `r` | roll fee at slice 50,000 | loop cost `c = 2r + 2.6%` | the hard arb pays once the pool is |
+| royalty `r` | roll fee at slice 50,000 | loop cost `c = 2r + 3.9%` | the hard arb pays once the pool is |
 |---|---|---|---|
-| **5%** (the cap) | 2,500 tokens | **12.6%** | **≈11.2% below peg** |
-| 1% | 500 tokens | **4.6%** | **≈4.4% below peg** |
-| 0% | 0 | **2.6%** | **≈2.5% below peg** — not zero: the pool buy and the NFT sale are both charged |
+| **5%** (the cap) | 2,500 tokens | **13.9%** | **≈12.2% below peg** |
+| 1% | 500 tokens | **5.9%** | **≈5.6% below peg** |
+| 0% | 0 | **3.9%** | **≈3.8% below peg** — **the tax is the floor now, not the royalty** |
 
-> ➕ **Widened again by D40 (2026-10-10).** These read 11.3% / 3.3% / 1.3% on a
-> `2r + 1.3%` loop, because Path 2 carried no stack. D40 gives the marketplace
-> sale the 1.3%, and this loop **ends on a Path 2 sale**, so every row gains
-> 1.3 points. The arb is the *seller* there, so the charge is theirs whichever
-> way D41 settles incidence — which is why this side is definite and the
-> above-peg side is not.
+> ➕ **Widened twice on 2026-10-10, by D40 and then D41.** The original table
+> read 4.76% / 0.99% / 0% — the roll fee alone. D40 gave the marketplace sale
+> its 1.3% (→ `2r + 2.6%`), and **D41 made the 1.3% a transactional tax on every
+> trade**, which adds the roll leg as well (→ `2r + 3.9%`) and removes the
+> incidence question entirely: there is no buyer-or-seller to settle, because
+> both sides of every trade are taxed. **Three legs of this loop are now
+> charged**, and the zero-royalty row is the one to read twice — at `r = 0` the
+> peg was once described as *"enforced exactly"*, and it is now enforced no
+> tighter than **3.9%**, because the tax does not depend on the creator's
+> choice at all.
 
 > ⚠️ **Corrected 2026-10-10. The old table read 4.76% / 0.99% / 0% and counted
 > the ROLL FEE ALONE.** §21.7 settles why that is too narrow in its own words —
@@ -4217,20 +4221,35 @@ price 5%, a **\$2,000** buy moves it 21%.
    loop — §21.5.)* Each loop's third leg is the one that realises the profit and
    it is charged:
 
-   | | the loop's legs, all charged | cost at `r` | at the 5% cap | at `r = 0` |
+   | | the loop's legs, every one taxed (D41) | cost at `r` | at the 5% cap | at `r = 0` |
    |---|---|---|---|---|
-   | **above** the peg | marketplace buy (Path 2: 1.3% **if buyer-borne — D41**) + redemption (Path 1: `r` + 1.3%) + pool sale (Path 3: 1.3%) | `r + 2.6%`, or `r + 3.9%` under D41(buyer) | **7.6–8.9%** | 2.6–3.9% |
-   | **below** the peg | pool buy (1.3%) + roll fee (`r`) + NFT sale (Path 2: royalty `r` **and** 1.3%) | `2r + 2.6%` | **12.6%** | 2.6% |
+   | **above** the peg | marketplace buy (1.3%) + redemption (`r` + 1.3%) + pool sale (1.3%) | `r + 3.9%` | **8.9%** | **3.9%** |
+   | **below** the peg | pool buy (1.3%) + roll (`r` + 1.3%) + NFT sale (`r` + 1.3%) | `2r + 3.9%` | **13.9%** | **3.9%** |
 
-   *(Both rows widened by D40, which gave Path 2 the 1.3% stack. The below-peg
-   figure is definite because the arb is the seller on that leg; the above-peg
-   figure is a range until D41 settles who bears a marketplace sale's stack.)*
+   *(Settled 2026-10-10 by D40 then D41. D41 removed the incidence question by
+   making the 1.3% a transactional tax on both sides of every trade, which also
+   reversed the roll leg's exemption — so all three legs of each loop are
+   charged and the two sides share a **3.9% floor independent of the royalty**.)*
 
    So the quoted *"five to six percent either way"* lands at **no single royalty
-   value** — and after D40 it is not close at any value either: at the 5% cap the
-   band is roughly **8–9% above and 12.6% below**, and even at a **0%** royalty
-   it is **2.6–3.9% / 2.6%**, so the floor of the band is now above half the
-   quoted figure before the royalty is set at all. The two-sidedness itself is untouched, and it
+   value** — and after D40 and D41 it is not close at any value: at the 5% cap
+   the band is **8.9% above and 13.9% below**, and at a **0%** royalty it is
+   **3.9% either way**. The floor is now set by the tax rather than by the
+   creator's choice, so no royalty setting brings the band near the quoted five
+   to six percent.
+
+   > ➕ **AND D41 REFRAMES WHAT THIS MECHANISM IS FOR.** *Founder:* **"the arb
+   > loops are the product, not a side effect… the peg isn't a defense mechanism
+   > — it's the thing that keeps the loops firing, and the loops are the revenue
+   > engine."** So mechanism 2 does two jobs at once: it bounds the price *and*
+   > it is the volume the 1.3% is charged on. ⚠️ **Which makes the tax rate and
+   > the loop frequency pull against each other, and that tension is worth
+   > stating because nothing else in this document does.** Every leg taxed
+   > widens the no-arb band, and a wider band means the price drifts further
+   > before any loop is worth running — so raising the tax lowers the volume it
+   > is charged on. At the cap the pool must diverge **13.9%** below backing
+   > before a correcting loop pays. A revenue engine whose fee sets its own
+   > activation threshold is a real design choice rather than a free one. The two-sidedness itself is untouched, and it
    still only arrived when the roll fee went proportional (§21.7).
 
    > **⚠️ AND D30 WAS CLOSED ON THE OLD NUMBER.** The decision accepted the thin
@@ -4349,9 +4368,10 @@ Proportional, the fee is `r` of an NFT's value at every size and **the band is
 
 **One number now does three jobs.** `royaltyBps` governs the royalty on a peg
 redemption (§16), the royalty on a marketplace sale (§20.4), **and** the roll
-fee. So a grinder's cost per cycle is `2r + 2.6%` in value terms — **12.6% at
-the 5% cap**, 4.6% at 1% *(was `2r + 1.3%` / 11.3% / 3.3%; D40 gave the
-marketplace-sale leg the 1.3% stack it previously lacked)* — which is the anti-grind brake expressed as a rate
+fee. So a grinder's cost per cycle is `2r + 3.9%` in value terms — **13.9% at
+the 5% cap**, 5.9% at 1%, **3.9% at `r = 0`** *(was `2r + 1.3%` / 11.3%; D40 gave
+the marketplace-sale leg its 1.3% and D41 gave the roll leg its own, so all three
+legs are taxed — and the zero-royalty case now has a brake where it had none)* — which is the anti-grind brake expressed as a rate
 rather than a flat figure, and it scales with the thing being ground.
 
 > **⚠️ AND THE COUPLING IS THE ONE THING TO DECIDE: at `royaltyBps = 0` there is
@@ -4369,7 +4389,14 @@ rather than a flat figure, and it scales with the thing being ground.
 
 ### The roll leg's only charge, and who receives it
 
-> **DECIDED 2026-10-09:** *"The roll leg carries only the creator's royalty — no
+> ⚠️ **SUPERSEDED BY D41 (2026-10-10) — the roll leg now carries the 1.3% like
+> every other trade.** Kept as the record of what was decided on 2026-10-09 and
+> of why it changed: the original reasoning was that a roll moves no value out of
+> the system, and D41's reframing is that the 1.3% is a **transactional tax on
+> every trade** rather than a charge on value leaving. Both arbitrage loops gain
+> a leg's worth of tax as a result (§21.5).
+>
+> **DECIDED 2026-10-09 (superseded):** *"The roll leg carries only the creator's royalty — no
 > Sigma 1.3% on that leg. Sigma's fee applies to the swap and market legs
 > only."*
 
