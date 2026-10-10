@@ -1358,13 +1358,25 @@ transfer, and the wallets this rule exists to bind are precisely the ones who
 will. E2 also costs less on both chains, and it is the only one that touches no
 deployed program.
 
+> **☑️ D12's SUBJECT MIGRATED when D9 closed as E1 (2026-10-09).** The defect
+> below is about *the limiter's escrow vault* landing inside another contract's
+> holder set — and under E1 there is no escrow vault, which is why §9.0's own
+> table already answers *"Coexists with Bagwork / Gold on one launch — **E1:
+> yes**, no hook slot used"*. So this framing is **dead as stated**. What
+> survives under E1 is the same question asked of a different vault: the
+> **inventory** vault (§17, §21) holds tokens and NFTs, so on a 404+Bagwork or
+> 404+Gold launch it is a holder to those contracts and would be metered at 20%
+> per 24 h and disqualified past 5% (§17.5). **That** is the live D12, and the
+> counterparty-set analysis below transfers to it unchanged — only the account
+> being argued about is different.
+
 **The honest cost of E2, in one line:** the swap-credited tokens are not in the
 holder's wallet, so they do not show in a balance and cannot be transferred
 until released. That is a product statement the swap UI must make at swap time,
 not a footnote.
 
 > **⚠️ AND A COMPOSITION DEFECT THIS REVISION FOUND AND DOES NOT PATCH OVER —
-> E2 ON A BAGWORK OR GOLD LAUNCH (D12, reopened).** Revision 2 said the escrowed
+> E2 ON A BAGWORK OR GOLD LAUNCH (D12, reopened — and then RE-BASED: see the note at the end of this block).** Revision 2 said the escrowed
 > stack "does not earn that launch's reflections while escrowed". **That is
 > backwards, and the truth is worse.** Bagwork's counterparty set is a closed
 > list — `curve_vault_authority`, `pool`, `big_red`, `accumulator_authority`
@@ -2046,7 +2058,7 @@ better outcome than an answer:
 | ~~**D34**~~ | **☑️ CLOSED 2026-10-09 — all four properties decided** and carried as **R24**: two balances with their own running totals and no conversion; per-asset `totalClaimable` **mandatory**; `SigmaBagworkToken`'s counterparty gate copied exactly; no gross-up, plain transfer only. The question: **the royalty accrues in two assets** |
 | ~~**D30**~~ | **☑️ CLOSED 2026-10-09 — accepted.** *"The pool stays at 9 ETH / 180 SOL for the life of the launch. The vesting mechanic meters new supply into circulation over time, so the thin pool isn't facing a sudden dump of unlocked tokens. The two-sided peg arbitrage defends the price within five to six percent either way, and depth arrives from volume rather than from a bigger slice of the raise."* → §21.8, which records the three supports and corrects one step in the last of them. The question: **the pool never deepens by itself** It was closed by compounding; the correction later the same day routes the protocol's LP share to Sigma as **revenue** with *"no compounding, no reinvestment — the pool stays exactly as seeded"* (R26). So the pool is 9 ETH / 180 SOL for the life of the launch and §21.4's thinness is permanent: a **\$494** buy moves the price 5%, a **\$2,000** buy moves it 21% | **two answers left, the third now excluded by decision.** (a) **Accept the thin pool** — coherent, since §21.5's arbitrage defends the price and the peg is two-sided within ~5–6%; or (b) send a share of the raise above the floor to the pool. Compounding is off the table | (§21.4) A \$20,000 pool meets the founder's 5% test only for buys under **\$494**; a \$2,000 buy moves it 21% | **optional**: hold \$20,000 as the floor and trigger, and send ~10% of the raise above it to the pool too (at a 22.5 ETH mint-out that roughly doubles the pool's depth), creator still taking ~90% above the floor. **Or accept the thin pool** — coherent, since §21.5's arbitrage is what defends the price, provided both directions work |
 | ~~**D32**~~ | **☑️ CLOSED 2026-10-09 as (b)** — fixed native constants, `9 ETH` / `180 SOL`, committed at creation; the contract never reads a price; the dollar drift is accepted and the two chains' floors diverge as the ETH/SOL ratio moves. **(a) is dead** (§21.4). The question as it stood: **how does a \$20,000 threshold reach the chain?** (§21.4) A dollar figure cannot be stored; this document's lineage has refused one twice | **(a) convert once, at launch, from Pyth** — the only shape where \$20,000 means \$20,000, newly defensible because it is **one reading at one moment** rather than the per-movement read revision 3 deleted or the frozen constant Bagwork deleted; needs a staleness bound and a named refusal when the feed is absent. **(b)** compile ~8 ETH / ~180 SOL and accept that the two chains' thresholds diverge in dollar terms as the ETH/SOL ratio moves |
-| ~~**D31**~~ | **☑️ DEAD 2026-10-09, the founder's call** — *"the fee doesn't break the below-peg arbitrage, it just makes it slightly less profitable, and the squeeze incentive still holds."* Revision 4's "unenforced below" framing is withdrawn with it: the peg is a **floor**, so above the band it works by attraction and at the band's edge the hard arb fires (§21.5). What survives is the **number**: the band is `fee / slice` wide — 33% at N=10,000, 83% at N=100,000 — which makes the collection size a market decision, not just an accounting one. The question as it stood: **the roll fee prices out half the peg's arbitrage** (§21.5). The below-peg correction needs a peg-back-in, where the 50,000 is charged, so the pool must fall **50%** (N=10,000) or **500%** (N=100,000) below the peg before anyone corrects it. The peg is tight above and unenforced below | **charge the roll fee only to a wallet that has redeemed before** — the contract already knows, because that wallet has a row. A fresh arbitrageur pegs in free; a grinder pays every cycle. Its dodge is a fresh wallet per cycle, the same bound D29 already accepted. Alternatives: a fee of 1–5% of a slice, or accept a one-sided peg and stop claiming "every cycle pushes the price back" |
+| ~~**D31**~~ | **☑️ DEAD 2026-10-09, the founder's call** — *"the fee doesn't break the below-peg arbitrage, it just makes it slightly less profitable, and the squeeze incentive still holds."* Revision 4's "unenforced below" framing is withdrawn with it: the peg is a **floor**, so above the band it works by attraction and at the band's edge the hard arb fires (§21.5). ~~What survives is the **number**: the band is `fee / slice` wide — 33% at N=10,000, 83% at N=100,000 — which makes the collection size a market decision, not just an accounting one.~~ ⚠️ **That clause is retired too (§§21.5, 21.7).** With the roll fee proportional (`slice × royaltyBps`), `fee / slice` **is** `r` at every N — 4.76% at the 5% cap — so N drops out entirely and collection size is back to being an accounting question governed by R19n's two divisibility clauses and nothing else. Sizing a collection to shape a 33–83% band prices a band that no longer exists, and risks an N that R19n refuses at creation. The question as it stood: **the roll fee prices out half the peg's arbitrage** (§21.5). The below-peg correction needs a peg-back-in, where the 50,000 is charged, so the pool must fall **50%** (N=10,000) or **500%** (N=100,000) below the peg before anyone corrects it. The peg is tight above and unenforced below | **charge the roll fee only to a wallet that has redeemed before** — the contract already knows, because that wallet has a row. A fresh arbitrageur pegs in free; a grinder pays every cycle. Its dodge is a fresh wallet per cycle, the same bound D29 already accepted. Alternatives: a fee of 1–5% of a slice, or accept a one-sided peg and stop claiming "every cycle pushes the price back" |
 | ~~**D26**~~ | **☑️ DISSOLVED 2026-10-09** — the roll fee is now `slice × royaltyBps / 10_000` (R21, §21.7), so "50,000 of what, and how many slices?" has no referent: the fee **is** `r` of a slice, in tokens, by construction. The flat figure and the 10,000-vs-100,000-item ambiguity behind it are both withdrawn |
 | ~~**D33**~~ | **☑️ CLOSED 2026-10-09 — accepted, no minimum floor.** *"0% royalty means free rolls, surfaced in the creation UI so the creator sees the trade."* The peg is tighter at `r = 0`, not looser (§21.5), so the creator picks it with the trade visible. The question: **at `royaltyBps = 0` there is no roll fee and no grind brake** (§21.7). The flat fee braked the vault regardless of the creator's choice; a proportional one is the creator's choice | **accept it**, and say in the creation UI that a 0% royalty means free rolls — the creator chooses it with the trade visible, and the peg is *tighter* at `r = 0`. The alternative is a `MIN_ROLL_BPS` floor of 50–100 bps, independent of the royalty |
 | ~~**D27**~~ | **☑️ CLOSED 2026-10-09 — the creator.** *"The roll fee is the royalty, so the creator receives it. One number, one recipient across all three incidences."* Which dissolves the treasury problem: no Sigma path accepts a launch token, while the creator is already paid royalties in tokens on the redemption leg. The superseded question: **where does the roll fee go?** (§21.7) *"The fee goes to Sigma's treasury"* was decided when it was a flat 50,000; *"the roll leg carries only the **creator's** royalty"* says whose it is now that the fee **is** the royalty rate | **the creator.** It is what the words say; it makes `royaltyBps` one number with one recipient across all three incidences; and it **dissolves the open problem** — no Sigma treasury path accepts a launch token (*"ALWAYS denominated in SOL"*), while the creator is already paid royalties in tokens on the redemption leg. **One word closes it.** The superseded question: **where do the 50,000 go?** (§20.6) | unstated, and every answer is a different product: Sigma (no treasury path accepts the launch token — every fee in the repo is *"ALWAYS denominated in SOL"*), the creator (a second royalty), the vault (deflationary, and it breaks R19 unless the slice is recomputed), or burned |
@@ -2065,12 +2077,16 @@ better outcome than an answer:
 | **D16** | **⚠️ NEW — burn the limiter's upgrade authority, or state permanence as subject to it? (§9.1.6)** Under E2 that key also controls every holder's escrowed stack, and `docs/ops-secrets.md:130-136` records a live, unburned authority on all six deployed Sigma programs | **burn it once the suite is green**, recorded in `docs/KEY-MIGRATION.md`. Until then this document claims permanence *subject to the upgrade authority* — the honest form rather than the strong one. On EVM the equivalent is non-negotiable: the escrow must be non-proxied and ownerless |
 | **D12** | **the composition defect**, unaffected by revision 3: a 404+Bagwork or 404+Gold launch puts the limiter's vault inside another contract's **holder** accounting — Bagwork would cap the whole vault at 20% per 24 h, disqualify it past 5%, and tax every release (§9.0) | **refuse the composition at `initialize`, now** — and treat a counterparty introduction in Bagwork and Gold as its own later round, because it changes two programs, one deployed. **This is the only refusal `initialize` has left** (§9.1.3) |
 | **D13** | `DUST_UNITS` — the stack size below which the remainder leaves in one movement (§4.7) | **one whole token**: `1e6` on Solana, `1e18` on EVM. The clause itself is not optional — revision 3 makes it **the design's only termination guarantee** (§4.8) |
-| **D14** | where the 404 swap's token inventory comes from (§6, and §9.1's credit path) | **a creator- or treasury-funded deposit, bought on the launch's own venue.** A carve-out of the curve's constants changes a deployed program; a separate mint is now *admissible* (revision 3 needs no venue) but still means the 404 token has no market of its own |
+| ~~**D14**~~ | **☑️ ANSWERED by §21.1's split (revision 7), not by a purchase.** The vault's and the pool's token sides are allocated **at creation out of the same 1e9** — 0.5 N public / 0.3 N vault (3e8) / 0.2 N pool-locked whose 2e8 *is* the pool's side — which is exactly why total supply stays at the deployed `TOTAL_SUPPLY = 1e9` and the 404 needs no launchpad change. §21.3 also gives every 404 its own automatic AMM, so the "no market of its own" objection is gone. **Do not fund the vault by market purchase:** then the 0.3 N / 0.2 N reservations never exist, the pool's 2e8 has no source, and R19n cannot be established at launch. ~~WAS: a creator- or treasury-funded deposit, bought on the launch's own venue; a carve-out of the curve's constants changes a deployed program.~~ |
 | **D0** | "404" = Sigma's NFT→token swap path, or literal ERC-404 hybrid semantics? | assumed the **swap path**. If literal ERC-404, the limiter's rule is unchanged and the swap spec gains two clauses |
 | **D3** | is scope permanent through a full release? (R11) | **permanent** — and after revision 3 the word carries its full weight: a row never stops being consulted. The alternative lets a wallet wash the taint by releasing and re-crediting |
 | **D4** | **E1 only:** does scope propagate to a transfer's receiver? (§4.5) | **no** — it changes timing inside a day, never the daily rate, and it makes every gift recipient a limited wallet. Moot under E2 |
 | **D10** | Ethereum mainnet in the database — `TokenLaunch`'s two-value CHECK constraints make a mainnet launch unrepresentable (§9.5.5) | **a migration, therefore the founder's explicit ask** (`CLAUDE.md`). The doc column has landed; the DB row cannot |
-| **D11** | **E2 only:** a fee-bearing mint (a 404 launch that is also Bagwork) — credit what arrived, or refuse the mint? (§3.1, N37) | **credit what arrived** (`docs/TOKEN_CONTRACTS_SPEC.md` §10c.3), which §3.1 now specifies as a bracketed read. Note D12 may refuse that composition outright, in which case this is moot |
+| **D11** | **E2 only:** a fee-bearing mint (a 404 launch that is also Bagwork) — credit what arrived, or refuse the mint? (§3.1, N37) | **credit what arrived** (`docs/TOKEN_CONTRACTS_SPEC.md` §10c.3), which §3.1 now specifies as a bracketed read. Note D12 may refuse that composition outright, in which case this is moot || ~~**D6**~~ | **☑️ CLOSED (revision 2) — supply is fixed by the launchpad; the swap cannot mint.** Recorded here because the closure lived only in §13's prose. This is also what closes the `mint/release` fork in `GAP_404_ESCROW`'s wording: the 404 **releases** from the fixed 1e9, it never mints on deposit (§20.1, §21.1) |
+| ~~**D7**~~ | **☑️ CLOSED (revision 2) — standalone, not in-token.** Row added revision 7; the closure was prose-only |
+| ~~**D8**~~ | **☑️ CLOSED (revision 2).** Row added revision 7; the closure was prose-only |
+| ~~**D26a**~~ | **☑️ CLOSED by §21.1 — the peg's denominator is the whole billion over the whole collection**, not the vaulted half. Row added revision 7; the closure was prose-only |
+| **D35** | **OPEN — `GAP_NFT_FEE_MODEL`, which `origin/main` asks in the repo's own voice** (§20.1). It had **no row at all** until revision 7: an open decision that was missing from the list of open decisions, referenced once in prose. Status: open, and it is the only decision on this list whose question comes from the repo rather than from a founder message |
 
 ---
 
@@ -2385,7 +2401,7 @@ second case is the only one that needs new routing.
 > **⚠️ AND THE COST, STATED: the pool never deepens by itself.** Compounding was
 > what closed D30. Without it the pool is 9 ETH / 180 SOL for the life of the
 > launch, and §21.4's arithmetic is permanent — a **\\$494** buy moves the price
-> 5%, a **\\$2,000** buy moves it 21%. **D30 is reopened**, with two answers left:
+> 5%, a **\\$2,000** buy moves it 21%. **D30 is reopened**, with two answers left — **and §21.8 closes it on the first of them** (accept the thin pool), so read this paragraph as the reopening record, not as a live question:
 > accept the thin pool (coherent — §21.5's arbitrage is what defends the price),
 > or send a share of the raise above the floor to the pool. The third option is
 > now off the table by decision.
@@ -3186,6 +3202,15 @@ exactly ONE pegged token"* (`src/lib/marketplace/peg.ts:6-9`, on `origin/main`).
 *"deposit NFT → mint/release pegged tokens; return tokens → release NFT… and an
 Escrow404 model recording which items are held against which supply."*
 
+> **☑️ The `mint/release` fork in that sentence is already closed — by D6, and it
+> closes as RELEASE.** *"Revision 2 closed D6 (supply is fixed by the launchpad
+> — the swap cannot mint)"* (§13). So nothing is minted on deposit: the slices
+> come out of the fixed 1e9 allocated at creation (§21.1), which is what keeps
+> total supply at the deployed `TOTAL_SUPPLY = 1e9` and is why the 404 needs no
+> launchpad change. Stated here because D6's closure sits a thousand lines away
+> and this is where the fork appears — an implied rule is the one that gets
+> implemented the other way.
+
 Three things follow that no earlier revision had:
 
 1. **"Peg" names a fixed ratio, and R19n is that ratio.** One NFT ⇄ one slice,
@@ -3388,6 +3413,11 @@ token balance at window open (R2a's E1 reading), which §4.2 already specifies.*
 > settling, and the grinding defence §16.4 relies on would never bind.
 >
 > **⚠️ And at the spec's own worked collection size the fee IS one whole slice.**
+> *(Superseded twice over, kept as the record of why the flat fee died: the fee
+> is now proportional (§21.7), and the "50,000 tokens per NFT" below is §17.3's
+> **vaulted-half** figure — under the live `slice = 1e9 / N` a 10,000-item
+> collection gives 100,000 tokens per NFT, so the flat 50,000 was half a slice,
+> not one. The conclusion the block draws was right for the wrong denominator.)*
 > §17.3: a 10,000-item collection gives *"50,000 tokens per NFT"*. So a roll
 > costs **100% of the backing of the NFT being exchanged** — at 100,000 items it
 > is **ten times** that NFT's entire backing, and D21 calls both sizes valid.
@@ -3584,6 +3614,28 @@ is **the whole billion over the whole collection**, not the vaulted half.
 > one out — so rolls never eat into it, which is why the traits of pool-locked
 > NFTs stay reachable without the accounting breaking. A redemption draws a
 > slice against an NFT that came from outside; the vault's ledger is unchanged.
+>
+> **⚠️ WHICH CONSTRAINS THE `Escrow404` SHAPE `GAP_404_ESCROW` ASKS FOR.** That
+> gap wants *"an Escrow404 model recording which items are held against which
+> supply"* — an item→slice row. **A row like that encodes a LABEL, and a label
+> cannot express this invariant.** Keyed item-to-slice, it permits exactly the
+> release the invariant forbids: every individual row looks valid while the
+> vault's count walks below `0.2 N`, because no single row is the one that is
+> not allowed to leave. Slices are fungible; there is no "pool-locked NFT" for a
+> row to mark.
+>
+> So the two jobs split, and must not be conflated:
+>
+> | | what it does | shape |
+> |---|---|---|
+> | **the `Escrow404` row** | records **what is held** — which items are in the vault against which supply | per-item, as the gap asks |
+> | **the invariant** | governs **what may leave** — the vault's NFT count never falls below `0.2 N` | a **scalar count check against N**, not a per-row property |
+>
+> The release path therefore reads a count, not a row: `require(NFTs(vault) −
+> tranche ≥ 0.2 × N)`. N is the collection size, fixed at creation, so the floor
+> is a creation-time constant like every other threshold in this document — no
+> read, no oracle, no scan of the rows (N59). And because a roll conserves the
+> count, it needs no allowance accounting at all (N60).
 
 Revision 4's R19 divided `vaultedBaseUnits / collectionSize` and asserted the
 identity **inside the vault**. Under this split that identity is false by
@@ -4164,7 +4216,7 @@ say, and why:**
   with no lift it is the design's only termination guarantee, so §4.8 now states
   the exit as arithmetic (42 daily releases to empty 10,000 tokens, 93 for a
   billion) and N19p is the falsification row that matters most.
-- **"Recommend the vault"** → D9 stays open because nothing here says *yes*, but
+- **"Recommend the vault"** → *(⚠️ superseded — D9 **closed as E1** on 2026-10-09, §20.5. The reading below was correct when written and is kept as the record of what this message did and did not settle.)* D9 stays open because nothing here says *yes*, but
   the recommendation is now on both sides of the table. Closing it needs one
   word; nothing else in this document is waiting on anything else.
 - **What this document adds, unasked but load-bearing:** a partial release
