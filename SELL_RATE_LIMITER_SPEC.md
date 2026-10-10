@@ -45,6 +45,28 @@ test that passed.
 >    **NFT market** takes the ordinary exit, the **wall** rate-limits what
 >    converts into pool-bound selling, and the **peg arbitrage** holds the band
 >    within ~5–6% (§21.8).
+>
+> 6. **This document assumes a PRIVATE repo, and says things that should not
+>    outlive that.** It is published on `spec/404-contract` — off `origin/main`
+>    at `c3fb654c`, carrying this file alone — and
+>    `github.com/0xGordonBelfort/SIGMA` is private. Of **71** distinct paths
+>    cited here, **31 are absent from `origin/main`**: some are files this spec
+>    *proposes* to create, but the rest are real unshipped code —
+>    `sigma-marketing` (22 citing lines), `sigma-bagwork` (11),
+>    `sigma-paperhands` (7), the `verify-*` gates, and the gold/marketing client
+>    encoders. An audit of all 4,297 lines verified 24 candidate passages and
+>    confirmed **nine** whose safety rests on the repo staying private: §0's
+>    extension-check table, §3.3, §10.4's gate table, §16.1, §17.5, §18.3, and
+>    Appendix B's file list. The sharpest are **not** the dangling paths — a
+>    dangling path is a dead link — but the passages naming **weaknesses and
+>    exact parameter values in code that has never been published**. §3.3 was
+>    rewritten to state its defect as a property rather than an account layout
+>    for exactly this reason; the other eight were left as they are.
+>    **Clean:** no deployed program ID, contract address, key or RPC URL appears
+>    anywhere in this document — scanned for base58 and 20-byte hex, zero hits.
+>    Note also that line-number citations into `sigma-launchpad` are stale
+>    against the public file, which is ~2,500 lines where this spec cites past
+>    4,500. **If this repo is ever made public, scrub those passages first.**
 
 > ## Revision 4 — 2026-10-09. The hybrid model: fee stack, royalty, vault supply, blind auction.
 >
@@ -438,7 +460,7 @@ name.
 | ~~**R10**~~ | **WITHDRAWN 2026-10-09 — there is no transition to be retroactive about.** The half worth keeping is folded into R2: **a refused release moves nothing and records nothing**, so a refusal is not a fact about the wallet and leaves the window exactly as it found it. |
 | **R11** | **Scope is per wallet and permanent while anything is escrowed — and permanence is not reach** (D29): a row binds the wallet that holds it and is worth nothing against a wallet that never had one (§20.8). The row is never zeroed and never inherited: releasing does not clear scope, and a transfer out does not put it on the receiver (§4.5, D3). The one deletion is `close_row` at `escrowed == 0` (§9.1.3), which grants nothing — a later credit opens a fresh window on the newly credited stack, which is what R3's snapshot would have done anyway. |
 | **R12** | **No override, and now no exception either.** There is no admin path, no creator path, no treasury path and no emergency path through R2 — and since revision 3 there is no *condition* through it either. The only thing that releases more than 20% of a window base is the dust clause (R14), which is arithmetic rather than a permission. |
-| **R13** | **The limiter is the only writer of its own state, and the swap is the only writer of scope.** No third party may open, raise, lower or close a row — which is the one place this design departs from paper-hands (whose `enroll` is permissionless and whose own row can therefore be opened desynced, §3.3) and follows bounty-escrow instead (whose entitlement row is created by the program that holds the money). |
+| **R13** | **The limiter is the only writer of its own state, and the swap is the only writer of scope.** No third party may open, raise, lower or close a row — which is the one place this design departs from `sigma-bagwork` (whose `enroll` is openable by a third party, so its own row can be opened desynced, §3.3) and follows bounty-escrow (whose entitlement row is created by the program that holds the money) and paper-hands (whose enrollment requires both the wallet's own signature and the marketing PDA) instead. |
 | **R14** | **A rate limit on a quantity too small to divide is a lock, not a limit — so dust leaves in one movement.** When **the whole remaining stack** is at or below `DUST_UNITS`, the remainder may leave in a single movement (§4.7). A stack of 4 base units has a cap of zero and would be stranded for ever; `DUST_UNITS` (D13) is 250,000× that, so the stack test covers it. **The clause is never keyed on the window base** — a stale base is a manufactured 100% exit (§4.7). |
 | **R15** | **A release pays the caller's own account and nothing else.** No third-party destination, no delegate, no `to` argument. The limiter is a rate limit on a holder's own property, never a payment rail (§4.7). |
 | **R16** | **The royalty is withheld UPSTREAM of the escrow vault, never subtracted from the row.** The swap sends `slice − royalty` to the vault and `royalty` to the creator; §3.1's bracket then credits what arrived. The other ordering strands `royaltyBps` of every swap inside the vault with no row behind it, unrecoverably (§16.2, N42). |
@@ -485,7 +507,8 @@ note_swap_credit(amount)              // Solana: CPI, signed by the swap's PDA
   requires the 404 swap program's own PDA as signer, exactly as
   sigma-paperhands' three CPI-only instructions require sigma-marketing's
   `Allocation` PDA. There is no permissionless enrollment on either chain, and
-  that is a deliberate departure from paper-hands' `enroll` (§3.3).
+  that follows paper-hands rather than departing from it — the departure is from
+  `sigma-bagwork`'s `enroll` (§3.3).
 - **Under custody (E2) the credit call and the token transfer are the same act,
   and the credit BRACKETS the transfer.** The swap, in one transaction: reads
   `vault.amount`, moves the tokens in, re-reads, and credits
@@ -535,17 +558,29 @@ grants freedom, so absence must be *unforgeable*:
   the **swap**, not here, and it is the swap's single credit call that is worth
   gating in its own tests (§14 item 1).
 
-### 3.3 The one paper-hands defect this shape removes
+### 3.3 The one enrollment defect this shape removes
 
-`sigma-paperhands`' `enroll` is permissionless (`payer: Signer`,
-`owner: UncheckedAccount`) and its `owner_token` is an `Option`, so enrolling a
-wallet **without** its token account records `claimed`/`tracked_balance = 0` for
-a wallet that already holds tokens. In Bagwork the same shape is the documented
-route to `FloorEmptyBag` — a row that tracks zero while tokens move out of the
-wallet, where `window_base = 0` makes 20% of zero zero and every outflow hits
-the wall. Here the row can only be created by the program that just credited
-the tokens, with the amount it credited, so there is no transaction in which a
-stranger can open a desynced row. The error still exists (`RowDesynced`, a release-path precondition
+**Corrected 2026-10-10.** An earlier revision of this section pinned this defect
+on `sigma-paperhands`, and had it backwards. Paperhands' `Enroll` requires the
+marketing allocation PDA as a signer and constrains the enrolled wallet to equal
+the payer — its own comment reads *"never a third party, so nobody can open a row
+(and a tax) on someone else"* — and it has no optional token-account argument at
+all. It is the pattern to copy, not the counter-example, which also makes §3's
+claim above (that its CPI-only instructions are the model) consistent rather than
+self-contradicting.
+
+The defect is **`sigma-bagwork`'s**. Its `enroll` can be opened by a third party
+against any wallet, and the wallet's token account is an optional argument, so a
+row can be created that tracks zero while the wallet already holds tokens.
+Bagwork names where that leads (`FloorEmptyBag`) and treats walling such a row as
+correct; the row is created non-idempotently and nothing re-reads the chain after
+creation, so the state does not heal on its own. Described here at the level of
+the property rather than the account layout, deliberately — see the START HERE
+block's private-repo note.
+
+Here the row can only be created by the program that just credited the tokens,
+with the amount it credited, so there is no transaction in which a stranger can
+open a desynced row. The error still exists (`RowDesynced`, a release-path precondition
 — never a market-cap status, since there are none) because a row *can* fall
 behind for other reasons — and under
 custody it is checkable rather than merely refusable: `Σ Row.escrowed ==
