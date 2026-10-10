@@ -22,7 +22,7 @@ import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 /// trade royalty, its split, and the `supportsInterface` wiring ERC-2981 needs.
 ///
 /// ─────────────────────────────────────────────────────────────────────────────
-/// ⚠️ WHAT THIS CONTRACT CAN AND CANNOT DO ABOUT THE 1.3%
+/// ⚠️ WHAT THIS CONTRACT CAN AND CANNOT DO ABOUT THE 1%
 /// ─────────────────────────────────────────────────────────────────────────────
 /// `SIGMA_TRADE_FEE_BPS` is hardcoded, as instructed. But an ERC-721 does not
 /// mediate a secondary sale — a trade is `transferFrom` between two parties and
@@ -51,10 +51,10 @@ import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 ///  leg will miscalculate. It must read the RESOLVED leg for the launch it is
 ///  pricing."
 ///
-/// `_splitRoyalty` therefore divides by `SIGMA_TRADE_FEE_BPS + royaltyBps` —
+/// `splitRoyalty` therefore divides by `SIGMA_TRADE_FEE_BPS + royaltyBps` —
 /// read from storage at the moment of the split — and never by a constant
 /// total. A collection with `royaltyBps = 0` and one with `royaltyBps = 500`
-/// have totals of 130 and 630 bps, so any hardcoded denominator is wrong for
+/// have totals of 100 and 600 bps, so any hardcoded denominator is wrong for
 /// every collection but one. Sigma's leg is computed and the creator takes the
 /// REMAINDER, so integer division strands nothing.
 contract SigmaBasicNFT is ERC721, ERC2981 {
@@ -76,22 +76,28 @@ contract SigmaBasicNFT is ERC721, ERC2981 {
     // ── Fees ────────────────────────────────────────────────────────────────
 
     /// @notice Sigma's transactional layer, in bps, hardcoded and not a
-    ///         parameter. The whole 1.3% is Sigma's on these basic contracts:
+    ///         parameter. The whole 1% is Sigma's on these basic contracts:
     ///         there is no liquidity to provide and so no LP leg, and the
     ///         creator is paid through `royaltyBps` rather than out of this.
-    ///         Same figure on every chain this is deployed to.
-    uint16 public constant SIGMA_TRADE_FEE_BPS = 130; // 1.30%
+    ///         Same figure on both chains this is deployed to.
+    ///
+    ///         ⚠️ 100, NOT the 404's 130. This is a deliberate NFT-side
+    ///         exception, decided 2026-10-10: a basic collection's creator has
+    ///         their own flywheel, so there is nothing to share. **The 404 is
+    ///         unchanged** — it keeps 1.3% on every leg, both sides, as D41
+    ///         closed it. Anything reading a fee across both products must read
+    ///         it per product and never assume one figure.
+    uint16 public constant SIGMA_TRADE_FEE_BPS = 100; // 1.00%
 
     /// @notice The ceiling on a creator's choice, in bps. The creator picks
-    ///         0–500 in the creation flow; it stacks ON TOP of the 1.3%.
+    ///         0–500 in the creation flow; it stacks ON TOP of the 1%.
     uint16 public constant MAX_ROYALTY_BPS = 500; // 5.00%
 
     /// @notice Platform share of MINT proceeds, in bps — carried over from
     ///         `SigmaNFTCollection.PLATFORM_MINT_FEE_BPS` unchanged.
     ///         ⚠️ This is the mint event, which is a different thing from the
-    ///         1.3% trade layer, and no decision has been taken about it for
-    ///         these contracts. It is preserved at the in-tree value rather
-    ///         than silently changed or silently dropped.
+    ///         1% trade layer, and the 2026-10-10 fee decision spoke only to
+    ///         the trade layer. Preserved at the in-tree value by decision.
     uint16 public constant PLATFORM_MINT_FEE_BPS = 500; // 5.00%
 
     uint16 public constant BPS_DENOMINATOR = 10_000;
@@ -238,7 +244,7 @@ contract SigmaBasicNFT is ERC721, ERC2981 {
         emit RoyaltySplit(toSigma, toCreator, royaltyBps);
     }
 
-    /// @notice The total declared on a sale, in bps — Sigma's 1.3% plus the
+    /// @notice The total declared on a sale, in bps — Sigma's 1% plus the
     ///         creator's choice. Exposed so a consumer never has to assume a
     ///         split, which is the §10.5 failure.
     function totalRoyaltyBps() external view returns (uint16) {

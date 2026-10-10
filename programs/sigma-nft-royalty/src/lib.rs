@@ -23,23 +23,37 @@
 //! `dist/src/generated/types/creator.js`, where the serializer is
 //! `['percentage', u8()]`.
 //!
-//! Sigma's fee is **130 bps** and the creator picks **0-500 bps**, so the total
-//! is `130 + royalty_bps` and Sigma's share of it is `130 / (130 + royalty_bps)`.
-//! In whole percents that is not expressible:
+//! Sigma's fee is **100 bps** and the creator picks **0-500 bps**, so the total
+//! is `100 + royalty_bps` and Sigma's share of it is `100 / (100 + royalty_bps)`.
+//!
+//! ⚠️ **Dropping the fee from 130 to 100 does NOT make that share expressible,
+//! and the splitter is still required.** It was put to this program that 1%
+//! would land on whole percents; checked, it does not. The share is an integer
+//! only when `(100 + royalty_bps)` divides 10000, which is **6 of the 501
+//! choices a creator can make** — `royalty_bps` ∈ {0, 25, 100, 150, 300, 400}.
+//! At 130 bps it was 7 of 501, so 1% is marginally *worse*, not better:
 //!
 //! | `royalty_bps` | total bps | Sigma's exact share | as a `u8` | Sigma actually gets |
 //! |---|---|---|---|---|
-//! | 0   | 130 | 100%     | 100 | 130 bps ✓ (the only exact case) |
-//! | 100 | 230 | 56.522%  | 57  | 131.1 bps — overcharges the creator |
-//! | 250 | 380 | 34.211%  | 34  | 129.2 bps — Sigma short |
-//! | 500 | 630 | 20.635%  | 21  | 132.3 bps — overcharges the creator |
-//! |     |     |          | 20  | 126.0 bps — Sigma short 4 bps |
+//! | 0   | 100 | 100%     | 100 | 100 bps ✓ exact |
+//! | 100 | 200 | 50%      | 50  | 100 bps ✓ exact |
+//! | 300 | 400 | 25%      | 25  | 100 bps ✓ exact |
+//! | 400 | 500 | 20%      | 20  | 100 bps ✓ exact |
+//! | 50  | 150 | 66.667%  | 67  | 100.5 bps — overcharges the creator |
+//! | 200 | 300 | 33.333%  | 33  | 99.0 bps — Sigma short |
+//! | 250 | 350 | 28.571%  | 29  | 101.5 bps — overcharges the creator |
+//! | **500 (the cap)** | 600 | **16.667%** | 17 | **102.0 bps — over by 2** |
 //!
-//! Rounding is wrong in one direction or the other for every royalty but zero.
-//! So the plugin names **one** recipient — a `RoyaltyConfig` PDA of this
-//! program, at 100% — and the exact split happens here, in u64 lamport
-//! arithmetic, where it can be exact. That is also what the EVM side does with
-//! ERC-2981's single receiver, so both chains share one shape.
+//! So four round choices land exactly (0%, 1%, 3%, 4%) and four do not (0.5%,
+//! 2%, 2.5%, and **5%, the cap itself**). Rounding is wrong in one direction or
+//! the other for 495 of 501 creator choices, by 1-2 bps.
+//!
+//! That is small, and it is still a silent systematic error in a fee, which is
+//! the one class of defect this codebase has been bitten by repeatedly. So the
+//! plugin names **one** recipient — a `RoyaltyConfig` PDA of this program, at
+//! 100% — and the exact split happens here, in u64 lamport arithmetic, where it
+//! can be exact at every royalty. That is also what the EVM side does with
+//! ERC-2981's single receiver, so both chains keep one shape.
 //!
 //! ## Enforcement, stated plainly
 //!
@@ -94,9 +108,10 @@
 //! Two do, two do not, and the two that do not are left unasserted rather than
 //! stretched to fit:
 //!
-//!   * **The both-sides transactional tax — CARRIES.** `SIGMA_TRADE_FEE_BPS` is
-//!     the whole 1.3%, hardcoded, no LP leg, because a basic collection
-//!     provides no liquidity.
+//!   * **The both-sides transactional tax — CARRIES, at the NFT rate.**
+//!     `SIGMA_TRADE_FEE_BPS` is the whole 1%, hardcoded, no LP leg, because a
+//!     basic collection provides no liquidity. The *shape* carries from the
+//!     404; the *figure* does not, by decision.
 //!   * **The bar on claiming provable fairness — CARRIES IF a draw is added.**
 //!     Nothing here draws: an `mpl-core` mint names its asset. If a randomised
 //!     mint is ever built on top, D25 applies and no copy may claim provable
@@ -112,8 +127,14 @@ use anchor_lang::prelude::*;
 declare_id!("EsTt8fNzfobd9cW79G7zEi9UiRoCMCygZ4dY8GNwx7Wg");
 
 /// Sigma's transactional layer, in bps. Hardcoded, not a parameter: the whole
-/// 1.3% is Sigma's on these basic collections. Same figure on every chain.
-pub const SIGMA_TRADE_FEE_BPS: u16 = 130;
+/// 1% is Sigma's on these basic collections. Same figure on both chains.
+///
+/// ⚠️ 100, NOT the 404's 130 — a deliberate NFT-side exception decided
+/// 2026-10-10, because a basic collection's creator has their own flywheel and
+/// so there is nothing to share. **The 404 is unchanged**: it keeps 1.3% on
+/// every leg, both sides, as D41 closed it. Anything reading a fee across both
+/// products must read it per product and never assume one figure.
+pub const SIGMA_TRADE_FEE_BPS: u16 = 100;
 
 /// The ceiling on a creator's choice, in bps. Picked in the creation flow and
 /// stacked ON TOP of the 1.3%.
