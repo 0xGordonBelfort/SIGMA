@@ -4020,7 +4020,7 @@ exactly why the dollar framing is the one to quote.
 
 **This is an accepted cost now rather than a contradiction** (the 200 ETH figure
 that made it one is withdrawn): the pool fires **late** and shallow (R27), and
-§21.5's arbitrage is what has to defend the price **from pool-open onward** —
+§21.5's arbitrage is what **bounds** the price from pool-open onward —
 during the mint there is no pool, so there is no price to defend. **D30** keeps its optional refinement:
 hold \$20,000 as the floor and trigger, and send ~10% of the raise above it to
 the pool as well — a \$200,000 raise then gives a \$38,000 pool (5% at a \$938
@@ -4099,16 +4099,29 @@ Both pools are the same size at the anchor — the "1 ETH vs 1 SOL" gap is a uni
 artefact, not a design difference. **The pool is thin by the founder's own
 measure and that is the accepted trade**: it fires **with** the floor rather than
 waiting for depth — and, since 2026-10-10, only once the mint is over (R27) —
-and §21.5's arbitrage is what has to defend the price from that point on.
+and §21.5's arbitrage is what **bounds** the price from that point on.
 **D30** keeps the optional refinement — hold the floor as the trigger and send
 ~10% of the raise above it to the pool as well, which at a 22.5 ETH mint-out
 would roughly double the pool's depth while the creator still takes ~90% of
 everything above the floor.
 
-### 21.5 The peg's arbitrage — two directions (transposed in the decision), and the band the roll fee sets
+### 21.5 The arbitrage loops — the revenue engine, its two directions, and the band the tax sets
 
-**The mechanism is right and it is what makes a 404 hold its peg.** Two
-corrections, one editorial and one structural.
+**These loops are the product.** Everything else in §21 exists so that they can
+run: the pool gives the token a price that moves, the vault gives the NFT a floor
+that does not, and the gap between them is what a loop closes. Each closure is
+**three taxed trades**, so the loops are the volume Sigma's 1.3% is charged on
+(D41) — which makes this section the revenue model, not a safety analysis.
+
+Reading them as *the peg's defence* is the older framing and it inverts cause and
+effect. A peg nobody can diverge from produces no loops and no volume; a token
+with no peg produces no returning trades. **What the design sells is the band** —
+wide enough that divergence happens often, narrow enough that correcting it pays.
+The price bound is the by-product; the fee is the point. (The front of this
+document states this first; §21.8's mechanism 2 carries the same reframing and the
+tension it creates.)
+
+Two corrections to the decision as given, one editorial and one structural.
 
 **(a) The directions are swapped.** The decision says *"if the pool price drifts
 above the peg, traders buy tokens on the pool and redeem for NFTs; if it drifts
@@ -4123,15 +4136,21 @@ profitable loops are the other way round:
 > ⚠️ **Corrected 2026-10-10 — this column used to name two legs per loop and
 > each loop has three.** The omitted leg is the one that realises the profit:
 > above the peg it is the pool sale, below it the NFT sale. Both are charged
-> (§15's table: Path 3 carries the 1.3% stack, Path 2 carries the royalty off
-> the seller's proceeds — and the seller there is the arbitrageur). The band
-> arithmetic below was computed from the two-leg ledger and is corrected with it.
+> (§15's table, as it now stands: **every** leg carries the 1.3% — Path 2 gained
+> it under D40, Path 4 under D41 — and the royalty rides each leg that involves
+> an NFT). The band arithmetic below was computed from the two-leg ledger and is
+> corrected with it. *(This note first read "Path 2 carries the royalty off the
+> seller's proceeds — and the seller there is the arbitrageur", which was the
+> incidence question D41 dissolved: the tax falls on both sides of every trade,
+> so there is no side to assign.)*
 
-Worth fixing in the prose because the arb loop is the peg's enforcement
-mechanism, and a transposed description gets copied into comments and tests.
+Worth fixing in the prose because these loops are the engine, not a footnote — a
+transposed description of the thing that generates the fees gets copied into
+comments, tests and product copy, and each copy is harder to correct than the
+last.
 
-**(b) The roll fee sets the band in which the HARD arb pays — and since
-2026-10-09 the band is a RATE, not a token count.** The below-peg loop needs a
+**(b) The band in which the HARD arb pays is a RATE, not a token count — and
+since D41 the tax sets its floor while the royalty only widens it.** The below-peg loop needs a
 **peg-back-in**, which is where the fee is charged, so it must clear
 `slice + fee` of cost against one NFT's worth of value. With
 `fee = slice × r` (R21, §21.7) that ratio cancels:
@@ -4225,7 +4244,7 @@ too**, and the 200-million figure is what stops the token side from being
 
 With the floor at 9 ETH, the squeeze
 on the quote side is **accepted by design** — the pool fires **late** and
-shallow (R27), and §21.5's arbitrage is what has to hold the price once it is
+shallow (R27), and §21.5's arbitrage is what **bounds** the price once it is
 live. *(§21.8's mechanism 2 therefore has a timing qualifier: the band exists
 from pool-open, not from the first mint.)*
 
