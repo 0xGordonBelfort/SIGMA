@@ -315,13 +315,60 @@ The shipped predicate, the id gate and the measured sites are listed in §10c.
 
 ## 2. Chain matrix
 
-| Contract | Solana | Robinhood EVM |
-|---|---|---|
-| Cashback | default path (no code) | default path (no code) |
-| Gold | NEW `sigma-gold` hook + launchpad/DEX appends | NEW `SigmaGoldToken` + factory + curve/pool appends |
-| Big Red | deployed; client + cron wired here | contract exists; tests + client here; deploy is the founder's |
-| Marketing Allocation | built (uncommitted) | deferred by design |
-| Bagwork | built on its branch | built on its branch |
+| Contract | Solana | Robinhood EVM | Ethereum mainnet |
+|---|---|---|---|
+| Cashback | default path (no code) | default path (no code) | default path (no code) |
+| Gold | NEW `sigma-gold` hook + launchpad/DEX appends | NEW `SigmaGoldToken` + factory + curve/pool appends | contract is chain-agnostic; **not deployed** |
+| Big Red | deployed; client + cron wired here | contract exists; tests + client here; deploy is the founder's | contract is chain-agnostic; **not deployed** |
+| Marketing Allocation | built (uncommitted) | deferred by design | deferred by design |
+| Bagwork | built on its branch | built on its branch | contract is chain-agnostic; **not deployed** |
+| 404 sell-rate limiter | design only (`SELL_RATE_LIMITER_SPEC.md`) | design only (same spec) | design only (same spec) |
+
+> **⚠️ THE THIRD COLUMN IS NEW (2026-10-09), AND FOUR THINGS IN THIS REPO STILL
+> ASSUME TWO CHAINS.** Added at the founder's decision, with the 404 sell-rate
+> limiter. Stated here rather than discovered later:
+>
+> 1. **No EVM contract is chain-gated** — nothing under `contracts/evm` reads
+>    `block.chainid` or hardcodes a chain id, so "chain-agnostic" above is a
+>    fact about the code, not a hope. Mainnet is a deploy-config, app and
+>    database question.
+> 2. **"both chains" in this document means {Solana, Robinhood}** — 27
+>    occurrences, plus the section headings at §1.2, §1.3 and §1.6 and the
+>    two-row fee table in §10a. None of them has been rewritten; read each as
+>    "the two chains that run a Sigma curve today", which is still true.
+> 3. **The launchpad's chain vocabulary is two-valued and folds mainnet into
+>    Robinhood**: `QuoteChain` and `FeeChain` are `"solana" | "robinhood"`
+>    (`src/lib/launchpad/quoteAssets.ts:37`, `fees.ts:648`), and `toFeeChain()`
+>    maps every EVM slug — `"ethereum"` included — to `"robinhood"`
+>    (`fees.ts:768-772`). `scripts/verify-fee-invariants.ts:977-991` **asserts**
+>    that fold, so giving mainnet its own fee schedule makes that gate fail **by
+>    design** and it must be updated deliberately, not read as a break.
+>    `verify-quote-registry.ts:60` and `verify-badges.ts:53` would instead
+>    **silently skip** mainnet, because their `CHAINS` arrays are hand-written
+>    literals typed to those unions.
+> 4. **A mainnet token launch is not representable in the database yet.**
+>    `TokenLaunch` carries `CHECK ("chain" IN ('solana','robinhood'))`
+>    (`prisma/sql/2026-09-06-launch-chain.sql:26-28`) and
+>    `CHECK ("poolAddress" IS NULL OR "chain" = 'robinhood')`
+>    (`2026-09-07-launch-pool-address.sql:21`). That is a migration, so it is
+>    the founder's explicit ask — the column in this table is a product
+>    statement; the row in the database is not yet possible. Note the asymmetry
+>    it sits beside: `enum MintChain { ETHEREUM ROBINHOOD SOLANA }`
+>    (`prisma/schema.prisma:4066-4077`) already admits mainnet, so a **mainnet
+>    NFT collection** is representable while a **mainnet token launch** is not —
+>    which is precisely the seam a 404 (NFT→token) product on mainnet sits on.
+>
+> **404 limiter on mainnet — the earlier limitation is retracted.** Mainnet
+> needs no readable venue: the limiter's wall is permanent and reads no price.
+> An earlier draft of this note said a mainnet 404 launch paired on a
+> third-party AMM would have **no readable market cap and a wall that could
+> never lift**, and would have to be refused. **That no longer applies: the
+> limiter's wall is permanent and it reads no price at all** (founder's
+> decision, 2026-10-09 — `SELL_RATE_LIMITER_SPEC.md` revision 3). It reads no
+> oracle, no pool, no curve, no supply and no quote descriptor, so a 404 launch
+> is metered identically on a Sigma pool, on a third-party AMM, on a
+> stock-paired custom pair, or before it has a market at all. Nothing about the
+> venue or the quote asset reaches the rule, on any of the three chains.
 
 ## 3. Programs — Gold on Solana (`programs/sigma-gold`, new)
 

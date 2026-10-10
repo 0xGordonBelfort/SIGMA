@@ -648,7 +648,7 @@ quantity, two consequences — one of them floor-dependent, the other not.
 | 30, 24 h later 30 | both allowed | still eligible — new window, new base |
 | 200 by sale, 1 h later 200 by transfer | second **reverts**: one window, both routes (A7) | disqualified on the first |
 | 100, 12 h later 100, 12 h later 1 wei | third **reverts**: the window runs 24 h from the last outflow (A8), so hour 24 is inside it | disqualified on the first |
-| 100, 12 h later 100 by transfer, 24 h after that 200 | all allowed: the transfer reset the clock exactly as a sale would; hour 36 is a fresh window | disqualified on the first |
+| 100, 12 h later 100 by transfer (**cumulative 200**), then 24 h after that a fresh window | all allowed: the two outflows are 12 h apart, so A8 puts both in ONE window, where 200 is exactly its 20% of the 1,000 base. The transfer reset the clock exactly as a sale would, so hour 36 opens a fresh window — whose own allowance is 20% of the bag **as it then stands** (800), i.e. **160, not 200**. The 200 above is a cumulative total, never a third 200-token movement: read that way it would REVERT | disqualified on the first |
 | 50, 23 h later 10, 1 h later 200 | third **reverts**: an outflow of any size re-anchors the clock (A8); 140 still fits, a fresh 20% comes 24 h after the last outflow | disqualified on the second (60 > 50) |
 
 Every row above is a wallet **at or above the floor** (§4.6): the bag is worth
