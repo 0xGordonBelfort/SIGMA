@@ -3827,8 +3827,15 @@ profitable loops are the other way round:
 
 | pool price vs peg | the profitable arb | which legs it needs |
 |---|---|---|
-| **above** the peg (tokens dear) | **buy an NFT, redeem it for a slice, sell the tokens into the pool** | marketplace buy + **peg redemption** |
-| **below** the peg (tokens cheap) | **buy tokens in the pool, peg them into an NFT, sell the NFT** | pool buy + **peg-back-in** |
+| **above** the peg (tokens dear) | **buy an NFT, redeem it for a slice, sell the tokens into the pool** | marketplace buy + **peg redemption** (Path 1) + **the pool sale** (Path 3) |
+| **below** the peg (tokens cheap) | **buy tokens in the pool, peg them into an NFT, sell the NFT** | pool buy (Path 3) + **peg-back-in** (Path 4) + **the NFT sale** (Path 2) |
+
+> ⚠️ **Corrected 2026-10-10 — this column used to name two legs per loop and
+> each loop has three.** The omitted leg is the one that realises the profit:
+> above the peg it is the pool sale, below it the NFT sale. Both are charged
+> (§15's table: Path 3 carries the 1.3% stack, Path 2 carries the royalty off
+> the seller's proceeds — and the seller there is the arbitrageur). The band
+> arithmetic below was computed from the two-leg ledger and is corrected with it.
 
 Worth fixing in the prose because the arb loop is the peg's enforcement
 mechanism, and a transposed description gets copied into comments and tests.
@@ -3840,14 +3847,26 @@ mechanism, and a transposed description gets copied into comments and tests.
 `fee = slice × r` (R21, §21.7) that ratio cancels:
 
 ```
-hard arb pays once   P / p  >  1 + r        →  the pool is  r/(1+r)  below the peg
+cost of the below-peg loop   c = 2r + 1.3%     (pool buy 1.3% + roll fee r + NFT-sale royalty r)
+hard arb pays once           P / p  >  1 + c   →  the pool is  c/(1+c)  below the peg
 ```
 
-| royalty `r` | fee at slice 50,000 | the hard arb pays once the pool is |
-|---|---|---|
-| **5%** (the cap) | 2,500 tokens | **4.76% below peg** |
-| 1% | 500 tokens | **0.99% below peg** |
-| 0% | 0 | **0% — the peg is enforced exactly** |
+| royalty `r` | roll fee at slice 50,000 | loop cost `c = 2r + 1.3%` | the hard arb pays once the pool is |
+|---|---|---|---|
+| **5%** (the cap) | 2,500 tokens | **11.3%** | **≈10.2% below peg** |
+| 1% | 500 tokens | **3.3%** | **≈3.2% below peg** |
+| 0% | 0 | **1.3%** | **≈1.3% below peg** — not zero: the pool buy is still charged |
+
+> ⚠️ **Corrected 2026-10-10. The old table read 4.76% / 0.99% / 0% and counted
+> the ROLL FEE ALONE.** §21.7 settles why that is too narrow in its own words:
+> *"One number now does three jobs — `royaltyBps` governs the royalty on a peg
+> redemption (§16), the royalty on a marketplace sale (§20.4), **and** the roll
+> fee. So a grinder's cost per cycle is `2r + 1.3%` in value terms — **11.3% at
+> the 5% cap**, 3.3% at 1%."* That is **this same loop**, so the document carried
+> two figures for one journey — 4.76% here and 11.3% there — and the three-jobs
+> reasoning is the correct one. The `r = 0` row also could not have been right:
+> the peg is never "enforced exactly", because the pool buy carries the 1.3%
+> stack whatever the royalty is.
 
 **The band is independent of collection size**, which is the whole point of the
 change: at a 5% royalty it is 4.76% whether the collection is 10,000 items or
@@ -3925,11 +3944,35 @@ price 5%, a **\$2,000** buy moves it 21%.
    the wall at 20% per 24 h **on Sigma-routed sales only** — and nothing at all
    on a transfer out (D29). The vesting covers the vault; the wall covers the
    venue; the gap between them is the one D29 accepted.
-2. **✓ The peg's band is 5–6% either way, and the figures bear it out.** Above
-   the peg a correction costs the royalty plus 1.3% ≈ **6.3%**; below it, the
-   roll fee at `r` puts the hard arb at `r/(1+r)` = **4.76%** (§21.5). So the
-   quoted "five to six percent" is right, and it is **two-sided** — which it
-   only became when the roll fee went proportional (§21.7).
+2. **⚠️ The band is TWO-SIDED, which is the load-bearing half of the claim — but
+   it is 5–6% only near a 2.4% royalty, not at the cap.** *(Corrected
+   2026-10-10; the figures below replace "royalty plus 1.3% ≈ 6.3%" above and
+   "`r/(1+r)` = 4.76%" below, both of which counted two legs of a three-leg
+   loop — §21.5.)* Each loop's third leg is the one that realises the profit and
+   it is charged:
+
+   | | the loop's legs, all charged | cost at `r` | at the 5% cap | at `r = 0` |
+   |---|---|---|---|---|
+   | **above** the peg | redemption (Path 1: `r` + 1.3%) + pool sale (Path 3: 1.3%) | `r + 2.6%` | **7.6%** | 2.6% |
+   | **below** the peg | pool buy (1.3%) + roll fee (`r`) + NFT sale (`r`) | `2r + 1.3%` | **11.3%** | 1.3% |
+
+   So the quoted *"five to six percent either way"* lands at **no single royalty
+   value** — the two sides cross that window at r ≈ 2.4% and r ≈ 2.2%
+   respectively, so near a 2½% royalty both are within about half a point of it.
+   At the 5% cap the real band is roughly **8% above and 11% below**; at a 0%
+   royalty it is **2.6% / 1.3%**. The two-sidedness itself is untouched, and it
+   still only arrived when the roll fee went proportional (§21.7).
+
+   > **⚠️ AND D30 WAS CLOSED ON THE OLD NUMBER.** The decision accepted the thin
+   > pool because *"the two-sided peg arbitrage defends the price within five to
+   > six percent either way"*, and §21.4's depth table says a **\$494** buy moves
+   > the price 5% while a **\$2,000** buy moves it 21%. At the 5% royalty cap the
+   > hard arb does not fire until the pool is ~10% below backing, which is a
+   > materially weaker defence than 4.76% implied. **This does not reopen D30 —
+   > that is the founder's call, and the mechanism is unchanged in kind.** What
+   > changes is the number the decision quotes, and a creator choosing a high
+   > royalty widens the band rather than tightening it — the opposite of the
+   > intuition that a bigger royalty means a better-defended peg.
 3. **⚠️ "Depth arrives from volume" needs one more step, and R26 is the step.**
    Volume no longer deepens the pool directly: the protocol's LP share is
    **Sigma's revenue, not reinvestment** (R26), so nothing is added back. What
