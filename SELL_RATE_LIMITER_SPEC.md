@@ -49,12 +49,10 @@ test that passed.
 > 6. **This document assumes a PRIVATE repo, and says things that should not
 >    outlive that.** It is published on `spec/404-contract` — off `origin/main`
 >    at `c3fb654c`, carrying this file alone — and
->    `github.com/0xGordonBelfort/SIGMA` is private. Of **71** distinct paths
->    cited here, **31 are absent from `origin/main`**: some are files this spec
->    *proposes* to create, but the rest are real unshipped code —
->    `sigma-marketing` (22 citing lines), `sigma-bagwork` (11),
->    `sigma-paperhands` (7), the `verify-*` gates, and the gold/marketing client
->    encoders. An audit of all 4,297 lines verified 24 candidate passages and
+>    `github.com/0xGordonBelfort/SIGMA` is private. The paths that are
+>    private-only are enumerated in **item 8**; by weight of prose it is
+>    `sigma-marketing` (22 citing lines), `sigma-bagwork` (11) and
+>    `sigma-paperhands` (7). An audit of all 4,297 lines verified 24 candidate passages and
 >    confirmed **nine** whose safety rests on the repo staying private: §0's
 >    extension-check table, §3.3, §10.4's gate table, §16.1, §17.5, §18.3, and
 >    Appendix B's file list. The sharpest are **not** the dangling paths — a
@@ -72,8 +70,8 @@ test that passed.
 >    `sigma-launchpad/src/lib.rs` is 2,505 lines public against 5,974 local
 >    (58% shorter), `sigma-dex/src/lib.rs` 1,387 against 3,730 (63%) — so the
 >    citations below fail in three ways, and only the first two are visible:
->    - **Dead link.** 31 of the 71 paths cited do not exist on `origin/main` at
->      all. Unverifiable, but obviously so.
+>    - **Dead link.** The 21 private-only and 3 proposed paths of item 8 cannot
+>      be opened from `origin/main` at all. Unverifiable, but obviously so.
 >    - **Past the end.** 19 citations across four public files point beyond the
 >      public file's length: `sigma-dex/src/lib.rs` (9 citations, worst
 >      overshoot 1,846 lines), `sigma-launchpad/src/lib.rs` (7, overshoot
@@ -93,6 +91,45 @@ test that passed.
 >    **symbol name** (`create_launch_marketing`, `throttle_core`,
 >    `FloorEmptyBag`) rather than by line; treat every `:NNN` below as pinned to
 >    the private tree as of 2026-10-09.
+
+> 8. **What this document reasons from — and how much of it you can open.**
+>    Read this before the argument, because it bounds what the argument is worth
+>    to you. Of **73** distinct file paths cited here, **41 open on
+>    `origin/main`**: the DEX, the launchpad, `bounty-escrow`, the fee and quote
+>    libraries, and the marketplace peg. Every load-bearing claim about the
+>    *existing* contract layer can be checked there. **21 are private-only** —
+>    they exist on `feat/marketing-allocation` and nowhere public, so for a
+>    reader on `main` the conclusions resting on them are **assertions, not
+>    citations**. In full:
+>    - **Programs** — `sigma-bagwork` (`lib.rs`, `state.rs`, `constants.rs`),
+>      `sigma-marketing` (`lib.rs`), `sigma-paperhands` (`lib.rs`)
+>    - **EVM** — `contracts/evm/SigmaBagworkToken.sol`
+>    - **Tests** — `test/evm/BagworkSpec.t.sol`,
+>      `test/evm/SigmaBagworkGas.t.sol`, `tests/marketing-allocation.test.ts`
+>    - **Gates** — `scripts/verify-badges.ts`, `verify-caller-accounts.ts`,
+>      `verify-deployed-idl-parity.ts`, `verify-gold.ts`,
+>      `verify-launchpad-id-parity.ts`, `verify-localnet-freshness.ts`
+>    - **Client** — `src/lib/gold/encode.ts`,
+>      `src/lib/marketing/client/claim.ts`,
+>      `src/lib/marketing/onchain/encode.ts`, `src/lib/evm/useEvmBigRed.ts`,
+>      `src/components/launchpad/ChainPill.tsx`
+>    - **Docs** — `docs/TOKEN_CONTRACTS_SPEC.md`, `BAGWORK_CONTRACT_SPEC.md`
+>
+>    A further **three exist nowhere at all** — they are what this spec asks to
+>    be built: `contracts/evm/Sigma404Limiter.sol`,
+>    `test/evm/Sigma404Limiter.t.sol`, `tests/sigma-404-limiter.ts`.
+>
+>    **Which conclusions this reaches.** §3.3's enrollment argument, §10.4's
+>    gate table, §16.1's royalty bound, §17.5's Bagwork collision and §18.3's
+>    commit–reveal gap rest wholly or mostly on the private-only set, as does
+>    Appendix B's reading list. §9 is the most lopsided: its precedent argument
+>    cites `sigma-marketing` eleven times against `bounty-escrow`'s three, so
+>    the custody case is largely built on code a public reader cannot see.
+>    **§§20–21 are the exception** — the three fee paths and the pool rest on
+>    the public DEX and curve alone; their single private citation
+>    (`SigmaBagworkToken.sol:100`, in D26) is a vocabulary precedent for the
+>    word *native*, not a mechanism. If you can only read `origin/main`, those
+>    two sections are the ones that stand on their own.
 
 > ## Revision 4 — 2026-10-09. The hybrid model: fee stack, royalty, vault supply, blind auction.
 >
