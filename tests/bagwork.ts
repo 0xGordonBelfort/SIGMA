@@ -400,7 +400,11 @@ const BOB = Keypair.generate();
 const CAROL = Keypair.generate();
 const WHALE = Keypair.generate();
 const GRADUATOR = Keypair.generate();
-const ACTORS = [CREATOR, ALICE, BOB, CAROL, WHALE, GRADUATOR];
+/** Buys, then has a row opened on it by somebody else — or tries to have one. */
+const VICTIM = Keypair.generate();
+/** Holds nothing, wants nothing, and pays rent to wall a stranger's wallet. */
+const STRANGER = Keypair.generate();
+const ACTORS = [CREATOR, ALICE, BOB, CAROL, WHALE, GRADUATOR, VICTIM, STRANGER];
 
 // ── PDAs ────────────────────────────────────────────────────────────────────
 const seed = (s: string) => Buffer.from(s);
@@ -836,31 +840,96 @@ async function createPlainLaunchOnABagworkHookedMint(taxBps: number): Promise<At
   }
 }
 
-/** Create the wallet's token account and its holder row, once. */
-async function enroll(wallet: Keypair) {
+/**
+ * Create the wallet's token account and its holder row, once.
+ *
+ * The options exist for the enrollment specs and nothing else; every ordinary
+ * caller below takes the default, which is the only shape the program accepts:
+ * the wallet signs for its own row and brings its own token account.
+ *   · `noRow`         — the ATA only. A funded wallet with no ledger row at all.
+ *   · `noOwnerToken`  — enrol at zero while already holding: the one remaining
+ *                       way to a desynced row, and the wallet's own doing.
+ *   · `by`            — somebody ELSE pays and signs. The wallet does not sign,
+ *                       which is what `Enroll.owner: Signer` refuses, so the
+ *                       transaction is sent unsigned-for-`owner` and the RUNTIME
+ *                       is what turns it down (see `sendUnsignedBy`).
+ */
+async function enroll(
+  wallet: Keypair,
+  o: { noRow?: boolean; noOwnerToken?: boolean; by?: Keypair } = {}
+) {
   const holder = holderPda(mint, wallet.publicKey);
+  const payer = o.by ?? wallet;
   const ixs: TransactionInstruction[] = [
     createAssociatedTokenAccountIdempotentInstruction(
-      wallet.publicKey, ata(mint, wallet.publicKey), wallet.publicKey, mint, TOKEN_2022_PROGRAM_ID
+      payer.publicKey, ata(mint, wallet.publicKey), wallet.publicKey, mint, TOKEN_2022_PROGRAM_ID
     ),
   ];
-  if (!(await exists(holder))) {
+  if (!o.noRow && !(await exists(holder))) {
     ixs.push(
       await (bagwork.methods as any)
         .enroll()
         .accountsPartial({
-          payer: wallet.publicKey,
+          payer: payer.publicKey,
           owner: wallet.publicKey,
           mint,
           config: bagworkConfigPda(mint),
           holder,
-          ownerToken: ata(mint, wallet.publicKey),
+          ownerToken: o.noOwnerToken ? null : ata(mint, wallet.publicKey),
           systemProgram: SystemProgram.programId,
         })
         .instruction()
     );
   }
-  await send(ixs, [wallet], ixs.length > 1 ? "enroll" : "create_ata");
+  const label = ixs.length > 1 ? "enroll" : "create_ata";
+  if (o.by) return sendUnsignedBy(ixs, o.by, label);
+  await send(ixs, [wallet], label);
+}
+
+/**
+ * Send `ixs` signed ONLY by `by` — deliberately missing a signature the
+ * instruction requires, and serialized past the client's own check so the
+ * VALIDATOR is what refuses.
+ *
+ * ⚠️ WHY NOT JUST LET `sendAndConfirmTransaction` THROW. It does throw — web3.js
+ * refuses to send a transaction whose required signatures it cannot collect —
+ * but that is the client's refusal, and a client is not the program. A spec that
+ * accepted it would pass against a program that had dropped the signer bit
+ * entirely. This reaches the chain.
+ */
+async function sendUnsignedBy(ixs: TransactionInstruction[], by: Keypair, label = "other") {
+  const tx = new Transaction().add(cuLimit(), ...ixs);
+  tx.feePayer = by.publicKey;
+  tx.recentBlockhash = (await connection.getLatestBlockhash("confirmed")).blockhash;
+  // `sign` would throw here: web3.js verifies that every required signature is
+  // present and refuses locally. `partialSign` signs what it can and leaves the
+  // missing slot null, which `serialize` below then fills with zeros — so the
+  // refusal we assert on comes from the validator.
+  tx.partialSign(by);
+  const sig = await connection.sendRawTransaction(
+    tx.serialize({ requireAllSignatures: false, verifySignatures: false }),
+    { skipPreflight: false }
+  );
+  await connection.confirmTransaction(sig, "confirmed");
+  // No compute figure is recorded: a refused transaction consumed nothing, and
+  // a 0 in the report would read as a measurement.
+  void label;
+  return sig;
+}
+
+/** The wallet puts its own row back on the balance its token account shows. */
+async function resync(wallet: Keypair) {
+  const ix = await (bagwork.methods as any)
+    .resync()
+    .accountsPartial({
+      owner: wallet.publicKey,
+      mint,
+      config: bagworkConfigPda(mint),
+      holder: holderPda(mint, wallet.publicKey),
+      ownerToken: ata(mint, wallet.publicKey),
+    })
+    .instruction();
+  await send([ix], [wallet], "resync");
 }
 
 /** Append the hook's accounts for the transfer an instruction will make. */
@@ -870,8 +939,8 @@ async function withHook(ix: TransactionInstruction, source: PublicKey, destinati
 }
 
 /** `wallet` buys with `lamports` through the live venue: the curve, or the pool after graduation. */
-async function buy(wallet: Keypair, lamports: bigint) {
-  await enroll(wallet);
+async function buy(wallet: Keypair, lamports: bigint, o: { noRow?: boolean } = {}) {
+  await enroll(wallet, o);
   const userToken = ata(mint, wallet.publicKey);
   let ix: TransactionInstruction;
   if (graduated) {
@@ -1028,6 +1097,17 @@ async function sellError(wallet: Keypair, tokens: bigint): Promise<Attempt> {
     return { ok: false, err: errText(e) };
   }
 }
+async function enrollError(
+  wallet: Keypair,
+  o: { noRow?: boolean; noOwnerToken?: boolean; by?: Keypair } = {}
+): Promise<Attempt> {
+  try {
+    await enroll(wallet, o);
+    return { ok: true, err: "" };
+  } catch (e: any) {
+    return { ok: false, err: errText(e) };
+  }
+}
 async function transferError(from: Keypair, to: Keypair, tokens: bigint): Promise<Attempt> {
   try {
     await transfer(from, to, tokens);
@@ -1168,7 +1248,7 @@ async function creatorProceedsFromBagwork(): Promise<bigint> {
  * then asserts the OUTCOME against the program's own valuation, so an
  * approximation that drifts too far fails as a binding rather than as a spec.
  */
-async function buyWorth(wallet: Keypair, targetLamports: bigint) {
+async function buyWorth(wallet: Keypair, targetLamports: bigint, o: { noRow?: boolean } = {}) {
   if (!whaleSeeded) {
     whaleSeeded = true;
     await buy(WHALE, WHALE_BUY);
@@ -1203,11 +1283,28 @@ async function buyWorth(wallet: Keypair, targetLamports: bigint) {
     if (worthAfter(mid) < targetLamports) lo = mid;
     else hi = mid;
   }
-  await buy(wallet, hi);
+  await buy(wallet, hi, o);
+}
+/**
+ * Top the named actors up before a spec spends.
+ *
+ * ⚠️ A SPEC AT THE END OF THIS FILE CANNOT ASSUME THE OPENING BUDGET, AND THIS
+ * IS MEASURED RATHER THAN REASONED. `fixture` airdrops each actor ONCE; the
+ * file then deploys a fresh launch per spec, and every launch that needs a
+ * priced bag re-seeds the whale (`buyWorth`) and spends tens of SOL on the
+ * wallet being funded, none of it refunded — the lamports sit in a curve the
+ * next spec abandons. Added after both enrolment specs below failed on
+ * `Transfer: insufficient lamports 37.5 SOL, need 39.8 SOL` while funding a
+ * 1.2-floor bag, which is a fixture budget and not anything they assert; with
+ * the top-up they pass. The creation specs already airdrop their own fresh
+ * creators for the same kind of reason.
+ */
+async function topUp(...wallets: Keypair[]) {
+  for (const w of wallets) await airdrop(w.publicKey, 200);
 }
 /** Fund `wallet` to about `targetLamports` and PROVE it landed at or above the program's floor. */
-async function fundAbove(wallet: Keypair, targetLamports: bigint) {
-  await buyWorth(wallet, targetLamports);
+async function fundAbove(wallet: Keypair, targetLamports: bigint, o: { noRow?: boolean } = {}) {
+  await buyWorth(wallet, targetLamports, o);
   const floor = await floorOf(wallet);
   const worth = await holdings(wallet);
   assert.isTrue(worth >= floor, `binding: expected holdings at or above the floor (worth ${worth}, floor ${floor})`);
@@ -2681,6 +2778,104 @@ describe("Bagwork on Solana — BAGWORK_CONTRACT_SPEC.md, mirrored by name", () 
         `${name}.mint must be REQUIRED: an optional slot is a fact a caller can decline to supply`
       );
     }
+  });
+
+  /* ═══════════════════════════════════════════════════════════════════════════
+     §4.1 WHOSE ROW IT IS — the window base is a ledger row, and only the wallet
+     may open one
+
+     ⚠️ THESE TWO SPECS EXIST BECAUSE THE DEFECT THEY PIN WAS REAL AND SHIPPED
+     IN THIS CRATE, AND BECAUSE §4.1 SAYS SOMETHING THE PROGRAM CAN ONLY MEAN
+     IF THE ROW IS HONEST. The spec's base is "the wallet's balance at the
+     moment the window opens"; the program's base is `HolderState.tracked_balance`
+     at that moment. Those are the same number only while the row agrees with the
+     chain — and `enroll` used to take `owner: UncheckedAccount` under the comment
+     "Anyone may enroll any wallet", with an OPTIONAL token account. So a stranger
+     could write a row tracking zero for a wallet that already held tokens, and
+     20% of zero is zero: the victim's next movement out, of any size, hit the
+     wall and refused with `FloorEmptyBag` — for the price of the rent, for the
+     life of the mint, with no instruction anywhere that re-read the chain.
+
+     The first spec pins the gate (nobody else's row) and that the wallet it was
+     aimed at is unharmed. The second pins the repair, because the wallet can
+     still reach that state ON ITS OWN and `FloorEmptyBag`'s message now promises
+     a way back by name.
+     ═══════════════════════════════════════════════════════════════════════════ */
+
+  it("test_enroll_aStrangerCannotOpenARowOnAFundedWallet_andTheWalletItWouldHaveWalledSellsItsTwentyPercent", async () => {
+    await topUp(WHALE, VICTIM, STRANGER);
+    await deploy(MAX_TAX_BPS);
+    // A funded wallet with NO ledger row — the attack's precondition, and a
+    // state the chain reaches on its own: the hook requires an enrolled SOURCE,
+    // never an enrolled destination, so a wallet can buy before it ever enrols.
+    await fundAbove(VICTIM, floors(12n), { noRow: true });
+    const holder = holderPda(mint, VICTIM.publicKey);
+    assert.isFalse(await exists(holder), "precondition: the victim holds tokens and has no row");
+    const bag = await bal(mint, VICTIM.publicKey);
+    assert.isTrue(bag > BPS, "precondition: a bag big enough for 20% to be a real number");
+
+    // ── THE GRIEF, ATTEMPTED FOR REAL ──
+    // STRANGER pays the rent and signs, names VICTIM as the owner, and omits
+    // VICTIM's token account — the three things that used to be allowed
+    // together. The transaction carries no signature for VICTIM, because VICTIM
+    // never agreed to anything, and that is exactly what `Enroll.owner: Signer`
+    // now requires.
+    const grief = await enrollError(VICTIM, { noOwnerToken: true, by: STRANGER });
+    assert.isFalse(grief.ok, "a stranger must not be able to open a row on another wallet");
+    assert.match(
+      grief.err,
+      /signature verification|missing signature|Signature verification failed/i,
+      `expected the runtime to refuse an unsigned owner, got: ${grief.err.slice(0, 800)}`
+    );
+    // AND IT WROTE NOTHING. A refused transaction persists no state, so there is
+    // no row at all — not a row tracking zero, which is the whole difference.
+    assert.isFalse(await exists(holder), "the refused grief left no row behind");
+
+    // ── AND THE WALLET IT WAS AIMED AT IS UNHARMED ──
+    // VICTIM enrols itself, with its own token account, and takes the whole 20%
+    // its real bag entitles it to. Under the old shape this sale refused at one
+    // unit with `FloorEmptyBag`.
+    await enroll(VICTIM);
+    const row = await bwAccount.holderState.fetch(holder);
+    assert.equal(big(row.trackedBalance), bag, "its own enrolment tracks the bag it actually holds");
+    const refusal = await sellError(VICTIM, pct(bag, HARD_WALL_BPS));
+    assert.isTrue(refusal.ok, `the griefed wallet must sell its 20%: ${refusal.err.slice(0, 800)}`);
+    assert.isFalse(await trySell(VICTIM, 1n), "and the wall is still a wall one unit past it");
+  });
+
+  it("test_enroll_aWalletThatDesyncsItsOwnRowIsWalledByItsOwnName_andResyncIsTheWayBack", async () => {
+    await topUp(WHALE, CAROL);
+    await deploy(MAX_TAX_BPS);
+    await fundAbove(CAROL, floors(12n), { noRow: true });
+    const bag = await bal(mint, CAROL.publicKey);
+
+    // THE ONE REMAINING WAY IN, AND IT IS THE WALLET'S OWN: enrol while already
+    // holding, without passing the token account. `owner_token` is an `Option`
+    // and `.unwrap_or(0)` is what it means — which is right for a wallet holding
+    // nothing yet, and a desynced row for this one.
+    await enroll(CAROL, { noOwnerToken: true });
+    const holder = holderPda(mint, CAROL.publicKey);
+    assert.equal(
+      big((await bwAccount.holderState.fetch(holder)).trackedBalance), 0n,
+      "the row tracks zero while the wallet holds a bag above the floor"
+    );
+
+    // ── WALLED AT ONE UNIT, AND BY ITS OWN NAME ──
+    // Not `HardWall`: the row says there is no bag, and `HardWall`'s message
+    // ("while the bag is worth 10 SOL or more") would be false about it.
+    const walled = await sellError(CAROL, 1n);
+    assert.isFalse(walled.ok, "a row tracking zero is over 20% of zero at one unit");
+    assert.match(walled.err, /FloorEmptyBag/, `expected FloorEmptyBag, got: ${walled.err.slice(0, 800)}`);
+    assert.notMatch(walled.err, /HardWall/, "and it must not borrow the 10 SOL message");
+
+    // ── THE WAY BACK, WHICH THE MESSAGE NAMES ──
+    await resync(CAROL);
+    assert.equal(
+      big((await bwAccount.holderState.fetch(holder)).trackedBalance), bag,
+      "resync puts the row on the balance the token account shows"
+    );
+    assert.isTrue(await trySell(CAROL, pct(bag, HARD_WALL_BPS)), "and the window opens on the real bag");
+    assert.isFalse(await trySell(CAROL, 1n), "with the wall where §4.2 puts it, not removed");
   });
 
   /* §3 The reward asset is the launch token */

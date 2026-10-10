@@ -35,8 +35,10 @@ invariant in §5 — beside `test/evm/SigmaBagworkFalsification.t.sol`. Nothing 
 deployed on EVM. On Solana the rules are `programs/sigma-bagwork`, the Token-2022
 transfer hook on a mint that also carries Sigma's transfer-fee config (§7),
 reached through `sigma-launchpad::create_launch_bagwork`; the thirty-eight are
-mirrored by name in `tests/bagwork.ts` (forty-six cases there: the thirty-eight
-plus the floor-naming, no-floor and creation-refusal specs this revision added),
+mirrored by name in `tests/bagwork.ts` (forty-nine cases there: the thirty-eight
+plus the floor-naming, no-floor and creation-refusal specs, and the two
+enrolment specs of §4.1.1 — see §5 for the count, which this figure had drifted
+from),
 with the clock-bound ones marked PENDING and pinned instead in the program's own
 Rust unit tests, because the local validator cannot move its clock.
 
@@ -578,6 +580,72 @@ opens a new window with a fresh base.
 > re-anchors the clock, cap hit or not, sale or transfer … keep I34 pinning
 > the wider reading."
 
+### 4.1.1 Whose row the base is read from (Solana only)
+
+**Added 2026-10-10, and it closes a defect rather than recording a decision.**
+"The wallet's balance at the moment the window opens" is one number on EVM and
+two on Solana, and the second one is where the rule can be made to lie.
+
+`SigmaBagworkToken` reads `balanceOf(from)` inside `_update` and hands it
+straight to `_throttle` as `balanceBefore`: the base is the chain's own figure,
+always, and there is nothing to desync. **The EVM half has no equivalent of what
+follows and needs no port** — the same reason `SigmaGoldToken` states for having
+no `enroll` at all.
+
+`sigma_bagwork` cannot read a Token-2022 balance it was not handed, so it keeps
+one: `HolderState.tracked_balance`, written at `enroll` and moved thereafter only
+by the movements the hook sees. The base is that figure. So the spec's sentence
+holds **only while the row agrees with the chain**, and the program's job is to
+make sure it does.
+
+It did not. `enroll` took the enrolled wallet as an unchecked account — "anyone
+may enroll any wallet" — with the wallet's token account as an *optional*
+argument, so **a third party could open a row tracking zero for a wallet that
+already held tokens**. Twenty percent of zero is zero, so the victim's next
+movement out, of any size, was over the wall; above the floor it refused
+(`FloorEmptyBag`) for the life of the mint, since the row was created
+non-idempotently and no instruction re-read the chain. Below the floor it was
+worse and quieter: the wall lifts there, so the outflow succeeded, cleared the
+5% line against a zero base, and **permanently disqualified the wallet** (§3, no
+path back) — a third party ending another wallet's reflections for the price of
+the rent.
+
+Two changes, and the first is the fix:
+
+1. **Only the wallet may open its own row.** `Enroll.owner` is a signer. This is
+   what sigma-paperhands ("never a third party, so nobody can open a row (and a
+   tax) on someone else") and sigma-gold ("the only identity that can be enrolled
+   by this signature") already did, and what this crate had diverged from while
+   gating its own `settle_claim` on the same signature. A sponsor may still pay
+   the rent — consent and rent are separate — but not enrol a wallet that did not
+   ask.
+2. **A row that is behind the chain can be put back.** `resync` re-reads the
+   wallet's token account and moves `tracked_balance` onto it, folding what was
+   earned at the old balance first so nothing is paid retroactively. It is the
+   wallet's own instruction, and it touches **neither the live window** (base,
+   running total, clock — writing any of them would hand a capped wallet a fresh
+   20%, which is why the row is also still created once and never re-enrolled)
+   **nor `disqualified`** (§3's line is permanent; a repair that cleared it would
+   be the path back §3 says does not exist). A resync therefore shows up in the
+   **next** window and nowhere else, which is exactly what §4.1 says a base is.
+
+A wallet can still desync its own row — enrolling while already holding, without
+passing the token account, or holding in two token accounts and enrolling against
+one — and that is now a choice with a stated way back rather than a condition
+somebody else can impose. `FloorEmptyBag`'s message names `resync`; before this
+revision it claimed to say "how to fix it" and no fix existed.
+
+> Pinned by `test_enroll_aStrangerCannotOpenARowOnAFundedWallet_andTheWalletItWouldHaveWalledSellsItsTwentyPercent`
+> and `test_enroll_aWalletThatDesyncsItsOwnRowIsWalledByItsOwnName_andResyncIsTheWayBack`
+> in `tests/bagwork.ts`, and in-crate by
+> `the_griefed_row_a_stranger_could_open_is_repaired_by_resync`,
+> `a_zero_base_row_below_the_floor_is_not_walled_but_is_disqualified_by_its_first_outflow`,
+> `resync_leaves_the_live_window_alone_so_it_is_never_a_fresh_twenty_percent`,
+> `resync_folds_at_the_old_balance_and_accrues_on_the_new_one` and
+> `resync_does_not_readmit_a_disqualified_row_to_the_eligible_supply`. Not a row
+> in §5's table: that table is the thirty-eight **both chains** bind, and this
+> property exists on one of them.
+
 ### 4.2 Gate 1 — the HARD WALL, 20%
 
 Cumulative outflows in the window may not exceed **20% of the base**. An
@@ -1115,10 +1183,22 @@ own transfer hook on the mint (decided 2026-09-30, §7).
 
 **The count is still thirty-eight; what grew is the binding around it**
 (2026-10-05). `test/evm/BagworkSpec.t.sol` carries thirty-eight `test_`
-functions, one per row. `tests/bagwork.ts` carries **forty-six** cases: the
-thirty-eight by name, plus the floor-naming and no-floor specs (§4.6) and the
-four creation-refusal specs (§4.6.1). Six of the thirty-eight are marked
-**PENDING** there and pinned instead in `programs/sigma-bagwork`'s Rust unit
+functions, one per row. `tests/bagwork.ts` carries **forty-nine** cases: the
+thirty-eight by name, plus the **nine** floor and creation-refusal specs (§4.6
+and §4.6.1) and the two enrolment specs (§4.1.1 — Solana-only, because the EVM
+base is `balanceOf` and has no row to desync).
+
+> ⚠️ **The figure read "forty-six" and the breakdown named "four
+> creation-refusal specs", and both were one short (corrected 2026-10-10).**
+> There are five `test_creation_*` specs: the fifth —
+> `test_creation_theLayer2TradeGateHasNoReachableState_soTheWholeTrapIsClosedAtLayer1`
+> — arrived with the quote-trap closure and the count did not move with it, so
+> the file carried **forty-seven** cases before this revision rather than
+> forty-six. Counted off the file, not off this paragraph's own history — and
+> the same stale figure stood in the status block at the top of this document,
+> which is the argument for having stated it once. Both now read forty-nine.
+
+Six of the thirty-eight are marked **PENDING** there and pinned instead in `programs/sigma-bagwork`'s Rust unit
 tests — I11, I24 and I32–I34, plus the rollover half of I2 and the next-window
 half of I14 — because the local validator cannot move its clock. That is a
 stated limitation of the venue, not a gap in the pinning: every clock rule has a

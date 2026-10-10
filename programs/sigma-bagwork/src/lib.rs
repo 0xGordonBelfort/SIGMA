@@ -237,13 +237,30 @@ pub mod sigma_bagwork {
     // reserves. The floor is ONE compiled constant now (`FLOOR_SOL`), applying
     // to native-SOL quotes and to nothing else, so there is no registry to
     // initialize, no authority to hold, no mint to recognise by name, and no
-    // admin instruction on the floor's path at all. Deleting them is a WIRE
-    // CHANGE, which is permitted: sigma_bagwork has never been deployed.
+    // admin instruction on the floor's path at all.
+    //
+    // ⚠️ DELETING THEM IS A WIRE CHANGE, AND THE SENTENCE THAT PERMITTED IT HAS
+    // BEEN CORRECTED. It read "which is permitted: sigma_bagwork has never been
+    // deployed", and that was true when written and is not now: this program
+    // was first deployed to devnet 2026-10-05 and its programdata extended
+    // 2026-10-06 (scripts/verify-deployed-idl-parity.ts's PROGRAMDATA table).
+    // What actually permits a wire change here is NARROWER and still holds:
+    // sigma_bagwork is CAPACITY-CHECKED ONLY, outside §A/§B wire parity — it is
+    // absent from that gate's PROGRAMS list and from the §C fingerprint
+    // lockfile, has no baseline IDL at DEPLOYED_COMMIT and never can (it did not
+    // exist at 8d86e23b) — and it is upgradeable, with nothing on mainnet. So a
+    // wire change costs a redeploy and the callers, not a migration. `resync`
+    // below and `Enroll.owner`'s signer bit are the second such change, taken on
+    // that reading rather than on this comment's old one.
 
-    /// Create a wallet's row. Anyone may pay it for any wallet; it grants
-    /// nothing but a ledger entry. Enrolling with the wallet's token account
-    /// counts its balance into the eligible supply from now on — never
-    /// retroactively: `acc_paid` starts at the current index.
+    /// Create a wallet's row. THE WALLET SIGNS; a sponsor may pay the rent.
+    /// Enrolling with the wallet's token account counts its balance into the
+    /// eligible supply from now on — never retroactively: `acc_paid` starts at
+    /// the current index. Enrolling WITHOUT it starts the row at zero, which is
+    /// right for a wallet that holds nothing yet (its first inbound transfer
+    /// tracks) and is a desynced row for a wallet that already holds — the
+    /// wallet's own choice to make now that nobody else can make it, and
+    /// `resync` is the way back from it.
     pub fn enroll(ctx: Context<Enroll>) -> Result<()> {
         let owner = ctx.accounts.owner.key();
         let c = &mut ctx.accounts.config;
@@ -262,6 +279,26 @@ pub mod sigma_bagwork {
         h.bump = ctx.bumps.holder;
         c.eligible_supply = c.eligible_supply.checked_add(balance).ok_or(BagworkError::MathOverflow)?;
         Ok(())
+    }
+
+    /// Re-read the wallet's token account and make its row agree with the
+    /// chain. The wallet's own instruction — nobody else's — and the answer to
+    /// `FloorEmptyBag`: a row that tracks less than the wallet holds measures
+    /// the window against the smaller figure, and this is what moves it back.
+    ///
+    /// Earned reflections are folded at the OLD balance before the new one
+    /// lands, so a resync pays nothing retroactively and costs nothing already
+    /// earned. The window and the soft line are untouched — see `resync_core`
+    /// for why both would be unsound here.
+    pub fn resync(ctx: Context<Resync>) -> Result<()> {
+        let owner = ctx.accounts.owner.key();
+        let c = &mut ctx.accounts.config;
+        // A venue account cannot hold a row (`enroll` refuses one), so this can
+        // only fire if a wallet with a row were later named a counterparty.
+        // Refusing is the strict direction: the venue's reserves are not a bag.
+        require!(!is_counterparty(c, &owner), BagworkError::CounterpartyCannotEnroll);
+        let balance = ctx.accounts.owner_token.amount;
+        resync_core(c, &mut ctx.accounts.holder, balance)
     }
 
     /// THE HOOK. Token-2022 invokes this after moving the tokens and withholding
@@ -500,6 +537,59 @@ fn checkpoint(c: &BagworkConfig, h: &mut HolderState) {
         h.pending = h.pending.saturating_add(earned as u64);
     }
     h.acc_paid = acc;
+}
+
+/// MAKE A ROW AGREE WITH THE CHAIN — the whole of `resync`, with the balance
+/// already read off the wallet's own token account, so every branch is
+/// falsifiable in-crate without a validator.
+///
+/// ⚠️ WHY A REPAIR EXISTS AT ALL. `tracked_balance` was written once, by
+/// `enroll`, and thereafter moved only by the movements the hook saw. There was
+/// no path that re-read the chain and no `close =` on the row, so a row that
+/// started out disagreeing with the wallet's real balance disagreed with it for
+/// the life of the mint — and `FloorEmptyBag`'s message claimed to say "how to
+/// fix it" when no fix existed. This is that fix. It cannot be needed by
+/// anybody else's row any more (`Enroll.owner` is a `Signer`), but a wallet can
+/// still desync its OWN: enrolling while holding tokens in a token account it
+/// does not pass, `owner_token` being optional, is one way, and holding in two
+/// accounts and enrolling against one of them is the other.
+///
+/// ⚠️ WHAT IT DOES NOT TOUCH, WHICH IS THE WHOLE OF ITS SAFETY.
+///   • THE WINDOW — `window_base`, `window_outflow`, `last_outflow_at`. Writing
+///     any of them here would make this a throttle reset: zeroing
+///     `last_outflow_at` alone re-opens the 24 h window on the next outflow
+///     (`throttle_core`'s first branch), which is a fresh 20% on demand. The
+///     base belongs to the window that is live, not to the row's balance, and
+///     §4.1's base is "the wallet's balance at the moment the window opens" —
+///     so a resync inside a live window is correctly ignored by it and is read
+///     by the NEXT window, which is also why the row stays `init` and there is
+///     no `init_if_needed` re-enrolment path.
+///   • `disqualified`. The soft line is permanent, per wallet, with no path
+///     back (§3), so a repair that cleared it would be an escape from it.
+///
+/// ⚠️ AND IT CANNOT INFLATE A BASE. The new balance is one token account's
+/// `amount`, which is at most everything the wallet holds, so a row can only
+/// ever be moved to a figure the chain already shows. Under-counting (a wallet
+/// resyncing against the smaller of two accounts) is the strict direction on
+/// both gates and the stingy one on reflections; over-counting is unreachable.
+fn resync_core(c: &mut BagworkConfig, h: &mut HolderState, balance: u64) -> Result<()> {
+    // Everything earned AT THE OLD BALANCE is folded first, at the index as it
+    // stands — so the new balance earns from here on and never retroactively,
+    // which is the rule `enroll` already states for a row's birth.
+    checkpoint(c, h);
+    let before = h.tracked_balance;
+    h.tracked_balance = balance;
+    // A disqualified row's balance is NOT in the eligible supply — `throttle_core`
+    // took it out when the line was struck — so there is nothing here to adjust,
+    // and adding the new balance in would quietly re-admit the wallet to the pool.
+    if !h.disqualified {
+        c.eligible_supply = c
+            .eligible_supply
+            .saturating_sub(before)
+            .checked_add(balance)
+            .ok_or(BagworkError::MathOverflow)?;
+    }
+    Ok(())
 }
 
 /// Both gates on the window's running total (§4.1–§4.3). `wall_applies` is
@@ -1164,8 +1254,37 @@ pub struct Initialize<'info> {
 pub struct Enroll<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
-    /// CHECK: the wallet being enrolled. Anyone may enroll any wallet.
-    pub owner: UncheckedAccount<'info>,
+    /// ⚠️ THE WALLET'S OWN SIGNATURE, AND IT CLOSES A THIRD-PARTY GRIEF.
+    /// This was `UncheckedAccount` under the comment "Anyone may enroll any
+    /// wallet", and that permissionlessness was not free the way the enroll
+    /// docblock claimed ("it grants nothing but a ledger entry"). It granted a
+    /// row, and a row is the only thing the throttle measures: `owner_token`
+    /// below is an `Option`, so a STRANGER could enroll a wallet that already
+    /// held tokens, omit the token account, and write `tracked_balance = 0` for
+    /// it. `throttle_core` takes the window base from that row, 20% of zero is
+    /// zero, and the victim's FIRST movement out — any size, one unit — hit the
+    /// wall and refused with `FloorEmptyBag`. Permanently: the row is `init`
+    /// below, so it could not be re-enrolled, and nothing moved
+    /// `tracked_balance` but the movements the hook saw. Cost to the attacker:
+    /// the rent. `resync` is the repair, and this signature is why nobody else
+    /// can need it.
+    ///
+    /// ⚠️ AND IT IS THE SHAPE THE OTHER TWO PROGRAMS ALREADY HAD, which is what
+    /// makes this an un-ported divergence rather than a design: sigma-gold's
+    /// `Enroll.wallet` is a `Signer` ("the only identity that can be enrolled by
+    /// this signature, so nobody opens a row on someone else") and
+    /// sigma-paperhands' constrains `wallet.key() == payer.key()` ("never a
+    /// third party, so nobody can open a row (and a tax) on someone else"). This
+    /// crate's own `settle_claim` already requires `owner: Signer` — the claim
+    /// was gated and the row that governs the claim was not.
+    ///
+    /// ⚠️ `payer` STAYS A SEPARATE SIGNER, DELIBERATELY. Consent and rent are
+    /// two different things: gating the rent as well (gold's and paperhands'
+    /// shape, where payer IS the wallet) would make a sponsored enrollment
+    /// impossible, and Sigma sponsors costs when the margin allows. A sponsor
+    /// may still pay; what it may no longer do is enroll a wallet that did not
+    /// ask. Pass the same key twice — every caller in this repo already does.
+    pub owner: Signer<'info>,
     #[account(address = config.mint)]
     pub mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(mut, seeds = [BAGWORK_SEED, mint.key().as_ref()], bump = config.bump)]
@@ -1183,6 +1302,33 @@ pub struct Enroll<'info> {
     #[account(token::mint = mint, token::authority = owner)]
     pub owner_token: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
     pub system_program: Program<'info, System>,
+}
+
+/// `enroll`'s accounts minus the rent and plus a REQUIRED token account: the
+/// row already exists, so there is nothing to pay for and nothing to derive —
+/// only a balance to read. `owner` signs, like `settle_claim`'s: a resync moves
+/// the figure both gates are measured against, and which of its token accounts
+/// a wallet is measured by is the wallet's own choice to make.
+#[derive(Accounts)]
+pub struct Resync<'info> {
+    pub owner: Signer<'info>,
+    #[account(address = config.mint)]
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(mut, seeds = [BAGWORK_SEED, mint.key().as_ref()], bump = config.bump)]
+    pub config: Box<Account<'info, BagworkConfig>>,
+    #[account(
+        mut,
+        seeds = [HOLDER_SEED, mint.key().as_ref(), owner.key().as_ref()],
+        bump = holder.bump,
+        has_one = owner,
+    )]
+    pub holder: Box<Account<'info, HolderState>>,
+    /// ⚠️ REQUIRED, UNLIKE `enroll`'S. Reading it IS the instruction: an
+    /// optional account here would re-create exactly the defect this repairs,
+    /// one instruction further on — `.unwrap_or(0)` would let a wallet move its
+    /// own row to zero.
+    #[account(token::mint = mint, token::authority = owner)]
+    pub owner_token: Box<InterfaceAccount<'info, TokenAccount>>,
 }
 
 /// Execute's account list: the interface's five, then this program's eight
@@ -2268,11 +2414,20 @@ mod tests {
     /// more". For a row the program tracks at zero that message is simply false.
     ///
     /// The chain is NOT hypothetical, and every step is in this crate:
-    ///   1. `enroll` is permissionless — `payer: Signer`, `owner:
-    ///      UncheckedAccount`, "Anyone may enroll any wallet".
+    ///   1. `enroll` requires the enrolled wallet's own signature, so the row
+    ///      below is one the WALLET opened. ⚠️ STEP 1 USED TO READ "`enroll` is
+    ///      permissionless — `payer: Signer`, `owner: UncheckedAccount`, 'Anyone
+    ///      may enroll any wallet'", and step 2 "by anyone, for the price of the
+    ///      rent". It was true: this row could be opened on a FUNDED STRANGER'S
+    ///      WALLET, and the refusal below was then that wallet's permanent
+    ///      condition. `owner` is a `Signer` now, which is the only reason this
+    ///      is a wallet's own doing; the way back is pinned by
+    ///      `the_griefed_row_a_stranger_could_open_is_repaired_by_resync`.
+    ///      Nothing about the refusal itself changed, and nothing should: an
+    ///      empty tracked row still refuses by its own name.
     ///   2. Its `owner_token` is `Option<...>`, and omitting it takes the
     ///      balance from `.unwrap_or(0)`. A wallet that ALREADY HOLDS TOKENS is
-    ///      therefore tracked at 0 — by anyone, for the price of the rent.
+    ///      therefore tracked at 0.
     ///   3. On that wallet's first movement out `last_outflow_at == 0`, so
     ///      `throttle_core` sets `window_base = balance_before = 0`.
     ///   4. 20% of zero is zero, so ANY non-zero outflow is over the wall and
@@ -2328,6 +2483,157 @@ mod tests {
             format!("{:?}", floor_refusal(FloorStatus::Priced)).contains("10 SOL or more"),
             "HardWall still carries the 10 SOL claim — which is why EmptyBag must not borrow it"
         );
+    }
+
+    /// ⚠️ THE GRIEF, AND THE WAY BACK FROM IT — the arithmetic half of the
+    /// `Enroll.owner` signer gate. Until that gate landed a stranger could
+    /// enroll a FUNDED wallet without its token account and leave it with the
+    /// row this test starts from: `tracked_balance == 0` against a real bag of
+    /// `BASE`. The victim's whole position was then unsellable, one unit at a
+    /// time, with `FloorEmptyBag` — and it did not heal, because nothing in the
+    /// crate re-read the chain.
+    ///
+    /// Nobody can open that row for somebody else any more. This test pins the
+    /// OTHER half of the fix — that a row in that state is now REPAIRABLE, by
+    /// the wallet, with no loss and no appeal to anybody's authority — because a
+    /// wallet can still reach it on its own (enrolling against an empty account
+    /// while holding in another), and because `FloorEmptyBag`'s message now
+    /// promises exactly this and must not be able to lie about it again.
+    #[test]
+    fn the_griefed_row_a_stranger_could_open_is_repaired_by_resync() {
+        let (mut c, mut h) = (config(), holder(&config(), 0));
+        // The row a third party could write: zero tracked, while the wallet
+        // holds BASE on chain. `eligible_supply` never counted it either.
+        c.eligible_supply = 0;
+        let (c0, h0) = (c.clone(), h.clone());
+
+        // BEFORE: the wall binds on the FIRST unit out, at any bag size, and
+        // the refusal is the empty-row one — through the real `floor_decide`,
+        // with reserves present and the quote SOL at the right scale, so
+        // nothing about the FLOOR is broken here. It is the row.
+        let e = throttle_core(&mut c, &mut h, 1, T0, |b| {
+            let r = floor_decide(b, Some((SOL_QUOTE_RESERVES, TOKEN_RESERVES)), &NATIVE_QUOTE, SOL_DECIMALS)
+                .unwrap();
+            Ok((r.walled(), r.status))
+        })
+        .expect_err("the griefed row refuses every outflow");
+        assert!(format!("{:?}", e).contains("FloorEmptyBag"), "{:?}", e);
+        assert_eq!(h.window_base, 0, "the base came from the row, and the row said zero");
+        // `throttle_core` stamps the clock BEFORE it refuses, so the state it
+        // leaves behind is only ever seen by a caller that commits it — and an
+        // erroring instruction persists nothing. Restored here for the same
+        // reason `movement` restores: the victim walks up to the wall as often
+        // as it likes and changes nothing by doing so.
+        assert_eq!(h.last_outflow_at, T0, "stamped, and then discarded with the rest");
+        c = c0;
+        h = h0;
+
+        // THE REPAIR: the wallet passes the token account it actually holds in.
+        resync_core(&mut c, &mut h, BASE).unwrap();
+        assert_eq!(h.tracked_balance, BASE, "the row is on the real balance");
+        assert_eq!(c.eligible_supply, BASE, "and the bag joins the eligible supply it was never counted in");
+
+        // AFTER: the victim is not walled. The window opens on the REAL bag, so
+        // the full 20% goes through — and the wall is still a wall at 20% + 1,
+        // which is the proof the repair restored the rule rather than removing it.
+        assert!(out(&mut c, &mut h, pct(BASE, HARD_WALL_BPS), 0), "20% of the real bag goes through");
+        assert_eq!(h.window_base, BASE, "§4.1's base is the real balance, as the spec says it is");
+        assert!(!out(&mut c, &mut h, 1, 1), "and one unit past 20% still refuses");
+    }
+
+    /// ⚠️ THE SECOND OUTCOME OF A ZERO-BASE ROW, AND THE ONE NO REPAIR REACHES —
+    /// which is why `Enroll.owner`'s signature is the fix and `resync` is only
+    /// the way back from what a wallet does to itself.
+    ///
+    /// BELOW THE FLOOR THE WALL LIFTS (§4.6), so a zero-base row is not refused
+    /// at all: `throttle_core` runs on to the soft line, where any outflow is
+    /// more than 5% of zero, and the wallet is PERMANENTLY disqualified from
+    /// reflections (§3 — per wallet, no path back, not by time and not by a
+    /// rebuy). `resync` deliberately does not clear that flag, because clearing
+    /// it would be the path back §3 says does not exist. So while a third party
+    /// could open the row, a third party could end a sub-floor wallet's
+    /// reflections outright, with one transaction and no way to undo it.
+    #[test]
+    fn a_zero_base_row_below_the_floor_is_not_walled_but_is_disqualified_by_its_first_outflow() {
+        let (mut c, mut h) = (config(), holder(&config(), 0));
+        c.eligible_supply = 0;
+        // The floor lifts the wall: the outflow SUCCEEDS.
+        assert!(out_unwalled(&mut c, &mut h, 1, 0), "below the floor nothing is walled, zero base included");
+        assert!(h.disqualified, "but one unit is over 5% of a zero base, and the line is permanent");
+
+        // And the repair cannot undo it — only put the row back on the bag, so
+        // that the WALL measures the wallet honestly from here on.
+        resync_core(&mut c, &mut h, BASE).unwrap();
+        assert!(h.disqualified, "resync is not an escape from the soft line");
+        assert_eq!(c.eligible_supply, 0, "and the disqualified bag does not re-enter the pool");
+    }
+
+    /// A resync is NOT a window reset, and this is the test that would fail if
+    /// it ever became one. Zeroing `last_outflow_at` would hand a capped wallet
+    /// a fresh 20% on demand — the throttle's whole purpose, undone by a repair.
+    #[test]
+    fn resync_leaves_the_live_window_alone_so_it_is_never_a_fresh_twenty_percent() {
+        let (mut c, mut h) = (config(), holder(&config(), BASE));
+        assert!(out(&mut c, &mut h, pct(BASE, HARD_WALL_BPS), 0), "the window opens and takes its whole 20%");
+        let (base, outflow, anchored) = (h.window_base, h.window_outflow, h.last_outflow_at);
+        assert!(!out(&mut c, &mut h, 1, H), "capped: one more unit refuses");
+
+        // The wallet resyncs mid-window — truthfully: it holds 20% less now.
+        let held = h.tracked_balance;
+        resync_core(&mut c, &mut h, held).unwrap();
+        assert_eq!((h.window_base, h.window_outflow, h.last_outflow_at), (base, outflow, anchored),
+            "the window is untouched: base, running total and clock all stand");
+        assert!(!out(&mut c, &mut h, 1, H), "so the cap still binds after the resync");
+        // And the next window — 24 h after the last outflow — reads the row the
+        // resync left, which is the only place a resync is allowed to show up.
+        let standing = h.tracked_balance;
+        assert!(out(&mut c, &mut h, pct(standing, HARD_WALL_BPS), H + WINDOW_SECONDS),
+            "a fresh window takes 20% of the bag as it then stands");
+    }
+
+    /// Reflections are folded at the OLD balance first, so a resync pays
+    /// nothing retroactively — the same rule `enroll` states for a row's birth
+    /// (`acc_paid` starts at the current index). A resync that skipped the
+    /// checkpoint would pay the whole accrued index over the NEW balance, which
+    /// on a repair from zero is the difference between "nothing" and
+    /// "everything the pool ever earned".
+    #[test]
+    fn resync_folds_at_the_old_balance_and_accrues_on_the_new_one() {
+        let (mut c, mut h) = (config(), holder(&config(), BASE / 2));
+        c.eligible_supply = BASE / 2;
+        // One unit of index per tracked unit.
+        c.acc_per_share = ACC_PRECISION;
+        resync_core(&mut c, &mut h, BASE).unwrap();
+        assert_eq!(h.pending, BASE / 2, "folded at the OLD balance, not the new one");
+        assert_eq!(h.acc_paid, c.acc_per_share, "and the row is stamped at the index it was paid to");
+        assert_eq!(c.eligible_supply, BASE, "the supply moves by the delta, not by the new balance");
+
+        // The next unit of index accrues on the new balance.
+        c.acc_per_share += ACC_PRECISION;
+        checkpoint(&c, &mut h);
+        assert_eq!(h.pending, BASE / 2 + BASE, "from here on the new balance is what earns");
+    }
+
+    /// A disqualified row can still be resynced — it must be, because the hard
+    /// wall binds a disqualified wallet too (§4.3) and the wall needs a truthful
+    /// base — but it does NOT come back into the eligible supply. The soft line
+    /// is permanent with no path back (§3), and a repair that re-admitted the
+    /// bag would be that path.
+    #[test]
+    fn resync_does_not_readmit_a_disqualified_row_to_the_eligible_supply() {
+        let (mut c, mut h) = (config(), holder(&config(), BASE));
+        // Over the line: the bag leaves eligibility, the sale goes through.
+        assert!(out(&mut c, &mut h, pct(BASE, SOFT_LINE_BPS) + 1, 0));
+        assert!(h.disqualified);
+        let supply = c.eligible_supply;
+
+        resync_core(&mut c, &mut h, BASE).unwrap();
+        assert_eq!(h.tracked_balance, BASE, "the row tracks the real bag, for the wall's sake");
+        assert_eq!(c.eligible_supply, supply, "and the disqualified bag stays out of the pool");
+        assert_eq!(h.pending, 0, "a disqualified row earns nothing new, so nothing folded");
+        // The wall still measures it, on the resynced base, in the next window.
+        assert!(out(&mut c, &mut h, pct(BASE, HARD_WALL_BPS), WINDOW_SECONDS));
+        assert!(!out(&mut c, &mut h, 1, WINDOW_SECONDS), "disqualified is not unwalled");
     }
 
     /// ⚠️ AN ABSENT QUOTE DESCRIPTOR GRANTS THE 10 SOL FLOOR, AND THE DECIMALS
