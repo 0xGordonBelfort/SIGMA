@@ -1483,6 +1483,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sigma-nft-royalty"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+]
+
+[[package]]
 name = "sigma-paperhands"
 version = "0.1.0"
 dependencies = [
