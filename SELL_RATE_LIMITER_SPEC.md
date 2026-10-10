@@ -115,9 +115,13 @@ test that passed.
 >      `src/components/launchpad/ChainPill.tsx`
 >    - **Docs** — `docs/TOKEN_CONTRACTS_SPEC.md`, `BAGWORK_CONTRACT_SPEC.md`
 >
->    A further **three exist nowhere at all** — they are what this spec asks to
->    be built: `contracts/evm/Sigma404Limiter.sol`,
->    `test/evm/Sigma404Limiter.t.sol`, `tests/sigma-404-limiter.ts`.
+>    **Three more are roadmap, not broken links.**
+>    `contracts/evm/Sigma404Limiter.sol`, `test/evm/Sigma404Limiter.t.sol` and
+>    `tests/sigma-404-limiter.ts` exist nowhere — not on `main`, not on this
+>    branch, not anywhere — because they are precisely what this document asks
+>    to be built: the limiter contract and its two suites, one per chain. They
+>    are forward references to §14's go-list, and a reader who checks them
+>    should find nothing. Do not read them as citations that failed to resolve.
 >
 >    **Which conclusions this reaches.** §3.3's enrollment argument, §10.4's
 >    gate table, §16.1's royalty bound, §17.5's Bagwork collision and §18.3's
