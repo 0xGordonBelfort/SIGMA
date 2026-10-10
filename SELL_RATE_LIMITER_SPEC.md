@@ -14,10 +14,14 @@ test that passed.
 >    **13 commits before** it landed. §21.1 is written against that prior art;
 >    the rest of the document was written without it. **This outranks every open
 >    decision below.**
-> 2. **Nothing exists in code yet** — no swap, no NFT side on either chain, no
->    peg program, no limiter, no auction, and no royalty surface anywhere
->    (`royalt` and `2981` return zero hits across every `.rs` and `.sol`). §14 is
->    the go-list, in order.
+> 2. **Nothing of the 404 exists in code yet** — no swap, no NFT side on either
+>    chain, no peg program, no limiter, no auction, and no royalty surface in the
+>    contract layer (`royalt` and `2981`: zero hits across every `.rs` and
+>    `.sol`, both sides of the fork). §14 is the go-list, in order. **But the
+>    creator CLAIM surface does exist and is wired** — `DashboardPanels.tsx`
+>    carries Pull fees / Reclaim / Redeem LP on both chains — so the royalty work
+>    is a **ledger feeding an existing claim**, not a claim system (§19.6, which
+>    retracts an earlier claim to the contrary).
 > 3. **The design is settled; seven decisions remain, all implementation-stage:**
 >    **D16** (burn the upgrade authority, or state permanence as subject to it),
 >    **D17 / D17a** (the Robinhood revenue shift, and the fact that the 404's EVM
@@ -2352,9 +2356,17 @@ per 24 h (§4.8). At the default that is 0.5% and then a six-week exit on a
 
 ### 16.3 The repo's only existing royalty decision is zero — so this is the first
 
-There is **no royalty surface anywhere** in the contract layer today: `royalt`
-and `2981` return zero hits across `contracts/` and `programs/`, and the NFT
-side's recorded decision is **`sellerFeeBasisPoints: 0` — "creator royalty 0"**.
+There is **no royalty surface anywhere in the CONTRACT LAYER** today: `royalt`
+and `2981` return zero hits across `contracts/` and `programs/` — on **both
+sides of the fork** — and the NFT side's recorded decision is
+**`sellerFeeBasisPoints: 0` — "creator royalty 0"**. *(Scoped deliberately:
+since 2026-10-09 `origin/main` carries a royalty **vocabulary** in TypeScript —
+`royaltyPct` / `royaltyUsd`, a planned `royaltyMicroUsd` column, a
+`NO_ROYALTY_SOURCE` refusal, and `GAP_ROYALTY`, which prescribes a royalty
+"enforced on-chain at fill time rather than trusted at display time", this
+section's own thesis in the repo's voice. None of it collects anything, so the
+substance is confirmed; "no royalty code in the repo" would now be wrong as a
+flat statement, and is right only as scoped here.)*
 Two things follow, both worth saying out loud:
 
 1. **⚠️ RETRACTED (revision 5) — the royalty DOES fire on a marketplace sale.**
@@ -2866,32 +2878,56 @@ taken and given to House on EVERY trade, permanently, with nothing reverting
 and nothing logged"* (`:1045-1060`). **Nothing is pushed in an accruing
 royalty, so no recipient's balance can decide anything.**
 
-> **⚠️ BUT THE PREMISE NEEDS ONE CORRECTION, AND IT CHANGES THE SCOPE FROM
-> WIRING TO BUILDING.** *"The claim feature already exists"* is true of the
-> **pattern** and not of the **feature**:
+> **⚠️ RETRACTED 2026-10-10 — THE FOUNDER'S PREMISE WAS RIGHT AND THIS
+> PARAGRAPH'S CORRECTION OF IT WAS WRONG.** Revision 6 said *"'The claim feature
+> already exists' is true of the pattern and not of the feature"*, and asserted
+> **"There is no claim button and no claim action anywhere in the dashboard."**
+> **That is false, and it was false when it was written** — not stale from a
+> rebase. `src/components/dashboard/DashboardPanels.tsx` carries a wired,
+> signing pull-payment surface:
 >
-> - **There is no royalty code in the repo at all** — `royalt` and `2981`,
->   case-insensitive, return **zero hits across every `.rs` and `.sol`**. The one
->   recorded royalty decision is `sellerFeeBasisPoints: 0`.
-> - **The dashboard's creator-revenue surface is demo-gated and read-only.**
->   `CreatorRevenueSections.tsx:12` gates on `NEXT_PUBLIC_DEMO_MODE`, `:456-457`
->   renders `getCreatorRevenueDemo()`, and its Payouts section `:395-420` is a
->   **static table**. **There is no claim button and no claim action anywhere in
->   the dashboard.**
-> - **Creator trading fees are pushed, not claimed** — the launchpad's own rule:
->   *"during bonding the creator receives their share in real time; everything
->   else is held until graduation and released then"*
->   (`programs/sigma-launchpad/src/state.rs:141-147`). So "all creator fees are
->   claimable" is the intended end state, not the current one.
-> - Claim **instruction builders** exist for Gold (`src/lib/gold/encode.ts:277`)
->   and Marketing (`src/lib/marketing/client/claim.ts:276`), but **none for the
->   launchpad's `claim_reflections`** — zero hits across `src/`.
+> | | |
+> |---|---|
+> | `:1113` | **"Pull fees"** → `pull()` — *"moves the vault's accrued creator fee from the curve into the vault"*, disabled when `claimableWei === 0n` |
+> | `:1120` | **"Reclaim"** → `withdrawQuote(balance)`, creator-gated |
+> | `:943`, `:602` | the Solana **"Reclaim"** → `sigma.reclaimBigRed(mint)` |
+> | `:1077` | a Stat reading `claimableWei` as *"accrued, not yet pulled"* |
+> | `:1522` | `claimable[creator]` named *"for the creator to pull"* — the exact shape R24 requires |
 >
-> **So this is a fourth instance of a shape the repo already has four times, not
-> an extension of a live feature**: a royalty ledger, a claim instruction, a
-> client builder, and a dashboard action. The pattern is settled; the plumbing is
-> not. Worth saying because "just one more source feeding the existing one"
-> scopes as an afternoon and is not one.
+> **How the error was made, because it is a repeatable one.** The investigation
+> behind revision 6 read `CreatorRevenueSections.tsx` — which **is** demo-gated
+> and read-only, correctly — and generalised *"anywhere in the dashboard"* from
+> it, without opening `DashboardPanels.tsx`, the 2,294-line file where the
+> per-token panels actually live. The narrow finding was right; the quantifier
+> was not. **A claim about the absence of a thing is only as wide as the search
+> that looked for it**, and that is the lesson worth more than the fix.
+>
+> **What is actually true, and it is closer to the founder's sentence than to
+> the correction:**
+>
+> - **The claim mechanism exists and is wired** — accrue-then-pull, creator-gated,
+>   signing, on both chains (the EVM pull pair at
+>   `src/lib/evm/useEvmBigRed.ts:71`, `:103`, `:106`, exposed as wallet actions at
+>   `:295`, `:300`). What is missing is **a royalty ledger feeding it**, not a
+>   claim surface to feed.
+> - **So "one more source feeding the existing one" is right about the shape.**
+>   The work is the ledger, the accrual sites and one panel — not a claim system.
+> - Claim builders are also **more than two**: Gold (`src/lib/gold/encode.ts:277`),
+>   Marketing (`src/lib/marketing/client/claim.ts:276`), **and**
+>   `buildClaimPresaleInstruction` (`src/lib/solana/programs.ts:956`), plus
+>   `claimableLamports` (`gold/encode.ts:166`) and `encodeClaim`
+>   (`marketing/onchain/encode.ts:169`, `:397`). Still **none** for
+>   `claim_reflections` — that one holds.
+> - **Creator trading fees are pushed on Solana, pulled on EVM.** The launchpad
+>   rule (*"during bonding the creator receives their share in real time"*,
+>   `programs/sigma-launchpad/src/state.rs:141-147`) is the **Solana** rule; on
+>   Robinhood the creator fee accrues as `claimable[creator]` and is pulled.
+>   That asymmetry is why the blanket claim failed.
+>
+> **What survives of the original point:** a **royalty** ledger is still new
+> construction, and `royalt`/`2981` still return **zero hits across every `.rs`
+> and `.sol`** on both sides of the fork (§20.4). The pattern is settled, the
+> claim surface exists, and only the royalty plumbing is missing.
 
 **What to copy — decided, not suggested** (R24):
 
@@ -2962,6 +2998,14 @@ number" is how it would arrive.
 > gross-up — plain transfer only, since the 404's token carries no transfer fee.
 > Add per-asset `totalClaimable`; without it the royalty pot and the peg reserves
 > are indistinguishable."*
+
+**D35, which `origin/main` asks in the repo's own voice:** `GAP_NFT_FEE_MODEL`
+(`src/lib/marketplace/gaps.ts:321-338`) records that *"THERE IS NO PLATFORM FEE
+DEFINED FOR AN NFT SALE"*, that a rate must *"never [be] a constant in the
+marketplace code"*, and names the open question **"whether Big Red's creator-fee
+routing applies to an NFT sale as it does to a pool."** §§19.6–20.4 assume an
+answer and state none. It decides whether path 2's royalty rides Big Red's
+existing routing or gets its own.
 
 And the dashboard shows them as **two numbers**, the way §19.4 already requires
 for the escrow and inventory vaults: *"claimable: X tokens and Y ETH"*, never a
@@ -3099,7 +3143,9 @@ changes hands for real money."*
 
 **The enforcement problem, which is new construction in a third place:**
 
-- **There is no royalty surface anywhere in the contract layer** — `royalt` and
+- **There is no royalty surface anywhere in the contract layer** — on both sides
+  of the fork; see §16.3 for why this is scoped to `.rs`/`.sol` and what
+  `origin/main` added above it — `royalt` and
   `2981` return zero hits across `contracts/` and `programs/` — and the repo's
   one recorded royalty decision is **zero** (`sellerFeeBasisPoints: 0`).
 - **Sigma's own on-chain NFT market has no royalty logic**: `diamonds-settlement`
