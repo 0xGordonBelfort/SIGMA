@@ -22,7 +22,9 @@ test that passed.
 >    carries Pull fees / Reclaim / Redeem LP on both chains — so the royalty work
 >    is a **ledger feeding an existing claim**, not a claim system (§19.6, which
 >    retracts an earlier claim to the contrary).
-> 3. **The design is settled; seven decisions remain, all implementation-stage:**
+> 3. **The design is settled; the decisions that remain are all
+>    implementation-stage, and §13's table is the authority on which (a hard
+>    count here only goes stale — it said "seven" and listed six):**
 >    **D16** (burn the upgrade authority, or state permanence as subject to it),
 >    **D17 / D17a** (the Robinhood revenue shift, and the fact that the 404's EVM
 >    fee split is a **contract** change on two deployed contracts — so the client
