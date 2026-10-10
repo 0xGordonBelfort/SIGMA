@@ -562,6 +562,7 @@ name.
 | **R24** | **The royalty claim, four settled properties** (decided 2026-10-09, §§19.6–19.7). **(1) Two balances, never merged**: the launch token (redemptions, rolls) beside the quote asset (marketplace sales), each with **its own running total** and **its own claim action**, and **no path that converts between them** — a conversion is a price read, which §6 forbids. **(2) Per-asset `totalClaimable` is MANDATORY**, not optional: this contract holds the peg reserves, so without it the royalty pot and the backing are indistinguishable and `held − owed` is unknowable. **(3) `SigmaBagworkToken`'s counterparty gate, copied exactly** — a claim path must agree with its own view function. **(4) No gross-up: a plain transfer.** The 404's launch token carries no transfer fee, so there is nothing to compensate for and a gross-up would overpay the creator out of the peg reserve. |
 | **R25** | **The 1.3% is constant; only the LP leg's recipient moves.** 0.5 creator / 0.2 LP / 0.6 Sigma, always summing to 130 bps. **On a leg with no liquidity provider the 0.2 routes to Sigma, and it flips to the providers when they appear** (decided 2026-10-09, §15.5). The total never changes, and no leg is ever uncollected. |
 | **R26** | **The LP leg is split pro rata; the protocol's share is Sigma's REVENUE, never reinvested.** The 0.2 (R25) divides by liquidity share. **The protocol's share goes to Sigma as revenue** and **the pool stays exactly as seeded — no compounding, no reinvestment** (corrected 2026-10-09, superseding the compounding reading of the same day). Outside providers' shares are theirs and claimable as normal, so the leg "flips to them" **gradually and automatically** as outside liquidity grows — pro rata, with no threshold to detect. **Consequence: the pool never deepens by itself, so §21.4's thinness is permanent and D30 is reopened.** |
+| **R27** | **The pool fires when the mint is OVER, and "over" is a disjunction.** `publicMinted == 0.5 N` **or** `now >= MINT_DEADLINE`, whichever comes first; `MINT_DEADLINE` is a mandatory immutable creation-time constant and the firing call is **permissionless and authority-free** — nobody can accelerate, veto or skip it. The \$20,000 floor keeps its other two jobs (fail threshold, pool funding) but **is no longer the trigger**. The second arm is not a safety net: the floor is **40% of a mint-out**, so a 40–99% mint — the modal outcome — clears the floor and never completes, and without a deadline the pool would never fire at all (§21.4, D37, N61). A mint that stalls above the floor **fires rather than refunds**, which §21.4's escrow-ordering invariant already forces. |
 
 **The un-conflation, in one line:** a 20% outflow succeeds; a 20%-plus-one
 outflow reverts and moves nothing; a wallet with no row is never asked either
@@ -1996,6 +1997,7 @@ N24a, N25, N25a, N29, N30) are gone with their subject.
 | N45 | `initialize` refuses a collection size failing **either** clause of R19n, by name — `1e9 % N == 0` **and** `N % 10 == 0`, so no remainder is rounded, routed or stranded and 0.5 N / 0.3 N / 0.2 N are all whole NFT counts (**R19n, §21.2** — *not* §17.3's single-clause `vaultedBaseUnits % collectionSize`, which §21.2 replaced) | `test_initialize_refusesAnIndivisibleCollectionSize_byName` |
 | N46 | the release is creator-signed and date-gated: a non-creator reverts, a call before `earliestReleaseAt` reverts by its own name, and after it a release succeeds in as many tranches as asked **up to the creator's `0.3 N` lot and no further** — **and no authority anywhere can approve, veto or accelerate one** (R18, §17.2). ⚠️ Revision 4's wording was *"any amount up to the locked balance"*, which under the withdrawn 50% toggle meant the vault's whole holding; written that way the test would pin a handler with no cap and green-light draining the pool's backing (R19n, N59) | `test_release_isCreatorSigned_dateGated_andUnapproved` |
 | N59 | **the count floor is a scalar check, and it is the one thing standing between a creator and the pool's backing**: cumulative releases succeed to exactly `0.3 N` and the tranche that would take the inventory vault's NFT count below `0.2 N` **reverts by its own name** — asserted as a count against N, and the test must FAIL against a binding that checks a per-NFT label or the current vaulted balance instead (R18, R19n, §21.2) | `test_release_refusesBelowThePoolLockedFloor_byName` |
+| N61 | **the pool fires exactly once, on either arm, and nobody can steer it**: it fires when the public mint completes AND, on a mint left short, when `MINT_DEADLINE` passes — a second call reverts, a call before either arm reverts, and the firing instruction accepts **no authority** (the test must fail against a binding with an admin or creator trigger). Includes the stall case explicitly: a mint stopped between the floor and 100% fires at the deadline **with the escrowed floor** and refunds nothing (R27, §21.4) | `test_pool_firesOnceOnMintOutOrDeadline_permissionless` |
 | N60 | **a roll conserves the vault's count, so it can never be used to drain the floor**: after any number of rolls the vault's NFT count is unchanged and the remaining release allowance is unchanged — the test must fail against a binding that implements a roll as a release followed by a deposit, which dips below `0.2 N` mid-transaction (R19n, §21.2, §21.6) | `test_roll_conservesVaultCount_andReleaseAllowance` |
 | N47 | the dashboard's countdown and date derive from the **on-chain** `earliestReleaseAt`, not a database mirror — a drifted mirror must not enable a button the contract reverts (§19.3) | `test_dashboard_countdownDerivesFromChain_notTheMirror` |
 | N48 | the fee disclosure for a 404 launch on Robinhood reads the **404** tier — not `bonding_evm` (overstates the creator by 20 bps) and not the bare Solana constant (right only by coincidence) — and the four-term sum still equals 130 with the creator leg's net at 40 (§15.2) | `test_feeDisclosure_404OnRobinhood_readsThe404Tier` |
@@ -2099,6 +2101,7 @@ better outcome than an answer:
 | ~~**D7**~~ | **☑️ CLOSED (revision 2) — standalone, not in-token.** Row added revision 7; the closure was prose-only |
 | ~~**D8**~~ | **☑️ CLOSED (revision 2).** Row added revision 7; the closure was prose-only |
 | ~~**D26a**~~ | **☑️ CLOSED by §21.1 — the peg's denominator is the whole billion over the whole collection**, not the vaulted half. Row added revision 7; the closure was prose-only |
+| **D37** | **⚠️ NEW (revision 8) — how long is `MINT_DEADLINE`?** R27 makes the deadline mandatory because the \$20,000 floor is only 40% of a mint-out, so the 40–99% band — the ordinary outcome — would otherwise strand: floor cleared so no refund, mint incomplete so no pool. The length is the one free parameter and it trades two ways: too short and a slow-but-real mint gets a shallow pool against a partial float; too long and holders wait with a peg but no venue | **the founder picks**, and the repo's own precedent is **90 days** (`STALL_PERIOD_SECONDS`, `programs/sigma-launchpad/src/constants.rs:226`), chosen for the same hazard — *"a bucket whose only exit is a threshold most launches never cross is a permanent loss"* (`lib.rs:3275`). Recommended: **90 days**, for consistency with the stall period already shipped rather than a new number |
 | **D36** | **⚠️ NEW (revision 7) — does an auction settle in NFTs or in token supply, and must it route through the release path?** §18.4 offers *"the NFT, or the token supply — a creation-time choice per auction"*, but §21.1's split allocates no raw tokens to an auction and A7 makes the 1:1 public/vault mint mandatory with no toggle, so a token settlement has no source and cannot establish R19n at launch (the same failure §21.1 names refusing a market-funded vault under D14). §21.4 independently reads the auction as the NFT **mint** mechanism. Separately, §18's second auction is a path from the 0.3 N lot to circulation that is nowhere subordinated to R18's date gate or R19n's count cap — which is what makes §21.8's mechanism 1 a cap rather than a pace | **OPEN, and it BLOCKS D19** — D19's gap is conditional on exactly this subject, so answer D36 first: if the token subject is dead, D19 shrinks to the second auction's NFT lot and is a far smaller question. Recommended: NFT-only settlement, routed through the release path so it inherits the gate and the cap |
 | **D35** | **`GAP_NFT_FEE_MODEL`, the one question on this list that comes from the repo rather than from a founder message** (§20.1) — and it had **no row at all** until revision 7, an open decision missing from the list of open decisions, referenced once in prose | **OPEN.** Recorded here so the open set is actually enumerable; nothing in §14 is blocked on it |
 
@@ -3714,9 +3717,16 @@ product, not an afterthought"*). The existing machinery already matches the
 decision's shape: a pool is created and seeded by the venue itself
 (`seed_pool`, reached only by the launchpad's `migrate` CPI), and
 `p.graduated = true` is written in exactly one place, so **no creator action can
-create, seed or skip a pool.** The 404's difference is only *when*: this pool is
-seeded at launch from the auction's first 20 ETH rather than at a graduation
-threshold.
+create, seed or skip a pool.** The 404's difference is both *when* and *what the
+condition reads*: the pool is seeded **when the public mint is over** (R27), out
+of the first **9 ETH / 180 SOL** of the raise, escrowed from the first mint
+onward. *(Corrected 2026-10-10 on both counts: this read "seeded at launch from
+the auction's first 20 ETH" — 20 ETH is a withdrawn figure, and "at launch" is
+precisely what the firing change moves. "Only *when*" was wrong too: the
+launchpad's graduation gates read money raised, never supply sold, so this is a
+new gate of a new kind.)* What carries over unchanged is the **shape** — the
+venue creates and seeds the pool, `graduated` is written in exactly one place,
+and the firing call is permissionless — not the condition.
 
 ### 21.4 The $20,000 floor — what it fixes, what it costs, and the one question it reopens
 
@@ -3726,9 +3736,68 @@ threshold.
 > everything refunds and the launch fails. The pool fires the moment the
 > threshold clears."* The 200 ETH and 20 ETH figures are both withdrawn.
 
-**One number, three jobs:** \$20,000 is the fail threshold, the pool's funding,
-and the trigger. Below it everything refunds; the moment it clears the pool
-fires; everything after goes to the creator's wallet per mint.
+**One number, TWO jobs — changed 2026-10-10.** \$20,000 is the fail threshold and
+the pool's funding. **It is no longer the trigger.** Below it everything refunds;
+everything above it goes to the creator's wallet per mint; and **the pool fires
+only when the public mint is over**, not when the floor clears. *Founder:* **"the
+pool goes live only after the mint completes in full. During the mint the pool
+doesn't exist — there's no market to buy and dump against, so the first buyers
+can't set a price that discourages everyone else from minting. The wall stays
+as-is; this is a sequencing change, not a rate change."**
+
+> ## ⚠️ R27 — THE FIRING PREDICATE, AND WHY "COMPLETES IN FULL" CANNOT BE THE
+> WHOLE OF IT
+>
+> **"The mint completes in full" is an event this document does not define.**
+> *"mint completes"*, *"mint completion"*, *"fully minted"*, *"sold out"*: zero
+> occurrences before this revision. Neither does the launchpad — `MarketStatus`
+> has two variants, `Active` and `Graduated`, and every graduation gate it has
+> reads **money** (`graduation_sol_threshold`, `fixed_raise_target`), never
+> supply sold or time elapsed. So this is a **new gate of a new kind**, not the
+> existing one moved.
+>
+> **And taken literally the change strands the ordinary launch.** §21.4's own
+> arithmetic two paragraphs down: a full mint-out raises \$50,000 at any
+> collection size, so **the floor is 40% of a mint-out**. A launch that sells
+> anywhere from 40% to 99% therefore *clears the floor* — so nothing refunds —
+> and *never completes* — so the pool never fires. That band is not an edge
+> case, it is the **modal outcome**: the launch would hold NFTs, tokens and a
+> working structural peg, with the seed escrowed for ever and no venue at all.
+> The repo names this hazard as a standing rule in its own voice:
+> *"a bucket whose only exit is a threshold most launches never cross is a
+> permanent loss"* (`programs/sigma-launchpad/src/lib.rs:3275`), which is why
+> `sweep_stalled_lp_reserve` and `STALL_PERIOD_SECONDS = 90 days` exist.
+>
+> **So the predicate is a disjunction, and the second arm is mandatory:**
+>
+> ```
+> the pool fires when   publicMinted == 0.5 N   OR   now >= MINT_DEADLINE
+> ```
+>
+> - **`MINT_DEADLINE` is a committed, immutable creation-time constant**, in the
+>   same family as `earliestReleaseAt`, the pool floor and the auction's sealed
+>   reserve — public at creation, no oracle, no authority able to move it. Its
+>   length is **D37**.
+> - **Firing is permissionless and authority-free**, on the house pattern §21.3
+>   already cites: `Migrate` has no authority (its only `Signer` is `payer`, and
+>   that grants nothing), and it fires on a state check alone. Nobody can
+>   accelerate, veto or skip it. `bounty-escrow` is the precedent for the
+>   mandatory deadline that makes a path permissionless — *"no bounty can
+>   strand: the deadline is mandatory"* — a shape §18.3 already copies for bids.
+> - **A mint that stalls above the floor FIRES; it does not refund.** This is
+>   forced, not chosen: §21.4's escrow-ordering invariant is that *"creator
+>   payments begin only once [the pool's share] is full — so the refund case can
+>   only arise before the pool is funded, when nothing has been paid out,
+>   otherwise a failed launch would have to claw back money the creator already
+>   holds."* Above the floor the creator has been paid, so refund is already
+>   excluded. The pool therefore fires with exactly the escrowed floor behind it,
+>   against whatever float actually sold.
+> - **The unsold remainder is not minted.** `N` was fixed at creation and R19n is
+>   a count identity over the NFTs that exist, so a short mint leaves a smaller
+>   collection, not a broken invariant — but the 1:1 public/vault mint means the
+>   vault's lot is smaller too, and **§21.1's 0.5/0.3/0.2 split is a split of
+>   what MINTED, not of `N` as configured.** That reading has to hold or R19n
+>   fails on every short mint; it is stated here because nothing said it before.
 
 > **The ordering invariant that makes the refund safe:** the pool's share fills
 > **first** and is escrowed; creator payments begin **only once it is full**. So
@@ -3783,8 +3852,9 @@ moves it **1.1%** — which is an artefact of the unit, not of the design, and i
 exactly why the dollar framing is the one to quote.
 
 **This is an accepted cost now rather than a contradiction** (the 200 ETH figure
-that made it one is withdrawn): the pool fires early and shallow, and §21.5's
-arbitrage is what has to defend the price. **D30** keeps its optional refinement:
+that made it one is withdrawn): the pool fires **late** and shallow (R27), and
+§21.5's arbitrage is what has to defend the price **from pool-open onward** —
+during the mint there is no pool, so there is no price to defend. **D30** keeps its optional refinement:
 hold \$20,000 as the floor and trigger, and send ~10% of the raise above it to
 the pool as well — a \$200,000 raise then gives a \$38,000 pool (5% at a \$938
 buy) and a \$1 M raise a \$118,000 pool (5% at \$2,914), with the creator still
@@ -3860,8 +3930,9 @@ quote side, so the founder's 5% test lands at **2.47% of the pool** either way:
 
 Both pools are the same size at the anchor — the "1 ETH vs 1 SOL" gap is a unit
 artefact, not a design difference. **The pool is thin by the founder's own
-measure and that is the accepted trade**: it fires at the floor rather than
-waiting for depth, and §21.5's arbitrage is what has to defend the price.
+measure and that is the accepted trade**: it fires **with** the floor rather than
+waiting for depth — and, since 2026-10-10, only once the mint is over (R27) —
+and §21.5's arbitrage is what has to defend the price from that point on.
 **D30** keeps the optional refinement — hold the floor as the trigger and send
 ~10% of the raise above it to the pool as well, which at a 22.5 ETH mint-out
 would roughly double the pool's depth while the creator still takes ~90% of
@@ -3958,8 +4029,10 @@ the peg" means) — so 20 ETH of quote is 20 ETH of depth, and 200 million token
 does not change it. **D30's optional scaling is therefore the squeeze
 fix too**, and the 200-million figure is what stops the token side from being
 *worse*, not what makes the pool deep. With the minimum at 20 ETH, the squeeze
-on the quote side is **accepted by design** — the pool fires early and shallow,
-and §21.5's arbitrage is what has to hold the price.
+on the quote side is **accepted by design** — the pool fires **late** and
+shallow (R27), and §21.5's arbitrage is what has to hold the price once it is
+live. *(§21.8's mechanism 2 therefore has a timing qualifier: the band exists
+from pool-open, not from the first mint.)*
 
 > **One thing the pool-locked NFTs give the product, which is worth naming
 > because it is not obvious:** the 0.2 N NFTs whose slices fund the pool stay in
