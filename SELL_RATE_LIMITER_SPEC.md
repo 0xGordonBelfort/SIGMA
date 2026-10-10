@@ -12,10 +12,9 @@ passed.
 Everything after this section is machinery. This section is what the machinery is
 for, and a reader who stops here should still know what Sigma is selling.
 
-**Sigma is a DEX for tokens and a DEX for NFTs, and it charges 1.3% wherever a
-trade happens** — on the buy and on the sell, on every leg, with no exemption for
-any path (D41). A 404 is the construction that makes those two venues trade
-against each other.
+**Sigma is a DEX for tokens and a DEX for NFTs, and it charges 1.3% on every 404
+leg** (D41). A 404 is the construction that makes those two venues trade against
+each other.
 
 **The arbitrage loops are the product, not a side effect.** A 404 pegs a fungible
 token to an NFT collection: escrow the NFT and you hold the tokens, return the
