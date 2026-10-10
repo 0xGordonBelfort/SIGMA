@@ -154,7 +154,7 @@ test that passed.
 > | Name used from here on | What it is | Where |
 > |---|---|---|
 > | **the escrow vault** | the limiter's custody of a wallet's swap-credited stack, released at 20% per 24 h | §9.0's E2, §9.1.1–§9.1.3 |
-> | **the inventory vault** | the NFT⇄token pool itself: the NFTs the contract holds, the tokens backing them, and (if the creation-time toggle is set) the locked 50% of supply | §17 |
+> | **the inventory vault** | the NFT⇄token pool itself: the NFTs the contract holds and the tokens backing them. It holds **0.5 N** NFTs — the creator's releasable **0.3 N** lot plus the **0.2 N** whose tokens are the pool's side. *(Revision 4's "if the creation-time toggle is set, the locked 50% of supply" is withdrawn: the 1:1 public/vault mint is mandatory, §21.2.)* | §17, as superseded by §§21.1–21.2 |
 >
 > Every unqualified "the vault" in §§0–14 means the **escrow** vault. §§15–19
 > say which one every time.
@@ -540,8 +540,9 @@ name.
 | **R15** | **A release pays the caller's own account and nothing else.** No third-party destination, no delegate, no `to` argument. The limiter is a rate limit on a holder's own property, never a payment rail (§4.7). |
 | **R16** | **The royalty is withheld UPSTREAM of the escrow vault, never subtracted from the row.** The swap sends `slice − royalty` to the vault and `royalty` to the creator; §3.1's bracket then credits what arrived. The other ordering strands `royaltyBps` of every swap inside the vault with no row behind it, unrecoverably (§16.2, N42). |
 | ~~**R17**~~ | **WITHDRAWN 2026-10-09 (revision 5) — a roll is not an instruction.** It said a roll was an atomic NFT-for-NFT exchange touching no tokens. Revision 5 forbids a direct NFT→NFT path (R23), charges a token fee on the way back in (R21), and routes the loop through the market (§20.3). Struck in place; what survives of it is R21–R23. The withdrawn text: **A roll is an NFT-for-NFT exchange and touches no tokens.** `roll(nft_in) → nft_out`, atomic: no token moves, no row is read or written, no window opens, no cap is consumed, no clock re-anchors, no royalty is charged. It is not an outflow, because the wall meters tokens reaching a holder and a roll delivers none. **A roll funded from escrowed tokens is forbidden** — that variant is a 100%-per-day exit (§16.4, N43, N44). |
-| **R18** | **The inventory vault's release is creator-signed and UNAPPROVED — not "permissionless".** Two contract gates, neither an authority: the signer is the launch's creator, and the clock is at or after the immutable `earliestReleaseAt`. Nobody can approve, veto, accelerate or block it; an any-caller release would let a stranger dump a creator's locked inventory (§17.2, N46). |
-| **R19** | **One NFT, one slice.** Every NFT the inventory vault holds is backed by exactly one supply slice and every vaulted slice backs exactly one NFT. A deposit releases one slice, a withdrawal absorbs one, a roll moves none. `vaultedBaseUnits % collectionSize == 0` is refused at creation rather than rounded (§17.3, N45). |
+| **R18** | **The inventory vault's release is creator-signed and UNAPPROVED — not "permissionless".** Two contract gates, neither an authority: the signer is the launch's creator, and the clock is at or after the immutable `earliestReleaseAt`. Nobody can approve, veto, accelerate or block it; an any-caller release would let a stranger dump a creator's locked inventory (§17.2, N46). **And a QUANTITY bound, which revision 4 omitted and §21.2 requires:** cumulative releases may never take the inventory vault's NFT count below **`0.2 N`** — at most the creator's **`0.3 N`** lot may ever leave — enforced as a scalar count check against N, never as a per-NFT label (R19n, N59). Without it the two gates above are satisfied by a release that drains the pool's backing. |
+| ~~**R19**~~ | **REPLACED 2026-10-09 (revision 7) by R19n — the identity was VAULT-LOCAL, and §21.1's split makes it false by construction.** It said: every NFT the vault holds is backed by exactly one slice *inside the vault*, with `vaultedBaseUnits % collectionSize == 0` refused at creation. The vault holds **0.5 N** NFTs against **0.3 N** slices — short by 0.2 N deliberately, because that 2e8 **is** the pool's token side — so no vault-local identity can hold. Kept struck rather than renumbered so no later citation quietly changes meaning. |
+| **R19n** | **One NFT, one slice — held across the vault AND the pool TOGETHER.** `tokens(vault) + tokens(pool) = slice × NFTs(vault)`, with `slice = 1e9 / N` over the **whole** supply and the **whole** collection. **What binds is a COUNT, not a label:** slices are fungible, so no particular NFT is "the pool-locked one" and no per-row label can enforce this — the invariant is that **the inventory vault's NFT count never falls below `0.2 N`** (equivalently: at most `0.3 N`, the creator's lot, may ever leave). A deposit releases one slice, a withdrawal absorbs one, and **a roll conserves the vault's count** — one NFT in, one out — so rolls never consume release allowance. Creation-time divisibility is refused on **two** clauses: `1e9 % N == 0` **and** `N % 10 == 0`, so that 0.5 N / 0.3 N / 0.2 N are all whole NFT counts (§21.2, D21, N45, N59, N60). |
 | **R20** | **A voided auction slot is spent.** There are exactly two auction slots, both fixed at creation. A creator who does not reveal by the deadline voids that auction — every bid refunded — and **cannot re-run it**: no fresh hidden reserve, no second attempt at the same slot. This bounds the creator's free option at two, and it is the reason the non-reveal fallback is void-and-refund rather than settle-at-top-bid (§18.3). |
 | **R21** | **The roll fee is the royalty rate applied to the peg value** — `ROLL_FEE = slice × royaltyBps / 10_000` tokens, where `slice = TOTAL_SUPPLY / collectionSize` (§21.7, decided 2026-10-09; the flat 50,000 is withdrawn). Both inputs are creation-time constants, so the fee is one too: **public, immutable, no oracle, no price read**. Charged on the peg-back-in leg and nowhere else, at `request_roll` rather than `settle_roll` (a fee refundable by not settling is no brake). **The roll leg carries this and nothing else — no Sigma 1.3%** (decided 2026-10-09): Sigma's fee applies to the swap and market legs only. Destination D27, reopened. |
 | **R22** | **The wall meters market sales and nothing else.** The 20% per rolling 24 h applies only to tokens sold into the market by a wallet in scope. A peg redemption is a vault redemption: unmetered. A roll delivers no tokens to keep: unmetered. A transfer is not a sale: unmetered (D29). **This reverses the destination-blind reading the founder set on 2026-09-29, and §20.2 states the cost.** |
@@ -1969,7 +1970,9 @@ N24a, N25, N25a, N29, N30) are gone with their subject.
 | N44b | **only a market sale is metered**: the same quantity of tokens leaves a wallet by transfer (unmetered), by redemption-return (unmetered) and by sale into the pool (metered), and the test asserts all three polarities in one wallet (R22, D29) | `test_onlyAMarketSale_isMetered` |
 | N44a | **the roll's output is a draw, not a choice**: `nft_out` cannot be named by the caller, and a `request_roll` whose outcome is resolvable in the same transaction is refused — the test must fail against both the caller-named and the atomically-drawn variants (R17, D25) | `test_roll_outputIsADraw_notAChoice_andNotSameTx` |
 | N45 | `initialize` refuses a collection size failing **either** clause of R19n, by name — `1e9 % N == 0` **and** `N % 10 == 0`, so no remainder is rounded, routed or stranded and 0.5 N / 0.3 N / 0.2 N are all whole NFT counts (**R19n, §21.2** — *not* §17.3's single-clause `vaultedBaseUnits % collectionSize`, which §21.2 replaced) | `test_initialize_refusesAnIndivisibleCollectionSize_byName` |
-| N46 | the release is creator-signed and date-gated: a non-creator reverts, a call before `earliestReleaseAt` reverts by its own name, and after it any amount up to the locked balance succeeds in as many tranches as asked — **and no authority anywhere can approve, veto or accelerate one** (R18, §17.2) | `test_release_isCreatorSigned_dateGated_andUnapproved` |
+| N46 | the release is creator-signed and date-gated: a non-creator reverts, a call before `earliestReleaseAt` reverts by its own name, and after it a release succeeds in as many tranches as asked **up to the creator's `0.3 N` lot and no further** — **and no authority anywhere can approve, veto or accelerate one** (R18, §17.2). ⚠️ Revision 4's wording was *"any amount up to the locked balance"*, which under the withdrawn 50% toggle meant the vault's whole holding; written that way the test would pin a handler with no cap and green-light draining the pool's backing (R19n, N59) | `test_release_isCreatorSigned_dateGated_andUnapproved` |
+| N59 | **the count floor is a scalar check, and it is the one thing standing between a creator and the pool's backing**: cumulative releases succeed to exactly `0.3 N` and the tranche that would take the inventory vault's NFT count below `0.2 N` **reverts by its own name** — asserted as a count against N, and the test must FAIL against a binding that checks a per-NFT label or the current vaulted balance instead (R18, R19n, §21.2) | `test_release_refusesBelowThePoolLockedFloor_byName` |
+| N60 | **a roll conserves the vault's count, so it can never be used to drain the floor**: after any number of rolls the vault's NFT count is unchanged and the remaining release allowance is unchanged — the test must fail against a binding that implements a roll as a release followed by a deposit, which dips below `0.2 N` mid-transaction (R19n, §21.2, §21.6) | `test_roll_conservesVaultCount_andReleaseAllowance` |
 | N47 | the dashboard's countdown and date derive from the **on-chain** `earliestReleaseAt`, not a database mirror — a drifted mirror must not enable a button the contract reverts (§19.3) | `test_dashboard_countdownDerivesFromChain_notTheMirror` |
 | N48 | the fee disclosure for a 404 launch on Robinhood reads the **404** tier — not `bonding_evm` (overstates the creator by 20 bps) and not the bare Solana constant (right only by coincidence) — and the four-term sum still equals 130 with the creator leg's net at 40 (§15.2) | `test_feeDisclosure_404OnRobinhood_readsThe404Tier` |
 | N49 | a voided auction cannot re-open: after a missed reveal the slot is spent, bids are refunded, and no path — creator, admin or otherwise — re-arms it with a fresh reserve (R20, §18.3) | `test_auction_aVoidedSlotIsSpent_andCannotReopen` |
@@ -2590,12 +2593,24 @@ intended; it is named here so the fee is set with it in mind.
 
 ## 17. The inventory vault — vested supply, and a creator-released tranche
 
-> **DECIDED 2026-10-09.** A creation-time toggle lets the creator vault **50% of
-> supply** as locked inventory. Release is a call the creator makes with a
-> tranche amount — **no approval step, no admin gate** — which **reverts before
-> the earliest release date** and, after it, admits any amount up to the vaulted
-> balance. The vault-minted NFTs **carry their own supply slice**, so every NFT
-> in the vault has tokens behind it and the redemption math never breaks. The
+> ⚠️ **THREE CLAIMS IN THIS HEADER WERE SUPERSEDED BY §§21.1–21.2 — read them
+> before implementing anything in §17.** (a) The **creation-time toggle is
+> withdrawn**: the 1:1 public/vault mint is mandatory, so the vault is always
+> 0.5 N NFTs and the creator chooses nothing. (b) The release is **capped at the
+> creator's 0.3 N lot**, not "any amount up to the vaulted balance" — the
+> uncapped form drains the pool's backing (R19n, N59). (c) The vault-local
+> backing identity is **false by construction** under the split: the vault is
+> 0.2 N slices short, and that shortfall is the pool's token side. The rest of
+> §17 — the three states, the squeeze, the release's lack of an approval gate —
+> survives unchanged.
+>
+> **DECIDED 2026-10-09 (revision 4, and now partly superseded).** A
+> creation-time toggle lets the creator vault **50% of supply** as locked
+> inventory. Release is a call the creator makes with a tranche amount — **no
+> approval step, no admin gate** — which **reverts before the earliest release
+> date** and, after it, admits any amount up to the vaulted balance. The
+> vault-minted NFTs **carry their own supply slice**, so every NFT in the vault
+> has tokens behind it and the redemption math never breaks. The
 > vaulted NFTs are **a vested supply — a supply squeeze to combat market
 > volatility** — and they enter circulation only when someone swaps in and pulls
 > one.
@@ -2610,6 +2625,11 @@ stages, so the inventory has **three** states and a tranche crosses two gates:
 ```
 LOCKED ──(the creator's release call, after earliestReleaseAt)──▶ IN THE VAULT ──(a user swaps in and pulls one)──▶ CIRCULATING
 ```
+
+⚠️ **Under §21.1's split only the creator's `0.3 N` lot traverses these gates
+at all.** The `0.2 N` pool-locked NFTs never leave *locked* — their tokens are
+the pool's side — so "every vaulted unit passes through both gates" is true of
+revision 4's 50% vault and false now (R19n, N59).
 
 The creator's release does **not** put tokens or NFTs into anyone's hands — it
 moves a tranche from *locked* to *available as inventory*. A unit becomes
@@ -2978,8 +2998,11 @@ from the on-chain field**, with the DB row used only for listing and labels
 §4.2's existing rule that a holder reading one balance will mis-plan against it.
 On a 404 launch a creator can be looking at three numbers that are all called
 "vault" in casual speech: their own escrowed stack (if they swapped an NFT), the
-inventory vault's locked half, and the released-but-unpulled inventory. The
-panel names all three or it is misleading.
+inventory vault's **releasable `0.3 N` lot** (revision 4 called this "the locked
+half", i.e. 50% — withdrawn with the toggle, §21.2), and the
+released-but-unpulled inventory. The panel names all three or it is misleading
+— and it must not show the `0.2 N` pool-locked NFTs as releasable, because they
+are not (R19n).
 
 ### 19.6 The royalty claim — one more source, and ⚠️ one correction to the premise
 
@@ -3142,9 +3165,12 @@ single figure. A single figure is a conversion wearing a label.
 ### 19.5 Badges and flags
 
 `docs/TOKEN_CONTRACTS_SPEC.md` §6.1 is "one resolver, real flags only". A "404"
-or "vested supply" badge must resolve from a **real** on-chain fact — the
-creation-time toggle — and never from a database column that an API write could
-set. Whatever gate covers the badge resolver gains a 404 case (§14 item 3).
+or "vested supply" badge must resolve from a **real** on-chain fact and never
+from a database column that an API write could set. ⚠️ Revision 4 named that
+fact as *"the creation-time toggle"*; the toggle is **withdrawn** (§21.2), so
+there is no such flag to read. The on-chain fact is now the vault's own state —
+every 404 has a vault holding `0.5 N`, so the badge resolves from the vault
+account's existence and its count, not from a creator choice. Whatever gate covers the badge resolver gains a 404 case (§14 item 3).
 
 ---
 
@@ -3469,8 +3495,11 @@ that nobody later reads §§0–14's older sentences as the live promise.**
 > the NFTs**. **Every NFT minted to the public mints one to the vault** —
 > mandatory, no creator choice, no toggle. **The pool comes out of the vault**:
 > 20% of supply, 200 million tokens, pulled from the vault to seed it, which
-> permanently decreases the vault's NFT count. **Those NFTs are not burned, they
-> are locked**; their tokens become the pool's token side; the NFTs stay in the
+> permanently decreases the vault's **token** count — **not its NFT count**, as
+> an earlier wording of this header said; the two clauses contradicted each other
+> within three lines, and the NFT reading is the wrong one (§21.1's table holds
+> the vault at 0.5 N, and §21.6 needs those NFTs *in* the vault for their traits
+> to stay reachable by roll). **Those NFTs are not burned, they are locked**; their tokens become the pool's token side; the NFTs stay in the
 > vault as inventory and their traits stay reachable through the roll. The
 > vault's remaining **30% is the creator's secondary-auction inventory**, and the
 > **20% in the pool never comes back out.** The pool is **Sigma's own
