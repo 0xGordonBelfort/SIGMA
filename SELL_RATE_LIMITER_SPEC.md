@@ -30,7 +30,14 @@ test that passed.
 >    sits outside the wall), **D24** (the Solana \$15M fee cliff), **D25** (the
 >    roll's randomness source — the repo has no VRF, Switchboard or entropy
 >    primitive at all).
-> 4. **The shape, in four lines.** The wall is **permanent** and meters **market
+> 4. **It is a rate limiter, not a fortress.** The wall prices and paces the
+>    convenient exit; a transfer to a fresh wallet steps around it **by design**
+>    (D29, §20.8). Making it unbreakable costs a transfer hook the DEX refuses to
+>    graduate, or custody that deletes the re-roll loop, or taint-tracking that
+>    is not implementable — so the bypass is what buying none of those looks
+>    like. Read §20.8's narrowings as the shape of the mechanism, not as
+>    concessions.
+> 5. **The shape, in four lines.** The wall is **permanent** and meters **market
 >    sales only** (R2, R22, R8n). The contract **reads no price anywhere** — no
 >    oracle, no venue account, no feed, on any path. The peg is **reversible
 >    escrow**, one pegged token per collection. And four mechanisms cover four
@@ -3300,6 +3307,28 @@ rolling 24 h, permanently, with the dust clause as the only exit — and Sigma
 collects 1.3% on every one of those sales. That is the whole of it. It brakes
 the exit of a holder trading where Sigma can see them; it does not pretend to
 bound what leaves a wallet.
+
+> **☑️ THE CLOSING FRAME, 2026-10-10 — and it changes how every narrowing above
+> should be read.** *"The volatility question is settled — the design plays a
+> known game, it doesn't need to be unbreakable. The wall is a rate limiter, not
+> a fortress, and the transfer bypass is a feature, not a hole."*
+>
+> Everything in §20.8 is written as a *concession* — withdrawn, narrowed,
+> smaller promise — because each line was reached by finding a wider claim that
+> did not hold. **Read as a whole, it is not a concession.** A rate limiter that
+> can be stepped around by moving tokens to another wallet is doing exactly what
+> a rate limiter does: it prices and paces the *convenient* exit, the one through
+> the app the holder swapped in. It was never trying to be a fortress, and a
+> fortress is not what the four-mechanism frame (§21.8) asks it to be — the NFT
+> market is the exit, the pool is the peg's instrument, and the wall's job is to
+> meter what converts into pool-bound selling.
+>
+> **So the transfer bypass is a feature.** A wall that *could not* be stepped
+> around would have to intercept every movement of the token — which is the
+> transfer hook the DEX refuses to graduate (§0), the custody model that deletes
+> the re-roll loop (§20.5), or a taint-tracking scheme that is not implementable
+> on a fungible token (§20.3). Each of those costs the product something real.
+> **The bypass is what buying none of them looks like.**
 
 **And the honest reading of what that is worth:** against a determined seller it
 is one transfer away from nothing. Against the ordinary case — a holder who
