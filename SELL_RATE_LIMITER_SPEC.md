@@ -1,9 +1,72 @@
-# The 404 contract — an NFT⇄token hybrid, its fee stack, its vault, and a permanent sell-rate wall — Spec
+# The 404 contract — an NFT⇄token hybrid whose arbitrage loops are the product — Spec
 
-**Status: DESIGN ONLY, and COMPLETE as of 2026-10-09.** Nothing is built,
-nothing is deployed, nothing is measured. No file under `contracts/` or
-`programs/` is touched. Every test name below is **a name to be written**, not a
-test that passed.
+**Status: DESIGN ONLY. Revision 8, 2026-10-10.** Nothing is built, nothing is
+deployed, nothing is measured. No file under `contracts/` or `programs/` is
+touched. Every test name below is **a name to be written**, not a test that
+passed.
+
+---
+
+## The game, before the rules
+
+Everything after this section is machinery. This section is what the machinery is
+for, and a reader who stops here should still know what Sigma is selling.
+
+**Sigma is a DEX for tokens and a DEX for NFTs, and it charges 1.3% wherever a
+trade happens** — on the buy and on the sell, on every leg, with no exemption for
+any path (D41). A 404 is the construction that makes those two venues trade
+against each other.
+
+**The arbitrage loops are the product, not a side effect.** A 404 pegs a fungible
+token to an NFT collection: escrow the NFT and you hold the tokens, return the
+tokens and the NFT comes back out. Because the peg is structural and the pool
+price is not, the two drift apart — and when they do, someone buys low on one
+side and sells high on the other. Each such loop is three taxed trades. **The
+loops are the volume the 1.3% is charged on**, which makes them the revenue
+engine rather than a correction to it.
+
+**So the peg's job is not price defense.** It is what keeps the loops firing. A
+peg nobody can diverge from produces no loops; a token with no peg produces no
+returning trades. What the design sells is the *band between them* — wide enough
+that divergence happens, narrow enough that correction pays.
+
+**Three prices, deliberately different, and the gaps are priced on purpose:**
+
+| | where it comes from | what moves it |
+|---|---|---|
+| **the token's price** | the liquidity pool — a constant-product AMM seeded with \$20,000 (9 ETH / 180 SOL) | every buy and sell; it is thin by design, so a \$494 buy moves it 5% |
+| **the NFT floor** | the vault — `slice = 1e9 / N` tokens behind every NFT, structural, **no oracle anywhere** | nothing. It is arithmetic, and a redemption at the floor always clears |
+| **an individual NFT's price** | the open market, **above** the floor, because traits carry value the floor cannot express | collectors, and the roll's trait lottery |
+
+The floor is a *floor*, not a target. The distance between it and what a
+particular NFT fetches is the collection's own market, and the design prices that
+gap in two places: the **royalty** (up to 5%, the creator's choice) rides every
+NFT-involving leg, and the **roll fee** — the same rate applied to the peg — is
+what a holder pays to exchange one NFT for another and reach for a better trait.
+
+**Two revenue layers.** The launchpad takes the creation side: the mint clears
+\$20,000 into the pool and everything above it goes to the creator per mint, so a
+full mint-out raises \$50,000 and the fail threshold is 40% of that. The DEX
+layer takes the 1.3% on volume, for ever, across both venues. The first is a
+one-time event per launch; the second is the business.
+
+**The honest cost of taxing every leg, stated here rather than buried in §21.8.**
+The tax sets the band's floor. A correcting loop does not pay until the pool has
+diverged **3.9%** — and that is at a *zero* royalty, where the creator has
+chosen to charge nothing; at the 5% cap it is **8.9% above** the peg and **13.9%
+below**. So the fee that monetises the loops also decides how far the price must
+drift before one fires. **Raising the tax lowers the volume it is charged on.**
+That is a real trade, made deliberately, and no part of this document pretends
+the band is tighter than the arithmetic allows.
+
+**What the rest of the document is.** The four mechanisms (§21.8) exist to keep
+this engine running rather than as ends in themselves: **vesting** meters new
+supply so the thin pool never faces a cliff, the **NFT market** takes the
+ordinary exit, the **wall** rate-limits what converts into pool-bound selling at
+20% per rolling 24 h, and the **peg arbitrage** holds the band above. §§0–14 are
+the wall. §§15–19 are the contract around it — fees, royalty, vault, auction,
+dashboard. §§20–21 are the economics, and they are the two sections that stand
+on public code alone (item 8).
 
 > ## ▶ START HERE if you are picking this up
 >
