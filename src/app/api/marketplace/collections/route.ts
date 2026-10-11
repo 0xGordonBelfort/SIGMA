@@ -134,7 +134,44 @@ export async function GET(req: Request) {
   // scans a window and pages in Node, while an unfiltered query pages in SQL.
   const classifying = category !== "All";
 
+  // ── HARNESS ROWS ARE NOT PRODUCT, AND THEY LAND AT THE TOP ──────────
+  // The founder found "Render Verify 1788146751464" sitting on the Trenches
+  // NFTs board (2026-10-11) and read it as a render artifact. It is not: it
+  // is a REAL Collection row. scripts/verify-render-worker.ts creates
+  // `Render Verify <Date.now()>` and states the policy in its own header —
+  // "CREATES REAL ROWS AND LEAVES THEM. Nothing here deletes anything." —
+  // and scripts/verify-render-pagination.ts does the same on `scale-verify-`.
+  // This query orders by createdAt desc, so the newest harness run is the
+  // FIRST row on every surface reading this route.
+  //
+  // Two signals, and only two, both of them evidence rather than a guess:
+  //
+  //   1. THE `[TEST] ` NAME PREFIX — an explicit marker already present in
+  //      the data. Note that no script in this repo writes it: the harness
+  //      names its row `Scale Verify <stamp>`, yet the live row reads
+  //      `[TEST] Scale Verify <stamp>`. Somebody went back and MARKED these
+  //      rows rather than deleting them. Honouring that marker is reading an
+  //      existing convention, not inventing one.
+  //   2. THE TWO SLUG NAMESPACES OWNED BY HARNESS SCRIPTS IN THIS REPO, each
+  //      traceable to the file that mints it (cited above).
+  //
+  // ⚠️ DELIBERATELY NOT FILTERED: rows that merely LOOK like tests. At the
+  // time of writing the table also holds "Gas Abstraction Testbed" and three
+  // "GAT …" rows, which carry no marker and trace to no script here. Guessing
+  // a collection is fake from its name is how a real one disappears, so they
+  // still serve and are reported to the founder instead.
+  //
+  // EXCLUDED ON THE READ, NOT DELETED — the rows remain in the database and
+  // removing them is the founder's call; this pass touches no data. Filtering
+  // here rather than in one panel covers every consumer at once (the Trenches
+  // NFTs board, the dock's Collections module, the marketplace landing) and
+  // keeps `total` honest, since the same `where` feeds the count.
   const where = {
+    AND: [
+      { name: { not: { startsWith: "[TEST] " } } },
+      { slug: { not: { startsWith: "render-verify-" } } },
+      { slug: { not: { startsWith: "scale-verify-" } } },
+    ],
     ...(chain ? { chain } : {}),
     ...(q
       ? {

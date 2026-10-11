@@ -405,6 +405,13 @@ export interface CollectionCardish {
   id: string;
   slug: string;
   name: string;
+  /** Collection.symbol — the ticker. REAL and nullable: the route has always
+   *  selected and returned it (api/marketplace/collections/route.ts), this
+   *  type just never declared it, so every consumer was blind to a field that
+   *  was already on the wire. Declared here because the Trenches NFTs row now
+   *  prints it as the identity sub-line (founder 2026-10-11: "name with
+   *  ticker below it"). Null for collections created without one. */
+  symbol: string | null;
   verified: boolean;
   avatarUrl: string | null;
   bannerUrl: string | null;

@@ -624,8 +624,9 @@ export function NftsPanel({ chip }: { chip: string }) {
     for (const g of blockers.data?.blockers ?? []) m.set(g.field, g.reason);
     return m;
   }, [blockers.data]);
-  const { mints: favorites, toggle } = useLocalFavorites();
-  const [capped, setCapped] = useState(false);
+  // `favorites` only — the watchlist FILTER still reads the store; nothing on
+  // this board writes to it any more now the star is gone.
+  const { mints: favorites } = useLocalFavorites();
 
   const unbacked = NFTS_UNBACKED[chip];
   // A tab that is not open must not fetch — useCollections takes `enabled`
@@ -694,7 +695,7 @@ export function NftsPanel({ chip }: { chip: string }) {
           broke
             ? "The collections feed didn't answer."
             : chip === "watchlist"
-              ? "Star a collection to keep an eye on it here."
+              ? "Collections can't be added to a watchlist yet."
               : "No collection has been created on Sigma yet."
         }
         action={
@@ -718,7 +719,6 @@ export function NftsPanel({ chip }: { chip: string }) {
         </PanelNotice>
       )}
       {broke && <PanelNotice onRetry={reload}>Couldn&rsquo;t refresh.</PanelNotice>}
-      {capped && <CapNotice />}
 
       {/* ⚠️ THE ASTERISK IS THE PRICE OF PUTTING THE FLOOR HERE. The figure
           below is synthesized (no Listing model — listings.ts derives it from
@@ -739,105 +739,110 @@ export function NftsPanel({ chip }: { chip: string }) {
       </div>
 
       {list.map((row) => {
-        const key = collectionFavoriteKey(row.slug);
-        const starred = favorites.has(key);
+        /* THE IDENTITY SUB-LINE IS THE TICKER. Founder 2026-10-11, naming the
+           house standard this board had drifted from: "The standard across
+           this whole app is the live-tokens row: square rounded graphic on the
+           left, name with ticker below it, bold metrics on the right."
+           Collection.symbol IS that ticker and it is a real column — see the
+           note on CollectionCardish for why nothing could read it until now.
+
+           Chain stays appended where both exist. It is NOT the chain badge the
+           token rows banned (../TokenRow.tsx:42): a collection's chain decides
+           which wallet can mint and buy it, so for collections it is
+           information. Null on most rows, and omitted rather than em-dashed —
+           a null chain is a collection on no chain yet, not a missing figure. */
+        const sub = [row.symbol, row.chain].filter(Boolean).join(" \u00b7 ");
         return (
-          <div
+          /* ⚠️ NO STAR, AND THE ROW IS ONE ELEMENT AGAIN. The star used to sit
+             in a sibling span outside this button; the founder removed it
+             ("Show the collection name only, no star") and the standard backs
+             that — ../TokenRow.tsx, the live-tokens row, carries no star at
+             all. With it gone the wrapper div had nothing left to hold, so the
+             button is the row, exactly as TokenRow is.
+
+             KNOWN CONSEQUENCE, FLAGGED NOT PAPERED OVER: this was the only
+             writer of collectionFavoriteKey in the codebase, so the NFTs
+             "Watchlist" chip can no longer be filled from anywhere. Its empty
+             state below no longer tells the reader to star something. */
+          <button
             key={row.id}
-            className="group flex w-full items-center gap-3 rounded-lg transition-colors hover:bg-white/[0.05]"
+            type="button"
+            onClick={() => router.push(`/collections/${row.slug}`)}
+            aria-label={`Open ${row.name}`}
+            className={cn(
+              "group flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors",
+              "hover:bg-white/[0.05] focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            )}
           >
-            <button
-              type="button"
-              onClick={() => router.push(`/collections/${row.slug}`)}
-              aria-label={`Open ${row.name}`}
-              className={cn(
-                "flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-2 text-left",
-                "focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
-              )}
-            >
-              <CollectionArt row={row} />
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="flex min-w-0 items-center gap-1">
-                  <span className="truncate text-[13px] font-bold leading-none text-white">
-                    {row.name}
-                  </span>
-                  {row.verified && (
-                    <Check size={11} className="shrink-0 text-green-400" aria-label="Verified" />
-                  )}
+            <CollectionArt row={row} />
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="flex min-w-0 items-center gap-1">
+                <span className="truncate text-[13px] font-bold leading-none text-white">
+                  {row.name}
                 </span>
+                {/* Verification badge, not a star — a real column, and a named
+                    product feature (CLAUDE.md, "verification badges"). It is
+                    the collection's own standing, so it stays on the name. */}
+                {row.verified && (
+                  <Check
+                    size={11}
+                    className="shrink-0 text-green-400"
+                    aria-label="Verified"
+                  />
+                )}
+              </span>
+              {sub ? (
                 <span className="truncate text-[11px] leading-none text-ink-400">
-                  {/* REAL, both of them: supply is a column and chain is a
-                      column. `chain` is null until a collection deploys,
-                      which is true of most rows — so it is omitted rather
-                      than printed as "—", because a missing chain is not a
-                      missing figure, it is a collection that is on no chain
-                      yet and has nothing to say about it. */}
-                  {fmtCount(row.items)} items
-                  {row.chain ? ` · ${row.chain}` : ""}
+                  {sub}
                 </span>
-              </span>
-
-              {/* ⚠️ THE "NO FLOOR ON THIS BOARD" DECISION IS OVERRIDDEN
-                  (founder, 2026-10-11): "It should match the live tokens and
-                  the collections tab in the docking station: the graphic, the
-                  collection name, and the metrics on the right side. Floor
-                  price is the prominent metric, with the 24-hour percentage
-                  up or down below it."
-
-                  The reasoning that stood here was that `floorUsd` is
-                  SYNTHESIZED — there is no Listing model, so listings.ts
-                  derives it from a seed hash (BASE_FLOOR_USD 35.1 + r*r*420,
-                  a 72%-listed predicate) — and that carrying it on a second
-                  surface would double the exposure. That is still true, and
-                  it is why this row copies the dock's Collections module
-                  EXACTLY rather than just the number: the asterisked "Floor*"
-                  header and the blockers-registry tooltip come with it. The
-                  figure never appears bare on either surface.
-
-                  The `% minted` figure it replaces was REAL. It moves out of
-                  the metric track because the founder named the floor as the
-                  prominent one; supply still reads in the sub-line. */}
-              <span className="shrink-0 text-right">
-                <span className="block text-[13px] font-extrabold leading-tight tabular-nums text-white">
-                  {money(row.floorUsd, "USD")}
-                </span>
-                {/* ⚠️ THE 24h CHANGE IS AN EM DASH ON EVERY ROW, TODAY AND
-                    UNTIL A LISTING MODEL EXISTS. `change24hPct` is null for
-                    every collection the feed returns — it would need a floor
-                    history, which needs listings, which do not exist. The
-                    founder asked for "up or down below it"; the slot is
-                    there, it holds, and it prints the registry's reason on
-                    hover rather than a fabricated number or a zero. */}
-                <span
-                  className="block text-[11px] font-bold leading-tight tabular-nums text-ink-500"
-                  title={
-                    row.change24hPct == null
-                      ? gapText.get("secondarySales") ?? gapText.get("floorUsd") ?? undefined
-                      : undefined
-                  }
-                >
-                  {row.change24hPct == null
-                    ? "\u2014"
-                    : `${row.change24hPct > 0 ? "+" : ""}${row.change24hPct.toFixed(1)}%`}
-                </span>
-              </span>
-            </button>
-
-            <span className="pr-2">
-              <StarButton
-                starred={starred}
-                label={starred ? `Unstar ${row.name}` : `Star ${row.name}`}
-                onToggle={() => {
-                  if (starred) {
-                    toggle(key);
-                    setCapped(false);
-                    return;
-                  }
-                  setCapped(!toggle(key));
-                }}
-              />
+              ) : null}
             </span>
-          </div>
+
+            {/* Metrics in the live-tokens grammar, class for class: a
+                shrink-0 items-end tabular-nums stack, the headline figure at
+                13.5px extrabold with a muted 10.5px suffix beside it, the
+                delta at 12px extrabold underneath.
+
+                THE ITEM COUNT IS THAT SUFFIX (founder: "The item count moves
+                to the right side next to the floor price"). It takes exactly
+                the slot "MC" takes on the live-tokens row, which is why it
+                reads as a unit on the figure rather than a second metric. It
+                moved off the identity line to get here — supply is no longer
+                in the sub-line, so do not look for it there.
+
+                The floor stays asterisked in the header above with the
+                blockers-registry reason on hover: `floorUsd` is SYNTHESIZED
+                (listings.ts seeds it — there is no Listing model), and that
+                marker is the condition on which it is allowed to be the
+                prominent figure at all. Never print it bare. */}
+            <span className="flex shrink-0 flex-col items-end gap-1 tabular-nums">
+              <span className="text-[13.5px] font-extrabold leading-none text-white">
+                {money(row.floorUsd, "USD")}
+                <span className="ml-1 text-[10.5px] font-bold text-ink-500">
+                  {fmtCount(row.items)} items
+                </span>
+              </span>
+              {/* The 24h change is an em dash on EVERY row and will be until a
+                  listing model exists: `change24hPct` is null for every
+                  collection the feed returns, because a change needs a floor
+                  history, which needs listings. The slot holds and prints the
+                  registry's reason on hover — not a zero, not a guess. */}
+              <span
+                className="text-[12px] font-extrabold leading-none text-ink-400"
+                title={
+                  row.change24hPct == null
+                    ? gapText.get("secondarySales") ??
+                      gapText.get("floorUsd") ??
+                      undefined
+                    : undefined
+                }
+              >
+                {row.change24hPct == null
+                  ? "\u2014"
+                  : `${row.change24hPct > 0 ? "+" : ""}${row.change24hPct.toFixed(1)}%`}
+              </span>
+            </span>
+          </button>
         );
       })}
     </div>

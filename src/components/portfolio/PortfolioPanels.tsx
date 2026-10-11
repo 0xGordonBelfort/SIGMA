@@ -144,10 +144,13 @@ export function TokenRow({
     withPnl && holding.costBasisUsd != null && holding.pnlUsd != null;
   return (
     <div className={cn("flex items-center gap-2.5 px-3 py-2.5", ROW_HOVER)}>
+      {/* 2x (founder 2026-10-11). TokenAvatar's default is 30; Top Holdings
+          carries the page's largest token art at 60. */}
       <TokenAvatar
         ticker={holding.ticker}
         colorRgb={holding.colorRgb}
         logoUrl={holding.logoUrl}
+        size={60}
       />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5 text-[13px] font-bold text-white">
@@ -157,31 +160,40 @@ export function TokenRow({
         <div className="truncate text-[12px] tabular-nums text-ink-400">{holding.balanceLabel}</div>
       </div>
       {hasPnl ? (
-        <div className="hidden w-48 text-right sm:block">
-          {/* ⚠️ FOMO'S OWN WORDING, QUOTED EXACTLY (founder 2026-10-11):
-              "cost basis" and "average entry price". The label here read a
-              bare lowercase "cost", which named neither. Widened w-32 -> w-48
-              to fit the two labels; the row's other columns are unchanged.
+        <div className="hidden min-w-[192px] shrink-0 text-right sm:block">
+          {/* MIN-WIDTH, NOT A FIXED w-48. Measured on /portfolio-preview: the
+              BONK row needs 212px — "Avg entry $0.0000133 Initial $8,240" —
+              and a hard 192px track let it overflow toward the P&L figure. A
+              sub-cent entry is NORMAL here (a 620M-token bag), so the widest
+              case is the common case, not an edge. The floor still holds the
+              labels on one eyeline across rows, and the P&L column after this
+              stays pinned to the row's right edge, so a row that grows past
+              the floor shifts only its own text leftward.
 
-              Both figures come from the same source and vanish together —
-              `avgEntryUsd` is undefined exactly when `costBasisUsd` is, so
-              the real path (which has balances but no fills) shows neither
-              rather than inventing an entry price. */}
-          <div className="text-[11.5px] tabular-nums text-ink-400">
-            <span className="text-ink-500">Cost basis</span>{" "}
+              ⚠️ ONE LINE, ORIGINAL EYELINE. The previous pass stacked two
+              labelled metrics and pushed the whole right-hand column down —
+              "cost basis" is two words and "average entry price" is three,
+              and neither fits beside its figure at this width. Reverted to
+              the single 12px line it was, with both figures on it.
+
+              Labels are the founder's: "Avg entry" first, then "Initial" —
+              both ink-500 against the ink-400 figures, same font as before. */}
+          <div className="whitespace-nowrap text-[12px] tabular-nums text-ink-400">
+            {holding.avgEntryUsd != null && (
+              <>
+                <span className="text-ink-500">Avg entry</span>{" "}
+                {/* Sub-cent entries are normal on a 620M-token bag, so this
+                    cannot go through formatUsd's 2dp rounding — BONK at
+                    $0.0000133 would print "$0.00", a wrong number rather
+                    than a rounded one. */}
+                {holding.avgEntryUsd < 0.01
+                  ? `$${holding.avgEntryUsd.toPrecision(3)}`
+                  : formatUsd2(holding.avgEntryUsd)}{" "}
+              </>
+            )}
+            <span className="text-ink-500">Initial</span>{" "}
             {formatUsd(holding.costBasisUsd!)}
           </div>
-          {holding.avgEntryUsd != null && (
-            <div className="text-[11.5px] tabular-nums text-ink-400">
-              <span className="text-ink-500">Average entry price</span>{" "}
-              {/* Sub-cent entry prices are the norm on a 620M-token bag, so
-                  this cannot go through formatUsd's 2dp rounding — BONK at
-                  $0.0000133 would print "$0.00". */}
-              {holding.avgEntryUsd < 0.01
-                ? `$${holding.avgEntryUsd.toPrecision(3)}`
-                : formatUsd2(holding.avgEntryUsd)}
-            </div>
-          )}
           <div
             className={cn(
               "text-[13px] font-bold tabular-nums",
