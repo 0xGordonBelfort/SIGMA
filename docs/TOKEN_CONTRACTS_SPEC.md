@@ -1,5 +1,18 @@
 # Token-side contracts — the five, their badges, and the creation flow
 
+> **2026-10-11 — the fee-split pivot is on the table, not yet built.** The
+> founder: Cashback is scrapped as a launch kind; the creator leg (50 bps
+> Solana, 70 EVM, 50 on the EVM 404) is divided at creation across team
+> wallet / dev wallet / holders by three whole-bps sliders that must sum to
+> the leg, locked forever, with Gold as the single holders destination and
+> the team wallet replacing the fixed 10-bps referral; the team-wallet input
+> takes an address or an @handle; the marketing bolt-on attaches to it. The
+> D1 one-of model below (Cashback · Gold · Big Red) is what is BUILT.
+> `docs/fee-split-pivot-2026-10-11.md` reads the pivot against the code —
+> nine points pinned, eleven open (the hook slot is the crux: Gold is a
+> Token-2022 hook, Marketing is the other hook, one hook per mint). Nothing
+> below changes until the founder answers §3.2 there.
+
 **Status: BUILD CONTRACT (2026-10-03), branch `feat/marketing-allocation`, nothing
 committed until the loop is complete and verified.** This document is the
 single contract every implementer works from. Where it and a hunch disagree,
@@ -441,7 +454,7 @@ The shipped predicate, the id gate and the measured sites are listed in §10c.
 | Contract | Solana | Robinhood EVM | Ethereum mainnet |
 |---|---|---|---|
 | Cashback | launchpad + DEX appends built 2026-10-11 (`create_launch_cashback`, `CashbackConfig`, remaining-accounts probe on all four curve paths and on `swap`; §B green on both, §C awaits the founder's redeploy) | `SigmaBondingCurve` `isCashback` + `createCashbackLaunch` and `SigmaPool` `setCashback` (built 2026-10-11) | contract is chain-agnostic; **not deployed** |
-| Gold | NEW `sigma-gold` hook + launchpad/DEX appends | NEW `SigmaGoldToken` + factory + curve/pool appends | contract is chain-agnostic; **not deployed** |
+| Gold | `sigma-gold` hook **deployed on devnet** (2026-10-11 RPC read: slot 507482423, zero programdata headroom, zero accounts; outside the parity gate's `PROGRAMDATA` and the fingerprint lockfile) + launchpad/DEX Gold appends **live on chain** | NEW `SigmaGoldToken` + factory + curve/pool appends (undeployed) | contract is chain-agnostic; **not deployed** |
 | Big Red | deployed; client + cron wired here | contract exists; tests + client here; deploy is the founder's | contract is chain-agnostic; **not deployed** |
 | Marketing Allocation | built (uncommitted) | deferred by design | deferred by design |
 | Bagwork | built on its branch | built on its branch | contract is chain-agnostic; **not deployed** |

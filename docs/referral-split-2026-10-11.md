@@ -1,5 +1,11 @@
 # Team wallet / dev wallet split — the founder's slider, read against the code (2026-10-11)
 
+> **Superseded the same day by `docs/fee-split-pivot-2026-10-11.md`.** The
+> single team/dev slider became a three-way split of the creator leg (team
+> wallet / dev wallet / holders) with Cashback scrapped. The code map below
+> (§2, the append-only constraints, the literal pins) still holds and is
+> referenced from there; the decisions (§4) are re-cut in the new document.
+
 **Status: decision document. Nothing is built.** The founder's text laid
 against the launch referral as built (spec §1.6, `feat/marketing-allocation`
 at `91b6771c` plus this pass). Every claim about code cites the symbol; the

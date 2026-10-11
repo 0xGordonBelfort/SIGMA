@@ -267,6 +267,19 @@ Implementation choices (the build decides and records them):
   transfer path (no hooks on EVM); designed in `SELL_RATE_LIMITER_SPEC.md`'s
   terms when that branch is picked up, not here.
 
+## 4.3 Same day — the fee-split pivot moves this document's ground
+
+`docs/fee-split-pivot-2026-10-11.md` (founder, later the same day): Cashback
+is scrapped and every launch divides its creator leg across team / dev /
+holders with Gold as the holders destination. Two consequences for the
+bolt-on: (1) **the hook slot** — Gold is a Token-2022 transfer hook and the
+paper-hands rule is the other one; one hook per mint; so "marketing bolts
+onto this too" needs the composite hook (that document's O1) before any
+launch can be both; (2) **the tax destination** (P9 above) becomes the
+three-way split unless the founder keeps it to the two wallets (that
+document's O5). The delta list below stands; its step 1 (the hook) is now
+shared with the pivot's step 1.
+
 ## 5. Delta list, in dependency order
 
 Smallest-change reading: two programs (launchpad + hook); the vault and ledger

@@ -11,7 +11,7 @@ Meme token launchpad on Solana and Ethereum/Robinhood. We own the liquidity pool
 ## Smart contracts
 Big Red is the flagship, not the only contract. The contract layer also includes:
 - **Golden Hour** — timed launch mechanic
-- **Cashback** — a binary fork at creation, locked forever: the creator's fee leg is redirected to the trader who paid it, on every trade; Sigma's leg and the LP leg untouched, total stays 1.3%
+- **Cashback** — a binary fork at creation, locked forever: the creator's fee leg is redirected to the trader who paid it, on every trade; Sigma's leg and the LP leg untouched, total stays 1.3%. **Being SCRAPPED (founder, 2026-10-11): the creator leg is instead divided at creation across team wallet / dev wallet / holders by three whole-bps sliders summing to the leg, locked, with Gold as the single holders destination — `docs/fee-split-pivot-2026-10-11.md`. Cashback stays in the code until that build lands; nothing of it is deployed.**
 - More contracts incoming as the backend is built out
 
 When scoping any diff, check whether it touches or conflicts with these before assuming Big Red is the only thing in play. One contract's design must not silently break another's assumptions.

@@ -11,7 +11,7 @@
 //      flags, and the derivable PDAs at the right slots — and its data starts
 //      with the IDL's discriminator. Anchor matches positionally; a slot out of
 //      place binds the next pubkey onto the wrong constraint.
-//   2. Layouts: GoldConfig (152) and HolderState (73) — the offsets the DEX
+//   2. Layouts: GoldConfig (151) and HolderState (73) — the offsets the DEX
 //      reads by (programs/sigma-dex/src/constants.rs) and the client decodes by
 //      (encode.ts) both equal the offsets COMPUTED from the IDL's field order
 //      and types, and the discriminators equal Anchor's. A synthetic account
