@@ -8,8 +8,17 @@ import type { DockModuleId } from "@/components/dock/modules";
 /** Pages that render the desktop Docking Station column. Matched by
  *  pathname prefix (exact segment match — "/clips" matches "/clips"
  *  and "/clips/abc", never "/clipsfoo"). The dock intentionally does
- *  NOT appear on Terminal, live rooms, DMs, Marketplace, Max AI or
- *  Portfolio — add new feed-style pages here. */
+ *  NOT appear on Terminal, live rooms, DMs, Max AI or Portfolio — add
+ *  new feed-style pages here.
+ *
+ *  ⚠️ "Marketplace" USED TO BE ON THAT EXCLUSION LIST AND NO LONGER IS
+ *  (founder 2026-10-11: "dock open by default with Collections up"). The
+ *  /diamonds Collections tab took the full marketplace redesign, and that
+ *  layout BRANCHES on whether the dock column is out — hero 1-up vs 2-up,
+ *  artists 3-up vs 4-up, the 404 grid 2-up vs 3-up. Without /diamonds in
+ *  this list `dockExtended` still reads true (it is the provider default)
+ *  while no column renders, so the page lays itself out around a dock that
+ *  is not there and wastes a third of the width. */
 export const DOCK_PAGE_PREFIXES = [
   "/feed",
   "/profile",
@@ -22,6 +31,9 @@ export const DOCK_PAGE_PREFIXES = [
   "/c",
   "/s",
   "/sq",
+  // The Diamond Marketplace — its Collections tab is the marketplace
+  // redesign, which is a dock-aware layout. See the note above.
+  "/diamonds",
   // Dev-only layout replicas of /feed and /profile, now consolidated onto
   // the single /preview route (?view=foryou | profile). It 404s in
   // production, so this entry is inert there. The replicas need the dock
@@ -61,6 +73,13 @@ export function isDockPath(pathname: string): boolean {
 export const FIXED_PANE_PREFIXES = [
   "/feed",
   "/profile",
+  // ⚠️ /diamonds JOINED 2026-10-11 WITH THE COLLECTIONS REDESIGN, and it
+  // must stay in lockstep with DOCK_PAGE_PREFIXES above (this list is a
+  // subset of it). The redesigned tab uses BleedColumn plus its own
+  // internal overflow-y region, which only works on a route where <main>
+  // never scrolls — otherwise the wheel is trapped and the page gets two
+  // scrollbars.
+  "/diamonds",
   // Dev-only replicas of the two pages above, consolidated onto /preview
   // (404 in production). MUST stay in lockstep with DOCK_PAGE_PREFIXES
   // above — this list is a subset of it.
