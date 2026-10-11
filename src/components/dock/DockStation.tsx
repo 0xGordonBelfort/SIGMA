@@ -50,9 +50,27 @@ export function DockStation() {
   const pathname = usePathname() ?? "";
   // Safe without a Suspense boundary: AppShell mounts this with ssr:false, so
   // it never participates in a prerender.
-  const previewView = useSearchParams()?.get("view") ?? null;
-  const pageDefault = defaultDockModulesFor(pathname, previewView)[0];
+  const sp = useSearchParams();
+  const previewView = sp?.get("view") ?? null;
+  // /diamonds' active tab — the dock's default follows it.
+  const tabParam = sp?.get("tab") ?? null;
+  const pageDefault = defaultDockModulesFor(pathname, previewView, tabParam)[0];
   const [view, setView] = useState<DockModuleId>(pageDefault);
+  // ⚠️ FOLLOW A CHANGED PAGE DEFAULT, AND DO IT WITH setView — NEVER pick().
+  // pick() sets `dirty` and PUTs to /api/me/dock, so routing a tab switch
+  // through it would overwrite the viewer's SAVED layout in the database on
+  // every click. This is a page default changing under a navigation, not a
+  // choice the viewer made, so nothing is persisted.
+  //
+  // Guarded on the default actually CHANGING (not on every render), so a
+  // viewer who picks another module while on the Collections tab keeps it —
+  // the effect only fires when they move to a tab with a different default.
+  const lastPageDefault = useRef(pageDefault);
+  useEffect(() => {
+    if (lastPageDefault.current === pageDefault) return;
+    lastPageDefault.current = pageDefault;
+    setView(pageDefault);
+  }, [pageDefault]);
   // Flipped on once GET /api/me/dock succeeds — anonymous viewers (401) and
   // network failures keep picks session-local instead of PUTting.
   const canPersist = useRef(false);

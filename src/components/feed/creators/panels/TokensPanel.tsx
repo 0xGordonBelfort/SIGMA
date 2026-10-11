@@ -63,8 +63,17 @@ import {
   isEquityFixtureKey,
   type EquityFixtureRow,
 } from "@/lib/stocks/equityFixture";
-import { useCollections, type CollectionCardish } from "@/lib/marketplace/client";
-import { count as fmtCount } from "@/lib/marketplace/money";
+import {
+  useBlockers,
+  useCollections,
+  type CollectionCardish,
+} from "@/lib/marketplace/client";
+// ⚠️ `money` ALIASED NOWHERE, but note the collision risk next door: this
+// file also imports `pct` from ../TokenRow for the Memes/Stocks boards, whose
+// grammar is ▲/▼. money.ts's own pct is +/-. The NFTs row below formats its
+// delta inline in money.ts's grammar on purpose, so it matches the dock's
+// Collections module the day a real number arrives.
+import { count as fmtCount, money } from "@/lib/marketplace/money";
 
 /* ═══════════════════════════════════════════════════════════════════════
    SHARED FURNITURE
@@ -606,6 +615,15 @@ function CollectionArt({ row }: { row: CollectionCardish }) {
 
 export function NftsPanel({ chip }: { chip: string }) {
   const router = useRouter();
+  /* The blockers registry — the SAME source the dock's Collections module
+     reads, so the floor's gap reason cannot drift between the two surfaces
+     that now both print it. GET /api/marketplace/blockers. */
+  const blockers = useBlockers();
+  const gapText = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const g of blockers.data?.blockers ?? []) m.set(g.field, g.reason);
+    return m;
+  }, [blockers.data]);
   const { mints: favorites, toggle } = useLocalFavorites();
   const [capped, setCapped] = useState(false);
 
@@ -702,6 +720,24 @@ export function NftsPanel({ chip }: { chip: string }) {
       {broke && <PanelNotice onRetry={reload}>Couldn&rsquo;t refresh.</PanelNotice>}
       {capped && <CapNotice />}
 
+      {/* ⚠️ THE ASTERISK IS THE PRICE OF PUTTING THE FLOOR HERE. The figure
+          below is synthesized (no Listing model — listings.ts derives it from
+          a seed hash), and the founder's instruction to make it the prominent
+          metric was given knowing that. It ships the way the dock's
+          Collections module ships it: a labelled column, an asterisk, and the
+          registry's own reason on hover. Never bare. */}
+      <div className="flex items-center justify-between px-2 pb-1 pt-0.5">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-ink-500">
+          Collection
+        </span>
+        <span
+          className="text-[10px] font-bold uppercase tracking-wider text-ink-500"
+          title={gapText.get("floorUsd") ?? gapText.get("secondarySales") ?? undefined}
+        >
+          Floor*
+        </span>
+      </div>
+
       {list.map((row) => {
         const key = collectionFavoriteKey(row.slug);
         const starred = favorites.has(key);
@@ -741,21 +777,49 @@ export function NftsPanel({ chip }: { chip: string }) {
                 </span>
               </span>
 
-              {/* ⚠️ NO FLOOR PRICE ON THIS BOARD, DELIBERATELY. The feed does
-                  return `floorUsd`, and it is SYNTHESIZED — there is no
-                  Listing model (GAP_FLOOR / GAP_LISTINGS), which the dock's
-                  Collections module states in its own ledger before printing
-                  it. One surface carrying that number under a stated gap is a
-                  decision the marketplace owns; copying it onto a second
-                  surface would double the exposure and add nothing, so this
-                  board shows the two REAL figures instead and leaves prices
-                  to the collection page. */}
-              <span className="shrink-0 text-right text-[11px] font-bold leading-tight text-ink-400 tabular-nums">
-                {row.items > 0
-                  ? `${Math.round((row.minted / row.items) * 100)}%`
-                  : "—"}
-                <br />
-                <span className="text-[10px] font-semibold text-ink-500">minted</span>
+              {/* ⚠️ THE "NO FLOOR ON THIS BOARD" DECISION IS OVERRIDDEN
+                  (founder, 2026-10-11): "It should match the live tokens and
+                  the collections tab in the docking station: the graphic, the
+                  collection name, and the metrics on the right side. Floor
+                  price is the prominent metric, with the 24-hour percentage
+                  up or down below it."
+
+                  The reasoning that stood here was that `floorUsd` is
+                  SYNTHESIZED — there is no Listing model, so listings.ts
+                  derives it from a seed hash (BASE_FLOOR_USD 35.1 + r*r*420,
+                  a 72%-listed predicate) — and that carrying it on a second
+                  surface would double the exposure. That is still true, and
+                  it is why this row copies the dock's Collections module
+                  EXACTLY rather than just the number: the asterisked "Floor*"
+                  header and the blockers-registry tooltip come with it. The
+                  figure never appears bare on either surface.
+
+                  The `% minted` figure it replaces was REAL. It moves out of
+                  the metric track because the founder named the floor as the
+                  prominent one; supply still reads in the sub-line. */}
+              <span className="shrink-0 text-right">
+                <span className="block text-[13px] font-extrabold leading-tight tabular-nums text-white">
+                  {money(row.floorUsd, "USD")}
+                </span>
+                {/* ⚠️ THE 24h CHANGE IS AN EM DASH ON EVERY ROW, TODAY AND
+                    UNTIL A LISTING MODEL EXISTS. `change24hPct` is null for
+                    every collection the feed returns — it would need a floor
+                    history, which needs listings, which do not exist. The
+                    founder asked for "up or down below it"; the slot is
+                    there, it holds, and it prints the registry's reason on
+                    hover rather than a fabricated number or a zero. */}
+                <span
+                  className="block text-[11px] font-bold leading-tight tabular-nums text-ink-500"
+                  title={
+                    row.change24hPct == null
+                      ? gapText.get("secondarySales") ?? gapText.get("floorUsd") ?? undefined
+                      : undefined
+                  }
+                >
+                  {row.change24hPct == null
+                    ? "\u2014"
+                    : `${row.change24hPct > 0 ? "+" : ""}${row.change24hPct.toFixed(1)}%`}
+                </span>
               </span>
             </button>
 

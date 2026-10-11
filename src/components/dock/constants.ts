@@ -224,12 +224,42 @@ export function isMarketplaceDockPath(
   );
 }
 
+/** /diamonds with its Collections tab up.
+ *
+ *  ⚠️ A SEPARATE PREDICATE FROM isMarketplaceDockPath, DELIBERATELY. That one
+ *  keys on `?view=` (the /preview route's layer switch); this keys on `?tab=`
+ *  (the /diamonds tab). They are different params on different routes, and
+ *  folding them together is how the next reader mis-reads both.
+ *
+ *  Accepts the legacy "market" key as well as "collections" — links in the
+ *  wild still point at it (Hybrid404sModule), and a viewer arriving through
+ *  one would otherwise land on the Collections tab with Live Tokens in the
+ *  dock, which is this exact bug again. */
+export function isDiamondsCollectionsPath(
+  pathname: string,
+  tabParam?: string | null
+): boolean {
+  return (
+    pathname === "/diamonds" &&
+    (tabParam === "collections" || tabParam === "market")
+  );
+}
+
 /** The stack a page starts from before (and absent) a saved config. */
 export function defaultDockModulesFor(
   pathname: string,
-  previewView?: string | null
+  previewView?: string | null,
+  /** /diamonds' active tab. Optional — one caller passes it. */
+  tabParam?: string | null
 ): DockModuleId[] {
   if (isMarketplaceDockPath(pathname, previewView)) return ["collections"];
+  // ⚠️ THE GAP THAT CAUSED THE BUG. bffde5ad added /diamonds to
+  // DOCK_PAGE_PREFIXES and FIXED_PANE_PREFIXES but NOT here, so the route
+  // fell through to DEFAULT_DOCK_MODULES and the Collections tab opened with
+  // Live Tokens in the dock. No new DockModuleId is needed — "collections"
+  // already exists, and renaming one would silently delete that view from
+  // every user's saved layout (see the note on DOCK_MODULE_IDS).
+  if (isDiamondsCollectionsPath(pathname, tabParam)) return ["collections"];
   return isProfileDockPath(pathname, previewView) ||
     isFeedDockPath(pathname, previewView)
     ? SWAPS_DEFAULT_DOCK

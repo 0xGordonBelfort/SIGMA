@@ -17,8 +17,9 @@
 // the live bidding surface, and a buy settles through the shared diamond account — a
 // play-money debit under the demo market, real wallet SOL + cNFT delivery once the grid
 // is the on-chain one (isDiamondsOnchain()).
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useDockUx } from "@/components/dock/DockUxContext";
 import { Gem, Search } from "lucide-react";
 import { DiamondBundleCard } from "./DiamondBundleCard";
 import { DiamondHero } from "./DiamondHero";
@@ -95,7 +96,51 @@ export function DiamondsView({
   // "Create Auction" from the toolbar menu lives on the auctions tab. A nonce
   // (not a boolean) so a second request re-opens the modal after the first was
   // dismissed — a boolean would already be true and fire no effect.
+  const { setPageDockExtended } = useDockUx();
   const [auctionCreateNonce, setAuctionCreateNonce] = useState(0);
+
+  /* ── THE TAB ROUND-TRIPS THROUGH THE URL ───────────────────────────
+     It used to be local state only — `?tab=` was an inbound seed and
+     nothing wrote it back — so nothing outside this component could see
+     which tab was up. The dock's default resolver is keyed on the URL, so
+     without this the dock cannot follow the tab at all.
+
+     `replace`, not `push`: switching a tab is not a history step. Existing
+     params are carried through rather than the path being hardcoded —
+     `?create=` is stripped on fire a few lines below and other links may
+     add their own. No feedback loop: `tabParam` is read only in the
+     useState initializer above. */
+  const selectTab = useCallback(
+    (next: DiamondTab) => {
+      setTab(next);
+      const params = new URLSearchParams(searchParams.toString());
+      // Emit "collections" only. "market" stays ACCEPTED inbound (links in
+      // the wild still point at it) and is never written back.
+      params.set("tab", next);
+      router.replace(`/diamonds?${params.toString()}`, { scroll: false });
+    },
+    [router, searchParams]
+  );
+
+  /* ── THE DOCK IS CLOSED UNLESS COLLECTIONS IS UP ───────────────────
+     Founder 2026-10-11: closed on Diamonds, auto-open to Collections.
+
+     ⚠️ setPageDockExtended, NOT setDockExtended. The latter writes a
+     module-scope session flag, so closing the dock here would leave it shut
+     on /feed and everywhere else for the rest of the session. This channel
+     is page-scoped and is outranked the moment the viewer works the orb.
+
+     The cleanup is what makes it page-scoped — leaving the route restores
+     whatever the session had.
+
+     ⚠️ INFERENCE FLAGGED: the founder named Diamonds (closed) and
+     Collections (open). This closes Auctions and the Vault too, which is the
+     consistent reading — the dock's content here is collections, and the
+     Vault is fitted to the viewport and wants the width. */
+  useEffect(() => {
+    setPageDockExtended(tab === "collections");
+    return () => setPageDockExtended(null);
+  }, [tab, setPageDockExtended]);
   const [collectionOpen, setCollectionOpen] = useState(false);
 
   // Deep link from the left-nav Create menu: /diamonds?create=collection.
@@ -203,7 +248,25 @@ export function DiamondsView({
     // the shell bar's mb-3 (12px) + this 16px padding = a 28px bar→nav gap,
     // the same measured spacing the Terminal's row-1→row-2 uses. Padding (not
     // a top margin) so it can't collapse into the shell bar's bottom margin.
-    <div className="mx-auto max-w-[1600px] pt-4">
+    // ⚠️ THE lg+ FLEX CHAIN RUNS THROUGH THIS ELEMENT, and it did not used
+    // to. bffde5ad put /diamonds in FIXED_PANE_PREFIXES, so <main> became
+    // `lg:h-full lg:min-h-0 lg:flex lg:flex-col lg:overflow-hidden` and the
+    // dock-page wrapper inside it `lg:flex-1 lg:min-h-0 lg:flex lg:flex-col`
+    // — a definite-height column handed all the way down to here. This root
+    // was a plain block div, which SEVERED it: the Collections landing's
+    // `lg:flex-1 lg:min-h-0 lg:overflow-y-auto` had nothing to resolve
+    // against, so its region took content height, never overflowed, never
+    // scrolled, and main's `lg:overflow-hidden` clipped everything below the
+    // fold. That is why the 404 bubbles under Featured Artists were
+    // unreachable. /feed solves the same problem by melting its wrapper away
+    // with `lg:contents`; this view has its own max-width and centring to
+    // keep, so it becomes the flex column instead.
+    //
+    // ⚠️ IT WAS NEVER THE DOCK. The dock <aside> is a SIBLING of <main>
+    // (AppShell), every dock overflow region lives inside that aside, and
+    // there is no wheel listener anywhere in src/components/dock. Nothing
+    // was trapping the wheel — the middle column simply had no scroller.
+    <div className="mx-auto max-w-[1600px] pt-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
       {/* ── The SECOND half of the "tab strip slides sideways" fix ──────────
           The header row is centred on the column, and the column's width is
           `documentElement.clientWidth` minus padding — which SHRINKS by the
@@ -223,16 +286,24 @@ export function DiamondsView({
           unmounts with the view, so it cannot leak to another route.
           (Pre-Safari-18.2 ignores scrollbar-gutter and simply degrades to
           today's 3px wobble; the 126px jump above is fixed everywhere.) */}
-      <style
-        dangerouslySetInnerHTML={{
-          __html: `html{scrollbar-gutter:stable}`,
-        }}
-      />
+      {/* ⚠️ THE scrollbar-gutter STYLE THAT SAT HERE IS GONE. Its premise —
+          "Diamonds/Collections/Auctions all overrun the viewport and carry
+          that scrollbar" — stopped being true when this route became a fixed-
+          pane page: `html` never scrolls on ANY tab now, so there is no
+          scrollbar to appear or vanish, no 3px column drift to correct, and
+          the rule only reserved 6px on a page that cannot use it.
+          The 126px half of that measured strip jump is a DIFFERENT fix and is
+          still live — it is the header row's reserved 240px search slot
+          below, which stays exactly as it is. */}
 
       {/* ── Header row — ONE persistent CENTERED eyeline on every tab:
           tabs | short search | List, ~30px above the content. ── */}
-      <div className="mb-[30px] flex flex-wrap items-center justify-center gap-3">
-        <DiamondMarketTabs value={tab} onChange={setTab} />
+      {/* lg:shrink-0 — the pinned strip. Without it this row is a flex
+          child that can be squeezed by the scrolling region below it. Its
+          `justify-center` membership IS its geometry (a measured 126px strip
+          jump lives there) — do not otherwise touch this row. */}
+      <div className="mb-[30px] flex flex-wrap items-center justify-center gap-3 lg:shrink-0">
+        <DiamondMarketTabs value={tab} onChange={selectTab} />
         {/* The global search filters the ACTIVE tab (Collections landing,
             Diamonds grid, Auctions board). The Vault has nothing searchable,
             so the CONTROL still hides there rather than sitting dead — but its
@@ -324,110 +395,133 @@ export function DiamondsView({
           removing it is a separate decision. */}
       {tab === "collections" && <MarketplaceCollectionsLanding />}
 
-      {/* Diamonds (default) — the Sigma Diamonds HERO banner sits directly
-          above the collectibles browse grid. The Diamonds carousel/rail was
-          removed from this tab (round 39, user) — it lives on the Collections
-          tab's landing, so the default tab reads hero → browse with no rail. */}
-      {tab === "diamonds" && (
-        <div className="space-y-10">
-          <DiamondHero stats={data.stats} />
+      {/* ⚠️ ONE SCROLL REGION FOR THE OTHER THREE TABS, not three.
+          This route is a fixed-pane page now — `html` never scrolls at lg+
+          and `<main>` is `lg:overflow-hidden` — so every tab needs its own
+          scroller or its content is simply clipped at the fold. Collections
+          is excluded because the landing already owns one internally
+          (BleedColumn + its marketplace-scroll-region).
 
-          {isDiamondsOnchain() ? <MyListings /> : null}
+          Deliberately ONE wrapper rather than one per tab: three copies of a
+          height chain drift, and this is exactly the class of bug that put
+          the 404 bubbles out of reach in the first place.
 
-          <section className="space-y-4">
-            <div className="flex items-center justify-between gap-4">
-              <h2 className="text-lg font-bold text-white lg:text-xl">
-                Browse collectibles
-              </h2>
-              <span className="text-sm font-semibold text-ink-400">
-                {filtersActive
-                  ? `${formatCount(visible.length)} of ${formatCount(total)}`
-                  : `${formatCount(total)} listings`}
-              </span>
-            </div>
+          ⚠️ NO `no-scrollbar` HERE. The Diamonds browse grid is long and
+          wants a visible scrollbar; Collections hides its own, which is that
+          design's call and must not spread to the rest of the route.
 
-            <DiamondBrowseToolbar
-              tier={tierFilter}
-              onTierChange={setTierFilter}
-              query={sellerQuery}
-              onQueryChange={setSellerQuery}
-              sort={sort}
-              onSortChange={setSort}
-            />
+          VaultFitStage is safe inside this: its measure() already walks
+          ancestors adding el.scrollTop, so frameTop stays correct under an
+          internal scroller. */}
+      {tab !== "collections" && (
+        <div className="lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
 
-            {visible.length > 0 ? (
-              // Tiers keyed to the ~162px min-content of the card price
-              // row inside the nav-flanked column: 5-up needs ~1200px of
-              // viewport (lg's 1024 gave ~150px tracks), 6-up needs 1600.
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 min-[1200px]:grid-cols-5 min-[1600px]:grid-cols-6">
-                {visible.map((b) => (
-                  <DiamondBundleCard
-                    key={b.id}
-                    bundle={b}
-                    owned={isOwned(b.id)}
-                    onBuy={onBuy}
-                  />
-                ))}
-              </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-ink-800 bg-ink-900/40 py-16 text-center">
-                <span className="text-ink-600">
-                  <Gem size={40} />
+        {/* Diamonds (default) — the Sigma Diamonds HERO banner sits directly
+            above the collectibles browse grid. The Diamonds carousel/rail was
+            removed from this tab (round 39, user) — it lives on the Collections
+            tab's landing, so the default tab reads hero → browse with no rail. */}
+        {tab === "diamonds" && (
+          <div className="space-y-10">
+            <DiamondHero stats={data.stats} />
+
+            {isDiamondsOnchain() ? <MyListings /> : null}
+
+            <section className="space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <h2 className="text-lg font-bold text-white lg:text-xl">
+                  Browse collectibles
+                </h2>
+                <span className="text-sm font-semibold text-ink-400">
+                  {filtersActive
+                    ? `${formatCount(visible.length)} of ${formatCount(total)}`
+                    : `${formatCount(total)} listings`}
                 </span>
-                {filtersActive ? (
-                  // Filters/search excluded everything → offer a reset.
-                  <>
+              </div>
+
+              <DiamondBrowseToolbar
+                tier={tierFilter}
+                onTierChange={setTierFilter}
+                query={sellerQuery}
+                onQueryChange={setSellerQuery}
+                sort={sort}
+                onSortChange={setSort}
+              />
+
+              {visible.length > 0 ? (
+                // Tiers keyed to the ~162px min-content of the card price
+                // row inside the nav-flanked column: 5-up needs ~1200px of
+                // viewport (lg's 1024 gave ~150px tracks), 6-up needs 1600.
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 min-[1200px]:grid-cols-5 min-[1600px]:grid-cols-6">
+                  {visible.map((b) => (
+                    <DiamondBundleCard
+                      key={b.id}
+                      bundle={b}
+                      owned={isOwned(b.id)}
+                      onBuy={onBuy}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-ink-800 bg-ink-900/40 py-16 text-center">
+                  <span className="text-ink-600">
+                    <Gem size={40} />
+                  </span>
+                  {filtersActive ? (
+                    // Filters/search excluded everything → offer a reset.
+                    <>
+                      <div>
+                        <p className="text-sm font-bold text-white">No collectibles match</p>
+                        <p className="mt-1 text-[13px] text-ink-400">
+                          Try a different tier or clear your search.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={clearFilters}
+                        className="inline-flex h-9 items-center rounded-xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                      >
+                        Clear filters
+                      </button>
+                    </>
+                  ) : (
+                    // Genuinely empty market (no filters) → no reset CTA.
                     <div>
-                      <p className="text-sm font-bold text-white">No collectibles match</p>
+                      <p className="text-sm font-bold text-white">No collectibles listed yet</p>
                       <p className="mt-1 text-[13px] text-ink-400">
-                        Try a different tier or clear your search.
+                        Check back soon — the market is just getting started.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={clearFilters}
-                      className="inline-flex h-9 items-center rounded-xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                    >
-                      Clear filters
-                    </button>
-                  </>
-                ) : (
-                  // Genuinely empty market (no filters) → no reset CTA.
-                  <div>
-                    <p className="text-sm font-bold text-white">No collectibles listed yet</p>
-                    <p className="mt-1 text-[13px] text-ink-400">
-                      Check back soon — the market is just getting started.
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
+                  )}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} canLoot={canLootAuctions} viewerId={viewerId} search={globalSearch} createNonce={auctionCreateNonce} />}
+
+        {/* The Vault tab is the one surface that overran the 1440x790 viewport
+            (measured: 740px of composition against 602px of column). It is fitted
+            by ONE uniform scale — no reflow, no smaller type utilities, no
+            dropped rows — exactly the way LiveRoomController fits the dock room.
+            See VaultFitStage for the geometry, the `s < 1` containing-block guard
+            and the gutter decision. Above ~1000px of viewport height s clamps to
+            1 and the transform disappears entirely. */}
+        {tab === "vault" && (
+          <VaultFitStage>
+            <DiamondLeaderboard />
+            <DiamondVault
+              balance={vault.balance ?? 0}
+              cost={vault.cost}
+              costTierLabel={vault.costTierLabel}
+              onScan={vault.scan}
+              onResult={vault.handleResult}
+              // Vault win → open the modal pre-selected to the won tier
+              onSell={vault.openList}
+            />
+          </VaultFitStage>
+        )}
         </div>
-      )}
-
-      {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} canLoot={canLootAuctions} viewerId={viewerId} search={globalSearch} createNonce={auctionCreateNonce} />}
-
-      {/* The Vault tab is the one surface that overran the 1440x790 viewport
-          (measured: 740px of composition against 602px of column). It is fitted
-          by ONE uniform scale — no reflow, no smaller type utilities, no
-          dropped rows — exactly the way LiveRoomController fits the dock room.
-          See VaultFitStage for the geometry, the `s < 1` containing-block guard
-          and the gutter decision. Above ~1000px of viewport height s clamps to
-          1 and the transform disappears entirely. */}
-      {tab === "vault" && (
-        <VaultFitStage>
-          <DiamondLeaderboard />
-          <DiamondVault
-            balance={vault.balance ?? 0}
-            cost={vault.cost}
-            costTierLabel={vault.costTierLabel}
-            onScan={vault.scan}
-            onResult={vault.handleResult}
-            // Vault win → open the modal pre-selected to the won tier
-            onSell={vault.openList}
-          />
-        </VaultFitStage>
       )}
 
       {/* Buy flow: SOL debit + ownership + acquisition burst, then an in-modal success

@@ -26,12 +26,13 @@
 
 import {
   createContext,
+  type ReactNode,
   useCallback,
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
-  type ReactNode,
 } from "react";
 
 interface DockUxValue {
@@ -43,6 +44,12 @@ interface DockUxValue {
    *  isn't there. */
   providerPresent: boolean;
   setDockExtended: (v: boolean) => void;
+  /** Page-scoped open state. null = no opinion, fall back to the session
+   *  value. A page sets this on mount and clears it on unmount; it is
+   *  OUTRANKED the moment the viewer works the orb themselves. Never write
+   *  the session value from a page — see the note in the provider. */
+  pageDockExtended: boolean | null;
+  setPageDockExtended: (v: boolean | null) => void;
   toggleDock: () => void;
   /** Round 35 (item 4): a PAGE-requested dock column — the Terminal's
    *  Creators/Pre-Sales/Predictions tabs mount the dock on /launchpad
@@ -85,6 +92,37 @@ export function DockUxProvider({ children }: { children: ReactNode }) {
     sessionDockExtended = v;
     setState(v);
   }, []);
+
+  /* ── PAGE-SCOPED OPEN STATE ────────────────────────────────────────
+     ⚠️ A PAGE MUST NEVER CALL setDockExtended. That setter writes the
+     module-scope `sessionDockExtended` above, so a page that closed the
+     dock for itself would leave it shut on /feed and every other dock
+     page for the rest of the session. /diamonds needs "closed on the
+     Diamonds tab, open on Collections", which is a PAGE preference with a
+     lifetime of one route.
+
+     `pageDockExtended` is that: null means "no opinion, use the session
+     value". `userOverrode` is the escape hatch — once the viewer works the
+     orb themselves their choice outranks the page, because a surface that
+     re-closes a dock you just opened is worse than the bug it fixes. A new
+     page request clears the override, since that is a fresh intent.
+
+     The EFFECTIVE value is published under the existing name `dockExtended`,
+     so all seven consumers read the right answer with no call-site edits —
+     and the dock column's open state can never disagree with a layout that
+     branches on it. */
+  const [pageDockExtended, setPageDockExtendedState] = useState<boolean | null>(
+    null
+  );
+  const userOverrode = useRef(false);
+  const setPageDockExtended = useCallback((v: boolean | null) => {
+    userOverrode.current = false;
+    setPageDockExtendedState(v);
+  }, []);
+  const effectiveExtended =
+    userOverrode.current || pageDockExtended == null
+      ? dockExtended
+      : pageDockExtended;
   const [pageDock, setPageDock] = useState(false);
   const [dockOverride, setDockOverride] = useState<ReactNode | null>(null);
   const [hiddenDockModules, setHiddenDockModules] = useState<readonly string[]>(
@@ -93,10 +131,16 @@ export function DockUxProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(
     () => ({
-      dockExtended,
+      dockExtended: effectiveExtended,
       providerPresent: true,
       setDockExtended,
-      toggleDock: () => setDockExtended(!dockExtended),
+      toggleDock: () => {
+        // The viewer working the orb outranks the page from here on.
+        userOverrode.current = true;
+        setDockExtended(!effectiveExtended);
+      },
+      pageDockExtended,
+      setPageDockExtended,
       pageDock,
       setPageDock,
       dockOverride,
@@ -114,6 +158,8 @@ const NO_PROVIDER_FALLBACK: DockUxValue = {
   providerPresent: false,
   setDockExtended: () => {},
   toggleDock: () => {},
+  pageDockExtended: null,
+  setPageDockExtended: () => {},
   pageDock: false,
   setPageDock: () => {},
   dockOverride: null,
