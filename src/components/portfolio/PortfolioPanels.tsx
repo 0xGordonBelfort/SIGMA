@@ -154,16 +154,16 @@ export function TokenRow({
           <span className="truncate">${holding.ticker}</span>
           <PhaseBadge phase={holding.phase} />
         </div>
-        <div className="truncate text-[11px] text-ink-500">{holding.balanceLabel}</div>
+        <div className="truncate text-[12px] tabular-nums text-ink-400">{holding.balanceLabel}</div>
       </div>
       {hasPnl ? (
         <div className="hidden w-32 text-right sm:block">
-          <div className="text-[11px] text-ink-500">
+          <div className="text-[12px] tabular-nums text-ink-400">
             cost {formatUsd(holding.costBasisUsd!)}
           </div>
           <div
             className={cn(
-              "text-[12px] font-bold tabular-nums",
+              "text-[13px] font-bold tabular-nums",
               deltaColor(holding.pnlUsd!)
             )}
           >
@@ -178,10 +178,14 @@ export function TokenRow({
         </div>
       ) : null}
       <div className="text-right">
-        <div className="text-[13px] font-bold tabular-nums text-white">
+        <div className="text-[15px] font-extrabold tabular-nums text-white">
           {formatUsd(holding.valueUsd)}
         </div>
-        <div className={cn("text-[11px] font-semibold", deltaColor(holding.change24hPct))}>
+        {/* ⚠️ A PERCENTAGE IS A METRIC, NOT A CAPTION. 11px semibold was the
+            same weight as the muted notes beside it, so the figure people
+            actually scan for read as secondary text. tabular-nums so a column
+            of them aligns. Same change on the LP APR below. */}
+        <div className={cn("text-[13px] font-bold tabular-nums", deltaColor(holding.change24hPct))}>
           {formatPct(holding.change24hPct)}
         </div>
       </div>
@@ -253,28 +257,37 @@ function PnlCell({
  *  quote one set of numbers. Hidden entirely when `rewards` is absent. */
 export function RewardsStrip({ rewards }: { rewards: PortfolioRewardsVM }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    // ⚠️ FOUR-UP ONLY AT xl (founder, 2026-10-10: "twice as big or more. Big
+    // numbers, prominent, not stretched thin"). Two-up below that, so each
+    // card is wide enough to carry a 38px figure instead of four thin columns
+    // sharing one row from 640px upward. "Not stretched thin" cuts both ways:
+    // they must be BIG, but a 2-up at 1280 would be ~630px of mostly empty
+    // card, so four-up returns at xl where the width supports it.
+    <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
       {rewards.streams.map((s) => (
-        <div key={s.key} className={cn(CARD, "p-4")}>
+        <div key={s.key} className={cn(CARD, "p-4 sm:p-5")}>
           <div className="flex items-center gap-2">
             <span
-              className="grid h-7 w-7 place-items-center rounded-lg"
+              className="avatar-square grid h-8 w-8 place-items-center"
               style={{ background: `rgba(${s.rgb},0.14)`, color: `rgb(${s.rgb})` }}
             >
               <Coins size={15} />
             </span>
-            <span className="text-[11px] font-semibold text-ink-400">{s.label}</span>
+            <span className="text-[12px] font-bold text-ink-300">{s.label}</span>
           </div>
           {/* Cents matter under $1,000: the Dashboard prints the recurring
               streams to the cent ($595.20 / $102.78) and a rounded "$595" here
               would read as a different number on the next page. */}
-          <div className="mt-2 text-[20px] font-extrabold tabular-nums text-white">
+          {/* 20px -> 38px. These four ARE the profit surface; the founder's
+              standing rule is that they carry the strongest weight on the
+              page, and a 20px figure under an 11px label was the opposite. */}
+          <div className="mt-2.5 text-[38px] font-extrabold leading-none tabular-nums text-white">
             {s.amountUsd < 1000 ? formatUsd2(s.amountUsd) : formatUsd(s.amountUsd)}
           </div>
-          <div className="text-[11px] font-semibold" style={{ color: `rgb(${s.rgb})` }}>
+          <div className="mt-1.5 text-[12px] font-bold" style={{ color: `rgb(${s.rgb})` }}>
             {s.period}
           </div>
-          <div className="mt-1 text-[11px] leading-snug text-ink-500">{s.note}</div>
+          <div className="mt-1 text-[12px] leading-snug text-ink-400">{s.note}</div>
         </div>
       ))}
     </div>
@@ -283,14 +296,25 @@ export function RewardsStrip({ rewards }: { rewards: PortfolioRewardsVM }) {
 
 /* ── LP position row ───────────────────────────────────────────────── */
 
+/** The two-token pair graphic on an LP row.
+ *
+ *  ⚠️ SQUARE, like every other token graphic (founder, 2026-10-10: "LP
+ *  positions: rounded profile graphics are out — square corners"). These were
+ *  the last `rounded-full` token art left on the dashboard — the TokenArt pass
+ *  squared the single-token avatars and missed this pair because it is a
+ *  separate component that draws two bare spans.
+ *
+ *  The knockout ring between them is #0e100e, the page ground, NOT ink-800:
+ *  the ground moved in the same pass and a ring in the old colour would draw
+ *  a visible lighter seam between the two tiles. */
 function PairAvatars({ colorRgb }: { colorRgb: string }) {
   return (
     <div className="flex shrink-0">
       <span
-        className="h-6 w-6 rounded-full"
+        className="avatar-square h-7 w-7"
         style={{ background: `rgb(${colorRgb})` }}
       />
-      <span className="-ml-2 h-6 w-6 rounded-full border-2 border-ink-800 bg-violet-400" />
+      <span className="avatar-square -ml-2 h-7 w-7 border-2 border-[#0e100e] bg-violet-400" />
     </div>
   );
 }
@@ -307,15 +331,15 @@ export function LpRow({
       <PairAvatars colorRgb={pos.colorRgb} />
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-bold text-white">{pos.ticker} pool</div>
-        <div className="text-[11px] text-ink-500">
+        <div className="text-[12px] tabular-nums text-ink-400">
           Share {pos.sharePct.toFixed(2)}% · {formatUsd(pos.feesEarnedUsd)} fees
         </div>
       </div>
       <div className="text-right">
-        <div className="text-[13px] font-bold tabular-nums text-white">
+        <div className="text-[15px] font-extrabold tabular-nums text-white">
           {formatUsd(pos.valueUsd)}
         </div>
-        <div className="text-[11px] font-semibold text-green-400">
+        <div className="text-[13px] font-bold tabular-nums text-green-400">
           APR {pos.aprPct.toFixed(1)}%
         </div>
       </div>

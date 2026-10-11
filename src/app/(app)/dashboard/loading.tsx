@@ -42,9 +42,9 @@ function LaunchRowSkeleton() {
 
 export default function DashboardLoading() {
   return (
-    // Charcoal ground — mirrors the real view. Without it the skeleton paints
-    // the shell's #0e100e and the page visibly changes colour on swap.
-    <div className="-mx-4 min-h-[calc(100dvh-60px)] bg-[#151815] px-4 py-4">
+    // Ground mirrors the real view (#0e100e, the left nav's colour). Change
+    // both together or the page changes colour on swap.
+    <div className="-mx-4 min-h-[calc(100dvh-60px)] bg-[#0e100e] px-4 py-4">
       <div className="mx-auto max-w-[1280px]">
       {/* ── Header row: copied 1:1 from DashboardView (icon disc + title +
           Create token link) so it stays pinned when the real page lands. ── */}

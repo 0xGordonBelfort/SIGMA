@@ -36,7 +36,7 @@ export default function PortfolioPreviewPage() {
   // Stands in for the viewer's real persisted User.greenDiamonds.
   const data = { ...getPortfolioDemo(), greenDiamonds: 12_480 };
   return (
-    <div className="min-h-screen bg-[#151815] px-6 py-8 font-sans text-white antialiased">
+    <div className="min-h-screen bg-[#0e100e] px-6 py-8 font-sans text-white antialiased">
       <PortfolioView
         data={data}
         creator={getDashboardDemo()}

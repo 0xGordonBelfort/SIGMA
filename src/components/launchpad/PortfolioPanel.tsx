@@ -262,7 +262,16 @@ export function PortfolioPanel({
         // overflow-hidden is REQUIRED once the identity header is present:
         // its banner is full-bleed (-mx-4 -mt-4) and would otherwise square
         // off the panel's rounded-2xl top corners.
-        "z-[120] w-[320px] overflow-hidden rounded-2xl border border-ink-700 bg-ink-800 p-4 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]",
+        // ⚠️ LITERAL #151815, NOT bg-ink-800 (founder flip, 2026-10-10).
+        // The dashboard ground moved DOWN to the left nav's #0e100e, and this
+        // bubble took the charcoal the dashboard used to wear — so the page
+        // and the nav share one ground and the bubble is the thing that
+        // floats above it. On an (app) route bg-ink-800 already resolved to
+        // #151815 via TwoToneTheme, so this is a no-op there; it is pinned
+        // because this panel ALSO mounts on the Sigma Terminal and the
+        // -preview routes, which never mount TwoToneTheme and would
+        // otherwise paint it #242429 — a step lighter than the page.
+        "z-[120] w-[320px] overflow-hidden rounded-2xl border border-[#232723] bg-[#151815] p-4 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]",
         className
       )}
     >

@@ -112,7 +112,7 @@ function PositionRow({ p, onSold }: { p: Position; onSold: () => void }) {
               </span>
             )}
           </div>
-          <div className="mt-0.5 font-mono text-[11px] text-ink-500">
+          <div className="mt-0.5 font-mono text-[12px] tabular-nums text-ink-400">
             {p.kind === "review" ? (
               <span className="text-amber-300/80">
                 {p.valueUnavailable?.detail ?? "Under review."}
@@ -161,7 +161,7 @@ function PositionRow({ p, onSold }: { p: Position; onSold: () => void }) {
           </button>
         ) : (
           <span
-            className="shrink-0 max-w-[9rem] text-right text-[11px] leading-tight text-ink-500"
+            className="shrink-0 max-w-[9rem] text-right text-[12px] leading-tight tabular-nums text-ink-400"
             title={p.reason ?? "Could not read this chain right now"}
           >
             {p.error

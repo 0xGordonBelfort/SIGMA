@@ -106,7 +106,7 @@ export function DashboardView({
     // max-w-[1280px] one and nesting a second re-centres this content inside
     // it. `contents` makes this wrapper vanish from layout entirely so the
     // tiles and tabs below become direct children of the host's column.
-    // Charcoal ground, same as the merged Dashboard — see the long note in
+    // Ground matches the merged Dashboard and the left nav — see the note in
     // PortfolioView. `-mx-4 px-4` cancels <main>'s px-4 (AppShell.tsx:518).
     // Embedded, the HOST already painted it; painting again would double the
     // padding and stripe the column.
@@ -114,7 +114,7 @@ export function DashboardView({
       className={
         embedded
           ? "contents"
-          : "-mx-4 min-h-[calc(100dvh-60px)] bg-[#151815] px-4 py-4"
+          : "-mx-4 min-h-[calc(100dvh-60px)] bg-[#0e100e] px-4 py-4"
       }
     >
       <div className={embedded ? "contents" : "mx-auto max-w-[1280px]"}>
