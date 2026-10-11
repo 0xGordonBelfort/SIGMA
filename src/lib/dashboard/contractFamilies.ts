@@ -274,13 +274,27 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
   {
     key: "nft3",
     lane: "nft",
-    // Still genuinely unnamed — the founder named three NFT contracts and has
-    // now identified two of them (the 404, and NFT Drops). This is the one
-    // that remains. Do not invent a label for it.
-    title: null,
-    subtitle: "The third NFT contract.",
+    // Named by the founder 2026-10-11: "the standard Sigma NFT contract".
+    //
+    // ⚠️ POSSIBLE DUPLICATE OF THE CARD ABOVE — FLAGGED, NOT SILENTLY MERGED.
+    // The "NFT Drops" card is backed by contracts/evm/SigmaNFTCollection.sol,
+    // which by any plain reading IS the standard Sigma NFT contract, and
+    // "NFT Drops" was a name I invented rather than one the founder gave.
+    // So either:
+    //   (a) these are ONE contract, and the right fix is to delete this entry
+    //       and retitle "NFT Drops" to "Standard NFT" — leaving the third
+    //       slot genuinely unnamed again; or
+    //   (b) the standard contract is a separate, not-yet-written generic
+    //       collection contract, and both entries are correct as they stand.
+    // Resolving this is one word from the founder. It is written out rather
+    // than guessed because a placeholder that looks settled is exactly how a
+    // wrong name becomes permanent.
+    title: "Standard NFT",
+    subtitle:
+      "The standard Sigma collection contract — the default any creator deploys.",
     evm: { ...NOT_BUILT, label: "Not built" },
     solana: { ...NOT_BUILT, label: "Not built" },
     headline: { kind: "empty", sentence: "Not built." },
+    note: "May be the same contract as NFT Drops — needs confirming before either card is relied on.",
   },
 ];
