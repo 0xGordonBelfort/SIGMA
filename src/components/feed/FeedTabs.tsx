@@ -117,10 +117,20 @@ const ExpandedMarketModal = dynamic(
   { ssr: false }
 );
 // FAKE_SIGMA_LAUNCHES, demoPredictionMarkets, the five mock-content exports,
-// PHASE2_DEMO_QCARDS and DEMO_MODE itself were all imported HERE for the Feed
-// tab's demo seed, and left with it (2026-10-09). Only the TYPE is still
-// needed — FeedItem's token variant carries a launch shape.
-import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+import {
+  FAKE_SIGMA_LAUNCHES,
+  type FakeSigmaLaunch,
+} from "@/components/launchpad/fakeLaunches";
+import { demoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
+import {
+  MOCK_CLIPS,
+  MOCK_FOR_YOU_POSTS,
+  MOCK_LIVE_SPACES,
+  MOCK_TRENDING_POSTS,
+  getPersonaByHandle,
+} from "@/lib/mock-content";
+import { PHASE2_DEMO_QCARDS } from "@/components/feed/phase2DemoQCards";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { cn } from "@/lib/utils";
 
 /** The TWO SURFACES this page switches between (founder 2026-10-09, which
@@ -159,6 +169,241 @@ type FeedMode = "global" | "following";
  *  PAGE_SIZE — the server SSRs page 0 at that size and the client asks for
  *  page 1 next; a mismatch overlaps or skips rows. */
 const PAGE_SIZE = 20;
+
+/** One discovery cue card after every Nth organic post in the SEEDED feed.
+ *  The server uses 7 (DISCOVERY_EVERY, src/lib/feed/scoring.ts) against an
+ *  endless live timeline; the seed is finite and interleaved discovery is the
+ *  headline feature of this surface, so the demo cadence is tighter. */
+const DEMO_DISCOVERY_EVERY = 3;
+
+/** Module-scope clock — read ONCE per module load, exactly like
+ *  mock-content's own `isoMinutesAgo`, so a relative timestamp can't drift
+ *  between two renders of the same page. */
+// ⚠️ A STATIC BASE, NOT Date.now() — audit findings.ts:733 files the old
+// module-scope `Date.now()` as a hydration-divergence hazard: the module
+// evaluates once during SSR and again on the client at a different wall-clock
+// moment, so a render straddling a unit boundary (59m -> 1h) emits mismatched
+// timestamp text. The sibling fixture module avoids it the same way
+// (phase2DemoQCards.ts:38-45, static ISO literals). Restored 2026-10-11 with
+// the fix, so bringing the seed back does not bring the bug back.
+const DEMO_CLOCK = Date.parse("2026-05-21T12:00:00.000Z");
+
+/** MockClip.postedRel ("2h" / "12h" / "3d") → ISO createdAt. */
+function relToIso(rel: string): string {
+  const m = /^(\d+)\s*([mhd])$/.exec(rel.trim());
+  const n = m ? Number(m[1]) : 1;
+  const unit = m ? m[2] : "h";
+  const minutes = unit === "m" ? n : unit === "h" ? n * 60 : n * 1440;
+  return new Date(DEMO_CLOCK - minutes * 60_000).toISOString();
+}
+
+/** The nine MOCK_CLIPS re-shaped as timeline VIDEO posts — same clips the
+ *  /clips reel and the Clips dock module play, same authors, same like
+ *  counts. A clip that exists on the platform also exists in the timeline,
+ *  which is both extra depth and extra media variety for free. Counts the
+ *  fixture doesn't carry are derived from its own `likes`, never invented
+ *  independently, so the reel and the timeline can't disagree. */
+const DEMO_CLIP_POSTS: PostCardData[] = DEMO_MODE
+  ? MOCK_CLIPS.map((clip) => {
+      const persona = getPersonaByHandle(clip.authorUsername);
+      return {
+        id: `clip-post-${clip.id}`,
+        body: clip.title,
+        type: "VIDEO" as const,
+        createdAt: relToIso(clip.postedRel),
+        author: {
+          id: persona?.id ?? `u_${clip.authorUsername}`,
+          username: clip.authorUsername,
+          displayName: persona?.displayName ?? clip.authorDisplayName,
+          avatarUrl: persona?.avatarUrl ?? clip.authorAvatarUrl,
+          badges: persona?.badges ?? clip.authorBadges ?? [],
+        },
+        media: [
+          {
+            id: `clip-media-${clip.id}`,
+            url: clip.videoUrl,
+            thumbnailUrl: clip.thumbnailUrl,
+            kind: "video" as const,
+            width: 1080,
+            height: 1920,
+            durationSec: clip.durationSec,
+          },
+        ],
+        counts: {
+          likes: clip.likes,
+          comments: clip.comments ?? Math.round(clip.likes * 0.06),
+          bookmarks: clip.bookmarks ?? Math.round(clip.likes * 0.11),
+          reposts: clip.reposts ?? Math.round(clip.likes * 0.09),
+        },
+      };
+    })
+  : [];
+
+/** The fixture timeline below any real items — the text/photo mix, the
+ *  higher-engagement trending mix and the clip posts, merged and sorted
+ *  newest-first so the three sources read as ONE feed instead of three
+ *  stacked blocks. Spread first: `.sort()` must never touch the shared
+ *  source arrays. */
+const DEMO_TIMELINE_TAIL: PostCardData[] = DEMO_MODE
+  ? [...MOCK_FOR_YOU_POSTS, ...MOCK_TRENDING_POSTS, ...DEMO_CLIP_POSTS].sort(
+      (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+    )
+  : [];
+
+/** Handles the demo viewer FOLLOWS — a deliberate SUBSET of the canonical
+ *  eight. Following is therefore a narrower, chronological cut of the same
+ *  world (≈half the posts, drawn from four of the eight personas) rather than
+ *  a byte-identical copy of For You, which would read as a bug. */
+const DEMO_FOLLOWED_HANDLES = new Set([
+  "tobimakes",
+  "kirawave",
+  "ariascout",
+  "ashbuilds",
+]);
+
+/** Following seed — every seeded post authored by someone the viewer follows,
+ *  newest-first (this tab is chronological, not ranked). Includes their
+ *  token/market quote-posts, so the Q-card rendering shows up here too. */
+const DEMO_FOLLOWING_POSTS: PostCardData[] = DEMO_MODE
+  ? dedupePosts(
+      [...PHASE2_DEMO_QCARDS, ...DEMO_TIMELINE_TAIL].filter((p) =>
+        DEMO_FOLLOWED_HANDLES.has(p.author.username)
+      )
+    ).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+  : [];
+
+/** Rotating discovery deck — token → market → space, the exact rotation
+ *  buildDiscoveryCards() runs server-side (src/lib/feed/scoring.ts).
+ *
+ *  Sources: the fixture launches SKIPPING the first three (indices 0–2 are
+ *  already quoted by the pinned Q-cards at the top of the feed — the same
+ *  token twice in one scroll reads as a duplicate), the DEMO_MODE-gated
+ *  prediction board, and the canonical live spaces. Ids carry the slot so two
+ *  cycles over a short source list can never collide on a React key. */
+function buildDemoDiscoveryDeck(
+  count: number
+): Exclude<FeedItem, { kind: "post" }>[] {
+  if (!DEMO_MODE || count <= 0) return [];
+  const launches = FAKE_SIGMA_LAUNCHES.slice(3);
+  const markets = demoPredictionMarkets();
+  const spaces = MOCK_LIVE_SPACES;
+  const out: Exclude<FeedItem, { kind: "post" }>[] = [];
+  // Bounded: an empty source contributes nothing to its slot, so the loop
+  // needs a hard ceiling rather than trusting `out.length` to advance.
+  for (let slot = 0; out.length < count && slot < count * 3 + 3; slot++) {
+    const cycle = Math.floor(slot / 3);
+    if (slot % 3 === 0) {
+      const launch = launches.length
+        ? launches[cycle % launches.length]
+        : undefined;
+      if (launch) {
+        out.push({
+          kind: "token",
+          id: `demo-discovery-token-${launch.mint}-s${slot}`,
+          launch,
+        });
+      }
+    } else if (slot % 3 === 1) {
+      const market = markets.length
+        ? markets[cycle % markets.length]
+        : undefined;
+      if (market) {
+        out.push({
+          kind: "market",
+          id: `demo-discovery-market-${market.id}-s${slot}`,
+          market,
+        });
+      }
+    } else {
+      const space = spaces.length ? spaces[cycle % spaces.length] : undefined;
+      if (space) {
+        out.push({
+          kind: "space",
+          id: `demo-discovery-space-${space.id}-s${slot}`,
+          space,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** Compose the seeded For You feed: pinned Q-cards → real items → fixture
+ *  timeline, de-duped, with the discovery deck interleaved BELOW the pinned
+ *  block (so the reposted-token / reposted-market showcase reads as one unit
+ *  before the rhythm starts).
+ *
+ *  dedupeFeedItems runs over the WHOLE composition — /preview hands
+ *  DEV_PREVIEW_QCARDS + MOCK_FOR_YOU_POSTS in as `initialForYou`, and those
+ *  same rows are appended again here. */
+function seedDemoForYou(initial: FeedItem[]): FeedItem[] {
+  const pinned = PHASE2_DEMO_QCARDS.map((post) => ({
+    kind: "post" as const,
+    post,
+  }));
+  const composed = dedupeFeedItems([
+    ...pinned,
+    ...initial,
+    ...DEMO_TIMELINE_TAIL.map((post) => ({ kind: "post" as const, post })),
+  ]);
+  const leadIn = Math.min(pinned.length, composed.length);
+  let organic = 0;
+  for (let i = leadIn; i < composed.length; i++) {
+    if (composed[i].kind === "post") organic++;
+  }
+  const deck = buildDemoDiscoveryDeck(
+    Math.floor(organic / DEMO_DISCOVERY_EVERY)
+  );
+  if (!deck.length) return composed;
+
+  const out: FeedItem[] = composed.slice(0, leadIn);
+  let seen = 0;
+  let next = 0;
+  for (let i = leadIn; i < composed.length; i++) {
+    const item = composed[i];
+    out.push(item);
+    if (item.kind !== "post") continue;
+    seen++;
+    if (seen % DEMO_DISCOVERY_EVERY === 0 && next < deck.length) {
+      out.push(deck[next++]);
+    }
+  }
+  return out;
+}
+
+/** Same contract as dedupeFeedItems, for the flat PostCardData list the
+ *  Following tab renders: by id, FIRST OCCURRENCE WINS. Used both to compose
+/** Drop any FeedItem whose post id already appeared: by id, FIRST
+ *  OCCURRENCE WINS. Used to compose the demo seed and to merge a real API
+ *  page on top of it without ever emitting two PostCards with the same
+ *  React key. Non-post items (discovery cards) carry no post id and always
+ *  pass through. */
+function dedupeFeedItems(items: FeedItem[]): FeedItem[] {
+  const seen = new Set<string>();
+  const out: FeedItem[] = [];
+  for (const item of items) {
+    const id = item.kind === "post" ? item.post?.id : undefined;
+    if (id) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+/** Same contract as dedupeFeedItems, for the flat PostCardData list the
+ *  Following tab renders. */
+function dedupePosts(posts: PostCardData[]): PostCardData[] {
+  const seen = new Set<string>();
+  const out: PostCardData[] = [];
+  for (const p of posts) {
+    if (!p?.id || seen.has(p.id)) continue;
+    seen.add(p.id);
+    out.push(p);
+  }
+  return out;
+}
 
 /** Client mirror of the server's ForYouFeedItem union
  *  (src/lib/feed/scoring.ts) — `post` is widened to PostCardData, which is
@@ -232,7 +477,12 @@ export function FeedTabs({
      its honest empty state. */
 
   // For You — page-index cursor; the server's nextCursor drives it.
-  const [forYouItems, setForYouItems] = useState<FeedItem[]>(initialForYou);
+  // ⚠️ SEEDED UNDER DEMO_MODE BY INSTRUCTION (founder 2026-10-11: "mock data
+  // in the feed is acceptable for beta"). seedDemoForYou is the identity
+  // function with the flag OFF, so the real path is `initialForYou` unchanged.
+  const [forYouItems, setForYouItems] = useState<FeedItem[]>(() =>
+    DEMO_MODE ? seedDemoForYou(initialForYou) : initialForYou
+  );
   const [forYouCursor, setForYouCursor] = useState<number | null>(initialForYouCursor);
   const [forYouDone, setForYouDone] = useState(initialForYouCursor === null);
   // ⚠️ SEPARATE FROM `done` ON PURPOSE. A failed page must never latch the
@@ -242,10 +492,18 @@ export function FeedTabs({
   const [forYouLoading, setForYouLoading] = useState(false);
 
   // Following — ISO feed-timestamp cursor.
-  const [followingPosts, setFollowingPosts] = useState<PostCardData[]>([]);
+  // DEMO_FOLLOWING_POSTS is `[]` with the flag off, so this is the plain
+  // empty array on the real path.
+  const [followingPosts, setFollowingPosts] = useState<PostCardData[]>(
+    DEMO_FOLLOWING_POSTS
+  );
   const [followingFailed, setFollowingFailed] = useState(false);
   const [followingCursor, setFollowingCursor] = useState<string | null>(null);
-  const [followingDone, setFollowingDone] = useState(false);
+  // Seeded => the list is complete as rendered, so the footer says "You're
+  // caught up." instead of hanging on a sentinel that will never resolve.
+  const [followingDone, setFollowingDone] = useState(
+    DEMO_FOLLOWING_POSTS.length > 0
+  );
   const [followingLoaded, setFollowingLoaded] = useState(false);
   // ⚠️ TWO LOADING FLAGS, NOT ONE. A shared flag let an in-flight For You
   // page make the Following INITIAL load bail on its guard with
@@ -339,7 +597,13 @@ export function FeedTabs({
         return;
       }
       setFollowingPosts((prev) => {
-        if (replace) return next;
+        if (replace) {
+          // ⚠️ THE INITIAL LOAD REPLACES, which on this empty database means
+          // an `[]` response wiping the seed and restoring a blank tab. Real
+          // posts still win and sit on top; the seed only fills in below.
+          // With the flag off DEMO_FOLLOWING_POSTS is `[]` and this is `next`.
+          return dedupePosts([...next, ...DEMO_FOLLOWING_POSTS]);
+        }
         // A post that surfaced as a repost on an earlier page can re-arrive
         // organically later — the cursor walks the merged feed timestamp,
         // not post createdAt.
@@ -725,7 +989,12 @@ function FeedColumn({
             />
           ))}
 
-      {failed && !loading && (
+      {/* ⚠️ DEMO_MODE ONLY: a "couldn't load" strip under a fully seeded feed
+          contradicts itself on screen — the demo viewer is signed out, so
+          /api/posts/following 401s every time. The error still shows whenever
+          there is nothing to read. With the flag off this clause is
+          `!(false && ...)` = true, i.e. the condition unchanged. */}
+      {failed && !loading && !(DEMO_MODE && itemCount > 0) && (
         <FeedLoadError
           label={
             isForYou
