@@ -251,8 +251,8 @@ function KpiTile({
   return (
     <div
       className={cn(
-        "rounded-xl border p-3",
-        accent ? "border-green-400/25 bg-green-400/[0.03]" : "border-[#232723]"
+        "rounded-xl border bg-[#151815] p-3",
+        accent ? "border-green-400/25 bg-[#151815]" : "border-[#232723]"
       )}
     >
       <div className="flex items-center gap-1.5 text-[11px] text-ink-500">

@@ -67,7 +67,7 @@ import { REFERRAL_VOLUME_LABEL } from "@/lib/referralProgram";
 // NOT mount it, so an ink token renders #242429 on exactly the pages used to
 // review the design. The white/[0.08] hairline this replaces was the pale
 // outline sitting ON TOP of an already-charcoal plate.
-const CARD = "rounded-2xl border border-[#232723]";
+const CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
 // Rows FLOAT now: rounded, hover-lit, separated by the gap rather than by a
 // rule. The rounding is what makes a divider unnecessary.
 const ROW_HOVER =

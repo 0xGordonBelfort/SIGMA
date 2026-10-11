@@ -123,7 +123,7 @@ function SectionHeader({
 // NOT mount it, so an ink token renders #242429 on exactly the pages used to
 // review the design. The white/[0.08] hairline this replaces was the pale
 // outline sitting ON TOP of an already-charcoal plate.
-const CARD = "rounded-2xl border border-[#232723]";
+const CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
 // Rows FLOAT now: rounded, hover-lit, separated by the gap rather than by a
 // rule. The rounding is what makes a divider unnecessary.
 const ROW_HOVER =
@@ -157,10 +157,31 @@ export function TokenRow({
         <div className="truncate text-[12px] tabular-nums text-ink-400">{holding.balanceLabel}</div>
       </div>
       {hasPnl ? (
-        <div className="hidden w-32 text-right sm:block">
-          <div className="text-[12px] tabular-nums text-ink-400">
-            cost {formatUsd(holding.costBasisUsd!)}
+        <div className="hidden w-48 text-right sm:block">
+          {/* ⚠️ FOMO'S OWN WORDING, QUOTED EXACTLY (founder 2026-10-11):
+              "cost basis" and "average entry price". The label here read a
+              bare lowercase "cost", which named neither. Widened w-32 -> w-48
+              to fit the two labels; the row's other columns are unchanged.
+
+              Both figures come from the same source and vanish together —
+              `avgEntryUsd` is undefined exactly when `costBasisUsd` is, so
+              the real path (which has balances but no fills) shows neither
+              rather than inventing an entry price. */}
+          <div className="text-[11.5px] tabular-nums text-ink-400">
+            <span className="text-ink-500">Cost basis</span>{" "}
+            {formatUsd(holding.costBasisUsd!)}
           </div>
+          {holding.avgEntryUsd != null && (
+            <div className="text-[11.5px] tabular-nums text-ink-400">
+              <span className="text-ink-500">Average entry price</span>{" "}
+              {/* Sub-cent entry prices are the norm on a 620M-token bag, so
+                  this cannot go through formatUsd's 2dp rounding — BONK at
+                  $0.0000133 would print "$0.00". */}
+              {holding.avgEntryUsd < 0.01
+                ? `$${holding.avgEntryUsd.toPrecision(3)}`
+                : formatUsd2(holding.avgEntryUsd)}
+            </div>
+          )}
           <div
             className={cn(
               "text-[13px] font-bold tabular-nums",
@@ -486,7 +507,7 @@ export function OverviewPanel({
           two-tone that was just removed. Do not add a second accented
           section — the exception only works while it is the only one. */}
       {data.rewards ? (
-        <section className="rounded-2xl border border-green-400/25 bg-green-400/[0.03] p-3.5">
+        <section className="rounded-2xl border border-green-400/25 bg-[#151815] p-3.5">
           <div className="mb-2.5 flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -709,7 +730,7 @@ export function DiamondsPanel({ data }: { data: PortfolioData }) {
       ) : null}
       <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
       <GreenDiamondCard greenDiamonds={data.greenDiamonds} />
-      <div className="rounded-2xl border border-[#232723] p-5">
+      <div className="rounded-2xl border border-[#232723] bg-[#151815] p-5">
         <div className="flex items-center gap-2 text-[15px] font-bold text-white">
           <Radar size={18} className="text-green-400" /> The Vault
         </div>

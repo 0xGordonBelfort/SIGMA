@@ -17,7 +17,7 @@ import { LayoutDashboard, Plus } from "lucide-react";
  *  (rounded-2xl bg-ink-900/60 p-3.5, label / value / sub stack). */
 function KpiTileSkeleton() {
   return (
-    <div className="rounded-xl border border-[#232723] p-3">
+    <div className="rounded-xl border border-[#232723] bg-[#151815] p-3">
       <div className="h-2.5 w-24 rounded-full bg-[#1e221e]" />
       <div className="mt-2 h-5 w-20 rounded-lg bg-[#1e221e]" />
       <div className="mt-1.5 h-2.5 w-28 rounded-full bg-[#1e221e]" />
@@ -29,7 +29,7 @@ function KpiTileSkeleton() {
  *  trailing action ghost, matching the overview panel's launch cards. */
 function LaunchRowSkeleton() {
   return (
-    <div className="flex items-center gap-2.5 rounded-xl border border-[#232723] p-3">
+    <div className="flex items-center gap-2.5 rounded-xl border border-[#232723] bg-[#151815] p-3">
       <div className="avatar-square h-10 w-10 shrink-0 bg-[#1e221e]" />
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="h-3 w-32 rounded-full bg-[#1e221e]" />
@@ -83,17 +83,17 @@ export default function DashboardLoading() {
           (Tokens → My launches, Liquidity → Pools) and the widths here
           follow them. ── */}
       <div className="mb-3">
-        <div className="inline-flex items-center gap-1 overflow-x-auto rounded-xl border border-[#232723] p-1 animate-pulse">
+        <div className="inline-flex items-center gap-1 overflow-x-auto rounded-xl border border-[#232723] bg-[#151815] p-1 animate-pulse">
           <div className="h-9 w-24 shrink-0 rounded-xl bg-[#1e221e]" />
-          <div className="h-9 w-28 shrink-0 rounded-xl border border-[#232723]" />
-          <div className="h-9 w-28 shrink-0 rounded-xl border border-[#232723]" />
-          <div className="h-9 w-20 shrink-0 rounded-xl border border-[#232723]" />
-          <div className="h-9 w-24 shrink-0 rounded-xl border border-[#232723]" />
-          <div className="h-9 w-28 shrink-0 rounded-xl border border-[#232723]" />
-          <div className="h-9 w-24 shrink-0 rounded-xl border border-[#232723]" />
-          <div className="h-9 w-28 shrink-0 rounded-xl border border-[#232723]" />
-          <div className="h-9 w-24 shrink-0 rounded-xl border border-[#232723]" />
-          <div className="h-9 w-16 shrink-0 rounded-xl border border-[#232723]" />
+          <div className="h-9 w-28 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-28 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-20 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-24 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-28 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-24 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-28 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-24 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-16 shrink-0 rounded-xl bg-[#1e221e]" />
         </div>
       </div>
 

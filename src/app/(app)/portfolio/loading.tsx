@@ -25,7 +25,7 @@ import { Wallet } from "lucide-react";
  *  (rounded-2xl bg-ink-900/60 p-3.5, label / value / sub stack). */
 function KpiTileSkeleton() {
   return (
-    <div className="rounded-xl border border-[#232723] p-3">
+    <div className="rounded-xl border border-[#232723] bg-[#151815] p-3">
       <div className="h-2.5 w-20 rounded-full bg-ink-800" />
       <div className="mt-2 h-5 w-24 rounded-lg bg-ink-800" />
       <div className="mt-1.5 h-2.5 w-14 rounded-full bg-ink-800" />
@@ -52,8 +52,8 @@ export default function PortfolioLoading() {
           </h1>
         </div>
         <div className="ml-auto flex items-center gap-2.5 animate-pulse">
-          <div className="h-9 w-36 rounded-xl border border-[#232723]" />
-          <div className="h-9 w-9 rounded-xl border border-[#232723]" />
+          <div className="h-9 w-36 rounded-xl border border-[#232723] bg-[#151815]" />
+          <div className="h-9 w-9 rounded-xl border border-[#232723] bg-[#151815]" />
         </div>
       </div>
 
@@ -61,14 +61,14 @@ export default function PortfolioLoading() {
           matching DashboardModeSwitch's shell exactly (same track, same
           h-9 pills). Widths account for the icon + label in each. ── */}
       <div className="mb-6">
-        <div className="inline-flex items-center gap-1 rounded-xl border border-[#232723] p-1 animate-pulse">
+        <div className="inline-flex items-center gap-1 rounded-xl border border-[#232723] bg-[#151815] p-1 animate-pulse">
           <div className="h-9 w-28 rounded-xl bg-[#1e221e]" />
-          <div className="h-9 w-24 rounded-xl border border-[#232723]" />
+          <div className="h-9 w-24 rounded-xl border border-[#232723] bg-[#151815]" />
         </div>
       </div>
 
       {/* ── Net-worth hero — same bordered shell + two-cluster layout. ── */}
-      <div className="mb-2.5 rounded-2xl border border-[#232723] p-3.5 animate-pulse">
+      <div className="mb-2.5 rounded-2xl border border-[#232723] bg-[#151815] p-3.5 animate-pulse">
         <div className="flex flex-wrap items-start justify-between gap-6">
           <div className="min-w-0">
             <div className="h-3 w-24 rounded-full bg-ink-700" />
@@ -104,13 +104,13 @@ export default function PortfolioLoading() {
 
       {/* ── Section tabs — same pill-strip shell as PortfolioTabs. ── */}
       <div className="mb-6">
-        <div className="inline-flex items-center gap-1 rounded-xl border border-[#232723] p-1 animate-pulse">
+        <div className="inline-flex items-center gap-1 rounded-xl border border-[#232723] bg-[#151815] p-1 animate-pulse">
           <div className="h-9 w-24 rounded-xl bg-[#1e221e]" />
-          <div className="h-9 w-20 rounded-xl border border-[#232723]" />
-          <div className="h-9 w-24 rounded-xl border border-[#232723]" />
-          <div className="h-9 w-28 rounded-xl border border-[#232723]" />
-          <div className="h-9 w-24 rounded-xl border border-[#232723]" />
-          <div className="h-9 w-20 rounded-xl border border-[#232723]" />
+          <div className="h-9 w-20 rounded-xl border border-[#232723] bg-[#151815]" />
+          <div className="h-9 w-24 rounded-xl border border-[#232723] bg-[#151815]" />
+          <div className="h-9 w-28 rounded-xl border border-[#232723] bg-[#151815]" />
+          <div className="h-9 w-24 rounded-xl border border-[#232723] bg-[#151815]" />
+          <div className="h-9 w-20 rounded-xl border border-[#232723] bg-[#151815]" />
         </div>
       </div>
 

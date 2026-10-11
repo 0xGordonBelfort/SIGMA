@@ -31,6 +31,18 @@ export interface TokenHoldingVM {
   pnlUsd?: number;
   /** pnlUsd ÷ costBasisUsd, as a percent. Undefined whenever costBasisUsd is. */
   pnlPct?: number;
+  /** costBasisUsd ÷ the raw token balance — what one token cost on average.
+   *
+   *  ⚠️ DERIVED WHERE THE BALANCE IS STILL A NUMBER, not here. This VM only
+   *  carries `balanceLabel`, a pre-formatted string ("84.0K tokens"), so the
+   *  average cannot be recomputed downstream — the divisor is gone by the
+   *  time a component sees the row.
+   *
+   *  Undefined exactly when costBasisUsd is, and for the same reason: the
+   *  real holdings route enumerates BALANCES, not FILLS, so there is no entry
+   *  price anywhere to average. It hides with the rest of the P&L column
+   *  rather than inventing one. */
+  avgEntryUsd?: number;
 }
 
 /** A liquidity-provider position in a graduated AMM pool. */

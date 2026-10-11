@@ -70,7 +70,7 @@ function FamilyCard({ family }: { family: ContractFamily }) {
   return (
     <div
       className={cn(
-        "flex flex-col gap-2 rounded-xl border p-3",
+        "flex flex-col gap-2 rounded-xl border bg-[#151815] p-3",
         // A not-yet-named contract reads quieter than a built one, through
         // the border alone — not through a different fill, which would
         // reintroduce the two-tone the one-tone pass removed.

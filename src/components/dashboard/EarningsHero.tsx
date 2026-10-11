@@ -59,7 +59,7 @@ function Leg({
   note: string;
 }) {
   return (
-    <div className="min-w-0 rounded-lg border border-[#232723] p-2.5">
+    <div className="min-w-0 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[10.5px] text-ink-500">{label}</span>
         <span
@@ -97,7 +97,7 @@ export function EarningsHero({
     // faint green wash is enough to make this the first thing the eye lands
     // on without reintroducing the card-on-a-darker-page two-tone — the wash
     // is 3% of an accent, not a second surface colour.
-    <section className="rounded-2xl border border-green-400/25 bg-green-400/[0.03] p-3.5">
+    <section className="rounded-2xl border border-green-400/25 bg-[#151815] p-3.5">
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">

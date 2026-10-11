@@ -509,7 +509,7 @@ export function PortfolioView({
           backdrop is REMOVED — stretching the profile banner behind the
           hero distorted it. The hero is the flat ink-800 surface again;
           the banner itself (profile page etc.) is untouched. */}
-      <div className="relative mb-2.5 overflow-hidden rounded-2xl border border-[#232723]">
+      <div className="relative mb-2.5 overflow-hidden rounded-2xl border border-[#232723] bg-[#151815]">
         {/* Share ⋯ — push these stats to the feed or a DM. Pinned to the
             hero's top-right, above the banner scrim. */}
         <div className="absolute right-3 top-3 z-10">
@@ -559,8 +559,25 @@ export function PortfolioView({
             )}
           </div>
 
-          {/* Allocation + quick actions */}
-          <div className="min-w-[230px] flex-1">
+          {/* Allocation + quick actions.
+              ⚠️ sm:pr-10 CLEARS THE SHARE MENU. The ⋯ is `absolute right-3
+              top-3` on the card and 36px square, so it owns the top-right
+              48px. This column's only inset was the grid's own p-3.5 (14px),
+              which left the allocation bar running its last ~34px UNDERNEATH
+              the button. Measured at 1440: ⋯ spans x1395-1431, the bar ended
+              at x1429, and they overlapped vertically too (⋯ y167-203, bar
+              y192-202).
+
+              40px rather than the ~20px asked for, because 20 would not
+              actually clear a 36px button at a 12px offset — the bar would
+              still pass under its left half. 40 clears it with 6px to spare.
+
+              Applied to the COLUMN so the bar, the legend and the three
+              action buttons keep their shared right edge; shifting only the
+              buttons would have left them out of line with the bar above and
+              the bar still under the menu. The net-worth half of the hero is
+              untouched. */}
+          <div className="min-w-[230px] flex-1 sm:pr-10">
             <div className="mb-1.5 text-[11px] text-ink-500">Allocation</div>
             <div className="flex h-2.5 overflow-hidden rounded-full bg-white/10">
               {segments.map((s) => (
@@ -772,8 +789,8 @@ function KpiTile({
   return (
     <div
       className={cn(
-        "rounded-xl border p-3",
-        accent ? "border-green-400/25 bg-green-400/[0.03]" : "border-[#232723]"
+        "rounded-xl border bg-[#151815] p-3",
+        accent ? "border-green-400/25 bg-[#151815]" : "border-[#232723]"
       )}
     >
       <div className="truncate text-[11px] text-ink-500">{label}</div>
