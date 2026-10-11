@@ -137,7 +137,7 @@ declare_id!("EsTt8fNzfobd9cW79G7zEi9UiRoCMCygZ4dY8GNwx7Wg");
 pub const SIGMA_TRADE_FEE_BPS: u16 = 100;
 
 /// The ceiling on a creator's choice, in bps. Picked in the creation flow and
-/// stacked ON TOP of the 1.3%.
+/// stacked ON TOP of the 1%.
 pub const MAX_ROYALTY_BPS: u16 = 500;
 
 pub const ROYALTY_SEED: &[u8] = b"royalty";
@@ -297,7 +297,7 @@ pub struct Initialize<'info> {
     /// only — this program reads nothing out of it, so its shape is the
     /// client's problem and a wrong key simply yields a config nobody names.
     pub collection: UncheckedAccount<'info>,
-    /// CHECK: Sigma's treasury, the destination of the 1.3% leg. Recorded, not
+    /// CHECK: Sigma's treasury, the destination of the 1% leg. Recorded, not
     /// signed — it never has to be present again.
     pub treasury: UncheckedAccount<'info>,
     #[account(
