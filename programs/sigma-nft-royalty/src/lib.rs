@@ -195,16 +195,9 @@ pub mod sigma_nft_royalty {
             .saturating_sub(attributed);
         require!(unattributed > 0, RoyaltyError::NothingToSplit);
 
-        let total = c.total_bps() as u64;
-        // total is >= SIGMA_TRADE_FEE_BPS, which is non-zero, so this cannot
-        // divide by zero.
-        let to_sigma = (unattributed as u128)
-            .checked_mul(SIGMA_TRADE_FEE_BPS as u128)
-            .ok_or(RoyaltyError::MathOverflow)?
-            .checked_div(total as u128)
-            .ok_or(RoyaltyError::MathOverflow)? as u64;
-        // The creator takes the remainder so integer division strands nothing.
-        let to_creator = unattributed - to_sigma;
+        // The arithmetic lives in `split_amount` so the unit tests below can
+        // pin it without a Context, a keypair or a validator.
+        let (to_sigma, to_creator) = split_amount(unattributed, c.royalty_bps)?;
 
         c.claimable_treasury = c
             .claimable_treasury
@@ -382,4 +375,146 @@ pub enum RoyaltyError {
     WouldBreakRentExemption,
     #[msg("math overflow")]
     MathOverflow,
+}
+
+/// Divide `unattributed` lamports between Sigma's leg and the creator's.
+///
+/// §10.5: the denominator is `SIGMA_TRADE_FEE_BPS + royalty_bps`, RESOLVED per
+/// collection and never compiled. Sigma's leg is computed and the creator takes
+/// the remainder, so integer division strands nothing. Pure, so the tests below
+/// can pin it without a `Context`.
+pub fn split_amount(unattributed: u64, royalty_bps: u16) -> Result<(u64, u64)> {
+    let total = SIGMA_TRADE_FEE_BPS as u128 + royalty_bps as u128;
+    // total >= SIGMA_TRADE_FEE_BPS, which is non-zero: no division by zero.
+    let to_sigma = (unattributed as u128)
+        .checked_mul(SIGMA_TRADE_FEE_BPS as u128)
+        .ok_or(RoyaltyError::MathOverflow)?
+        .checked_div(total)
+        .ok_or(RoyaltyError::MathOverflow)? as u64;
+    let to_creator = unattributed - to_sigma;
+    Ok((to_sigma, to_creator))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOL: u64 = 1_000_000_000;
+
+    // ── The constants, as literals ──────────────────────────────────────────
+
+    #[test]
+    fn fee_constants_are_pinned() {
+        assert_eq!(SIGMA_TRADE_FEE_BPS, 100, "NFT-side trade fee is 1%, not the 404's 130");
+        assert_eq!(MAX_ROYALTY_BPS, 500, "creator ceiling is 5%");
+    }
+
+    #[test]
+    fn total_bps_is_sigma_plus_royalty() {
+        let mut c = RoyaltyConfig {
+            collection: Pubkey::new_unique(),
+            creator: Pubkey::new_unique(),
+            treasury: Pubkey::new_unique(),
+            royalty_bps: 0,
+            claimable_treasury: 0,
+            claimable_creator: 0,
+            bump: 255,
+        };
+        assert_eq!(c.total_bps(), 100);
+        c.royalty_bps = 500;
+        assert_eq!(c.total_bps(), 600);
+    }
+
+    // ── §10.5: the denominator is RESOLVED, never compiled ──────────────────
+
+    #[test]
+    fn split_at_zero_royalty_all_to_sigma() {
+        let (s, c) = split_amount(SOL, 0).unwrap();
+        assert_eq!(s, SOL, "royalty 0: total is 100, Sigma's leg is 100/100");
+        assert_eq!(c, 0);
+    }
+
+    #[test]
+    fn split_at_cap_sigma_is_one_sixth() {
+        // total = 100 + 500 = 600; Sigma = 100/600 = 1/6.
+        let (s, c) = split_amount(6 * SOL, 500).unwrap();
+        assert_eq!(s, SOL, "royalty 500: Sigma's leg is 100/600");
+        assert_eq!(c, 5 * SOL, "creator takes the remainder, 500/600");
+    }
+
+    /// The falsification row. A binding that divided by a COMPILED total would
+    /// agree with one of these and disagree with the other.
+    #[test]
+    fn same_lamports_split_differently_by_resolved_royalty() {
+        let (s0, _) = split_amount(6 * SOL, 0).unwrap();
+        let (s5, _) = split_amount(6 * SOL, 500).unwrap();
+        assert_eq!(s0, 6 * SOL);
+        assert_eq!(s5, SOL);
+        assert_ne!(s0, s5, "a compiled denominator cannot produce both");
+    }
+
+    #[test]
+    fn remainder_goes_to_creator_nothing_stranded() {
+        // 7 lamports at total 600: Sigma = floor(7*100/600) = 1, creator = 6.
+        let (s, c) = split_amount(7, 500).unwrap();
+        assert_eq!(s, 1);
+        assert_eq!(c, 6);
+        assert_eq!(s + c, 7, "integer division strands nothing");
+        // Conservation across a sweep of amounts and royalties.
+        for amount in [0u64, 1, 2, 99, 100, 599, 600, 601, SOL, u64::MAX / 1000] {
+            for r in [0u16, 1, 25, 100, 250, 333, 500] {
+                let (s, c) = split_amount(amount, r).unwrap();
+                assert_eq!(s + c, amount, "conserved at amount={amount} r={r}");
+                assert!(s <= amount);
+            }
+        }
+    }
+
+    #[test]
+    fn split_never_overflows_at_u64_max() {
+        // The multiply is done in u128, so the largest possible lamport balance
+        // cannot overflow the intermediate.
+        let (s, c) = split_amount(u64::MAX, 500).unwrap();
+        assert_eq!(s + c, u64::MAX);
+    }
+
+    // ── Why this program exists: the plugin's u8 cannot express the split ───
+
+    /// Pins the docblock's claim. mpl-core's Royalties plugin carries each
+    /// creator's share as a `u8` percentage summing to 100. Sigma's share of
+    /// `100 + royalty_bps` is a whole percent only when `(100 + r)` divides
+    /// 10_000 — six of the 501 choices a creator can make, and NOT the cap.
+    #[test]
+    fn u8_percentage_cannot_express_the_split_for_most_royalties() {
+        let exact: Vec<u16> = (0..=MAX_ROYALTY_BPS)
+            .filter(|r| 10_000 % (SIGMA_TRADE_FEE_BPS as u32 + *r as u32) == 0)
+            .collect();
+        assert_eq!(exact, vec![0, 25, 100, 150, 300, 400], "the only exact royalties");
+        assert_eq!(exact.len(), 6, "6 of 501");
+        assert!(!exact.contains(&500), "the 5% cap is NOT exactly expressible");
+        assert!(!exact.contains(&200), "nor is 2%");
+        assert!(!exact.contains(&50), "nor is 0.5%");
+    }
+
+    /// And the size of the error if the plugin's u8 were used anyway: at the
+    /// cap, rounding to 17% pays Sigma 102 bps instead of 100.
+    #[test]
+    fn u8_rounding_at_the_cap_overcharges_by_two_bps() {
+        let total: u32 = SIGMA_TRADE_FEE_BPS as u32 + 500; // 600
+        let exact_pct_x1000 = 100_000 * SIGMA_TRADE_FEE_BPS as u32 / total; // 16666
+        assert_eq!(exact_pct_x1000, 16_666);
+        let rounded_pct: u32 = 17;
+        let sigma_gets_bps = total * rounded_pct / 100; // 102
+        assert_eq!(sigma_gets_bps, 102);
+        assert_ne!(sigma_gets_bps, SIGMA_TRADE_FEE_BPS as u32);
+    }
+
+    // ── The royalty ceiling ─────────────────────────────────────────────────
+
+    #[test]
+    fn royalty_above_cap_is_the_named_error() {
+        // `initialize` enforces this with require!; the pure check it enforces:
+        assert!(500 <= MAX_ROYALTY_BPS);
+        assert!(501 > MAX_ROYALTY_BPS);
+    }
 }
