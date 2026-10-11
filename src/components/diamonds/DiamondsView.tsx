@@ -38,7 +38,7 @@ import { VaultFitStage } from "./VaultFitStage";
 // is exactly one copy of the money-adjacent code.
 import { useVaultScan } from "./useVaultScan";
 import { AuctionsView } from "@/components/auctions/AuctionsView";
-import { DiamondsMarketplaceLanding } from "@/components/collections/DiamondsMarketplaceLanding";
+import { MarketplaceCollectionsLanding } from "@/components/collections/MarketplaceCollectionsLanding";
 import { MyListings } from "./MyListings";
 import { MarketplaceCreateMenu } from "./MarketplaceCreateMenu";
 import { CreateCollectionModal } from "@/components/collections/CreateCollectionModal";
@@ -84,9 +84,13 @@ export function DiamondsView({
   const router = useRouter();
   const tabParam = searchParams.get("tab");
   const [tab, setTab] = useState<DiamondTab>(
-    tabParam === "market" || tabParam === "auctions" || tabParam === "vault"
-      ? tabParam
-      : "diamonds"
+    // "market" is the OLD key for Collections, kept as an inbound alias so
+    // existing links (Hybrid404sModule.tsx:80) keep landing on the right tab.
+    tabParam === "collections" || tabParam === "market"
+      ? "collections"
+      : tabParam === "auctions" || tabParam === "vault"
+        ? tabParam
+        : "diamonds"
   );
   // "Create Auction" from the toolbar menu lives on the auctions tab. A nonce
   // (not a boolean) so a second request re-opens the modal after the first was
@@ -307,12 +311,18 @@ export function DiamondsView({
       {/* Collections — the full landing: Diamonds rail + Collections
           carousel + Collections table + Auctions rail (sample data until
           the Collections backend lands). */}
-      {tab === "market" && (
-        <DiamondsMarketplaceLanding
-          search={globalSearch}
-          onOpenAuctions={() => setTab("auctions")}
-        />
-      )}
+      {/* ⚠️ THE COLLECTIONS TAB IS THE REDESIGN NOW (founder, 2026-10-10).
+          It mounted DiamondsMarketplaceLanding — the pre-redesign landing —
+          while the remodelled version lived inline in /preview and was
+          fenced off on purpose. Extracted and pointed at the real feed; see
+          MarketplaceCollectionsLanding's header for what that cost.
+
+          ⚠️ SCOPED TO THIS TAB. Diamonds, Auctions and Vault are untouched
+          by instruction. DiamondsMarketplaceLanding is no longer mounted
+          here but is NOT deleted — it is still the only thing that knows how
+          to render the Currently Minting carousel and the Auctions rail, and
+          removing it is a separate decision. */}
+      {tab === "collections" && <MarketplaceCollectionsLanding />}
 
       {/* Diamonds (default) — the Sigma Diamonds HERO banner sits directly
           above the collectibles browse grid. The Diamonds carousel/rail was

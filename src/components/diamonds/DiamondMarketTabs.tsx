@@ -5,11 +5,19 @@
 // app's surface-on-background contrast (ink-800 track, white active text).
 import { cn } from "@/lib/utils";
 
-export type DiamondTab = "market" | "diamonds" | "auctions" | "vault";
+// ⚠️ THE KEY IS "collections" AND IT USED TO BE "market" — the pill has
+// always been LABELLED "Collections", so /diamonds?tab=collections silently
+// fell through to the Diamonds tab and looked exactly like "the tab didn't
+// update". The URL matches the label now.
+//
+// "market" is still ACCEPTED as an alias on the way in (DiamondsView's
+// ?tab= reader) because links in the wild point at it — Hybrid404sModule.tsx
+// :80 is one. It is never emitted again.
+export type DiamondTab = "collections" | "diamonds" | "auctions" | "vault";
 
 const TABS: { key: DiamondTab; label: string; disabled?: boolean }[] = [
   { key: "diamonds", label: "Diamonds" },
-  { key: "market", label: "Collections" },
+  { key: "collections", label: "Collections" },
   { key: "auctions", label: "Auctions" },
   { key: "vault", label: "The Vault" },
 ];
