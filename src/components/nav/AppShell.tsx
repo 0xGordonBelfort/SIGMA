@@ -637,12 +637,24 @@ export function DockColumn({
       className={cn(
         "hidden min-[1200px]:block shrink-0 sticky top-[60px] h-[calc(100vh-60px)]",
         "transition-[width] duration-300 ease-out",
-        // ⚠️ NEVER PUT A z-INDEX ON THE ASIDE. It would become a stacking
-        // context and clamp DockStation's z-[100] view picker and the
-        // Vault's z-50 tooltip inside this layer. The z-index belongs on
-        // the inner box below.
+        // ⚠️ DO NOT ADD `relative` HERE. `cn` is twMerge, and `relative`
+        // and `sticky` are the same conflict group — the later class wins
+        // and the `sticky top-[60px]` above is silently DELETED. `top-60px`
+        // then stops being a sticky threshold and becomes a 60px downward
+        // OFFSET: the panel renders 60px low and its h-[calc(100vh-60px)]
+        // box hangs past the bottom of this lg:overflow-hidden row, clipping
+        // the dock shell. `sticky` is already a positioned value, so it
+        // already provides the containing block the absolute children need.
+        //
+        // ⚠️ THE z-INDEX GOES HERE, not on the inner box, and that is safe:
+        // `position: sticky` ALREADY makes this element a stacking context
+        // regardless of z-index, so DockStation's z-[100] picker is scoped
+        // inside it either way and nothing is newly clamped. Without a
+        // z-index the aside participates at `auto`, and the whole overlay
+        // drops behind every z-10+ element in the middle column. z-40 sits
+        // above the page chrome and below the modal band.
         overlayMode
-          ? "relative w-0 overflow-visible"
+          ? "z-40 w-0 overflow-visible"
           : cn("overflow-hidden", showExtended ? "w-[544px]" : "w-0")
       )}
     >
@@ -654,7 +666,7 @@ export function DockColumn({
       {overlayMode && showExtended && (
         <div
           aria-hidden
-          className="pointer-events-none absolute right-0 top-0 z-[34] h-full w-[680px] backdrop-blur-[6px]"
+          className="pointer-events-none absolute right-0 top-0 z-0 h-full w-[680px] backdrop-blur-[6px]"
           style={{
             // One gradient drives BOTH the tint and the blur falloff, so the
             // feather cannot disagree with itself: transparent at the far
@@ -683,7 +695,7 @@ export function DockColumn({
           // right third of the middle column.
           overlayMode &&
             cn(
-              "absolute right-0 top-0 z-[35]",
+              "absolute right-0 top-0 z-[1]",
               !showExtended && "pointer-events-none invisible"
             ),
           // Round 34 (item 1): NO transform classes at rest — an identity

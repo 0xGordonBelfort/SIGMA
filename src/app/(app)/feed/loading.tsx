@@ -82,8 +82,8 @@ function TabGhost({
   );
 }
 
-/** One row of the board ghost — mirrors TokenRow's geometry (36px art at
- *  rounded-[7px], identity over two lines on the left, two right-aligned
+/** One row of the board ghost — mirrors TokenRow's geometry (42.5px art at
+ *  rounded-xl, identity over two lines on the left, two right-aligned
  *  figures) so the list doesn't reflow when the real rows land. */
 function BoardRowSkeleton() {
   return (

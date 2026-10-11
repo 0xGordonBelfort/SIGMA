@@ -68,12 +68,12 @@ export default function PortfolioLoading() {
       </div>
 
       {/* ── Net-worth hero — same bordered shell + two-cluster layout. ── */}
-      <div className="mb-2.5 rounded-2xl border border-[#232723] bg-[#151815] p-3.5 animate-pulse">
+      <div className="mb-2.5 overflow-hidden rounded-2xl border border-[#232723] bg-[#151815] animate-pulse">
         {/* Hand-mirrored against PortfolioView's hero. It is a GRID with a
             reserved ⋯ lane now, not a flex-wrap row — this file was already
             stale against that change, so every load shifted the hero on
             swap. Keep the two in step. */}
-        <div className="grid gap-2.5 sm:grid-cols-2 sm:pr-[72px]">
+        <div className="grid gap-2.5 p-3.5 sm:grid-cols-2 sm:pr-[72px]">
           <div className="min-w-0">
             <div className="h-3 w-24 rounded-full bg-ink-700" />
             <div className="mt-2.5 flex items-baseline gap-3">

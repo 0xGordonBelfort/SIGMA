@@ -1047,6 +1047,10 @@ export function LeftSidebar({
  * per-variant styling: the whole rail is one consistent green icon set.
  */
 /* ── MoneyBagIcon ────────────────────────────────────────────────
+   ⚠️ NO LONGER CONSUMED BY ANY NAV ROW. It was Bag Work's glyph, and that
+   row moved into the marketplace on 2026-10-11. Kept exported rather than
+   deleted because the Bag Work tab may want it, and an exported component
+   costs nothing; delete it if that never happens.
  * Round 27 (user-authorized): the Bag Work row's icon. Lucide ships no
  * money-bag glyph (Briefcase read as luggage), so this is a small inline
  * SVG in lucide's stroke conventions — 24×24 viewBox, currentColor

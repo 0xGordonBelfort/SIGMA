@@ -550,14 +550,9 @@ export function MobileNavDrawer({
                         />
                       ) : item.href === "/portfolio" ||
                         item.href === "/diamonds" ||
-                        // Bag Work's row now carries a query string
-                        // (/diamonds?tab=bagwork), so an exact match no
-                        // longer catches it and the row would silently
-                        // drop out of the green-icon family.
-                        item.href.startsWith("/diamonds?") ||
                         item.href === "/prediction-markets" ? (
-                        // Crypto/earning rows (Portfolio, Marketplace,
-                        // Bag Work) + Predictions → solid brand green
+                        // Crypto/earning rows (Portfolio, Marketplace) +
+                        // Predictions → solid brand green
                         // so they live in the same green-icon family
                         // as Sigma DEX and MAXX AI. Wrapped in a span
                         // with `text-green-400` because the

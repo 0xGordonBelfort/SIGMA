@@ -2,7 +2,8 @@
 
 // TokenRow — the dense list row for the center dock's token panels.
 //
-// Geometry is the reference app's (52px row, 36px art, identity left over
+// Geometry is the reference app's (58.5px row, 42.5px art — raised from
+// 36px on 2026-10-11 to match DockListRow's DOCK_ROW_ART, identity left over
 // two lines, figures right-aligned and tabular so decimal points stack
 // down the column). Palette and radii are ours.
 //

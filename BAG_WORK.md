@@ -2,7 +2,7 @@
 
 A SOL/USDC bounty board for the Sigma app. Paid members post bounties and fund
 the reward into on-chain escrow; the community claims and delivers work; funds
-release to the worker on redeem. Route: `/bag-work` (auth-gated by
+release to the worker on redeem. Route: `/diamonds?tab=bagwork` (the Bag Work tab of the Diamond Marketplace; `/bag-work` 307s here. Moved 2026-10-11 — it no longer has its own page.) (auth-gated by
 `(app)/layout.tsx`). Left nav is intentionally untouched — add the entry when
 you're ready.
 
@@ -123,6 +123,6 @@ USDC. No FX oracle assumed — SOL and USDC totals are shown separately.
 
 ## Files
 
-`src/app/(app)/bag-work/page.tsx` · `src/components/bagwork/*` ·
+`src/app/(app)/diamonds/page.tsx (server shell; `src/app/(app)/bag-work/page.tsx` is now a redirect stub)` · `src/components/bagwork/*` ·
 `src/lib/bagwork/*` · `src/app/api/bagwork/**` · `prisma/schema.prisma` (+3
 models/+4 enums) · `vercel.json` (cron).

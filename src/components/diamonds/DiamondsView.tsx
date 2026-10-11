@@ -17,7 +17,23 @@
 // the live bidding surface, and a buy settles through the shared diamond account — a
 // play-money debit under the demo market, real wallet SOL + cNFT delivery once the grid
 // is the on-chain one (isDiamondsOnchain()).
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
+
+/** useLayoutEffect on the client, useEffect on the server.
+ *
+ *  Layout effects never run during SSR, and React warns when one is mounted
+ *  there. This page needs a layout effect for exactly one reason — see the
+ *  dock effect below, where a passive effect leaves a 544px reflow in the
+ *  first painted frame — so it takes the standard isomorphic guard rather
+ *  than accepting the warning on every server render. */
+const useIsoLayoutEffect =
+  typeof window === "undefined" ? useEffect : useLayoutEffect;
 import { useRouter, useSearchParams } from "next/navigation";
 import { useDockUx } from "@/components/dock/DockUxContext";
 import { Gem, Search } from "lucide-react";
@@ -190,7 +206,18 @@ export function DiamondsView({
      Collections (open). This closes Auctions and the Vault too, which is the
      consistent reading — the dock's content here is collections, and the
      Vault is fitted to the viewport and wants the width. */
-  useEffect(() => {
+  /* ⚠️ LAYOUT EFFECT, NOT useEffect — AND THAT IS THE WHOLE FIX ON ARRIVAL.
+     Both provider states start at their no-opinion values (pageDockExtended
+     null, overlay false) and the session default is `true`, so with a passive
+     effect the FIRST PAINTED FRAME of /diamonds is a 544px dock in REFLOW
+     mode. The effect then lands and the board animates 544px wider over
+     300ms. The founder's reported symptom — the dock scrunching this page —
+     would still be visible on every single arrival, just as a transition
+     instead of a resting state. Committing before paint removes the frame.
+
+     useEffect on the server: layout effects never run during SSR and React
+     warns if one is *mounted* there, so it is selected per-environment. */
+  useIsoLayoutEffect(() => {
     setPageDockExtended(tab === "collections");
     // ...and when it IS opened on one of the full-bleed tabs, it floats
     // rather than reflowing. See OVERLAY_DOCK_TABS for why Collections is
@@ -201,6 +228,23 @@ export function DiamondsView({
       setPageDockOverlay(false);
     };
   }, [tab, setPageDockExtended, setPageDockOverlay]);
+
+  /* ── THE URL IS THE SOURCE OF TRUTH FOR WHICH TAB IS UP ──────────────
+     tabFromParam runs in the useState initializer, and an initializer only
+     runs on MOUNT. A client-side Link that changes nothing but ?tab= does
+     not remount this component, so without this the URL moves and the panel
+     does not. Two such links exist today: the left nav's Marketplace row
+     (href "/diamonds", clicked from the Bag Work tab) and the dock's
+     Hybrid404s module ("?tab=market").
+
+     No feedback loop: selectTab writes the same value it has already set,
+     and React bails out of a setState to an identical value. */
+  useEffect(() => {
+    setTab((cur) => {
+      const next = tabFromParam(tabParam);
+      return cur === next ? cur : next;
+    });
+  }, [tabParam]);
   const [collectionOpen, setCollectionOpen] = useState(false);
 
   // Deep link from the left-nav Create menu: /diamonds?create=collection.
@@ -430,7 +474,13 @@ export function DiamondsView({
             } else if (action === "auction") {
               // The auctions board owns the create modal, so hop to the tab
               // and bump the nonce it watches.
-              setTab("auctions");
+              //
+              // selectTab, NOT setTab: the ?tab= param is what the dock's
+              // default resolver and hasPinnedDockDefault both read. A bare
+              // setTab leaves the URL on the previous tab, so a refresh or a
+              // shared link bounces back to it, and the Collections dock
+              // pinning stays applied while Auctions is on screen.
+              selectTab("auctions");
               setAuctionCreateNonce((n) => n + 1);
             } else {
               setCollectionOpen(true);

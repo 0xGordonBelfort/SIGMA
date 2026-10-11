@@ -106,10 +106,29 @@ export const FIXED_PANE_PREFIXES = [
   "/preview",
 ] as const;
 
+/** Fixed-pane routes whose CHILDREN are ordinary scrolling pages.
+ *
+ *  ⚠️ /diamonds IS A FIXED PANE; /diamonds/<id> AND /diamonds/auctions/<id>
+ *  ARE NOT, AND SHIPPING THEM AS ONE BROKE BOTH DETAIL PAGES. The prefix
+ *  match below also caught them, so <main> became lg:overflow-hidden on
+ *  routes whose roots are a plain `mx-auto max-w-[1100px]` /
+ *  `max-w-[1180px]` with NO internal overflow-y-auto region — everything
+ *  below the fold (the buy rail's lower half, "More from this seller", the
+ *  tier-floor section) was unreachable at lg+, with no scrollbar and no
+ *  wheel response.
+ *
+ *  This is the same prefix-vs-exact trap that FULL_WIDTH_DOCK_EXACT exists
+ *  for, and it has to be answered the same way: the BOARD is the fixed
+ *  pane, its detail pages are documents. Either give a detail view the
+ *  complete lg:flex / min-h-0 / flex-1 chain plus its own scroll region, or
+ *  leave it out of the fixed-pane set — never let it inherit one. */
+const FIXED_PANE_EXACT = ["/diamonds"] as const;
+
 export function isFixedPanePath(pathname: string): boolean {
-  return FIXED_PANE_PREFIXES.some(
-    (p) => pathname === p || pathname.startsWith(`${p}/`)
-  );
+  if (FIXED_PANE_EXACT.some((p) => pathname === p)) return true;
+  return FIXED_PANE_PREFIXES.filter(
+    (p) => !(FIXED_PANE_EXACT as readonly string[]).includes(p)
+  ).some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
 
 /** THE DOCKING STATION'S SURFACE — one tone, defined once (founder

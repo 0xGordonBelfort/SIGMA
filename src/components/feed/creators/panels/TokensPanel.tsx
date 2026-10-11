@@ -9,7 +9,7 @@
 //
 // ── WHY ALL THREE LIVE IN ONE FILE ──
 // They share the parts that matter: the star (one favourites store), the
-// honest-empty grammar, the row geometry (36px art, identity over two lines,
+// honest-empty grammar, the row geometry (42.5px art, identity over two lines,
 // right-aligned tabular figures) and the three-states-never-conflated rule
 // below. Three files would have been three copies of that, drifting.
 //
@@ -75,6 +75,9 @@ import {
 // Collections module the day a real number arrives.
 import { count as fmtCount, money } from "@/lib/marketplace/money";
 import { seedHash } from "@/lib/marketplace/art";
+// The app-wide kill-switch, imported rather than re-derived — lib/demoMode.ts
+// owns this flag and ~40 surfaces read it from there.
+import { DEMO_MODE } from "@/lib/demoMode";
 
 /* ═══════════════════════════════════════════════════════════════════════
    SHARED FURNITURE
@@ -420,7 +423,7 @@ export function MemesPanel({
    STOCKS — chrome over a fixture, by explicit founder instruction
    ═══════════════════════════════════════════════════════════════════════ */
 
-/** The sample row. Geometry is the token row's (36px art, identity over two
+/** The sample row. Geometry is the token row's (42.5px art, identity over two
  *  lines, right-aligned tabular figures) so the three boards read as one
  *  product — but it is NOT TokenRow, because a BoardToken is market-cap-first
  *  and an equity is price-first, and bending one into the other would have
@@ -584,7 +587,8 @@ function collectionFavoriteKey(slug: string): string {
 /** The collection tile. Falls back to the deterministic palette the server
  *  already stamps on every row (lib/marketplace/art.ts) rather than to a
  *  broken image or somebody else's logo — the same two-rect reduction the
- *  dock's Collections module draws, at this board's 36px / rounded-[7px]. */
+ *  dock's Collections module draws, at 42.5px / rounded-xl — the shared feed
+ *  art size since 2026-10-11, matching DockListRow's DOCK_ROW_ART exactly. */
 function CollectionArt({ row }: { row: CollectionCardish }) {
   if (row.avatarUrl) {
     return (
@@ -634,7 +638,6 @@ function CollectionArt({ row }: { row: CollectionCardish }) {
  *
  *  ⚠️ This is the ONLY fabricated figure on this board. If a listing model
  *  ever lands, delete this function rather than feeding it real inputs. */
-const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === "1";
 function demoChangePct(slug: string): number | null {
   if (!DEMO_MODE) return null;
   // ⚠️ THE SLUG IS REVERSED INTO THE SEED, AND THAT IS NOT DECORATION.
@@ -837,17 +840,18 @@ export function NftsPanel({ chip }: { chip: string }) {
               ) : null}
             </span>
 
-            {/* Metrics in the live-tokens grammar, class for class: a
-                shrink-0 items-end tabular-nums stack, the headline figure at
-                13.5px extrabold with a muted 10.5px suffix beside it, the
-                delta at 12px extrabold underneath.
+            {/* Metrics in the live-tokens grammar: a shrink-0 items-end
+                tabular-nums stack with the headline figure at 13.5px
+                extrabold.
 
-                THE ITEM COUNT IS THAT SUFFIX (founder: "The item count moves
-                to the right side next to the floor price"). It takes exactly
-                the slot "MC" takes on the live-tokens row, which is why it
-                reads as a unit on the figure rather than a second metric. It
-                moved off the identity line to get here — supply is no longer
-                in the sub-line, so do not look for it there.
+                ⚠️ THE CURRENT LAYOUT IS THE 2026-10-11 ONE, STATED IN THE
+                INNER COMMENT BELOW: floor prominent, the 24h move beside it,
+                the item count GRAYED AND UNDERNEATH. An earlier 2026-10-09
+                instruction — "the item count moves to the right side next to
+                the floor price" — put the count in the muted suffix slot
+                where "MC" sits on a token row. That instruction was
+                SUPERSEDED on 2026-10-11 ("not after it") and must not be
+                re-adopted by a later reader finding the older quote.
 
                 The floor stays asterisked in the header above with the
                 blockers-registry reason on hover: `floorUsd` is SYNTHESIZED

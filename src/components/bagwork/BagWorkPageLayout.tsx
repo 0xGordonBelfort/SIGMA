@@ -454,8 +454,25 @@ export function BagWorkPageLayout({
         </div>
       </div>
 
-      {/* Grid */}
-      <div className="mt-5">
+      {/* ⚠️ THE RIGHT RAIL MOVES INTO THE COLUMN WHEN EMBEDDED — it is not
+          dropped. The founder asked to move the ENTIRE page into the
+          marketplace, and the rail is a third of it: Post access, Highest
+          value · Open, Recent payouts, Top earners. What cannot come along
+          is the AppShell RIGHT-RAIL SLOT, because that slot is a SIBLING of
+          the 544px dock column and would put nav + board + dock + a 432px
+          rail on one flex row (and its h-screen wrapper overflows this
+          fixed-pane row by the shell bar's height).
+
+          So on its own page the rail still registers into the shell slot;
+          embedded, it renders here as a second grid track at xl+. Below xl
+          it drops, exactly as the shell slot did. */}
+      <div
+        className={cn(
+          "mt-5",
+          embedded && "xl:grid xl:grid-cols-[minmax(0,1fr)_380px] xl:gap-5"
+        )}
+      >
+        <div className="min-w-0">
         {filtered.length === 0 ? (
           <div className="rounded-2xl border border-ink-700 bg-ink-900/40 px-6 py-16 text-center">
             <p className="text-sm font-bold text-white">
@@ -474,6 +491,17 @@ export function BagWorkPageLayout({
             ))}
           </div>
         )}
+        </div>
+        {embedded ? (
+          <aside className="hidden min-w-0 xl:block">
+            <BagWorkRightRail
+              earners={earners}
+              highestOpen={highestOpen}
+              recentPayouts={recentPayouts}
+              eligibility={eligibility}
+            />
+          </aside>
+        ) : null}
       </div>
 
       {/* Flash toast */}
