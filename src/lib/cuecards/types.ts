@@ -69,6 +69,11 @@ export interface TokenCueCardVM {
    *  the art (§6.1). Optional for the same fixture-builder reason; absent
    *  renders no pill rather than guessing Solana. */
   chain?: "solana" | "robinhood";
+  /** The launch's own chain, pill or not — the four EVM pair chains included.
+   *  `chain` above is what the PILL shows (nothing for an external pair);
+   *  this is what a card quoted from this one must inherit, so an Ethereum
+   *  pair does not come back as a Solana row (toQuotedLaunch). */
+  pairChain?: import("@/lib/launchpad/serialize").LaunchChain;
 }
 
 /** Pre-sale grid card (PUMP_MAX launches still raising). Blue accents. */

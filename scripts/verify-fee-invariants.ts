@@ -1394,8 +1394,19 @@ function main() {
     check(
       /fn read_cashback_config\(ai: &AccountInfo, mint: &Pubkey\) -> Result<Option<u8>>/.test(dexLib) &&
         /fn find_cashback_config\(mint: &Pubkey, remaining: &\[AccountInfo\]\) -> Result<bool>/.test(dexLib) &&
-        /let cashback = has_creator && find_cashback_config\(&ctx\.accounts\.token_mint\.key\(\), ctx\.remaining_accounts\)\?;/.test(dexLib),
-      "the DEX finds the launchpad's ['cashback', mint] in the swap's remaining accounts, by offset and stored bump, only on a creator-bearing pool"
+        /let cashback = has_creator\s*&& find_cashback_config\(&ctx\.accounts\.token_mint\.key\(\), ctx\.remaining_accounts\)\?\s*&& referral_state_honoured\(&ctx\.accounts\.token_mint\.key\(\), referrer_kind, ctx\.remaining_accounts\);/.test(dexLib),
+      "the DEX finds the launchpad's ['cashback', mint] in the swap's remaining accounts, by offset and stored bump, only on a creator-bearing pool — and pays the cashback only when the referral STATE is shown and honoured"
+    );
+    // THE REFERRAL STATE IS THE CONDITION, NEVER A REFUSAL (founder, 2026-10-11:
+    // the referral is optional). A Cashback trade that hides the launch's
+    // ["referral", mint] address is a PLAIN trade — creator paid, rebate
+    // forfeited — so hiding the partner can never pay the trader the partner's
+    // slice. No error may be raised over it on either program.
+    check(
+      /fn referral_state_honoured\(mint: &Pubkey, referrer_kind: Referrer, remaining: &\[AccountInfo\]\) -> bool/.test(dexLib) &&
+        /Some\(ai\) => ai\.data_is_empty\(\) \|\| referrer_kind == Referrer::Payable,/.test(dexLib) &&
+        !/CashbackReferralProofMissing/.test(dexLib + dexConst),
+      "the DEX's referral state: the address on the wire and, if initialised, the partner Payable — a bool, not an error"
     );
     check(
       (dexLib.match(/if cashback \{\s*cashback_rebate = fees\.creator;\s*\}/g) ?? []).length === 2 &&
@@ -1421,8 +1432,11 @@ function main() {
       const lpLib = stripComments(readFileSync(join(ROOT, "programs/sigma-launchpad/src/lib.rs"), "utf8"), ".rs");
       const lpConsts = stripComments(readFileSync(LAUNCHPAD_RS, "utf8"), ".rs");
       check(
-        /fn find_cashback_config\(/.test(lpLib),
-        "the launchpad finds the Cashback kind BY CONTENT in the remaining accounts (fn find_cashback_config) — no named slot moved on the deployed trade wire"
+        /fn find_cashback_config\(/.test(lpLib) &&
+        /fn referral_state_shown\(market_mint: &Pubkey, remaining: &\[AccountInfo\]\) -> bool/.test(lpLib) &&
+        (lpLib.match(/let cashback = find_cashback_config\(&ctx\.accounts\.market\.mint, ctx\.remaining_accounts\)\?\s*&& referral_state_shown\(&ctx\.accounts\.market\.mint, ctx\.remaining_accounts\);/g) ?? []).length === 4 &&
+        !/CashbackReferralProofMissing/.test(lpLib),
+        "the launchpad finds the Cashback kind BY CONTENT in the remaining accounts (fn find_cashback_config) — no named slot moved on the deployed trade wire — and conditions the cashback on the referral STATE being shown (fn referral_state_shown, all four trade handlers), never refusing over it"
       );
       const handlerBody = (name: string): string => {
         const at = lpLib.search(new RegExp(`pub fn ${name}\\s*[<(]`));

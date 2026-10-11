@@ -196,7 +196,4 @@ pub enum LaunchpadError {
     CashbackPresaleFixedUnsupported,
     #[msg("an account posing as this market's ['cashback', mint] config does not derive from its stored bump: pass the real config or none")]
     CashbackConfigMismatch,
-    // Ordinal 65 — code 6065.
-    #[msg("a Cashback trade must present the launch's referral state: pass ['referral', mint] in the remaining accounts, empty or not — leaving it out would hand the partner's slice to the trader")]
-    CashbackReferralProofMissing,
 }

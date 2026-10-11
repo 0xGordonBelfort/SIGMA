@@ -259,8 +259,8 @@ async function main(): Promise<void> {
       (dexIdl.errors ?? []).filter((e) => e.code >= 6024).map((e) => `${e.code} ${e.name}`),
       // Cashback's one DEX error (2026-10-11) follows the two Gold ones — the
       // roster stays exact so the NEXT append has to be written here too.
-      ["6024 GoldAccountsMissing", "6025 GoldQuotePoolUnsupported", "6026 CashbackConfigMismatch", "6027 CashbackReferralProofMissing"],
-      "DEX Gold errors are APPENDED after 6023 (BadReferrerAccount), and Cashback's two after them"
+      ["6024 GoldAccountsMissing", "6025 GoldQuotePoolUnsupported", "6026 CashbackConfigMismatch"],
+      "DEX Gold errors are APPENDED after 6023 (BadReferrerAccount), and Cashback's after them"
     );
     check(dexIdl.instructions.find((i) => i.name === "swap")!.accounts.length === 19, "swap keeps its 19 named accounts: the gold config and vault ride in remaining accounts, no slot moved");
   }
@@ -564,10 +564,10 @@ async function main(): Promise<void> {
   // Cashback (spec §1.1) rides REMAINING accounts like the referral, so
   // verify-client-ordinals §2 cannot see a hook that stopped reading the kind;
   // §2f pins what the BUILDERS append, this pins that the hooks ASK them to.
-  // And the program demands the referral state on every Cashback trade
-  // (CashbackReferralProofMissing): a hook presenting the config without the
-  // partner trades red, and a hook presenting neither pays the creator the leg
-  // the trader was promised back. Text-level, like §7, with §7's `between`.
+  // And the referral STATE is the condition for the cashback (never a
+  // refusal): a hook presenting the config without the referral address trades
+  // PLAIN and forfeits the rebate it promised, as does one presenting neither.
+  // Text-level, like §7, with §7's `between`.
   console.log("\n── 8. Every app trade path reads the Cashback kind and presents the referral state ──");
   const cbPaths: [string, string | null, string, string, string[]][] = [
     ["useSigma.buy", sigma, "const buy = useCallback(", "const sell = useCallback(",

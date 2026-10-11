@@ -478,23 +478,23 @@ fn refuse_cashback_market_if_passed(market_mint: &Pubkey, remaining: &[AccountIn
     Ok(())
 }
 
-/// A Cashback trade must PROVE the launch's referral state. The referral's own
-/// omission contract — "the slice folds to the creator, so leaving the partner
-/// out pays the caller nothing" — INVERTS on a Cashback market: the creator's
-/// remainder is the TRADER's, so a trader who left the partner's accounts out
-/// would pocket the partner's 10. So when the kind is Cashback the canonical
-/// ["referral", mint] address must be in the remaining accounts, empty or not:
-/// empty proves "no partner" and the whole leg is the trader's; initialised
-/// means `find_launch_referral` has already found it and demanded the partner's
-/// destination (or refused the trade). Absent, the trade is refused — the only
-/// way to leave the partner out is to say so where the program can see it.
-fn require_cashback_referral_proof(market_mint: &Pubkey, remaining: &[AccountInfo]) -> Result<()> {
+/// Is the launch's referral STATE on the wire — the canonical ["referral", mint]
+/// address among the remaining accounts, empty or not? On a Cashback market this
+/// is the condition for the cashback itself (founder, 2026-10-11: the referral is
+/// optional and a trade is never refused over it). The referral's own omission
+/// contract — "leave the partner out and the slice folds to the creator, so the
+/// caller gains nothing" — would INVERT if the cashback applied regardless: the
+/// creator's remainder is the TRADER's, so a trader who left the partner out would
+/// pocket the partner's 10. Instead, a Cashback trade that does not show the
+/// referral state is simply a PLAIN trade: the creator is paid the whole leg,
+/// exactly as on any market whose partner was left out, and the trader forfeits
+/// the rebate — their own loss, nobody else's. Shown and empty: no partner, the
+/// whole leg is the trader's. Shown and initialised: `find_launch_referral` has
+/// found it and demands the partner's destination (or refuses the trade, the §1.6
+/// behaviour every kind has). The honest client always shows it.
+fn referral_state_shown(market_mint: &Pubkey, remaining: &[AccountInfo]) -> bool {
     let (referral, _) = Pubkey::find_program_address(&[REFERRAL_SEED, market_mint.as_ref()], &crate::ID);
-    require!(
-        remaining.iter().any(|ai| *ai.key == referral),
-        LaunchpadError::CashbackReferralProofMissing
-    );
-    Ok(())
+    remaining.iter().any(|ai| *ai.key == referral)
 }
 
 /* ── Bagwork (BAGWORK_CONTRACT_SPEC.md) — APPENDED ────────────────────────── */
@@ -1898,10 +1898,8 @@ pub mod sigma_launchpad {
         // accounts too, and false is the common case. A Cashback market is a
         // plain SPL mint, so `gold` is None whenever this is true — the two
         // kinds are exclusive by construction, not by a check.
-        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
-        if cashback {
-            require_cashback_referral_proof(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
-        }
+        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?
+            && referral_state_shown(&ctx.accounts.market.mint, ctx.remaining_accounts);
         // The creator leg the trader KEPT: non-zero only inside a Gold
         // market's hour, when nobody is paid it. Reported in the TradeEvent
         // so `sol_amount` stays "what was actually taken".
@@ -2275,10 +2273,8 @@ pub mod sigma_launchpad {
             find_launch_referral(&ctx.accounts.market.mint, None, ctx.remaining_accounts)?;
         // Cashback (spec §1.1) — see `buy`. On a sell the leg is paid OUT with
         // the proceeds, the Gold-hour shape, to the seller instead of the creator.
-        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
-        if cashback {
-            require_cashback_referral_proof(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
-        }
+        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?
+            && referral_state_shown(&ctx.accounts.market.mint, ctx.remaining_accounts);
         let mut creator_leg_waived: u64 = 0;
         let mut cashback_rebate: u64 = 0;
         if fee > 0 {
@@ -3674,10 +3670,8 @@ pub mod sigma_launchpad {
 
         // Cashback (spec §1.1) — the same remaining-accounts probe as `buy`; on
         // a pair market the leg that is not charged stays in `user_quote`.
-        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
-        if cashback {
-            require_cashback_referral_proof(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
-        }
+        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?
+            && referral_state_shown(&ctx.accounts.market.mint, ctx.remaining_accounts);
         let mut cashback_rebate: u64 = 0;
         // ── The creator leg. THE ONLY LEG THAT LEAVES DURING BONDING. ──
         // Big Red enabled: into ["bigred_vault", mint], the creator's buyback
@@ -3932,10 +3926,8 @@ pub mod sigma_launchpad {
 
         // Cashback (spec §1.1) — see `sell`: the leg is paid out to the seller
         // from the quote vault with the same Market-PDA-signed transfer.
-        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
-        if cashback {
-            require_cashback_referral_proof(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
-        }
+        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?
+            && referral_state_shown(&ctx.accounts.market.mint, ctx.remaining_accounts);
         let mut cashback_rebate: u64 = 0;
         // The creator leg — again the ONLY leg that leaves during bonding, and
         // again into the creator's own custody on both branches.

@@ -136,6 +136,28 @@ export function badgeChainFrom(chain?: string | null): BadgeChain {
   return chain === "robinhood" ? "robinhood" : "solana";
 }
 
+/** The chains an EXTERNAL DexScreener pair can carry — every chain the board
+ *  lists that is not a Sigma curve. A token on one of these has no Sigma mint,
+ *  no creator leg and NO chain pill: the DEX row's far-left plate says where it
+ *  trades (dexScreenerData.ts DEX_CHAIN_META) and ChainPill has marks only for
+ *  the two Sigma chains by spec (§6.1). Solana is never external — a chainless
+ *  fixture is a Sigma row (badgeChainFrom). The ONE list: the cue-card adapter
+ *  used to keep its own copy that knew only Base and BNB, so an Ethereum pair
+ *  was "not external" and drew a Solana pill (2026-10-11, Pepe on Ethereum). */
+export function isExternalPairChain(chain?: string | null): boolean {
+  return chain === "base" || chain === "bnb" || chain === "ethereum" || chain === "hyperevm";
+}
+
+/** What the chain PILL on a token graphic shows for a launch's chain: nothing
+ *  for an external pair (the plate already says where it trades, and a Solana
+ *  pill on an Ethereum token is a lie), the badge chain otherwise. Every pill
+ *  mount on a launch (TokenTradingView, TerminalTokenRow, the cue-card adapter)
+ *  goes through this and never through badgeChainFrom directly — that helper's
+ *  Solana fallback is a Sigma-launch answer, right only for a chainless fixture. */
+export function chainPillFor(chain?: string | null): BadgeChain | undefined {
+  return isExternalPairChain(chain) ? undefined : badgeChainFrom(chain);
+}
+
 /* ── The glyph set (spec §6.1) — the SAME icon + tone on every surface ───── */
 
 export type BadgeTone = "green" | "gold" | "rose" | "blue" | "neutral";

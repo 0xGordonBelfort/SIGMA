@@ -14,7 +14,7 @@
 
 import { bondingCurvePct } from "@/components/launchpad/CreatorTokenCard";
 import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
-import { badgeChainFrom } from "@/lib/launchpad/badges";
+import { chainPillFor, isExternalPairChain } from "@/lib/launchpad/badges";
 import { DEMO_MODE } from "@/lib/demoMode";
 import {
   seedDiamonds,
@@ -45,9 +45,9 @@ import type {
  *  claim on a token Sigma never launched. A fixture with no chain is NOT
  *  external — it stays a Solana row (the serializer stamps real rows; the
  *  fixture tables predate Robinhood). */
-function isExternalPairChain(chain: FakeSigmaLaunch["chain"]): boolean {
-  return chain === "base" || chain === "bnb";
-}
+// `isExternalPairChain` lives in badges.ts since 2026-10-11 — ONE list of the
+// external chains. The copy that used to sit here knew only Base and BNB, so an
+// Ethereum or HyperEVM pair read as a Sigma launch and drew a Solana pill.
 
 /** Terminal launch → creator-token cue card. */
 export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
@@ -110,8 +110,12 @@ export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
     // The bottom-right chain pill. Sigma launches are Solana or Robinhood;
     // a fixture with no chain is a Solana row (the serializer stamps real
     // rows, and the fixture tables predate Robinhood); an external pair's
-    // chain has no mark here (isExternalPairChain above).
-    chain: external ? undefined : badgeChainFrom(l.chain),
+    // chain has no mark here (chainPillFor → undefined).
+    chain: chainPillFor(l.chain),
+    // The launch's own chain, carried so a card QUOTED from this one stays on
+    // it: toQuotedLaunch used to rebuild the launch from `chain` alone, and an
+    // external pair's pill-less `undefined` became "solana" on the quote.
+    pairChain: l.chain,
   };
 }
 

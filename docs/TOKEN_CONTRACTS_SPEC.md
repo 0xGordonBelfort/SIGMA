@@ -99,41 +99,44 @@ moved, no `Market` field), the push shape of the Gold-hour waiver — on a buy
 the leg is never charged, on a sell it rides out with the proceeds, in SOL and
 in the pair asset alike — the partner's 10 taken first (§1.6), `configure_big_red`
 refusing the kind through the same probe (`CashbackMarket` 6062), errors
-6062–6065 and events `CashbackLaunched` / `CashbackAccrued` at the tails.
+6062–6064 and events `CashbackLaunched` / `CashbackAccrued` at the tails.
 `verify-deployed-idl-parity` §B green (every pre-existing definition
 wire-identical, `+1 appended (CashbackConfig)`), §C red by design until the
 founder redeploys (`sigma_launchpad.so` 1,188,232 → 1,262,344 B, 88 KB of
 programdata headroom). `tests/cashback.ts` (localnet). Omission of the
 CONFIG is the omitter's own loss: a trade sent without it pays the creator as
-a plain market would — pinned by a spec. **The referral state must be PROVED
-on a Cashback trade** (review, 2026-10-11): the referral's own omission
-contract — "leave the partner out and the slice folds to the creator, so the
-caller gains nothing" (§1.6) — inverts on a Cashback market, where the
-creator's remainder is the trader's; a trader who left the partner's accounts
-out would pocket the partner's 10. So when the kind is Cashback the canonical
-`["referral", mint]` address must ride in the remaining accounts, empty or
-not: empty proves "no partner" and the whole leg is the trader's; initialised
-means the partner's destination is demanded as on any referred trade
-(`ReferralWalletMismatch` if half-presented). Absent, the trade is refused —
-`CashbackReferralProofMissing` (launchpad 6065, DEX 6027; on the DEX an
-initialised referral must also have resolved `Payable`, so a half-presented
-partner is refused rather than folded). `configure_big_red` appends the
-config alone: it pays nobody and proves nothing. The clients
-(`cashbackKeys(mint, referralPresented)`) send the proof exactly when no
-partner pair is already on the wire; `useSigmaDex.swap` now reads the team
-wallet and presents it (it never had, so a partner went unpaid on every app
-AMM swap — fixed in the same pass). The creator's destination (Gold vault /
-Big Red vault / creator) is resolved only in the non-Cashback arm, so an
-enabled-by-omission Big Red flag can neither redirect the leg nor demand a
-vault an honest Cashback trade never passes. Known edge, consistent with the
-curve's own §1.6 behaviour: a recorded partner wallet that is not
-system-owned refuses Cashback swaps on the DEX as it already refuses every
-trade on the curve. **sigma_dex (post-graduation swaps):
+a plain market would — pinned by a spec. **The referral state is the CONDITION for the
+cashback, never a refusal** (founder, 2026-10-11: "the referral is optional
+… the launchpad and DEX should honor that, not refuse the trade"): the
+referral's own omission contract — "leave the partner out and the slice folds
+to the creator, so the caller gains nothing" (§1.6) — would invert on a
+Cashback market, where the creator's remainder is the trader's; a trader who
+left the partner's accounts out would pocket the partner's 10. So the cashback
+applies only when the canonical `["referral", mint]` address rides in the
+remaining accounts, empty or not: empty shows "no partner" and the whole leg is
+the trader's; initialised means the partner's destination is demanded as on
+any referred trade (`ReferralWalletMismatch` if half-presented on the curve —
+the §1.6 behaviour every kind has; on the DEX a half-presented partner is not
+`Payable` and the swap is plain). A Cashback trade that does not show the
+state is a PLAIN trade — the creator is paid the whole leg, exactly as on any
+market whose partner was left out, and the trader forfeits the rebate: their
+own loss, nobody else's. Nothing is refused over it. `referral_state_shown`
+(launchpad) / `referral_state_honoured` (DEX). `configure_big_red` appends the
+config alone: it pays nobody. The clients (`cashbackKeys(mint,
+referralPresented)`) show the state exactly when no partner pair is already on
+the wire; `useSigmaDex.swap` now reads the team wallet and presents it (it
+never had, so a partner went unpaid on every app AMM swap — fixed in the same
+pass). The creator's destination (Gold vault / Big Red vault / creator) is
+resolved only in the non-Cashback arm, so an enabled-by-omission Big Red flag
+can neither redirect the leg nor demand a vault an honest Cashback trade never
+passes. Known edge, consistent with the curve's own §1.6 behaviour (founder:
+leave it): a recorded partner wallet that is not system-owned makes Cashback
+swaps on the DEX plain, as it already refuses every trade on the curve.
+**sigma_dex (post-graduation swaps):
 appended the same day** — `swap` reads the same PDA by offset from its
 remaining accounts (`read_cashback_config` / `find_cashback_config`, the
-`LaunchReferral` template, `LAUNCHPAD_CASHBACK_SEED`, 41-byte layout, errors
-6026 `CashbackConfigMismatch` / 6027 `CashbackReferralProofMissing`, event
-`CashbackAccrued`), pays `fees.creator`
+`LaunchReferral` template, `LAUNCHPAD_CASHBACK_SEED`, 41-byte layout, error
+6026 `CashbackConfigMismatch`, event `CashbackAccrued`), pays `fees.creator`
 back to the trader on both directions — not charged on a buy, paid out with
 the proceeds on a sell — on SOL and quote pools alike, house and LP a plain
 pool's; `SwapEvent.creator_fee` reads 0. §B green (`+1 appended
@@ -261,6 +264,16 @@ routed to the founder. This pass only: the Marketing glyph joins the badge
 system (§6.1) and the spec wording check is re-run.
 
 ### 1.6 Launch referral — the creator's 0.1%, delegated at creation (both chains)
+
+> **2026-10-11 — a creator-chosen team/dev split is on the table, not yet
+> built.** The founder: "a slider on the creation flow lets the creator set
+> 50/50 or whatever split they want, locked at launch, paid automatically on
+> every trade." The fixed 10 bps below is what is BUILT and DEPLOYED
+> (`LaunchReferral` is live and read by offset). The slider is read against it
+> in `docs/referral-split-2026-10-11.md` — four points pinned, seven open
+> (range, default, units, EVM scope, Cashback interaction, the Gold-hour
+> waiver, legacy accounts). Nothing below changes until the founder answers
+> §4.2 there.
 - **What it is.** At creation the creator may name ONE referral wallet. While
   the token trades on the bonding curve, 0.1% of every trade (10 bps of the
   1.3%) goes to that wallet INSTEAD of the creator: creator 0.4 + referral 0.1
@@ -642,6 +655,20 @@ surface** (timeline cue card, For You quoted-launch card, DEX rows, token
 page), the same placement as PumpFun's chain pill — Solana glyph for Solana,
 "R" Robinhood pill for Robinhood; inline SVG, no external image, square/
 rounded-lg per the branding gate.
+
+**The DEX row's far-left chain PLATE** (founder, 2026-10-11 — "Pepe on
+Ethereum" showed a Solana graphic): the plate is the founder-uploaded graphic
+under `public/chains` (`DEX_CHAIN_META`); a chain with no plate renders an
+honest stand-in for THAT chain — Ethereum's own mark, or a neutral tile with
+the chain's initial (`DexChainPlate`) — and never another chain's plate.
+Plates still missing: **Ethereum** and **Hyperliquid** (design's upload;
+`public/blockchain graphics/` holds unreferenced variants only, and its
+`robinhood.JPG` differs from the live `public/chains/robinhood.jpg`). The four
+EVM pair chains — Base, BNB, Ethereum, Hyperliquid — are "external"
+(`isExternalPairChain`, the one list) and carry NO pill on any surface,
+including a card quoted from the row (`pairChain` on the cue-card VM); every
+pill mount on a launch goes through `chainPillFor`, never `badgeChainFrom`
+directly. verify-badges §5 pins all of it.
 
 Every surface reads flags from the SAME data path: `serializeForCard` carries
 `features` (real flags), `chain`, `quoteAssetKey`; `terminalEntryFromLaunch`

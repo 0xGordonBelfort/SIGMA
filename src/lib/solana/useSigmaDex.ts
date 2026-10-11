@@ -363,9 +363,10 @@ export function useSigmaDex(): UseSigmaDexApi {
       // partner a creator named at launch went unpaid on every AMM swap from
       // the app while the creator kept the slice. Read it here (one cached
       // read, as useSigma.buy does) and honour it: the named slot carries the
-      // wallet, the PDA goes below. On a Cashback pool this is also the proof
-      // the program DEMANDS (CashbackReferralProofMissing) — the trader must
-      // present the referral state, because the creator's remainder is theirs.
+      // wallet, the PDA goes below. On a Cashback pool this is also the
+      // referral STATE the program pays the cashback against — hidden, the
+      // swap is plain and the trader forfeits the rebate (the creator's
+      // remainder is theirs only when the partner's slice is visibly settled).
       const [team, isCashback] = await Promise.all([
         readLaunchReferral(connection, mint),
         readCashbackConfig(connection, mint),
@@ -452,7 +453,7 @@ export function useSigmaDex(): UseSigmaDexApi {
         // The partner's PDA + wallet whenever the launch has one — the program
         // pays the slice only if it can see both.
         ...launchReferralKeys(mint, team),
-        // The kind's config, plus the referral PROOF when no partner keys sit
+        // The kind's config, plus the referral STATE when no partner keys sit
         // above; nothing on a market that is not Cashback.
         ...(isCashback ? cashbackKeys(mint, !!team) : []),
       ];

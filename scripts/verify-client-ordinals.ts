@@ -729,7 +729,7 @@ console.log("\n── 2e. set_launch_referral carries the PARTNER's wallet, not 
   }
 }
 
-console.log("\n── 2f. Cashback (spec §1.1): the create carries the KIND's PDA, and trades append it — with the referral PROOF — only when asked ──");
+console.log("\n── 2f. Cashback (spec §1.1): the create carries the KIND's PDA, and trades append it — with the referral STATE — only when asked ──");
 {
   // The 2b/2d lesson once more, for the launch kind that landed 2026-10-11.
   // Section 2 sees create_launch_cashback as 11 slots with the right flags;
@@ -770,12 +770,12 @@ console.log("\n── 2f. Cashback (spec §1.1): the create carries the KIND's P
 
     // The trade side. With `cashback: true` and NO partner, TWO read-only
     // remaining accounts after everything else: the config, then the canonical
-    // ["referral", mint] address as the REFERRAL PROOF the program demands on a
-    // Cashback trade (CashbackReferralProofMissing — the creator's remainder is
-    // the trader's, so an omitted partner would have been the trader pocketing
-    // the partner's 10). With a partner the referral pair already carries the
-    // proof, so exactly ONE more — the config — follows it, and the address is
-    // never doubled. NOTHING of either when cashback is off.
+    // ["referral", mint] address — the referral STATE, which is the program's
+    // condition for the cashback (shown and empty: no partner, the whole leg is
+    // the trader's; not shown: a plain trade, the creator paid — never a
+    // refusal). With a partner the referral pair already shows the state, so
+    // exactly ONE more — the config — follows it, and the address is never
+    // doubled. NOTHING of either when cashback is off.
     const REFERRAL_PDA: PublicKey = lp.deriveLaunchReferral(MINT)[0];
     const PARTNER = PublicKey.unique();
     const base = { mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR };

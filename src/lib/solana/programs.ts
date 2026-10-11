@@ -911,8 +911,9 @@ export function buildBuyInstruction(args: {
       // (find_cashback_config). Present → the creator leg is not charged to
       // this buyer; absent on a Cashback market → the buyer pays the creator
       // and nobody else is short. Appended AFTER the referral so neither
-      // shifts the other; the referral proof rides along only when no partner
-      // keys were appended above.
+      // shifts the other; the referral STATE rides along only when no partner
+      // keys were appended above (the program pays the cashback only when it
+      // can see that state — not shown, the trade is plain).
       ...(args.cashback ? cashbackKeys(args.mint, !!args.referralWallet) : []),
     ],
     data: Buffer.from(
@@ -1427,13 +1428,15 @@ export async function readCashbackConfig(
 /** The remaining accounts a Cashback trade appends: the config PDA, read-only
  *  and unsigned (the program only reads it), and — unless the trade already
  *  carries the launch referral's own two keys — the canonical ["referral",
- *  mint] address as the REFERRAL PROOF, empty or not. The program demands that
- *  proof on every Cashback trade (CashbackReferralProofMissing): the creator's
- *  remainder is the trader's, so "leave the partner out and the slice folds to
- *  the creator" would have become "leave the partner out and pocket their 10".
- *  `configure_big_red` passes `referralPresented = true` — it refuses the kind
- *  and pays nobody, so it has nothing to prove. Callers append any of this only
- *  when `readCashbackConfig` says the market is Cashback. */
+ *  mint] address, the referral STATE, empty or not. The program pays the
+ *  cashback only when it can see that state (founder, 2026-10-11: the referral
+ *  is optional and never a refusal): the creator's remainder is the trader's,
+ *  so "leave the partner out and the slice folds to the creator" would have
+ *  become "leave the partner out and pocket their 10" — instead a trade that
+ *  hides the state is plain, the creator paid, the rebate forfeited. The honest
+ *  client never hides it. `configure_big_red` passes `referralPresented = true`
+ *  — it refuses the kind and pays nobody. Callers append any of this only when
+ *  `readCashbackConfig` says the market is Cashback. */
 export function cashbackKeys(mint: PublicKey, referralPresented = false): AccountMeta[] {
   const [pda] = deriveCashbackConfig(mint);
   const keys = [META(pda, false)];

@@ -170,12 +170,3 @@ export function useDexRows(): DexRowsSnapshot & { reload: () => void } {
   }, []);
   return { ...state, reload: () => void load() };
 }
-
-/** Chains the screener can render a plate for. Anything else still renders
- *  (dexChainMeta falls back) but is worth knowing about. */
-export const DEX_RENDERABLE_CHAINS: readonly DexChain[] = [
-  "solana",
-  "base",
-  "bnb",
-  "robinhood",
-];

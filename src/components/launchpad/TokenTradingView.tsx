@@ -76,6 +76,7 @@ import {
   CONTRACT_GLYPHS,
   MARKETING_GLYPH,
   badgeChainFrom,
+  chainPillFor,
   resolveTokenBadges,
   type BadgeGlyph,
 } from "@/lib/launchpad/badges";
@@ -809,7 +810,7 @@ function TopBar({
           bottom-right corner, on the un-clipped wrapper, as on every other
           token graphic (spec §6.1). */}
       <div className="group/img relative h-[92px] w-[92px] shrink-0 @[1480px]:h-[116px] @[1480px]:w-[116px]">
-        <ChainPill chain={badgeChainFrom(launch.chain)} />
+        <ChainPill chain={chainPillFor(launch.chain)} />
         <div className="relative h-full w-full overflow-hidden rounded-2xl bg-ink-800 ring-1 ring-inset ring-white/10">
           {launch.imageUrl ? (
             // eslint-disable-next-line @next/next/no-img-element

@@ -276,13 +276,13 @@ async function waitPastSnipeWindow(mint: PublicKey) {
 type Meta = { pubkey: PublicKey; isSigner: boolean; isWritable: boolean };
 /** What a Cashback trade appends, mirroring programs.ts `cashbackKeys`: the
  *  config, read-only — and, unless the referral pair is already on the wire,
- *  the canonical ["referral", mint] address as the REFERRAL PROOF the program
- *  demands (CashbackReferralProofMissing), empty or not. */
+ *  the canonical ["referral", mint] address, the referral STATE the program
+ *  pays the cashback against (hidden → a plain trade, never a refusal). */
 const cashbackRemaining = (mint: PublicKey, referralPresented = false): Meta[] => [
   { pubkey: cashbackConfigPda(mint), isSigner: false, isWritable: false },
   ...(referralPresented ? [] : [{ pubkey: referralPda(mint), isSigner: false, isWritable: false }]),
 ];
-/** The proof alone — the referral address without the config. */
+/** The referral address alone — the state without the config. */
 const referralProofOnly = (mint: PublicKey): Meta[] => [{ pubkey: referralPda(mint), isSigner: false, isWritable: false }];
 const referralRemaining = (mint: PublicKey, dest: PublicKey): Meta[] => [
   { pubkey: referralPda(mint), isSigner: false, isWritable: false },
@@ -462,17 +462,32 @@ describe("cashback — the creator leg, paid back to the trader who paid it (SOL
     assert.equal(big(trade[0].data.solAmount).toString(), (gross - fee + legs.creator).toString(), "TradeEvent.sol_amount is what the seller ACTUALLY received — the leg included");
   });
 
-  it("the config WITHOUT the referral proof is refused CashbackReferralProofMissing, buy and sell alike; the proof alone is a plain trade", async () => {
-    const creator0 = await lamportsOf(creator.publicKey);
-    await expectFail(buy(buyer, mint, SOL_IN, cashbackRemaining(mint, true)), "CashbackReferralProofMissing", "buy: the config alone");
+  it("the config WITHOUT the referral state is a PLAIN trade, never a refusal: the creator is paid the whole 50, no rebate — buy and sell; the state alone is plain too", async () => {
+    // The referral is optional (founder): hiding its state costs the trader the
+    // rebate and nobody else anything — the creator is paid as on any market
+    // whose partner was left out. A trader cannot gain by hiding it.
+    const legs = legsOf(feeOf(SOL_IN));
+    let creator0 = await lamportsOf(creator.publicKey);
+    let buyer0 = await lamportsOf(buyer.publicKey);
+    const b = await buy(buyer, mint, SOL_IN, cashbackRemaining(mint, true));
+    assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), legs.creator.toString(), "buy, config alone: the creator received the whole 50");
+    assert.equal(buyer0 - (await lamportsOf(buyer.publicKey)), SOL_IN + b.fee, "and the buyer paid sol_in in full — no rebate");
+    assert.lengthOf(named(events(b.logs), "CashbackAccrued", "cashbackAccrued"), 0, "nothing reported as paid back");
     const held = await tokenBal(ataOf(mint, buyer.publicKey));
     assert.isTrue(held > 0n);
-    await expectFail(sell(buyer, mint, held / 4n, cashbackRemaining(mint, true)), "CashbackReferralProofMissing", "sell: the config alone");
-    assert.equal(await lamportsOf(creator.publicKey), creator0, "nothing moved on either refusal");
-    // The proof without the config: the probe sees no config, so this is a
-    // plain trade — the creator is paid, exactly as omission is.
+    creator0 = await lamportsOf(creator.publicKey);
+    const seller0 = await lamportsOf(buyer.publicKey);
+    const r0 = await reserves(mint);
+    const s = await sell(buyer, mint, held / 4n, cashbackRemaining(mint, true));
+    const gross = r0.realSol - (await reserves(mint)).realSol;
+    const sLegs = legsOf(feeOf(gross));
+    assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), sLegs.creator.toString(), "sell, config alone: the creator received the exit leg");
+    assert.equal((await lamportsOf(buyer.publicKey)) - seller0 + s.fee, gross - feeOf(gross), "the seller received gross − the whole fee — no rebate");
+    assert.lengthOf(named(events(s.logs), "CashbackAccrued", "cashbackAccrued"), 0);
+    // The state without the config: the probe sees no config — plain as well.
+    creator0 = await lamportsOf(creator.publicKey);
     const { logs } = await buy(buyer, mint, SOL_IN, referralProofOnly(mint));
-    assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), legsOf(feeOf(SOL_IN)).creator.toString(), "the proof alone buys nothing: the creator received the whole 50");
+    assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), legs.creator.toString(), "the state alone buys nothing: the creator received the whole 50");
     assert.lengthOf(named(events(logs), "CashbackAccrued", "cashbackAccrued"), 0);
   });
 
@@ -601,7 +616,7 @@ describe("cashback — with a launch referral the partner's 10 is taken first, t
   });
 });
 
-describe("cashback — with a partner, the curve refuses a half-presented referral: the slice can reach nobody but the partner", () => {
+describe("cashback — with a partner on the curve: the slice can reach nobody but the partner, and hiding the state is a plain trade", () => {
   const creator = Keypair.generate();
   const partner = Keypair.generate();
   const trader = Keypair.generate();
@@ -615,13 +630,28 @@ describe("cashback — with a partner, the curve refuses a half-presented referr
     await waitPastSnipeWindow(mint);
   });
 
-  it("the PDA without the partner's wallet is ReferralWalletMismatch (§1.6, as on any kind); the config without the PDA is CashbackReferralProofMissing; the full pair pays the partner", async () => {
+  it("the PDA without the partner's wallet is ReferralWalletMismatch (§1.6, as on any kind); the config without the PDA is a PLAIN trade — creator 50, trader no rebate; the full pair pays partner 10 / trader 40", async () => {
+    const legs = legsOf(feeOf(SOL_IN));
     const partner0 = await lamportsOf(partner.publicKey);
+    let creator0 = await lamportsOf(creator.publicKey);
     await expectFail(buy(trader, mint, SOL_IN, [...referralProofOnly(mint), ...cashbackRemaining(mint, true)]), "ReferralWalletMismatch", "PDA, no wallet");
-    await expectFail(buy(trader, mint, SOL_IN, cashbackRemaining(mint, true)), "CashbackReferralProofMissing", "config, no PDA");
-    assert.equal(await lamportsOf(partner.publicKey), partner0, "nothing reached the partner on either refusal");
-    await buy(trader, mint, SOL_IN, [...referralRemaining(mint, partner.publicKey), ...cashbackRemaining(mint, true)]);
-    assert.equal(((await lamportsOf(partner.publicKey)) - partner0).toString(), legsOf(feeOf(SOL_IN)).referral.toString(), "the pair presented: the partner's 10");
+    assert.equal(await lamportsOf(partner.publicKey), partner0, "nothing reached the partner on the refusal");
+    const trader0 = await lamportsOf(trader.publicKey);
+    const contribution0 = await lamportsOf(contributionPda(marketPda(mint), trader.publicKey));
+    const { fee: txFee, logs } = await buy(trader, mint, SOL_IN, cashbackRemaining(mint, true));
+    assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), legs.creator.toString(), "config, no PDA: the creator received the whole 50 — the trader hid the partner and gained nothing");
+    assert.equal(await lamportsOf(partner.publicKey), partner0, "the partner was not paid (the §1.6 omission every kind has)");
+    // The trader's FIRST buy on this market also funds their Contribution row.
+    const contributionRent = (await lamportsOf(contributionPda(marketPda(mint), trader.publicKey))) - contribution0;
+    assert.isTrue(contributionRent > 0n, "fixture: the first buy created the Contribution row");
+    assert.equal(trader0 - (await lamportsOf(trader.publicKey)), SOL_IN + txFee + contributionRent, "and the trader paid sol_in in full (plus the row's rent) — no rebate");
+    assert.lengthOf(named(events(logs), "CashbackAccrued", "cashbackAccrued"), 0);
+    creator0 = await lamportsOf(creator.publicKey);
+    const t1 = await lamportsOf(trader.publicKey);
+    const full = await buy(trader, mint, SOL_IN, [...referralRemaining(mint, partner.publicKey), ...cashbackRemaining(mint, true)]);
+    assert.equal(((await lamportsOf(partner.publicKey)) - partner0).toString(), legs.referral.toString(), "the pair presented: the partner's 10");
+    assert.equal(await lamportsOf(creator.publicKey), creator0, "creator 0");
+    assert.equal(t1 - (await lamportsOf(trader.publicKey)), SOL_IN - (legs.creator - legs.referral) + full.fee, "the trader kept the 40");
   });
 });
 
@@ -929,16 +959,22 @@ describe("cashback — after graduation the DEX pays the trader back the same le
     assert.isUndefined(dexEvents(logs).find((e) => e.name.toLowerCase() === "cashbackaccrued"));
   });
 
-  it("the config WITHOUT the referral proof is refused CashbackReferralProofMissing on the AMM too (6027)", async () => {
-    const creator0 = await lamportsOf(creator.publicKey);
-    await expectFail(ammSwap(trader, AMM_SWAP_LAMPORTS, true, cashbackRemaining(mint, true)), "CashbackReferralProofMissing", "buy: the config alone");
+  it("the config WITHOUT the referral state is a PLAIN swap on the AMM too: the creator is paid, no rebate, nothing refused — buy and sell", async () => {
+    let creator0 = await lamportsOf(creator.publicKey);
+    const b = await ammSwap(trader, AMM_SWAP_LAMPORTS, true, cashbackRemaining(mint, true));
+    assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), dexLegsOf(AMM_SWAP_LAMPORTS).creator.toString(), "buy, config alone: the creator received 40 + the folded 10");
+    assert.isUndefined(dexEvents(b.logs).find((e) => e.name.toLowerCase() === "cashbackaccrued"), "no rebate");
     const held = await tokenBal(ataOf(mint, trader.publicKey));
-    await expectFail(ammSwap(trader, held / 4n, false, cashbackRemaining(mint, true)), "CashbackReferralProofMissing", "sell: the config alone");
-    assert.equal(await lamportsOf(creator.publicKey), creator0, "nothing moved");
+    creator0 = await lamportsOf(creator.publicKey);
+    const s = await ammSwap(trader, held / 4n, false, cashbackRemaining(mint, true));
+    assert.isTrue((await lamportsOf(creator.publicKey)) > creator0, "sell, config alone: the creator was paid the exit leg");
+    const swap = dexEvents(s.logs).find((e) => e.name.toLowerCase() === "swapevent")!;
+    assert.isTrue(dexField(swap.data, "creator_fee") > 0n, "SwapEvent.creator_fee reports it");
+    assert.isUndefined(dexEvents(s.logs).find((e) => e.name.toLowerCase() === "cashbackaccrued"));
   });
 });
 
-describe("cashback — a partnered pool on the DEX: the partner's 10 first, the trader's 40, and a half-presented partner is refused", () => {
+describe("cashback — a partnered pool on the DEX: the partner's 10 first, the trader's 40, and a half-presented partner makes the swap plain", () => {
   const creator = Keypair.generate();
   const partner = Keypair.generate();
   const graduator = Keypair.generate();
@@ -988,15 +1024,26 @@ describe("cashback — a partnered pool on the DEX: the partner's 10 first, the 
     assert.equal(dexField(accrued!.data, "amount").toString(), bpsOfIn(STD_CREATOR_FEE_BPS).toString());
   });
 
-  it("HALF-PRESENTED is refused (6027), not folded: the PDA without the wallet, and the config without the PDA — a trader cannot pocket the partner's 10", async () => {
-    const partner0 = await lamportsOf(partner.publicKey);
-    const creator0 = await lamportsOf(creator.publicKey);
-    await expectFail(ammSwapOn(ctx(), trader, AMM_SWAP_LAMPORTS, true, [...referralProofOnly(mint), ...cashbackRemaining(mint, true)]), "CashbackReferralProofMissing", "PDA, no wallet");
-    await expectFail(ammSwapOn(ctx(), trader, AMM_SWAP_LAMPORTS, true, cashbackRemaining(mint, true)), "CashbackReferralProofMissing", "config, no PDA");
+  it("HALF-PRESENTED is a PLAIN swap, never a refusal and never a trader's gain: the PDA without the wallet, and the config without the PDA — the creator is paid the whole 50, the trader gets no rebate", async () => {
+    const plainCreator = bpsOfIn(STD_CREATOR_FEE_BPS) + bpsOfIn(STD_REFERRAL_FEE_BPS);
+    for (const [label, rem] of [
+      ["PDA, no wallet", [...referralProofOnly(mint), ...cashbackRemaining(mint, true)]],
+      ["config, no PDA", cashbackRemaining(mint, true)],
+    ] as const) {
+      const partner0 = await lamportsOf(partner.publicKey);
+      const creator0 = await lamportsOf(creator.publicKey);
+      const trader0 = await lamportsOf(trader.publicKey);
+      const { fee: txFee, logs } = await ammSwapOn(ctx(), trader, AMM_SWAP_LAMPORTS, true, [...rem]);
+      assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), plainCreator.toString(), `${label}: the creator received 40 + the folded 10 — the hidden partner's slice went to the creator, not the trader`);
+      assert.equal(await lamportsOf(partner.publicKey), partner0, `${label}: the partner was not paid (the §1.6 omission every kind has)`);
+      assert.equal((trader0 - (await lamportsOf(trader.publicKey))).toString(), (AMM_SWAP_LAMPORTS + txFee).toString(), `${label}: the buyer paid amount_in in full — no rebate`);
+      assert.isUndefined(dexEvents(logs).find((e) => e.name.toLowerCase() === "cashbackaccrued"), `${label}: nothing reported as paid back`);
+    }
     const held = await tokenBal(ataOf(mint, trader.publicKey));
-    await expectFail(ammSwapOn(ctx(), trader, held / 4n, false, [...referralProofOnly(mint), ...cashbackRemaining(mint, true)]), "CashbackReferralProofMissing", "sell: PDA, no wallet");
-    assert.equal(await lamportsOf(partner.publicKey), partner0);
-    assert.equal(await lamportsOf(creator.publicKey), creator0);
+    const creator0 = await lamportsOf(creator.publicKey);
+    const s = await ammSwapOn(ctx(), trader, held / 4n, false, [...referralProofOnly(mint), ...cashbackRemaining(mint, true)]);
+    assert.isTrue((await lamportsOf(creator.publicKey)) > creator0, "sell, PDA without wallet: the creator was paid the exit leg");
+    assert.isUndefined(dexEvents(s.logs).find((e) => e.name.toLowerCase() === "cashbackaccrued"));
   });
 
   it("a plain swap on the partnered pool (no config): the partner's 10 and the creator's 40 — the omission contract §1.6 pins, unchanged", async () => {

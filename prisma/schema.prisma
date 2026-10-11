@@ -5024,9 +5024,11 @@ model RoomMessage {
 model MarketToken {
   id String @id @default(cuid())
 
-  // DexScreener chain slug — "solana" | "base" | "bsc". Stored as the
-  // vendor's slug rather than a local enum so a new chain is a config
-  // change, not a migration.
+  // DexScreener chain slug — one of the six the sync admits ("solana" |
+  // "base" | "bsc" | "ethereum" | "hyperevm" | "robinhood";
+  // src/lib/marketTokens/dexscreener.ts CHAINS). Stored as the vendor's slug
+  // rather than a local enum so a new chain is a config change, not a
+  // migration.
   chain        String
   // The BASE token's contract/mint address. Together with `chain` this is
   // the token's identity; a token trades in many pairs but is one asset.

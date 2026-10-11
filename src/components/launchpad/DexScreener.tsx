@@ -83,6 +83,7 @@ import {
   type TokenContractBadge,
 } from "@/lib/launchpad/badges";
 import { ChainPill } from "./ChainPill";
+import { EthereumChainLogo } from "@/components/wallet/ChainLogos";
 import { StockPairChip } from "./StockPairChip";
 import { useShareDM, type ShareDMPayload } from "./useShareDM";
 import { useTokenQuote } from "./useTokenQuote";
@@ -99,10 +100,65 @@ import {
   type DexSubTab,
 } from "./dexScreenerData";
 
-/** Shown when a row's chain has no uploaded plate under public/chains.
- *  Solana's is the neutral choice: this board's own rows are Solana by
- *  construction, so it never reads as a claim about a foreign chain. */
-const CHAIN_FALLBACK_SRC = "/chains/solana.jpg";
+/** The far-left chain PLATE of a DEX row. The founder-uploaded plate under
+ *  public/chains when the chain has one; otherwise an honest stand-in for THAT
+ *  chain — Ethereum's own mark (the wallet menu's, ChainLogos.tsx) or a
+ *  neutral tile with the chain's initial — never another chain's plate.
+ *  Until 2026-10-11 a chain with no plate borrowed Solana's, so every
+ *  Ethereum and Hyperliquid pair (Pepe on Ethereum, say) wore a Solana
+ *  graphic under a "Trades on Ethereum" title; the comment that justified it
+ *  ("this board's own rows are Solana by construction") predated the real
+ *  multi-chain feed (useDexRows). The two plates still missing from
+ *  public/chains are Ethereum and Hyperliquid — design's upload, recorded in
+ *  TOKEN_CONTRACTS_SPEC §6.1. Sizing is the founder's 2026-08-24 rule: the
+ *  BRIGHT tiles (Base, Robinhood) sit 7% smaller, dark tiles fill the slot. */
+function DexChainPlate({
+  chain,
+  rounded,
+  bright,
+}: {
+  chain: DexRow["chain"];
+  rounded: "rounded-md" | "rounded-lg";
+  /** The −7% box for a bright tile ("h-[28px] w-[28px]" / "h-[41px] w-[41px]"). */
+  bright: string;
+}) {
+  const meta = dexChainMeta(chain);
+  const title = `Trades on ${meta.label}`;
+  const box = cn(
+    "pointer-events-none absolute inset-0 m-auto ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/chain:opacity-0",
+    rounded,
+    chain === "base" || chain === "robinhood" ? bright : "h-full w-full"
+  );
+  if (meta.src) {
+    return (
+      <img
+        src={meta.src}
+        alt={title}
+        title={title}
+        data-testid="dex-row-chain"
+        data-chain={chain}
+        className={cn(box, "object-cover")}
+      />
+    );
+  }
+  return (
+    <span
+      role="img"
+      aria-label={title}
+      title={title}
+      data-testid="dex-row-chain"
+      data-chain={chain}
+      data-plate="stand-in"
+      className={cn(box, "flex items-center justify-center bg-ink-700 text-ink-100")}
+    >
+      {chain === "ethereum" ? (
+        <EthereumChainLogo size={rounded === "rounded-lg" ? 26 : 18} />
+      ) : (
+        <span className="text-[13px] font-black leading-none">{meta.label.slice(0, 1)}</span>
+      )}
+    </span>
+  );
+}
 
 /* ── view state types ── */
 /** Global time range driving the Volume column + the second-nav Volume/TXNS
@@ -1899,20 +1955,7 @@ function DexRowItem({
                 token); the watchlist ☆ swaps in on row hover — same
                 toggle, same diamond earn. ── */}
             <span className="group/chain relative h-[32px] w-[32px] shrink-0">
-              <img
-                src={dexChainMeta(row.chain).src ?? CHAIN_FALLBACK_SRC}
-                alt={`Trades on ${dexChainMeta(row.chain).label}`}
-                title={`Trades on ${dexChainMeta(row.chain).label}`}
-                data-testid="dex-row-chain"
-                data-chain={row.chain}
-                className={cn(
-                  "pointer-events-none absolute inset-0 m-auto rounded-md object-cover ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/chain:opacity-0",
-                  // Founder 2026-08-24: bright tiles −7%; dark tiles full slot.
-                  row.chain === "base" || row.chain === "robinhood"
-                    ? "h-[28px] w-[28px]"
-                    : "h-full w-full"
-                )}
-              />
+              <DexChainPlate chain={row.chain} rounded="rounded-md" bright="h-[28px] w-[28px]" />
               <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/chain:pointer-events-auto group-hover/chain:opacity-100">
                 <button
                   type="button"
@@ -1983,22 +2026,7 @@ function DexRowItem({
                 swaps in the watchlist RankStar — same component, same
                 rank digit, same diamond flight — in the same square. ── */}
             <span className="group/chain relative h-[46px] w-[46px] shrink-0">
-              <img
-                src={dexChainMeta(row.chain).src ?? CHAIN_FALLBACK_SRC}
-                alt={`Trades on ${dexChainMeta(row.chain).label}`}
-                title={`Trades on ${dexChainMeta(row.chain).label}`}
-                data-testid="dex-row-chain"
-                data-chain={row.chain}
-                className={cn(
-                  "pointer-events-none absolute inset-0 m-auto rounded-lg object-cover ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/chain:opacity-0",
-                  // Founder 2026-08-24: the two BRIGHT tiles sit 7% smaller
-                  // (their luminance reads larger at equal pixels); the dark
-                  // tiles keep the full slot.
-                  row.chain === "base" || row.chain === "robinhood"
-                    ? "h-[41px] w-[41px]"
-                    : "h-full w-full"
-                )}
-              />
+              <DexChainPlate chain={row.chain} rounded="rounded-lg" bright="h-[41px] w-[41px]" />
               <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/chain:pointer-events-auto group-hover/chain:opacity-100">
                 <RankStar rank={rank} starred={starred} onActivate={onStar} />
               </span>

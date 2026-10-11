@@ -304,6 +304,22 @@ console.log("\n── 5. The chain pill — bottom-right of the token graphic on
   // The stock chip exists and is square.
   const chip = stripComments(read("src/components/launchpad/StockPairChip.tsx"));
   check(/STOCK/.test(chip) && /STOCK_GLYPH/.test(chip) && !/rounded-full/.test(chip), "StockPairChip says STOCK with the candlestick glyph, square corners");
+
+  // 2026-10-11 (founder: Pepe on Ethereum wore a Solana plate on the DEX). No
+  // chain's graphic may stand in for another's, on the plate or the pill.
+  const dexScreener = stripComments(read("src/components/launchpad/DexScreener.tsx"));
+  check(!/CHAIN_FALLBACK_SRC/.test(dexScreener) && !/\?\?\s*["']\/chains\//.test(dexScreener), "DexScreener: a chain with no uploaded plate never borrows another chain's plate (no CHAIN_FALLBACK_SRC)");
+  check(/function DexChainPlate\(/.test(dexScreener) && (dexScreener.match(/<DexChainPlate\b/g) ?? []).length === 2, "and both row layouts render the far-left plate through DexChainPlate (img when uploaded, an honest stand-in otherwise)");
+  const badgesHelpers = stripComments(read("src/lib/launchpad/badges.ts"));
+  check(/export function isExternalPairChain\(/.test(badgesHelpers) && ["base", "bnb", "ethereum", "hyperevm"].every((c) => badgesHelpers.includes(`chain === "${c}"`)), "isExternalPairChain names all four EVM pair chains (base, bnb, ethereum, hyperevm) — the ONE list");
+  check(/export function chainPillFor\(/.test(badgesHelpers), "chainPillFor exists: no pill for an external pair, the badge chain otherwise");
+  for (const f of ["src/components/launchpad/TokenTradingView.tsx", "src/components/launchpad/TerminalTokenRow.tsx"]) {
+    const src = stripComments(read(f));
+    check(/<ChainPill chain=\{chainPillFor\(launch\.chain\)\} \/>/.test(src) && !/<ChainPill chain=\{badgeChainFrom\(/.test(src), `${f}: the pill reads chainPillFor(launch.chain), never badgeChainFrom directly`);
+  }
+  const adaptersSrc = stripComments(read("src/components/cuecards/adapters.ts"));
+  check(/isExternalPairChain/.test(adaptersSrc) && !/function isExternalPairChain\(/.test(adaptersSrc) && /pairChain: l\.chain/.test(adaptersSrc), "the cue-card adapter uses the shared isExternalPairChain and carries pairChain onto the VM");
+  check(/vm\.chain \?\? vm\.pairChain \?\? "solana"/.test(cue), "toQuotedLaunch keeps an external pair external — a quoted Ethereum pair never becomes a Solana row");
 }
 
 /* ── 6. Static: fee copy never says "on top" ───────────────────────────── */

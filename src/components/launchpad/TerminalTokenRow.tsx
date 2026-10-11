@@ -64,6 +64,7 @@ import {
   CONTRACT_GLYPHS,
   MARKETING_GLYPH,
   badgeChainFrom,
+  chainPillFor,
   resolveTokenBadges,
   type BadgeGlyph,
 } from "@/lib/launchpad/badges";
@@ -1025,7 +1026,7 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
             )}
             {/* Chain pill — bottom-right of the token graphic on EVERY
                 surface (spec §6.1), the same spot PumpFun uses. */}
-            <ChainPill chain={badgeChainFrom(launch.chain)} />
+            <ChainPill chain={chainPillFor(launch.chain)} />
 
             {/* full-art popover */}
             <Popover className="left-0 top-[calc(100%+6px)] w-44">

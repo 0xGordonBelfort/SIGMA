@@ -1,5 +1,20 @@
 # Marketing Allocation + X Engagement Leaderboard — build spec (v2)
 
+> **2026-10-11 — the founder's pivot is on the table, not yet built.** The
+> mechanic below is what is BUILT. The founder's new mechanic (a 1–20%
+> whole-percent airdrop allocation in a vault, a wallet threshold of five per
+> percent, a creator-chosen 24 h–21 d window defaulting to 7 d, automatic
+> burn when the threshold is not reached, the 33% / 20%-of-allocation / any-
+> 24-hour-window paper-hands tax paid to the creator's launch-time team/dev
+> split, the vault and ledger as a launchpad bolt-on rather than a program of
+> their own, on the curve, the DEX and the 404, with the founder's exact
+> creation-flow copy — "airdrop" now user-visible, reversing §0.4) is read
+> against this document clause by clause in
+> `docs/marketing-pivot-2026-10-11.md` — thirteen points pinned, four open
+> (whether the threshold gates trading or only the vault; where the tax
+> period anchors under a 21-day window; the met path; the founder's wallet).
+> Nothing in this spec changes until the founder answers §4.2 there.
+
 Branch: `feat/marketing-allocation`. Nothing is committed until review passes.
 
 **v2 (2026-09-30, later the same day)** folds in the founder's second message:

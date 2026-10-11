@@ -32,10 +32,11 @@ import {
   paperhandsProgramId,
 } from "@/lib/marketing/pda";
 import { SIGMA_PROGRAM_ID, isSigmaConfigured } from "./programs";
+import { DEX_PROGRAM_ID, isDexConfigured } from "./dexPrograms";
 import type { ProgramError } from "./txErrorLogs";
 
 /** sigma-launchpad — the Big Red rows and the Cashback rows (programs/
- *  sigma-launchpad/src/errors.rs, 6022–6031, 6037 and 6062–6065 in
+ *  sigma-launchpad/src/errors.rs, 6022–6031, 6037 and 6062–6064 in
  *  declaration order; the IDL agrees). The launchpad is DEPLOYED, so these
  *  numbers are fixed: appends only. Listed because the dashboard's Fire /
  *  Top up / Reclaim are the first app surface to send these instructions, and
@@ -89,13 +90,6 @@ const LAUNCHPAD_BIG_RED: Record<number, [name: string, sentence: string]> = {
   6064: [
     "CashbackConfigMismatch",
     "The Cashback config passed with this transaction is not this market's. Retry — the client derives the real one; nothing moved.",
-  ],
-  // The referral PROOF (review, 2026-10-11): a Cashback trade must show the
-  // launch's ["referral", mint] state, because the creator's remainder is the
-  // trader's and an omitted partner would have been the trader's gain.
-  6065: [
-    "CashbackReferralProofMissing",
-    "This Cashback trade did not present the launch's referral state. Retry — the client sends it; nothing moved.",
   ],
 };
 
@@ -160,9 +154,35 @@ const TOKEN: Record<number, [name: string, sentence: string]> = {
   17: ["AccountFrozen", "This token account is frozen."],
 };
 
+/** sigma-dex — the rows APPENDED after the deployed baseline's last error
+ *  (6023 BadReferrerAccount; programs/sigma-dex/src/errors.rs, in declaration
+ *  order; verify-gold pins the roster). The DEX is DEPLOYED, so these numbers
+ *  are fixed: appends only. Added 2026-10-11 (founder: the DEX had no sentence
+ *  table, so its Gold and Cashback refusals reached the user as "custom
+ *  program error 60xx"). The pre-existing 6000–6023 keep the generic path —
+ *  they are the AMM's own slippage/liquidity/pause rows and the hooks already
+ *  describe the ones a user can act on before the prompt. */
+const DEX_APPENDED: Record<number, [name: string, sentence: string]> = {
+  6024: [
+    "GoldAccountsMissing",
+    "This is a Gold token: its hook accounts (the gold config and vault) were not passed with the swap. Retry — the client appends them; nothing moved.",
+  ],
+  6025: [
+    "GoldQuotePoolUnsupported",
+    "A Gold token trades against SOL in this release; a pool denominated in another asset is not supported for it yet.",
+  ],
+  6026: [
+    "CashbackConfigMismatch",
+    "The Cashback config passed with this swap is not this token's. Retry — the client derives the real one; nothing moved.",
+  ],
+};
+
 function lookup(pe: ProgramError): [name: string, sentence: string] | null {
   if (isSigmaConfigured() && pe.programId === SIGMA_PROGRAM_ID.toBase58()) {
     return LAUNCHPAD_BIG_RED[pe.code] ?? null;
+  }
+  if (isDexConfigured() && pe.programId === DEX_PROGRAM_ID.toBase58()) {
+    return DEX_APPENDED[pe.code] ?? null;
   }
   if (isPaperhandsProgramConfigured() && pe.programId === paperhandsProgramId().toBase58()) {
     return PAPERHANDS[pe.code] ?? null;

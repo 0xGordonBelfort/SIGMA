@@ -121,8 +121,11 @@ export interface LaunchCardFeatures {
   marketing: boolean;
 }
 
-/** The rails a listed token can live on. */
-export type LaunchChain = "solana" | "base" | "bnb" | "robinhood";
+/** The rails a listed token can live on: the two Sigma curves (what
+ *  serializeForCard stamps — the DB CHECK bounds TokenLaunch.chain to those)
+ *  plus the four EVM chains an EXTERNAL DexScreener pair can carry, so a
+ *  quoted external pair keeps its chain instead of becoming a Solana row. */
+export type LaunchChain = "solana" | "base" | "bnb" | "robinhood" | "ethereum" | "hyperevm";
 
 /**
  * The row shape serializeForCard reads.

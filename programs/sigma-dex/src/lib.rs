@@ -638,6 +638,17 @@ fn find_cashback_config(mint: &Pubkey, remaining: &[AccountInfo]) -> Result<bool
     Ok(false)
 }
 
+/// See `swap`: the launch's referral state is on the wire (the canonical
+/// ["referral", mint] address among the remaining accounts) and, when it names a
+/// partner, that partner was paid. Empty address = no partner, shown.
+fn referral_state_honoured(mint: &Pubkey, referrer_kind: Referrer, remaining: &[AccountInfo]) -> bool {
+    let (referral, _) = Pubkey::find_program_address(&[LAUNCHPAD_REFERRAL_SEED, mint.as_ref()], &LAUNCHPAD_PROGRAM_ID);
+    match remaining.iter().find(|ai| *ai.key == referral) {
+        None => false,
+        Some(ai) => ai.data_is_empty() || referrer_kind == Referrer::Payable,
+    }
+}
+
 pub mod constants;
 pub mod errors;
 pub mod events;
@@ -1121,31 +1132,20 @@ pub mod sigma_dex {
         // never charged on a buy, paid out with the proceeds on a sell. House
         // and LP are a plain pool's. Quote pools included: every leg below
         // moves through the same `q` helpers either way.
-        let cashback = has_creator && find_cashback_config(&ctx.accounts.token_mint.key(), ctx.remaining_accounts)?;
-        // A Cashback swap must PROVE the referral state — the launchpad's rule,
+        // The referral STATE is the condition for the cashback, never a refusal
+        // (founder, 2026-10-11: the referral is optional) — the launchpad's rule,
         // for the same reason: the creator's remainder is the TRADER's here, so
         // the referral's "omission folds to the creator, the caller gains
-        // nothing" contract inverts, and a trader who left the team wallet out
-        // would pocket the partner's 10. The canonical ["referral", mint]
-        // address must be in the remaining accounts, empty or not; and when it
-        // is initialised the partner must actually have been honoured
-        // (`resolve_referral` → Payable), so a half-presented referral cannot
-        // fold the slice to the trader either. Absent or half-presented, the
-        // swap is refused rather than mis-paid.
-        if cashback {
-            let tmint = ctx.accounts.token_mint.key();
-            let (referral, _) =
-                Pubkey::find_program_address(&[LAUNCHPAD_REFERRAL_SEED, tmint.as_ref()], &LAUNCHPAD_PROGRAM_ID);
-            let proof = ctx
-                .remaining_accounts
-                .iter()
-                .find(|ai| *ai.key == referral)
-                .ok_or(DexError::CashbackReferralProofMissing)?;
-            require!(
-                proof.data_is_empty() || referrer_kind == Referrer::Payable,
-                DexError::CashbackReferralProofMissing
-            );
-        }
+        // nothing" contract would invert and a trader who left the team wallet
+        // out would pocket the partner's 10. So the cashback applies only when
+        // the canonical ["referral", mint] address is on the wire AND, if it is
+        // initialised, the partner was actually honoured (`resolve_referral` →
+        // Payable). Otherwise the swap is PLAIN: the creator is paid the whole
+        // leg, the fold included, and the trader forfeits the rebate — their own
+        // loss and nobody else's. The honest client always shows the state.
+        let cashback = has_creator
+            && find_cashback_config(&ctx.accounts.token_mint.key(), ctx.remaining_accounts)?
+            && referral_state_honoured(&ctx.accounts.token_mint.key(), referrer_kind, ctx.remaining_accounts);
         let (creator_lamports, referrer_lamports) = if is_quote {
             (None, None)
         } else {

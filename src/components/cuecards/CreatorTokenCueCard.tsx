@@ -104,9 +104,12 @@ export function toQuotedLaunch(
     degen: false,
     degenUntil: null,
     presaleEndsAt: null,
-    // The VM's own chain when it carries one (token cards do); presale VMs
-    // predate the field and are Solana (PUMP_MAX is Solana-only).
-    chain: (presale ? undefined : vm.chain) ?? "solana",
+    // The VM's own chain: the pill chain when it has one, else the launch's
+    // pair chain — an EXTERNAL pair carries no pill (vm.chain undefined) but
+    // must stay on its chain, or the quoted card draws a Solana pill on an
+    // Ethereum token (2026-10-11). Presale VMs predate both fields and are
+    // Solana (PUMP_MAX is Solana-only).
+    chain: presale ? "solana" : (vm.chain ?? vm.pairChain ?? "solana"),
     // The RAW flags the card was given, carried through so the embedded
     // Q-card resolves the SAME badge set as the card it was quoted from.
     // Absent flags are false — the resolver reads that as Cashback (D1).

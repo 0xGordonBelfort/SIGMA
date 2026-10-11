@@ -47,9 +47,12 @@ export const DEX_CHAIN_META: Record<DexChain, { label: string; src: string }> = 
   base: { label: "Base", src: "/chains/base.png" },
   bnb: { label: "BNB Chain", src: "/chains/bnb.jpg" },
   robinhood: { label: "Robinhood Chain", src: "/chains/robinhood.jpg" },
-  // No founder-uploaded plate for these two yet. dexChainMeta() below
-  // returns src:null for a chain with no asset and the row falls back,
-  // so they render with the neutral plate rather than a broken image.
+  // No founder-uploaded plate for these two yet (2026-10-11: still the two
+  // missing EVM graphics). dexChainMeta() below returns src:null for a chain
+  // with no asset and DexScreener's DexChainPlate renders an honest stand-in
+  // for THAT chain — Ethereum's own mark, or a neutral tile with the chain's
+  // initial — never another chain's plate. (It used to borrow Solana's, so
+  // every Ethereum and Hyperliquid pair wore a Solana graphic.)
   ethereum: { label: "Ethereum", src: "" },
   hyperevm: { label: "Hyperliquid", src: "" },
 };
@@ -61,9 +64,12 @@ const DEX_CHAINS: readonly DexChain[] = ["solana", "base", "bnb", "robinhood"];
  *  DEX_CHAIN_META was being indexed directly at two call sites in
  *  DexScreener.tsx with no `?.` and no fallback, so a row carrying a chain
  *  outside this union was a runtime TypeError that killed the whole row.
- *  That is not hypothetical: `serialize.ts` stamps the SigmaChain vocabulary
- *  ("bsc") onto rows typed with this one ("bnb"), and the registry now has
- *  two chains this union has never heard of ("ethereum", "hyperevm").
+ *  The vendor vocabulary is six chains (src/lib/marketTokens/dexscreener.ts
+ *  CHAINS), DS_TO_DEX_CHAIN below maps every one, and two of them have no
+ *  plate — so "known chain, no plate" is a real, steady state, not an edge.
+ *  (An earlier version of this comment blamed serialize.ts for stamping
+ *  "bsc" onto rows typed "bnb"; it never did — LaunchChain and the serializer
+ *  emit only the two Sigma chains, serialize.ts:219.)
  *
  *  Falling back to a neutral label beats crashing — an unknown chain should
  *  cost the reader an icon, not the listing. */
@@ -104,7 +110,10 @@ export type MarketTokenApiRow = {
 
 /** DexScreener's chain vocabulary → this board's. They agree on everything
  *  except BNB, which the vendor calls "bsc" and this union calls "bnb".
- *  That mismatch is the one the launch serializer already trips over. */
+ *  Every vendor chain the sync admits (dexscreener.ts CHAINS) has a row here;
+ *  the `?? "solana"` at the call site is unreachable today — a seventh vendor
+ *  chain must be added HERE in the same change, or it would silently wear
+ *  Solana's identity. */
 const DS_TO_DEX_CHAIN: Record<string, DexChain> = {
   solana: "solana",
   base: "base",
@@ -118,22 +127,13 @@ const DS_TO_DEX_CHAIN: Record<string, DexChain> = {
  *  the honest reading. Never used for a price or a market cap. */
 const orZero = (n: number | null): number => (n === null ? 0 : n);
 
-/** FakeSigmaLaunch's chain union predates Ethereum and HyperEVM and is NOT
- *  widened for them — it is the launch fixture's vocabulary, not the
- *  screener's. `undefined` is the honest answer for a chain it has no word
- *  for; DexRow.chain carries the real value either way. */
-function launchChainFor(
-  chain: DexChain
-): "solana" | "base" | "bnb" | "robinhood" | undefined {
-  switch (chain) {
-    case "solana":
-    case "base":
-    case "bnb":
-    case "robinhood":
-      return chain;
-    default:
-      return undefined;
-  }
+/** The row's chain, carried onto the launch shim unchanged. FakeSigmaLaunch's
+ *  union was widened to the six chains on 2026-10-11: before that Ethereum and
+ *  HyperEVM collapsed to `undefined` here, and `undefined` reads as a
+ *  chainless FIXTURE downstream (badgeChainFrom → "solana"), so the trade view
+ *  and the quoted card drew a Solana pill on an Ethereum pair. */
+function launchChainFor(chain: DexChain): FakeSigmaLaunch["chain"] {
+  return chain;
 }
 
 /**
@@ -293,9 +293,9 @@ export interface DexRow {
   /** Synthesized launch — drives the social hooks + the token-view opener. */
   launch: FakeSigmaLaunch;
   isSigma: boolean;
-  /** Where this pair trades. Sigma-launched rows are ALWAYS "solana"
-   *  (Sigma's programs live there); non-Sigma external pairs seed a
-   *  deterministic pick, the same grammar as isSigma/contract. */
+  /** Where this pair trades. Sigma-launched rows are Solana or Robinhood
+   *  (the two chains that run a Sigma curve); non-Sigma external pairs carry
+   *  the vendor's chain — any of the six. */
   chain: DexChain;
   bucket: "new" | "mid" | "graduated";
   priceUsd: number;
