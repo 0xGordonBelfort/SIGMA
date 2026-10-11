@@ -1,6 +1,6 @@
 {
   "recordedAt": "2026-10-07T20:12:11.105Z",
-  "deployedCommit": "8d86e23b65d9ae2907c00286da8bf4612a827a20",
+  "deployedCommit": "f6a5597af7eefc7abe038c62dca511cd48470444",
   "programs": {
     "sigma_launchpad": {
       "so": {
@@ -12,8 +12,8 @@
         "sha256": "b7fd8c45cb1bbde3889b45510347862a1c6a39893b718d4d4f469803ed5b074d"
       },
       "baselineIdl": {
-        "bytes": 137553,
-        "sha256": "d6992e28cea99b01e4001958b2ec2a6c252dad665f7eb93d975540ee629acc9a"
+        "bytes": 210488,
+        "sha256": "b7fd8c45cb1bbde3889b45510347862a1c6a39893b718d4d4f469803ed5b074d"
       }
     },
     "sigma_dex": {
@@ -26,9 +26,24 @@
         "sha256": "993fbe510fcc5f442eb1aa2653b64a6b40f65ffebeb12892ad0dfaee066d62ba"
       },
       "baselineIdl": {
-        "bytes": 58476,
-        "sha256": "82f3d1fe3570c145577c0a1f044dea8d2c12f6a98ef012c85d090234722b7ce9"
+        "bytes": 60253,
+        "sha256": "993fbe510fcc5f442eb1aa2653b64a6b40f65ffebeb12892ad0dfaee066d62ba"
+      }
+    },
+    "sigma_gold": {
+      "so": {
+        "bytes": 303496,
+        "sha256": "696a1ec8c1c85a8d7b219329d0ba75dd261e36fe6145363abd6d6b43cdee24a8"
+      },
+      "idl": {
+        "bytes": 27836,
+        "sha256": "bccc845316396403234d89400ffb1db8ad932cc32aa7db03635445040163f43d"
+      },
+      "baselineIdl": {
+        "bytes": 27836,
+        "sha256": "bccc845316396403234d89400ffb1db8ad932cc32aa7db03635445040163f43d"
       }
     }
-  }
+  },
+  "note": "2026-10-11: deployedCommit moved 8d86e23b -> f6a5597a (the 10-07 launchpad deploy; the DEX source is unchanged since its 10-05 deploy) and sigma_gold added, by hand and deliberately: the launchpad/DEX .so and IDL hashes are the deployed bytes recorded 2026-10-07 and were NOT re-recorded (the local builds carry the undeployed Cashback appends; \u00a7C is red on them by design until the fee-split build lands and the founder redeploys); only the baselineIdl rows changed, computed from the f6a5597a baseline build. sigma_gold's .so is the local build, which \u00a7D checks against the chain."
 }

@@ -55,13 +55,19 @@ const ROOT = path.resolve(__dirname, "..");
 const RECORD = "scripts/deployed-program-fingerprints.json";
 const RECORDING = process.argv.includes("--record");
 
-/** The commit whose source is live on devnet. docs/deploy-vanity-devnet.md
- *  records the 2026-09-29 deploy by id, slot and size, not by commit; this is
- *  HEAD of feat/marketing-allocation on 2026-10-02 — the last commit to touch
- *  either program is 886108bf (the vanity declare_id! switch, 18:33 that day)
- *  and the deploy followed at 18:50. When the founder redeploys, move this and
- *  PROGRAMDATA together, then --record. */
-const DEPLOYED_COMMIT = "8d86e23b65d9ae2907c00286da8bf4612a827a20";
+/** The commit whose source is live on devnet. Moved 2026-10-11 from 8d86e23b
+ *  (the 2026-10-02 deploy) to f6a5597a — "Deploy the launchpad" (2026-10-07):
+ *  the launchpad on chain is that commit's build (its .so hash was verified
+ *  against a chain dump in that commit), the DEX on chain is the 2026-10-05
+ *  coupled redeploy (9de892b5) and `git diff 9de892b5 f6a5597a --
+ *  programs/sigma-dex` is empty, and sigma_gold's source has not changed since.
+ *  WHY IT HAD TO MOVE: the 10-02 baseline predates the LIVE create_launch_gold,
+ *  set_launch_referral and create_launch_bagwork appends, so §B could not see
+ *  an incompatible change to a deployed instruction — the fee-split pivot
+ *  (docs/fee-split-pivot-2026-10-11.md, step 0) touches exactly those paths.
+ *  When the founder redeploys, move this and PROGRAMDATA together, then
+ *  --record. */
+const DEPLOYED_COMMIT = "f6a5597af7eefc7abe038c62dca511cd48470444";
 
 /** Devnet programdata lengths — the account's Data Length, which is what
  *  `solana program extend` raises. The programdata ACCOUNT is 45 bytes larger
@@ -84,6 +90,18 @@ const PROGRAMDATA: Record<string, number> = {
   // which was its .so size exactly. 363_504 B live leaves 130_712 B headroom.
   // programdata 2fcvGoU91HqcsVjwmy3pT9iQR1giERYHBc8z79CTf1Ex (account 494_261 B).
   sigma_bagwork: 494_216,
+  // The three hook-side programs, added 2026-10-11 (fee-split pivot, step 0).
+  // sigma_gold is deployed with ZERO headroom — its programdata equals its .so
+  // to the byte — so the first composite-hook build will not fit until the
+  // founder runs `solana program extend 9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz <bytes>`
+  // from the deploy wallet; raise this figure when that happens, never before.
+  sigma_gold: 303_496,
+  // Deployed 2026-10-04 at exactly its then .so; the local build is already
+  // 824 B larger (SnapshotNotMonotonic 6020 was appended after the deploy), so
+  // this row is RED until an extend — a true statement about a build that could
+  // not be deployed today. The pivot retires this program into the launchpad.
+  sigma_marketing: 491_664,
+  sigma_paperhands: 244_136,
 };
 
 /** The programs under WIRE PARITY (§A/§B) and the §C fingerprint lockfile — a
@@ -98,8 +116,10 @@ const PROGRAMDATA: Record<string, number> = {
  *  the capacity table would have made §A fail on a missing baseline, so the fix
  *  for one blind spot would have broken the gate that exposed it.
  *  To put a program under parity: add it here AND give it a baseline. To check
- *  only that its build still fits on chain: PROGRAMDATA alone is enough. */
-const PROGRAMS = ["sigma_launchpad", "sigma_dex"];
+ *  only that its build still fits on chain: PROGRAMDATA alone is enough.
+ *  sigma_gold joined 2026-10-11: it is deployed (zero accounts, zero headroom)
+ *  and the fee-split pivot appends to it, so its pre-existing wire is pinned. */
+const PROGRAMS = ["sigma_launchpad", "sigma_dex", "sigma_gold"];
 
 /** Deployed and capacity-checked but outside wire parity: everything in
  *  PROGRAMDATA that PROGRAMS does not cover. DERIVED, so a program added to the
