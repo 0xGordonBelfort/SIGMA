@@ -45,10 +45,17 @@ comment.
 6. Toolchain: `export PATH="$HOME/.cargo/bin:$HOME/.avm/bin:$HOME/.local/share/solana/install/active_release/bin:$HOME/.foundry/bin:$PATH"`.
    Anchor 0.31.1, Agave 4.0.0, cargo 1.98. `anchor build` builds `programs/*`.
 7. Comments explain *why*, house voice, no padding.
-8. **Nothing here is deployed.** The marketing and paper-hands programs are new,
-   so their layouts and error codes are free to change in this pass; the
-   launchpad and DEX are deployed on devnet, so their changes are APPENDS only
+8. **The marketing and paper-hands programs ARE deployed, and their layouts are
+   FROZEN.** `sigma_marketing`'s config PDA is initialised on devnet
+   (`docs/ops-secrets.md`'s chain-read authority table), and `sigma-paperhands`
+   decodes `Allocation` **by byte offset** in `read_allocation_launch_at` — so a
+   layout change here is a change to a live program that another live program
+   reads. Like the launchpad and DEX, changes to all four are **APPENDS only**
    (new instruction, new trailing errors/events, remaining-account forwarding).
+   *(This rule read "Nothing here is deployed … layouts and error codes are free
+   to change in this pass" — drafting-phase language from before the programs
+   shipped, struck 2026-10-10. The concept is untouched; only the licence to
+   reorder was stale.)*
 
 ## 1. Product (v2)
 
