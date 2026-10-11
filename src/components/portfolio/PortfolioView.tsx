@@ -531,7 +531,11 @@ export function PortfolioView({
               ) : null}
             </div>
             <div className="mt-1 flex items-baseline gap-3">
-              <span className="text-[27px] font-extrabold leading-none tabular-nums text-white">
+              {/* 27 -> 36px, +33% (founder 2026-10-11). The CARD does not
+                  grow — only the figure. `leading-none` is what keeps the
+                  hero's height unchanged at the larger size; without it the
+                  line box grows and the card does too. */}
+              <span className="text-[36px] font-extrabold leading-none tabular-nums text-white">
                 {total == null ? "\u2014" : formatUsd2(total)}
               </span>
               {change24hPct != null && (
@@ -775,7 +779,13 @@ function KpiTile({
       <div className="truncate text-[11px] text-ink-500">{label}</div>
       <div
         className={cn(
-          "mt-1 flex items-center gap-1 text-[19px] font-extrabold tabular-nums",
+          // 19 -> 25px, +33% (founder 2026-10-11) — Liquid, Token holdings,
+          // LP positions, Green Diamonds, Collectibles, all five through this
+          // one component. `leading-none` added with the bump: at 19px the
+          // default line box fit inside the tile's padding, at 25px it does
+          // not and every tile would grow ~6px. The tiles stay the size they
+          // are; only the figures grow.
+          "mt-1 flex items-center gap-1 text-[25px] font-extrabold leading-none tabular-nums",
           valueClass ?? "text-white"
         )}
       >

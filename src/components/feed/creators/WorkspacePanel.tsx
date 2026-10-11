@@ -8,10 +8,9 @@
 // Every panel is self-contained — its own tabs, its own chip, its own
 // scroll — which is what makes a split useful rather than decorative.
 //
-// The vessel is the platform's LOCKED two-tone recipe: ink-900/85 +
-// backdrop blur for the shell, ink-800 charcoal for the header plate,
-// ink-700/70 hairlines, green as an accent only. The reference app's own
-// palette is not used anywhere here.
+// The vessel is the DOCK's plate, byte-for-byte — see the note on the
+// section below. ink-800 charcoal for the header plate, green as an accent
+// only. The reference app's own palette is not used anywhere here.
 
 import { PanelBottomClose, Columns2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -58,7 +57,21 @@ export function WorkspacePanel({
     <section
       className={cn(
         "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl",
-        "border border-ink-700/70 bg-ink-900/85 backdrop-blur-md"
+        // ⚠️ BYTE-FOR-BYTE THE DOCK'S PLATE (DockStation.tsx:222). This
+        // panel sits in the centre column with the docking station beside
+        // it, and it read as a THIRD tone — because `bg-ink-900/85` is the
+        // one alpha step TwoToneTheme has no rule for.
+        //
+        // The theme remaps `bg-ink-900/60`, `/40` and `/95` to the
+        // green-charcoal `rgba(14,16,14,…)` family and leaves everything
+        // else alone, so `/85` fell through to raw Tailwind #18181B — a
+        // LIGHTER AND BLUER tone than the dock's, sitting right next to it.
+        // The old comment called /85 part of a "LOCKED two-tone recipe",
+        // which is exactly backwards: it was the thing escaping the recipe.
+        //
+        // Change this only by changing DockStation's plate too, or the third
+        // tone comes straight back.
+        "border border-ink-700 bg-ink-900/60 backdrop-blur-sm"
       )}
     >
       {/* Header plate — the charcoal tone of the two-tone pair. */}
