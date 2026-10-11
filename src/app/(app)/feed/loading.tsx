@@ -88,7 +88,7 @@ function TabGhost({
 function BoardRowSkeleton() {
   return (
     <div className="flex items-center gap-3 px-2 py-2">
-      <div className="h-9 w-9 shrink-0 rounded-[7px] bg-ink-800" />
+      <div className="h-[42.5px] w-[42.5px] shrink-0 rounded-xl bg-ink-800" />
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="h-3 w-20 rounded-sm bg-ink-800" />
         <div className="h-2.5 w-32 rounded-sm bg-ink-800/70" />

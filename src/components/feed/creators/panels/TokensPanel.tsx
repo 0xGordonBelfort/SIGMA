@@ -74,6 +74,7 @@ import {
 // delta inline in money.ts's grammar on purpose, so it matches the dock's
 // Collections module the day a real number arrives.
 import { count as fmtCount, money } from "@/lib/marketplace/money";
+import { seedHash } from "@/lib/marketplace/art";
 
 /* ═══════════════════════════════════════════════════════════════════════
    SHARED FURNITURE
@@ -438,7 +439,7 @@ function StockRow({
     <div className="group flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-white/[0.05]">
       <span
         aria-hidden
-        className="grid h-9 w-9 shrink-0 place-items-center rounded-[7px] bg-ink-800 text-[10px] font-extrabold text-ink-300 ring-1 ring-inset ring-ink-700"
+        className="grid h-[42.5px] w-[42.5px] shrink-0 place-items-center rounded-xl bg-ink-800 text-[11px] font-extrabold text-ink-300 ring-1 ring-inset ring-ink-700"
       >
         {row.symbol.slice(0, 4).toUpperCase()}
       </span>
@@ -593,24 +594,60 @@ function CollectionArt({ row }: { row: CollectionCardish }) {
         alt=""
         aria-hidden
         loading="lazy"
-        width={36}
-        height={36}
-        className="h-9 w-9 shrink-0 rounded-[7px] object-cover ring-1 ring-inset ring-ink-700"
+        width={43}
+        height={43}
+        className="h-[42.5px] w-[42.5px] shrink-0 rounded-xl object-cover ring-1 ring-inset ring-ink-700"
       />
     );
   }
   return (
     <svg
       aria-hidden
-      width={36}
-      height={36}
+      width={42.5}
+      height={42.5}
       viewBox="0 0 32 32"
-      className="h-9 w-9 shrink-0 rounded-[7px] ring-1 ring-inset ring-ink-700"
+      className="h-[42.5px] w-[42.5px] shrink-0 rounded-xl ring-1 ring-inset ring-ink-700"
     >
       <rect width="32" height="32" fill={row.art.ground} />
       <rect x="7" y="7" width="18" height="18" fill={row.art.disc} />
     </svg>
   );
+}
+
+/** A STABLE, FABRICATED 24h move for a collection. DEMO ONLY.
+ *
+ *  Founder 2026-10-11: "Add the 24-hour percentage — green if up, red if
+ *  down — mock data is fine." It is fabricated, and it has to be: a floor
+ *  change needs a floor HISTORY, which needs listings, and there is no
+ *  Listing model — `change24hPct` is null on every row the route returns.
+ *
+ *  Three deliberate constraints:
+ *   1. CLIENT-SIDE ONLY. The route's own contract says the field stays null,
+ *      and the dock's Collections module reads that same route — faking it
+ *      server-side would silently flip a second surface and put the lie on
+ *      the wire.
+ *   2. SEEDED OFF THE SLUG, never Math.random(). A random value re-rolls on
+ *      every render, which means a different number after any hover and a
+ *      hydration mismatch on first paint.
+ *   3. DEMO-GATED. With NEXT_PUBLIC_DEMO_MODE off this returns null and the
+ *      row falls back to the honest em dash.
+ *
+ *  ⚠️ This is the ONLY fabricated figure on this board. If a listing model
+ *  ever lands, delete this function rather than feeding it real inputs. */
+const DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === "1";
+function demoChangePct(slug: string): number | null {
+  if (!DEMO_MODE) return null;
+  // ⚠️ THE SLUG IS REVERSED INTO THE SEED, AND THAT IS NOT DECORATION.
+  // seedHash is FNV-1a, which clusters on shared PREFIXES — its own docblock
+  // warns about the trailing-digit version of this. The live collections all
+  // begin "ga…" ("gat-robinhood-usd", "gas-abstraction-testbed", …), and
+  // seeding on the slug as-written hashed every one of them below 0.26: the
+  // board rendered four reds in a row and read as a crashing market rather
+  // than as sample data. Reversing decorrelates the shared head; measured
+  // 49.4% positive over 5,000 slugs, and a believable mix on the real rows.
+  const seed = `chg24:${slug.split("").reverse().join("")}`;
+  // [0,1) → ±18%, one decimal.
+  return Math.round((seedHash(seed) * 36 - 18) * 10) / 10;
 }
 
 export function NftsPanel({ chip }: { chip: string }) {
@@ -752,6 +789,8 @@ export function NftsPanel({ chip }: { chip: string }) {
            information. Null on most rows, and omitted rather than em-dashed —
            a null chain is a collection on no chain yet, not a missing figure. */
         const sub = [row.symbol, row.chain].filter(Boolean).join(" \u00b7 ");
+        /* Real value first; the seeded demo move only ever fills a null. */
+        const change = row.change24hPct ?? demoChangePct(row.slug);
         return (
           /* ⚠️ NO STAR, AND THE ROW IS ONE ELEMENT AGAIN. The star used to sit
              in a sibling span outside this button; the founder removed it
@@ -816,30 +855,40 @@ export function NftsPanel({ chip }: { chip: string }) {
                 marker is the condition on which it is allowed to be the
                 prominent figure at all. Never print it bare. */}
             <span className="flex shrink-0 flex-col items-end gap-1 tabular-nums">
-              <span className="text-[13.5px] font-extrabold leading-none text-white">
-                {money(row.floorUsd, "USD")}
-                <span className="ml-1 text-[10.5px] font-bold text-ink-500">
-                  {fmtCount(row.items)} items
+              {/* FLOOR IS THE PROMINENT FIGURE, with the 24h move beside it —
+                  a price and its delta, the pairing this app uses
+                  everywhere. The item count moved OFF this line and onto the
+                  one below (founder 2026-10-11: "the grayed-out item count
+                  below it, not after it"). */}
+              <span className="flex items-baseline gap-1.5 leading-none">
+                <span className="text-[13.5px] font-extrabold leading-none text-white">
+                  {money(row.floorUsd, "USD")}
+                </span>
+                <span
+                  className={cn(
+                    "text-[12px] font-extrabold leading-none",
+                    change == null
+                      ? "text-ink-400"
+                      : change >= 0
+                        ? "text-green-400"
+                        : "text-rose-400"
+                  )}
+                  title={
+                    change == null
+                      ? gapText.get("secondarySales") ??
+                        gapText.get("floorUsd") ??
+                        undefined
+                      : "Sample 24h move — there is no floor history yet"
+                  }
+                >
+                  {change == null
+                    ? "\u2014"
+                    : `${change > 0 ? "+" : ""}${change.toFixed(1)}%`}
                 </span>
               </span>
-              {/* The 24h change is an em dash on EVERY row and will be until a
-                  listing model exists: `change24hPct` is null for every
-                  collection the feed returns, because a change needs a floor
-                  history, which needs listings. The slot holds and prints the
-                  registry's reason on hover — not a zero, not a guess. */}
-              <span
-                className="text-[12px] font-extrabold leading-none text-ink-400"
-                title={
-                  row.change24hPct == null
-                    ? gapText.get("secondarySales") ??
-                      gapText.get("floorUsd") ??
-                      undefined
-                    : undefined
-                }
-              >
-                {row.change24hPct == null
-                  ? "\u2014"
-                  : `${row.change24hPct > 0 ? "+" : ""}${row.change24hPct.toFixed(1)}%`}
+              {/* The item count, grayed, BELOW the floor. */}
+              <span className="text-[11px] font-bold leading-none text-ink-500">
+                {fmtCount(row.items)} items
               </span>
             </span>
           </button>

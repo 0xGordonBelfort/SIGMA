@@ -41,7 +41,11 @@ import { DockStripControlsProvider } from "@/components/dock/DockStripControlsCo
 // clip reel (105 KB) back into every dock page's bundle for a takeover that
 // only exists once the user has picked Clips.
 import { ClipsModule } from "@/components/dock/modules";
-import { defaultDockModulesFor, isDockModuleId } from "./constants";
+import {
+  defaultDockModulesFor,
+  hasPinnedDockDefault,
+  isDockModuleId,
+} from "./constants";
 
 export function DockStation() {
   // The dock's default is PER PAGE: profiles start on Swaps, everywhere else
@@ -65,6 +69,11 @@ export function DockStation() {
   // Guarded on the default actually CHANGING (not on every render), so a
   // viewer who picks another module while on the Collections tab keeps it —
   // the effect only fires when they move to a tab with a different default.
+  // Held in a ref because the GET effect below is mount-only: it must read
+  // the CURRENT value without re-firing the fetch on every tab change.
+  const pinnedDefault = hasPinnedDockDefault(pathname, previewView, tabParam);
+  const pinnedDefaultRef = useRef(pinnedDefault);
+  pinnedDefaultRef.current = pinnedDefault;
   const lastPageDefault = useRef(pageDefault);
   useEffect(() => {
     if (lastPageDefault.current === pageDefault) return;
@@ -106,6 +115,17 @@ export function DockStation() {
         // default of its own (profiles). Only a view the viewer actually
         // saved replaces what this page started on.
         if (data.saved === false) return;
+        // ⚠️ THE MARKETPLACE CARVE-OUT. On the collections surfaces the page
+        // default outranks a saved stack, because "Collections selected
+        // inside it — not live tokens" (founder 2026-10-11) is otherwise
+        // unachievable for anyone who has ever picked a module anywhere else
+        // in the app — which is everyone whose dock has been used.
+        //
+        // This suppresses the ARRIVAL override only, and nothing else: the
+        // effect is mount-only and pick() never reads it, so a viewer who
+        // chooses another module while on the tab keeps it for the session.
+        // Nothing is written to /api/me/dock on either path.
+        if (pinnedDefaultRef.current) return;
         if (dirty.current) return;
         const saved = Array.isArray(data.modules)
           ? data.modules.filter(isDockModuleId)

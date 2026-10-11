@@ -69,7 +69,11 @@ export default function PortfolioLoading() {
 
       {/* ── Net-worth hero — same bordered shell + two-cluster layout. ── */}
       <div className="mb-2.5 rounded-2xl border border-[#232723] bg-[#151815] p-3.5 animate-pulse">
-        <div className="flex flex-wrap items-start justify-between gap-6">
+        {/* Hand-mirrored against PortfolioView's hero. It is a GRID with a
+            reserved ⋯ lane now, not a flex-wrap row — this file was already
+            stale against that change, so every load shifted the hero on
+            swap. Keep the two in step. */}
+        <div className="grid gap-2.5 sm:grid-cols-2 sm:pr-[72px]">
           <div className="min-w-0">
             <div className="h-3 w-24 rounded-full bg-ink-700" />
             <div className="mt-2.5 flex items-baseline gap-3">
@@ -78,7 +82,7 @@ export default function PortfolioLoading() {
             </div>
           </div>
           {/* Allocation bar + legend + quick actions. */}
-          <div className="min-w-[196px] flex-1">
+          <div className="min-w-0">
             <div className="h-3 w-16 rounded-full bg-ink-700" />
             <div className="mt-2 h-2.5 rounded-full bg-ink-900" />
             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
@@ -88,7 +92,10 @@ export default function PortfolioLoading() {
             </div>
             <div className="mt-3.5 flex gap-2">
               {Array.from({ length: 3 }).map((_, i) => (
-                <div key={i} className="h-9 flex-1 rounded-xl bg-ink-900/70" />
+                /* Green + 29px, matching the repainted HeroAction — a grey
+                   rounded-xl ghost here flashed grey-then-green on every
+                   load of /portfolio. */
+                <div key={i} className="h-[29px] flex-1 rounded-lg bg-green-500/25" />
               ))}
             </div>
           </div>

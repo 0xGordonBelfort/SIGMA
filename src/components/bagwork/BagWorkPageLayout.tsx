@@ -110,6 +110,8 @@ export function BagWorkPageLayout({
   highestOpen,
   recentPayouts,
   eligibility,
+  embedded = false,
+  search: externalSearch = "",
 }: {
   initialAvailable: BountyVM[];
   initialMine: BountyVM[];
@@ -117,6 +119,22 @@ export function BagWorkPageLayout({
   highestOpen: HighestOpenVM[];
   recentPayouts: RecentPayoutVM[];
   eligibility: BagWorkEligibility;
+  /** Mounted as the Bag Work TAB of /diamonds rather than as its own page
+   *  (founder 2026-10-11 — the board no longer has a route of its own).
+   *
+   *  Two things must not come along, and they are the same two DashboardView
+   *  suppresses when /portfolio embeds it: the `mx-auto max-w-[1180px]`
+   *  column (the host already opened one — nesting re-centres this content
+   *  inside it and the two never agree at the edges) and the 432px right
+   *  rail, which on /diamonds would land as a SIBLING of the 544px dock
+   *  column and crush the middle. */
+  embedded?: boolean;
+  /** The HOST's search box, ANDed with this board's own — the /diamonds
+   *  header owns one shared "Search…" field across all five tabs, and the
+   *  AuctionsView pattern is to take it as a prop rather than hide the box
+   *  on this tab. Hiding it would change the header row's justify-center
+   *  geometry, which is measured. Empty string = no external filter. */
+  search?: string;
 }) {
   const [available, setAvailable] = useState(initialAvailable);
   const [mine, setMine] = useState(initialMine);
@@ -152,6 +170,16 @@ export function BagWorkPageLayout({
   // Register the Top Earners rail into the AppShell right slot.
   const { setRightRail } = useRightRailOverride();
   useEffect(() => {
+    /* ⚠️ NOT WHILE EMBEDDED. AppShell renders DockColumn and RightRailSlot as
+       PEERS of <main> in one flex row, so on /diamonds this would put nav +
+       main + a 544px dock + a 432px rail on the same row. It would survive
+       only because the rail defaults closed — and the moment a viewer opened
+       it the middle column would be crushed. The wrapper is also `h-screen`
+       inside a fixed-pane row that is only calc(100vh-60px), so it overflows
+       by the shell bar's height.
+
+       Nothing is lost by computation: `earners` still feeds the hero stats. */
+    if (embedded) return;
     setRightRail(
       <div className="hidden xl:flex shrink-0 w-[432px] sticky top-0 h-screen p-4 pl-2">
         <BagWorkRightRail
@@ -163,7 +191,7 @@ export function BagWorkPageLayout({
       </div>
     );
     return () => setRightRail(null);
-  }, [setRightRail, earners, highestOpen, recentPayouts, eligibility]);
+  }, [setRightRail, earners, highestOpen, recentPayouts, eligibility, embedded]);
 
   /** For on-chain-funded bounties, redeem/cancel must move the money on the
    *  program FIRST (worker-signed redeem / poster-signed refund); the API
@@ -333,13 +361,21 @@ export function BagWorkPageLayout({
 
   const source = tab === "available" ? available : mine;
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    // BOTH queries, ANDed: the board's own field and the host header's.
+    // Either may be empty; a bounty must satisfy whichever are not.
+    const queries = [search, externalSearch]
+      .map((q) => q.trim().toLowerCase())
+      .filter(Boolean);
     return source.filter((b) => {
       if (currency !== "all" && b.reward.currency !== currency) return false;
-      if (q && !(`${b.title} ${b.description} ${b.poster.username}`.toLowerCase().includes(q))) return false;
+      if (queries.length) {
+        const hay =
+          `${b.title} ${b.description} ${b.poster.username}`.toLowerCase();
+        if (!queries.every((q) => hay.includes(q))) return false;
+      }
       return true;
     });
-  }, [source, currency, search]);
+  }, [source, currency, search, externalSearch]);
 
   const openCount = available.filter((b) => b.status === "OPEN").length;
   const paidCount = earners.reduce((s, e) => s + e.completed, 0);
@@ -361,7 +397,10 @@ export function BagWorkPageLayout({
   ];
 
   return (
-    <div className="mx-auto w-full max-w-[1180px] pb-12">
+    /* `contents` makes this wrapper vanish from layout entirely so the hero,
+       toolbar and grid become direct children of the host's column — the
+       DashboardView idiom (DashboardView.tsx), not a second one. */
+    <div className={embedded ? "contents" : "mx-auto w-full max-w-[1180px] pb-12"}>
       <BagWorkHero stats={heroStats} />
 
       {/* Toolbar */}

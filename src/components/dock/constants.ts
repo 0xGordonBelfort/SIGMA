@@ -52,7 +52,27 @@ export const FULL_WIDTH_DOCK_PREFIXES = [
   "/sq",
 ] as const;
 
+/** Routes that take the full column WITHOUT their children doing so.
+ *
+ *  /diamonds is the marketplace board: it is authored at max-w-[1600px] with
+ *  a 5-up grid at 1200px and 6-up at 1600px, so the X-style 680px reading cap
+ *  MainColumn applies to dock pages rendered it at ~113px per card. That cap
+ *  is right for feed-shaped pages and wrong for this one — it is the
+ *  "scrunched layout" the founder reported (2026-10-11), and it applied with
+ *  the dock open OR closed, so it is not a dock-width problem at all.
+ *
+ *  ⚠️ EXACT MATCH, NOT A PREFIX, AND THAT IS THE WHOLE POINT. The obvious
+ *  edit is to add "/diamonds" to FULL_WIDTH_DOCK_PREFIXES above — but that
+ *  list is prefix-matched, so it would also un-cap /diamonds/[id] and
+ *  /diamonds/auctions/[id]. Both of those detail pages exist, both were
+ *  authored inside the 680px column, and neither has ever been looked at at
+ *  full width. Widening them is a design change nobody asked for; it would
+ *  just arrive on beta. Put a route here only when its CHILDREN should stay
+ *  capped. */
+const FULL_WIDTH_DOCK_EXACT = ["/diamonds"] as const;
+
 export function isFullWidthDockPath(pathname: string): boolean {
+  if (FULL_WIDTH_DOCK_EXACT.some((p) => pathname === p)) return true;
   return FULL_WIDTH_DOCK_PREFIXES.some(
     (p) => pathname === p || pathname.startsWith(`${p}/`)
   );
@@ -242,6 +262,34 @@ export function isDiamondsCollectionsPath(
   return (
     pathname === "/diamonds" &&
     (tabParam === "collections" || tabParam === "market")
+  );
+}
+
+/** Routes whose dock default is PINNED — it outranks a SAVED layout on
+ *  arrival, which is the opposite of the app-wide rule.
+ *
+ *  Founder 2026-10-11, about the Collections tab: "the docking station should
+ *  be open by default with Collections selected inside it — not live tokens."
+ *  Live Tokens is what a viewer with a saved stack sees, because DockStation's
+ *  GET replaces the page default with whatever they last chose anywhere in the
+ *  app. On the marketplace surfaces that is wrong: the column's entire job
+ *  beside a collections board is the collections list.
+ *
+ *  ⚠️ SCOPED TO THESE TWO ROUTES ON PURPOSE. Everywhere else — profiles, the
+ *  feed — a saved stack still wins, which is the rule DockStation's own
+ *  comment states. This is a deliberate carve-out, not a new global policy.
+ *
+ *  ⚠️ ARRIVAL ONLY. The gate sits before the saved-stack read and AFTER the
+ *  dirty check, so a viewer who picks another module while on the tab keeps
+ *  it for the session. It suppresses the override, never the picker. */
+export function hasPinnedDockDefault(
+  pathname: string,
+  previewView?: string | null,
+  tabParam?: string | null
+): boolean {
+  return (
+    isMarketplaceDockPath(pathname, previewView) ||
+    isDiamondsCollectionsPath(pathname, tabParam)
   );
 }
 

@@ -152,7 +152,7 @@ export function BagWorkRightRail({
             title="Highest value"
             meta="open"
             action={
-              <Link href="/bag-work" className="text-[10px] font-bold text-green-300/80 transition hover:text-green-300 hover:underline">
+              <Link href="/diamonds?tab=bagwork" className="text-[10px] font-bold text-green-300/80 transition hover:text-green-300 hover:underline">
                 All open →
               </Link>
             }

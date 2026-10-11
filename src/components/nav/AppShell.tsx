@@ -576,7 +576,7 @@ export function DockColumn({
   const wideDesktop = useWideDesktop();
   const asideRef = useRef<HTMLElement | null>(null);
   const { registerDockSlot, roomId, surface } = useLiveRoom();
-  const { dockExtended, pageDock, dockOverride } = useDockUx();
+  const { dockExtended, pageDock, dockOverride, pageDockOverlay } = useDockUx();
   const showColumn = routeDock || pageDock;
   // Register this column as the "open-in-dock" surface target — but only while
   // the dock is actually visible (≥1200px + mounted). When it isn't, the
@@ -595,6 +595,20 @@ export function DockColumn({
   // live room forces it open — LiveRoomHost positions a fixed overlay over
   // this aside's rect, so retracting underneath would strand the room.
   const showExtended = dockExtended || dockRoomActive;
+  /* ── OVERLAY MODE (founder 2026-10-11, /diamonds) ───────────────────
+     "When opened, it extends with a soft gradient blur over the middle
+     column instead of scrunching the layout."
+
+     Default behaviour is a REFLOW: the aside is a flex sibling of <main>
+     with shrink-0, so 544px comes straight out of the middle column. That
+     is right for the feed-shaped pages and wrong for a marketplace board
+     authored at 1600px. In overlay mode the aside keeps zero width and the
+     panel floats over the column instead.
+
+     ⚠️ A DOCKED LIVE ROOM MUST KEEP THE REFLOW. LiveRoomHost positions a
+     fixed surface over this aside's MEASURED rect; an aside collapsed to
+     w-0 strands the room at zero width. */
+  const overlayMode = pageDockOverlay && !dockRoomActive;
   // Neither the route nor the page wants the column here (after hooks —
   // registration above must keep running for cleanups).
   if (!showColumn) return null;
@@ -621,11 +635,39 @@ export function DockColumn({
       // the whole feed reflow on join. It stays the full 544px and
       // LiveRoomHost centers the height-scaled room inside it.
       className={cn(
-        "hidden min-[1200px]:block shrink-0 sticky top-[60px] h-[calc(100vh-60px)] overflow-hidden",
+        "hidden min-[1200px]:block shrink-0 sticky top-[60px] h-[calc(100vh-60px)]",
         "transition-[width] duration-300 ease-out",
-        showExtended ? "w-[544px]" : "w-0"
+        // ⚠️ NEVER PUT A z-INDEX ON THE ASIDE. It would become a stacking
+        // context and clamp DockStation's z-[100] view picker and the
+        // Vault's z-50 tooltip inside this layer. The z-index belongs on
+        // the inner box below.
+        overlayMode
+          ? "relative w-0 overflow-visible"
+          : cn("overflow-hidden", showExtended ? "w-[544px]" : "w-0")
       )}
     >
+      {/* The feathered scrim — the "soft gradient blur over the middle
+          column". A pointer-events-none sibling UNDER the panel (z-[34] to
+          its z-[35]) so the column stays readable as it passes beneath and
+          the panel does not appear to float on a hard edge. Only in overlay
+          mode, and only while open. */}
+      {overlayMode && showExtended && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute right-0 top-0 z-[34] h-full w-[680px] backdrop-blur-[6px]"
+          style={{
+            // One gradient drives BOTH the tint and the blur falloff, so the
+            // feather cannot disagree with itself: transparent at the far
+            // left, fully covering under the panel.
+            background:
+              "linear-gradient(to right, rgba(14,16,14,0) 0%, rgba(14,16,14,0.45) 42%, rgba(14,16,14,0.88) 72%, rgba(14,16,14,0.96) 100%)",
+            WebkitMaskImage:
+              "linear-gradient(to right, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 55%)",
+            maskImage:
+              "linear-gradient(to right, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 55%)",
+          }}
+        />
+      )}
       {/* Inner box: the column's old chrome (padding + left border +
           internal scroll) at a FIXED 544px, plus a transform tween that
           shrinks it toward the TOP-RIGHT — i.e. toward the orb — while
@@ -634,6 +676,16 @@ export function DockColumn({
         className={cn(
           "h-full w-[544px] overflow-y-auto p-4 pl-2 border-l border-ink-700/60",
           "origin-top-right transition-[transform,opacity] duration-300 ease-out",
+          // ⚠️ `overflow-hidden` ON THE ASIDE IS THE ONLY THING MAKING THE
+          // RETRACTED BOX UN-HIT-TESTABLE — it is opacity-0, not display:none.
+          // Overlay mode drops that, so the box must be explicitly inert when
+          // closed or it leaves an invisible click-and-wheel sink over the
+          // right third of the middle column.
+          overlayMode &&
+            cn(
+              "absolute right-0 top-0 z-[35]",
+              !showExtended && "pointer-events-none invisible"
+            ),
           // Round 34 (item 1): NO transform classes at rest — an identity
           // transform still makes this wrapper the containing block for
           // fixed-position descendants (it localized the ＋ dropdown's

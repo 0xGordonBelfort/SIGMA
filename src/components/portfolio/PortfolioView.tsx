@@ -518,7 +518,21 @@ export function PortfolioView({
               the app and become a public claim. */}
           {shareSummary ? <PortfolioShareMenu summary={shareSummary} /> : null}
         </div>
-        <div className="relative grid gap-2.5 p-3.5 sm:grid-cols-2">
+        {/* ⚠️ sm:pr-[72px] IS THE ⋯ LANE, AND IT IS ON THE GRID ON PURPOSE.
+            The share menu is `absolute right-3 top-3` on the card and 36px
+            square, so it owns the top-right 48px. Reserving the lane HERE
+            rather than on the allocation column narrows the content box, so
+            both 1fr tracks shrink and the second track's whole contents —
+            the bar, the legend AND the three buttons — MOVE LEFT together.
+            Insetting the column alone only made that column narrower, which
+            is why the founder saw the bar still running under the button
+            after the previous pass.
+
+            72px, not the ~20px first asked for and not the 40px tried
+            second: 20 could not clear a 36px button at a 12px offset at all,
+            and 40 cleared it by 6px, which read as "still covering". This
+            lands the cluster's right edge 24px clear of the button. */}
+        <div className="relative grid gap-2.5 p-3.5 sm:grid-cols-2 sm:pr-[72px]">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5">
               <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-ink-500">
@@ -560,24 +574,19 @@ export function PortfolioView({
           </div>
 
           {/* Allocation + quick actions.
-              ⚠️ sm:pr-10 CLEARS THE SHARE MENU. The ⋯ is `absolute right-3
-              top-3` on the card and 36px square, so it owns the top-right
-              48px. This column's only inset was the grid's own p-3.5 (14px),
-              which left the allocation bar running its last ~34px UNDERNEATH
-              the button. Measured at 1440: ⋯ spans x1395-1431, the bar ended
-              at x1429, and they overlapped vertically too (⋯ y167-203, bar
-              y192-202).
+              The ⋯ clearance now lives on the GRID above (sm:pr-[72px]) —
+              see that comment. This column carries NO inset of its own:
+              keeping the old sm:pr-10 alongside it would compound to a 112px
+              right inset and crush the three flex-1 buttons to ~55px each,
+              truncating "Withdraw".
 
-              40px rather than the ~20px asked for, because 20 would not
-              actually clear a 36px button at a 12px offset — the bar would
-              still pass under its left half. 40 clears it with 6px to spare.
-
-              Applied to the COLUMN so the bar, the legend and the three
-              action buttons keep their shared right edge; shifting only the
-              buttons would have left them out of line with the bar above and
-              the bar still under the menu. The net-worth half of the hero is
-              untouched. */}
-          <div className="min-w-[230px] flex-1 sm:pr-10">
+              min-w-0, not `min-w-[230px] flex-1`: both were flexbox
+              leftovers from before this became a grid. `flex-1` is inert in
+              a grid child, and a 230px floor actively fights minmax(0,1fr)
+              — it can push the track past its share once the lane narrows
+              the content box, which would put the bar right back under the
+              button it was moved out from. */}
+          <div className="min-w-0">
             <div className="mb-1.5 text-[11px] text-ink-500">Allocation</div>
             <div className="flex h-2.5 overflow-hidden rounded-full bg-white/10">
               {segments.map((s) => (
@@ -759,7 +768,22 @@ function HeroAction({
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#232723] px-2.5 py-1.5 text-[12px] font-bold text-white transition-colors hover:bg-[#1e221e]"
+      /* Green, matching the left nav's Create CTA (founder 2026-10-11).
+         ⚠️ green-* CLASSES, NEVER HEX — and this card is otherwise all
+         literal hex, so the temptation is real. TwoToneTheme deliberately
+         leaves green-300/400/500 alone, and globals.css re-skins those same
+         classes green→blue in liquidity mode; a hex fill would opt out of
+         that and leave these three buttons green while the Create button
+         they are meant to match turned blue.
+
+         text-black, not text-white: white on green-500 is 2.28:1 and fails
+         AA outright. Black is 9.2:1 on the fill and 12.06:1 on the hover,
+         matching what the Create button already measures. The lucide icons
+         inherit currentColor and go black with it.
+
+         The hairline border is dropped — a near-black 1px line around a
+         solid green fill reads as a smudge, not an edge. */
+      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-green-500 px-2.5 py-1.5 text-[12px] font-extrabold tracking-tight text-black transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 hover:bg-green-400 active:translate-y-0 active:scale-[0.97]"
     >
       {icon}
       {label}

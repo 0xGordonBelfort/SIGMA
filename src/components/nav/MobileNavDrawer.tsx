@@ -85,7 +85,7 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 // would run forever on every mobile page behind a drawer nobody has opened.
 // The CSS wrapper animations still apply, so `breathing` is live.
 import { MaxOrb } from "@/components/max/MaxOrb";
-import { MoneyBagIcon, SIGMA_DEX_NAV } from "@/components/nav/LeftSidebar";
+import { SIGMA_DEX_NAV } from "@/components/nav/LeftSidebar";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import {
@@ -351,7 +351,17 @@ export function MobileNavDrawer({
        not an oversight. */
     { href: "/portfolio", label: "Dashboard", icon: Wallet },
     { href: "/diamonds", label: "Marketplace", icon: Gem },
-    { href: "/bag-work", label: "Bag Work", icon: MoneyBagIcon },
+    // ⚠️ BAG WORK HAS NO NAV ROW — ON PURPOSE (founder 2026-10-11: "move the
+    // entire Bagwork page into the marketplace as a navigation tab, coming
+    // after Auctions. It no longer has its own page"). It is reached through
+    // Marketplace → Bag Work; /bag-work 307s to /diamonds?tab=bagwork.
+    //
+    // A row pointing at /diamonds?tab=bagwork was built and then removed:
+    // active state in this list is `pathname.startsWith(item.href)`, and
+    // pathname carries no query string — so that row could never light up,
+    // while Marketplace stayed lit even on the Bag Work tab. A row that can
+    // never be active is worse than no row. Restoring one means teaching
+    // this list about query params first.
     {
       href: "/prediction-markets",
       label: "Thesis Markets",
@@ -540,7 +550,11 @@ export function MobileNavDrawer({
                         />
                       ) : item.href === "/portfolio" ||
                         item.href === "/diamonds" ||
-                        item.href === "/bag-work" ||
+                        // Bag Work's row now carries a query string
+                        // (/diamonds?tab=bagwork), so an exact match no
+                        // longer catches it and the row would silently
+                        // drop out of the green-icon family.
+                        item.href.startsWith("/diamonds?") ||
                         item.href === "/prediction-markets" ? (
                         // Crypto/earning rows (Portfolio, Marketplace,
                         // Bag Work) + Predictions → solid brand green

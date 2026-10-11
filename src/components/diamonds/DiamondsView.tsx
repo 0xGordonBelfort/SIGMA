@@ -54,6 +54,53 @@ import { formatSol } from "@/lib/diamonds/format";
 import { TIERS } from "@/lib/diamonds/tiers";
 import { VAULT_COST_MAX, type VaultCostTier } from "@/lib/diamonds/vault";
 import type { DiamondMarketData, DiamondBundleVM } from "@/lib/diamonds/types";
+import type {
+  BountyVM,
+  TopEarnerVM,
+  HighestOpenVM,
+  RecentPayoutVM,
+  BagWorkEligibility,
+} from "@/lib/bagwork/types";
+import { BagWorkPageLayout } from "@/components/bagwork/BagWorkPageLayout";
+
+/** ?tab= → DiamondTab, in ONE place.
+ *
+ *  This was an inline nested ternary in the useState initializer, which is
+ *  how the Bag Work tab would have silently fallen through to Diamonds: a
+ *  new tab has to be added to the READER as well as the strip, and an
+ *  initializer-only ternary is easy to miss. Exactly that happened to the
+ *  Collections tab under its old "market" key, which is why the alias below
+ *  exists at all.
+ *
+ *  ⚠️ KEEP THE "market" ALIAS. Hybrid404sModule still links to ?tab=market;
+ *  dropping it lands those viewers on Diamonds with Live Tokens in the dock
+ *  — the precise bug this file has already been fixed for once. It is
+ *  accepted inbound and never written back. */
+function tabFromParam(p: string | null): DiamondTab {
+  if (p === "collections" || p === "market") return "collections";
+  if (p === "auctions" || p === "vault" || p === "bagwork") return p;
+  return "diamonds";
+}
+
+/** Tabs whose panel is authored to use the whole column, so an extended dock
+ *  must FLOAT over it rather than take 544px out of the row.
+ *
+ *  Founder 2026-10-11: "When opened, it extends with a soft gradient blur
+ *  over the middle column instead of scrunching the layout. The scrunched
+ *  layout is wrong specifically for Diamonds."
+ *
+ *  ⚠️ WRITTEN AS A LIST, NOT AS `!== "collections"`. Collections is
+ *  deliberately absent: its landing BRANCHES on dockExtended by design and
+ *  reflows itself narrow, so an overlay there would leave it narrow AND
+ *  covered — hiding the very 404 grid the scroll fix exists to reach. A
+ *  negation would also have silently swept up Bag Work the moment that tab
+ *  was added. Adding a sixth tab should be a decision, not an accident. */
+const OVERLAY_DOCK_TABS: readonly DiamondTab[] = [
+  "diamonds",
+  "auctions",
+  "bagwork",
+  "vault",
+];
 
 export function DiamondsView({
   data,
@@ -62,6 +109,7 @@ export function DiamondsView({
   viewerId = null,
   vaultCost = VAULT_COST_MAX,
   vaultCostTier = "FREE",
+  bagwork,
 }: {
   data: DiamondMarketData;
   /** Subscriber gate for creating auctions (same gate as posting bounties). */
@@ -77,6 +125,19 @@ export function DiamondsView({
   vaultCost?: number;
   /** Which tier that price came from — shown next to it so the price is explained, not magic. */
   vaultCostTier?: VaultCostTier;
+  /** Everything the Bag Work tab needs, as ONE object rather than six loose
+   *  props. All of it is read server-side in diamonds/page.tsx: the three
+   *  loaders are `import "server-only"` and two of them (highestOpen,
+   *  recentPayouts) have no API route to hydrate from, so a client fetch is
+   *  not an option even as a fallback. */
+  bagwork?: {
+    available: BountyVM[];
+    mine: BountyVM[];
+    earners: TopEarnerVM[];
+    highestOpen: HighestOpenVM[];
+    recentPayouts: RecentPayoutVM[];
+    eligibility: BagWorkEligibility;
+  };
 }) {
   // Deep-linkable tab: /diamonds?tab=auctions lands on Auctions (the
   // auction detail's back link relies on this). Unknown/absent → the
@@ -84,19 +145,11 @@ export function DiamondsView({
   const searchParams = useSearchParams();
   const router = useRouter();
   const tabParam = searchParams.get("tab");
-  const [tab, setTab] = useState<DiamondTab>(
-    // "market" is the OLD key for Collections, kept as an inbound alias so
-    // existing links (Hybrid404sModule.tsx:80) keep landing on the right tab.
-    tabParam === "collections" || tabParam === "market"
-      ? "collections"
-      : tabParam === "auctions" || tabParam === "vault"
-        ? tabParam
-        : "diamonds"
-  );
+  const [tab, setTab] = useState<DiamondTab>(() => tabFromParam(tabParam));
   // "Create Auction" from the toolbar menu lives on the auctions tab. A nonce
   // (not a boolean) so a second request re-opens the modal after the first was
   // dismissed — a boolean would already be true and fire no effect.
-  const { setPageDockExtended } = useDockUx();
+  const { setPageDockExtended, setPageDockOverlay } = useDockUx();
   const [auctionCreateNonce, setAuctionCreateNonce] = useState(0);
 
   /* ── THE TAB ROUND-TRIPS THROUGH THE URL ───────────────────────────
@@ -139,8 +192,15 @@ export function DiamondsView({
      Vault is fitted to the viewport and wants the width. */
   useEffect(() => {
     setPageDockExtended(tab === "collections");
-    return () => setPageDockExtended(null);
-  }, [tab, setPageDockExtended]);
+    // ...and when it IS opened on one of the full-bleed tabs, it floats
+    // rather than reflowing. See OVERLAY_DOCK_TABS for why Collections is
+    // excluded.
+    setPageDockOverlay(OVERLAY_DOCK_TABS.includes(tab));
+    return () => {
+      setPageDockExtended(null);
+      setPageDockOverlay(false);
+    };
+  }, [tab, setPageDockExtended, setPageDockOverlay]);
   const [collectionOpen, setCollectionOpen] = useState(false);
 
   // Deep link from the left-nav Create menu: /diamonds?create=collection.
@@ -499,6 +559,41 @@ export function DiamondsView({
         )}
 
         {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} canLoot={canLootAuctions} viewerId={viewerId} search={globalSearch} createNonce={auctionCreateNonce} />}
+
+        {/* ── BAG WORK ── The former /bag-work page, now a tab (founder
+            2026-10-11). It sits INSIDE this `tab !== "collections"` wrapper
+            deliberately: /diamonds is a fixed-pane route, <main> is
+            lg:overflow-hidden and the document never scrolls at lg+, so that
+            one wrapper is the only scroll region the non-Collections tabs
+            have. A panel mounted as its SIBLING is clipped at the fold with
+            no way to reach the rest — the same class of bug that put the 404
+            bubbles out of reach.
+
+            `search` is the shared header box, ANDed into the board's own
+            filter the way AuctionsView takes it. Keeping that box mounted
+            (rather than hiding it on this tab) is what leaves the header
+            row's justify-center geometry alone. */}
+        {tab === "bagwork" &&
+          (bagwork ? (
+            <BagWorkPageLayout
+              embedded
+              search={globalSearch}
+              initialAvailable={bagwork.available}
+              initialMine={bagwork.mine}
+              earners={bagwork.earners}
+              highestOpen={bagwork.highestOpen}
+              recentPayouts={bagwork.recentPayouts}
+              eligibility={bagwork.eligibility}
+            />
+          ) : (
+            /* The dev preview shells mount DiamondsView without a server
+               shell, so there is no bagwork payload to render. Say so rather
+               than crashing or faking a board. */
+            <div className="py-16 text-center text-[13px] text-ink-400">
+              Bag Work needs its server data — open it at{" "}
+              <span className="font-bold text-ink-300">/diamonds?tab=bagwork</span>.
+            </div>
+          ))}
 
         {/* The Vault tab is the one surface that overran the 1440x790 viewport
             (measured: 740px of composition against 602px of column). It is fitted

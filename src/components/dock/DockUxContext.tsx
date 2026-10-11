@@ -31,7 +31,6 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
 } from "react";
 
@@ -50,6 +49,17 @@ interface DockUxValue {
    *  the session value from a page — see the note in the provider. */
   pageDockExtended: boolean | null;
   setPageDockExtended: (v: boolean | null) => void;
+  /** Page-scoped OVERLAY request. When true, an extended dock floats OVER
+   *  the middle column instead of taking 544px out of the flex row.
+   *
+   *  Founder 2026-10-11, about /diamonds: "When opened, it extends with a
+   *  soft gradient blur over the middle column instead of scrunching the
+   *  layout." Routed through this context rather than read from ?tab= in
+   *  AppShell on purpose — AppShell is the (app) group's client shell, and
+   *  a useSearchParams() there can force a client-render bailout for every
+   *  route in the group. */
+  pageDockOverlay: boolean;
+  setPageDockOverlay: (v: boolean) => void;
   toggleDock: () => void;
   /** Round 35 (item 4): a PAGE-requested dock column — the Terminal's
    *  Creators/Pre-Sales/Predictions tabs mount the dock on /launchpad
@@ -102,45 +112,60 @@ export function DockUxProvider({ children }: { children: ReactNode }) {
      lifetime of one route.
 
      `pageDockExtended` is that: null means "no opinion, use the session
-     value". `userOverrode` is the escape hatch — once the viewer works the
-     orb themselves their choice outranks the page, because a surface that
-     re-closes a dock you just opened is worse than the bug it fixes. A new
-     page request clears the override, since that is a fresh intent.
+     value", and the EFFECTIVE value is published under the existing name
+     `dockExtended` so all consumers read the right answer with no call-site
+     edits.
 
-     The EFFECTIVE value is published under the existing name `dockExtended`,
-     so all seven consumers read the right answer with no call-site edits —
-     and the dock column's open state can never disagree with a layout that
-     branches on it. */
+     ⚠️ HOW THE VIEWER OUTRANKS THE PAGE — AND WHY IT IS NULL-CLEARING
+     RATHER THAN A FLAG. This was a `userOverrode` ref, and a ref was the
+     wrong instrument twice over. Mutating it renders nothing, so the orb's
+     FIRST click on a page-closed dock was a dead click: effective was false
+     while `dockExtended` was still true, so `setDockExtended(!effective)`
+     called setState(true) on a value that was already true, React bailed
+     out, and the dock stayed shut. And because the ref only shadowed the
+     page opinion rather than clearing it, `setDockExtended(true)` from the
+     open-in-dock paths (useDockOrModal, the left-nav handoff) stayed
+     outranked by a page that said false — those would have silently stopped
+     working on /diamonds.
+
+     So: ANY write to the session value CLEARS the page opinion. The viewer
+     working the orb, or anything calling setDockExtended, ends the page's
+     say until the next page/tab change re-asserts it. One state machine,
+     no shadow flag, and both failure modes go with it. */
   const [pageDockExtended, setPageDockExtendedState] = useState<boolean | null>(
     null
   );
-  const userOverrode = useRef(false);
   const setPageDockExtended = useCallback((v: boolean | null) => {
-    userOverrode.current = false;
     setPageDockExtendedState(v);
   }, []);
-  const effectiveExtended =
-    userOverrode.current || pageDockExtended == null
-      ? dockExtended
-      : pageDockExtended;
+  const effectiveExtended = pageDockExtended ?? dockExtended;
+  const [pageDockOverlay, setPageDockOverlay] = useState(false);
   const [pageDock, setPageDock] = useState(false);
   const [dockOverride, setDockOverride] = useState<ReactNode | null>(null);
   const [hiddenDockModules, setHiddenDockModules] = useState<readonly string[]>(
     []
   );
 
+  /* Writing the session value ends the page's opinion — see the note above.
+     Both the orb and every setDockExtended caller go through here. */
+  const setDockExtendedAndClearPage = useCallback(
+    (v: boolean) => {
+      setPageDockExtendedState(null);
+      setDockExtended(v);
+    },
+    [setDockExtended]
+  );
+
   const value = useMemo(
     () => ({
       dockExtended: effectiveExtended,
       providerPresent: true,
-      setDockExtended,
-      toggleDock: () => {
-        // The viewer working the orb outranks the page from here on.
-        userOverrode.current = true;
-        setDockExtended(!effectiveExtended);
-      },
+      setDockExtended: setDockExtendedAndClearPage,
+      toggleDock: () => setDockExtendedAndClearPage(!effectiveExtended),
       pageDockExtended,
       setPageDockExtended,
+      pageDockOverlay,
+      setPageDockOverlay,
       pageDock,
       setPageDock,
       dockOverride,
@@ -148,7 +173,24 @@ export function DockUxProvider({ children }: { children: ReactNode }) {
       hiddenDockModules,
       setHiddenDockModules,
     }),
-    [dockExtended, setDockExtended, pageDock, dockOverride, hiddenDockModules]
+    /* ⚠️ EVERY VALUE READ IN THE BODY ABOVE MUST BE IN HERE. This array used
+       to be [dockExtended, setDockExtended, pageDock, dockOverride,
+       hiddenDockModules] — it was never updated when the page-scoped state
+       was added, so the memo returned the CACHED object, the Provider got an
+       identical value, no consumer re-rendered, and `dockExtended` stayed at
+       its first-render `true` forever. That one stale array is why the
+       tab-aware dock shipped twice and appeared to do nothing both times. */
+    [
+      effectiveExtended,
+      setDockExtendedAndClearPage,
+      pageDockExtended,
+      setPageDockExtended,
+      pageDockOverlay,
+      setPageDockOverlay,
+      pageDock,
+      dockOverride,
+      hiddenDockModules,
+    ]
   );
   return <DockUxCtx.Provider value={value}>{children}</DockUxCtx.Provider>;
 }
@@ -160,6 +202,8 @@ const NO_PROVIDER_FALLBACK: DockUxValue = {
   toggleDock: () => {},
   pageDockExtended: null,
   setPageDockExtended: () => {},
+  pageDockOverlay: false,
+  setPageDockOverlay: () => {},
   pageDock: false,
   setPageDock: () => {},
   dockOverride: null,

@@ -204,9 +204,19 @@ interface NavItem {
  * Terminal entry"). So the nav row was the last holder of the word, and
  * retiring it here leaves nothing pointing at a name two surfaces once
  * shared. /trenches-preview keeps its route; it is a dev-only shell. */
+/* 2026-10-11 — "Sigma DEX" → "DEX" (founder: "left nav, rename Sigma DEX
+ * to just DEX"). LABEL ONLY, AGAIN: the href still STAYS /launchpad. A label
+ * reading plainly "DEX" makes repointing this row at the /dex route look like
+ * the obvious completion of the rename — it is not, and the 2026-10-09 note
+ * above records that as an explicit founder decision.
+ *
+ * Scoped to the LEFT NAV. "Sigma DEX" survives elsewhere on purpose: it is
+ * the venue/program name in lib/execution/router.ts, lib/tokens/
+ * contractRegistry.ts and the /dex page's own h1 — those name a deployed
+ * program, not a nav row. */
 export const SIGMA_DEX_NAV = {
   href: "/launchpad",
-  label: "Sigma DEX",
+  label: "DEX",
 } as const;
 
 // The icons-only collapse breakpoint (see the navWide comment inside the
@@ -466,13 +476,17 @@ export function LeftSidebar({
     { href: "/portfolio", label: "Dashboard", icon: Wallet },
     // Marketplace — secondary market for earned reward diamonds.
     { href: "/diamonds", label: "Marketplace", icon: Gem },
-    // Bag Work — the SOL/USDC/meme-coin bounty board. Sits at the end
-    // of the crypto/earning block (Terminal → Portfolio → Marketplace →
-    // Bag Work) so the earn surfaces read as one group.
-    // Round 27 (user-authorized icon swap): lucide has no money-bag glyph,
-    // so Bag Work wears the inline MoneyBagIcon below — a tied sack + $ in
-    // lucide stroke conventions. Same 20px size/stroke as every other row.
-    { href: "/bag-work", label: "Bag Work", icon: MoneyBagIcon },
+    // ⚠️ BAG WORK HAS NO NAV ROW — ON PURPOSE (founder 2026-10-11: "move the
+    // entire Bagwork page into the marketplace as a navigation tab, coming
+    // after Auctions. It no longer has its own page"). It is reached through
+    // Marketplace → Bag Work; /bag-work 307s to /diamonds?tab=bagwork.
+    //
+    // A row pointing at /diamonds?tab=bagwork was built and then removed:
+    // active state in this list is `pathname.startsWith(item.href)`, and
+    // pathname carries no query string — so that row could never light up,
+    // while Marketplace stayed lit even on the Bag Work tab. A row that can
+    // never be active is worse than no row. Restoring one means teaching
+    // this list about query params first.
     // Direct Messages — promoted to a top-level nav item (was
     // previously tucked inside the Settings dropdown).
     {
