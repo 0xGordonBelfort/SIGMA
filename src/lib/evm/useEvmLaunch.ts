@@ -33,11 +33,13 @@ import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
  * The same embedded EVM wallet deploys the market and receives the creator
  * leg. There is no separate "payout wallet" to manage, because
  * SigmaBondingCurve pins the creator to `msg.sender` at creation
- * (`m.creator = msg.sender`) and credits `claimable[m.creator]` on every trade.
+ * (`m.creator = msg.sender`) and credits `claimable[m.creator]` on every trade
+ * (on a Cash back market, the trader's ledger instead — spec §1.1).
  *
- * ── TWO ENTRY POINTS, ONE SEND PATH ──
- * `createLaunch` (Cash back, or Big Red when buybackBps > 0) and
- * `createGoldLaunch` (docs/TOKEN_CONTRACTS_SPEC.md §1.2 / §4) differ only in
+ * ── THREE ENTRY POINTS, ONE SEND PATH ──
+ * `createLaunch` (plain, or Big Red when buybackBps > 0), `createCashbackLaunch`
+ * (the creator leg redirected to the trader, docs/TOKEN_CONTRACTS_SPEC.md §1.1)
+ * and `createGoldLaunch` (§1.2 / §4) differ only in
  * the calldata; the wallet pick, the sponsorship rule, the receipt wait and
  * the MarketCreated decode are the same and live once in `sendCreate` — so a
  * fix to one cannot miss the other, which is how E3's delaySeconds was missed
@@ -81,6 +83,25 @@ const LAUNCHPAD_ABI = [
       { name: "symbol_", type: "string" },
       { name: "delaySeconds", type: "uint32" },
       { name: "hourUtc", type: "uint8" },
+    ],
+    outputs: [{ name: "token", type: "address" }],
+  },
+  {
+    // SigmaBondingCurve.createCashbackLaunch(string,string,uint32) — the Cash
+    // back destination's own entry point (docs/TOKEN_CONTRACTS_SPEC.md §1.1):
+    // a binary fork locked at creation. The curve marks the market
+    // `isCashback`, so from the first trade the creator's leg is credited to
+    // the trader who paid it — on the curve, and on the pool once migrate()
+    // tells it (setCashback). Sigma's 40 and the LP's 20 are untouched. No Big
+    // Red parameters: the kinds are one-of (D1). Same selector rule as above:
+    // this literal IS the signature.
+    type: "function",
+    name: "createCashbackLaunch",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "name_", type: "string" },
+      { name: "symbol_", type: "string" },
+      { name: "delaySeconds", type: "uint32" },
     ],
     outputs: [{ name: "token", type: "address" }],
   },
@@ -337,6 +358,28 @@ export function useEvmLaunch() {
   );
 
   /**
+   * The Cash back destination (spec §1.1): the creator's leg of every trade is
+   * credited to the trader who paid it, locked at creation. Refuses before
+   * signing while the launchpad is undeployed, exactly as `createLaunch` does.
+   */
+  const createCashbackLaunch = useCallback(
+    async (
+      name: string,
+      symbol: string,
+      /** On-chain launch delay in SECONDS, 0-86400 — same meaning as createLaunch. */
+      delaySeconds: number = 0
+    ): Promise<EvmLaunchResult> => {
+      const data = encodeFunctionData({
+        abi: LAUNCHPAD_ABI,
+        functionName: "createCashbackLaunch",
+        args: [name, symbol, delaySeconds],
+      });
+      return sendCreate(data, delaySeconds);
+    },
+    [sendCreate]
+  );
+
+  /**
    * The launch referral (spec §1.6) — name this market's partner wallet.
    *
    * Creator-only and ONE SHOT on chain: from here on 0.10% of every curve
@@ -414,5 +457,5 @@ export function useEvmLaunch() {
     [sendEvmEoaTransaction, requireLaunchpadAndCreator]
   );
 
-  return { createLaunch, createGoldLaunch, setLaunchReferral };
+  return { createLaunch, createCashbackLaunch, createGoldLaunch, setLaunchReferral };
 }

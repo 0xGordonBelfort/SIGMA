@@ -1194,7 +1194,9 @@ on-chain dollar valuation (2026-09-29, §4.6); the floor's figure and its unit
 (2026-09-30: both chains, together, §7); feature off (2026-09-29, §2); the
 Solana transfer gap (2026-09-30, last: Sigma's own hook on Sigma's own
 launches, §7); the **Cashback-premise gate** (resolved 2026-10-05 — the gate is
-green with the contract in the tree and needed no update, §7); the **claim
+green with the contract in the tree and needed no update, §7; superseded
+2026-10-11 — §4c was rewritten when Cashback shipped as the creator leg
+redirected to the trader, and the word scan is gone); the **claim
 fix** (2026-10-05: hold back the tax-on-the-tax, §3.1); and the **creation
 refusal on an unfloored quote** (2026-10-05, §4.6.1).
 
@@ -1298,9 +1300,10 @@ reserves and the accumulator, set by the venue at creation and at graduation.
 One implementation step travelled with the contract and is not a decision: the
 **Cashback-premise gate**. `scripts/verify-fee-invariants.ts` §4c asserts that no
 program or contract implements cashback and treats that as the premise of every
-check below it. Bagwork is not Cashback — Cashback rebates the **platform fee**
-to holders; Bagwork reflects a **creator-set tax** that is not the platform fee
-— but it is money to holders and the gate scans by word. Per CLAUDE.md, when the
+check below it. Bagwork is not Cashback — Cashback redirects the **creator's
+fee leg** to the trader who paid it, per trade; Bagwork reflects a
+**creator-set tax** that is not the platform fee — but both are money leaving
+a fee, and the gate scanned by word. Per CLAUDE.md, when the
 contract landed that gate was to be updated deliberately rather than read as a
 break.
 
@@ -1311,7 +1314,9 @@ the word** — not `programs/sigma-bagwork`, not `SigmaBagworkToken.sol`, not
 contract in the tree. Recorded as closed rather than deleted, because the reason
 it is closed is a naming accident and not a property anyone enforced: a future
 Bagwork file that reaches for the word "cashback" in a comment trips a gate about
-a different product.
+a different product. **Superseded 2026-10-11:** §4c no longer scans the word; it
+pins the exact set of files that implement Cashback (TOKEN_CONTRACTS_SPEC §0
+rule 6). A Bagwork file naming it would now fail for being on neither list.
 
 ---
 

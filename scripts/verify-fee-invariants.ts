@@ -815,10 +815,15 @@ function main() {
         remainder.length === 1,
         `BY SOURCE: SigmaBondingCurve takes the treasury as the remainder after creator+lp+referral (${remainder.length} site)`
       );
-      const anyTreasuryWrite = curveSrc.match(/\btreasuryCut\b\s*=(?!=)/g) ?? [];
+      // ⚠️ COMPOUND ASSIGNMENTS COUNT. This matched `treasuryCut =` only, so a
+      // `treasuryCut -= x;` would have passed it while the sentence it prints
+      // was false. Widened to every assignment operator; the count stays ONE.
+      // Cashback (2026-10-11) redirects the CREATOR leg and never touches this
+      // remainder, which is exactly what the single write proves.
+      const anyTreasuryWrite = curveSrc.match(/\btreasuryCut\b\s*[-+*/]?=(?!=)/g) ?? [];
       check(
         anyTreasuryWrite.length === 1,
-        `  └ and that remainder is the ONLY write to treasuryCut (${anyTreasuryWrite.length}) — nothing re-cuts Sigma's leg afterwards`
+        `  └ and that remainder is the ONLY write to treasuryCut (${anyTreasuryWrite.length}, compound assignments included) — nothing re-cuts Sigma's leg afterwards, Cashback included`
       );
       check(
         /creatorCut\s*\+=\s*referralCut\s*;/.test(curveSrc) && /referralCut\s*=\s*0\s*;/.test(curveSrc),
@@ -1331,16 +1336,52 @@ function main() {
         `${rustFiles.length} .rs + ${solFiles.length} .sol)`,
       emptyCrates.length ? `crates contributing no files: ${emptyCrates.join(", ")}` : undefined
     );
+    // ⚠️ THE PREMISE FLIPPED ON 2026-10-10 AND SETTLED ON 2026-10-11, DELIBERATELY. This asserted that
+    // NOTHING implemented cashback, and the founder decided Cashback is a real
+    // launch kind — a binary fork locked at creation: the creator either keeps
+    // their leg or redirects it to traders (2026-10-11). On a Cashback market
+    // the CREATOR leg (the 70, or the 60 beside a named partner's 10) is
+    // credited to the trader who paid it; Sigma's 40, the LP's 20 and the 130
+    // total are untouched. So what the client checks below rely on is no
+    // longer "cashback does not exist" but "cashback never touches Sigma's leg,
+    // the LP's leg or the total, and adds no rate of its own" — pinned here
+    // against the contract source rather than assumed. The EVM pair implements
+    // it; the Solana launchpad (deployed, append-only) does not yet, and that
+    // half is pinned as still absent so it cannot land unreviewed.
     const paying = programFiles.filter((f) => /cashback/i.test(readFileSync(join(ROOT, f), "utf8")));
+    const EVM_CASHBACK = ["contracts/evm/SigmaBondingCurve.sol", "contracts/evm/SigmaPool.sol"];
     check(
-      paying.length === 0,
-      "no program or contract implements cashback — the premise of every check below",
+      paying.length === EVM_CASHBACK.length && EVM_CASHBACK.every((f) => paying.includes(f)),
+      "cashback is implemented in exactly the two EVM contracts — in no Rust program yet",
       paying.join(", ")
+    );
+    const curveSol = stripComments(readFileSync(join(ROOT, EVM_CASHBACK[0]), "utf8"));
+    const poolSol = stripComments(readFileSync(join(ROOT, EVM_CASHBACK[1]), "utf8"));
+    check(
+      !/CASHBACK_FEE_BPS|CASHBACK_BPS|cashbackBps/.test(curveSol + poolSol),
+      "and it adds NO rate of its own — the rebate is the resolved creator leg, never a second schedule"
+    );
+    check(
+      /\} else if \(isCashback\[m\.token\]\) \{\s*if \(creatorCut > 0\) \{\s*claimable\[msg\.sender\] \+= creatorCut;/.test(curveSol) &&
+        /claimable\[m\.bigRed == address\(0\) \? m\.creator : m\.bigRed\] \+= creatorCut;/.test(curveSol) &&
+        /m\.protocolFeeReserve \+= treasuryCut;/.test(curveSol),
+      "and the curve redirects the RESOLVED creator leg to msg.sender under isCashback — the plain creator line and the treasury remainder are verbatim"
+    );
+    const poolSplitter =
+      poolSol.match(
+        /function _routeFee\(uint256 fee, address referrer\) private returns \(uint256 lpCut\) \{([\s\S]*?)\n    \}/
+      )?.[1] ?? "CASHBACK";
+    check(
+      /if \(cashback\) creatorLegRecipient_ = address\(this\);/.test(poolSol) &&
+        /r = claimable\[address\(this\)\];\s*if \(r == 0\) return 0;\s*claimable\[address\(this\)\] = 0;\s*claimable\[msg\.sender\] \+= r;/.test(poolSol) &&
+        !/CASHBACK|cashback/.test(poolSplitter),
+      "and the pool stages the leg under its own address and moves it to the trader AFTER a splitter that never sees it"
     );
     const feesSrc2 = stripComments(readFileSync(join(ROOT, "src/lib/launchpad/fees.ts"), "utf8"));
     check(
-      /const cashbackApplies = false;/.test(feesSrc2),
-      "and the fee breakdown does not move the creator's leg to it"
+      /const tierIsEvm = tier\.id === "bonding_evm" \|\| tier\.id === "dex_evm";\s*const cashbackApplies = cashbackEnabled && tierIsEvm;/.test(feesSrc2) &&
+        /const creator = cashbackApplies \? 0 : creatorLeg;\s*const cashback = cashbackApplies \? creatorLeg : 0;/.test(feesSrc2),
+      "and the fee breakdown moves exactly the creator leg to the Cashback row, on the EVM tiers whose chain pays it"
     );
     // The creator leg must survive the toggle. Executed, not grepped: this is
     // the number the popover prints.
@@ -1355,37 +1396,65 @@ function main() {
     // asserting every launch has a partner. The property is that CASHBACK moves
     // nothing, so hold the referral world fixed and vary only the toggle. Both
     // worlds, because the toggle must be inert in each.
+    // ⚠️ THE PROPERTY FLIPPED WITH THE PREMISE (2026-10-11). This held the
+    // toggle INERT because nothing paid it. Now: on the EVM tiers the fork moves
+    // EXACTLY the creator leg — creator 0, cashback == the creator leg the same
+    // trade would otherwise pay, referral/house/lp identical — and on the Solana
+    // tiers it still moves nothing, because the launchpad append is pending and
+    // a row the chain does not pay would be a promise. Both worlds, both kinds
+    // of partner, executed.
     for (const hasReferrer of [false, true]) {
-      const on = computeTradeFeesForTier(FEE_TIERS.bonding, { hasReferrer, cashbackEnabled: true });
-      const off = computeTradeFeesForTier(FEE_TIERS.bonding, { hasReferrer, cashbackEnabled: false });
-      check(
-        on.recipients.creator === off.recipients.creator &&
-          on.recipients.referral === off.recipients.referral &&
-          on.recipients.house === off.recipients.house &&
-          on.recipients.lp === off.recipients.lp,
-        `the cashback toggle moves NOTHING (partner ${hasReferrer ? "named" : "not named"}: creator ${on.recipients.creator} bps, unchanged)`,
-        `on=${JSON.stringify(on.recipients)} off=${JSON.stringify(off.recipients)}`
-      );
+      for (const t of [FEE_TIERS.bonding_evm, FEE_TIERS.dex_evm]) {
+        const on = computeTradeFeesForTier(t, { hasReferrer, cashbackEnabled: true });
+        const off = computeTradeFeesForTier(t, { hasReferrer, cashbackEnabled: false });
+        check(
+          on.recipients.creator === 0 &&
+            on.recipients.cashback === off.recipients.creator &&
+            on.recipients.cashback > 0 &&
+            on.recipients.referral === off.recipients.referral &&
+            on.recipients.house === off.recipients.house &&
+            on.recipients.lp === off.recipients.lp &&
+            on.cashbackEnabled === true,
+          `EVM ${t.id}: Cashback moves EXACTLY the creator leg (partner ${hasReferrer ? "named" : "not named"}: creator ${off.recipients.creator} -> cashback ${on.recipients.cashback} bps; house ${on.recipients.house}, lp ${on.recipients.lp} unchanged)`,
+          `on=${JSON.stringify(on.recipients)} off=${JSON.stringify(off.recipients)}`
+        );
+      }
+      for (const t of [FEE_TIERS.bonding, FEE_TIERS.dex_standard]) {
+        const on = computeTradeFeesForTier(t, { hasReferrer, cashbackEnabled: true });
+        const off = computeTradeFeesForTier(t, { hasReferrer, cashbackEnabled: false });
+        check(
+          JSON.stringify(on.recipients) === JSON.stringify(off.recipients) &&
+            on.recipients.cashback === 0 &&
+            on.cashbackEnabled === false,
+          `Solana ${t.id}: the toggle moves NOTHING until the launchpad append lands (partner ${hasReferrer ? "named" : "not named"}: creator ${on.recipients.creator} bps, unchanged)`,
+          `on=${JSON.stringify(on.recipients)} off=${JSON.stringify(off.recipients)}`
+        );
+      }
     }
-    const withToggle = computeTradeFeesForTier(FEE_TIERS.bonding, {
+    const withToggle = computeTradeFeesForTier(FEE_TIERS.bonding_evm, {
       hasReferrer: true,
       cashbackEnabled: true,
     });
     check(
-      withToggle.recipients.creator + withToggle.recipients.referral ===
-        FEE_TIERS.bonding.split.creator,
-      `and the creator's whole leg survives it — ${withToggle.recipients.creator} to the creator + ${withToggle.recipients.referral} to their partner == ${FEE_TIERS.bonding.split.creator} bps`
+      withToggle.recipients.cashback + withToggle.recipients.referral ===
+        FEE_TIERS.bonding_evm.split.creator && withToggle.recipients.creator === 0,
+      `and the creator's whole leg is accounted for on EVM — ${withToggle.recipients.cashback} to the trader + ${withToggle.recipients.referral} to the partner == ${FEE_TIERS.bonding_evm.split.creator} bps, creator 0`
     );
     check(
-      withToggle.recipients.cashback === 0,
-      `and no cashback leg is shown (${withToggle.recipients.cashback} bps)`
+      withToggle.recipients.creator +
+        withToggle.recipients.referral +
+        withToggle.recipients.house +
+        withToggle.recipients.lp +
+        withToggle.recipients.cashback ===
+        withToggle.totalBps,
+      `and the rows still sum to the total (${withToggle.totalBps} bps) — nothing on top`
     );
     // ── The write path ACCEPTS the flag now (spec §1.1) ──
     // This used to pin a refusal: `if (body.cashback) { issues.push(…) }` in
     // the metadata route, found by brace balance. The refusal is retired by
-    // docs/TOKEN_CONTRACTS_SPEC.md §1.1 — Cashback is the plain-token
-    // DEFAULT, the creator leg routing to the creator, implementing nothing on
-    // chain — so the route records the flag like any other destination and
+    // docs/TOKEN_CONTRACTS_SPEC.md §1.1 — Cashback is the DEFAULT kind, the
+    // creator leg redirected to the trader who paid it (EVM live, Solana
+    // append pending) — so the route records the flag like any other kind and
     // refuses only a body that names MORE than one (the creator leg goes to
     // exactly one place, D1). Both halves are pinned: the old refusal is gone,
     // the one-of rule is present.
@@ -1403,8 +1472,9 @@ function main() {
     );
     // The popover copy is where a trader reads what a trade costs them.
     // ⚠️ POSITIVE PINS, AS BEFORE — a blocklist of phrases loses to the next
-    // phrasing. The copy must say where the creator leg GOES (to the creator)
-    // and name the total it comes out of (1.3%); it must not say the feature
+    // phrasing. The copy must say where the creator leg GOES (to traders —
+    // paid back to the trader who paid it) and name the total it comes out of
+    // (1.3%); it must not say the feature
     // is inactive (it is the default), must not say anything is streamed to
     // holders (that is Gold), and must never say "on top" (spec §0.1).
     // The sentence lives ONCE, in the badge module (src/lib/launchpad/badges.ts
@@ -1418,8 +1488,8 @@ function main() {
     const info = /cashback:\s*`([^`]*)`/.exec(badgesSrc)?.[1] ?? "";
     check(info.length > 0, "the Cashback popover copy was found (BADGE_INFO.cashback)");
     check(
-      /route to the creator/i.test(info) && /\$\{TRADE_FEE_LABEL\}/.test(info),
-      "and it says creator fees route to the creator, out of the (fees.ts-labelled) total",
+      /route to traders/i.test(info) && /paid back to the trader/i.test(info) && /\$\{TRADE_FEE_LABEL\}/.test(info),
+      "and it says creator fees route to TRADERS — paid back to the trader who paid them — out of the (fees.ts-labelled) total",
       info.slice(0, 120)
     );
     check(
@@ -1469,8 +1539,8 @@ function main() {
     const subtitle = /subtitle="([^"]*)"/.exec(cashCard)?.[1] ?? "";
     check(subtitle.length > 0, "the Cash back card's subtitle was found");
     check(
-      /route to (you|the creator)/i.test(subtitle),
-      "and it says creator fees route to the creator",
+      /route to traders/i.test(subtitle),
+      "and it says creator fees route to traders",
       subtitle
     );
     check(
@@ -1478,6 +1548,36 @@ function main() {
       "and the card no longer calls the feature unavailable"
     );
     check(!/on top/i.test(cashCard), "and the card never says \"on top\"");
+    // ⚠️ THE CREATE PATH, PINNED (2026-10-11). The card promises traders the
+    // creator leg; the promise is kept only if a Cash back pick reaches
+    // createCashbackLaunch. A ternary collapsed back to `gold ? Gold :
+    // createLaunch` mints a PLAIN market that pays its creator while the badge
+    // says otherwise — and every contract test stays green, because the
+    // contracts are right. So the form's dispatch, the hook it calls and the
+    // signature the curve declares are pinned together.
+    const formSrc = stripComments(
+      readFileSync(join(ROOT, "src/components/launchpad/LaunchCreateInline.tsx"), "utf8")
+    );
+    check(
+      /const res = gold\s*\?\s*await evmLaunch\.createGoldLaunch\([\s\S]*?\)\s*:\s*cashback\s*\?\s*await evmLaunch\.createCashbackLaunch\(name\.trim\(\), ticker\.toUpperCase\(\), delaySeconds\)\s*:\s*await evmLaunch\.createLaunch\(/.test(
+        formSrc
+      ),
+      "submitRobinhood sends a Cash back pick to createCashbackLaunch — never through createLaunch"
+    );
+    const hookSrc = stripComments(readFileSync(join(ROOT, "src/lib/evm/useEvmLaunch.ts"), "utf8"));
+    check(
+      /name: "createCashbackLaunch",\s*stateMutability: "nonpayable",\s*inputs: \[\s*\{ name: "name_", type: "string" \},\s*\{ name: "symbol_", type: "string" \},\s*\{ name: "delaySeconds", type: "uint32" \},\s*\]/.test(
+        hookSrc
+      ) &&
+        /functionName: "createCashbackLaunch",\s*args: \[name, symbol, delaySeconds\]/.test(hookSrc) &&
+        /return \{ createLaunch, createCashbackLaunch, createGoldLaunch, setLaunchReferral \};/.test(hookSrc),
+      "and useEvmLaunch encodes createCashbackLaunch(string,string,uint32) — the selector the curve declares — and exports it"
+    );
+    const curveForPath = stripComments(readFileSync(join(ROOT, "contracts/evm/SigmaBondingCurve.sol"), "utf8"));
+    check(
+      /function createCashbackLaunch\(string calldata name_, string calldata symbol_, uint32 delaySeconds\)/.test(curveForPath),
+      "and the curve declares exactly that signature"
+    );
     // DEFAULT ON: the destination radio starts at Cashback.
     check(
       /useState<FeeDestination>\(\s*"cashback"\s*\)/.test(form),
@@ -1543,28 +1643,42 @@ function main() {
       "the `Cashback` heading has no blank box rule after it; the section could not be bounded, " +
         "so the claims below would have been judged on a guess"
     );
+    // ⚠️ INVERTED WITH THE PREMISE (2026-10-11). This required "NOT IMPLEMENTED"
+    // and banned the redirect being described as live. The redirect IS live on
+    // EVM, and the paragraph must say exactly what moves: the creator's leg, to
+    // the trader — and what does not: Sigma's leg and the LP leg. It must never
+    // describe the rebate as coming out of Sigma's leg (the design that was
+    // considered and rejected the same day).
     check(
-      /NOT IMPLEMENTED/.test(cashPara),
-      "and it states outright that cashback is not implemented"
+      !/NOT IMPLEMENTED/.test(cashPara),
+      "and no longer says cashback is not implemented"
     );
     check(
-      !/is redirected to traders/i.test(cashPara),
-      "and makes no present-tense claim that the creator's leg is redirected",
-      (cashPara.match(/.{0,70}is redirected to traders.{0,30}/i) ?? [""])[0].trim()
+      /redirected to the trader/i.test(cashPara) && /Sigma'?s leg and the LP leg are untouched/i.test(cashPara),
+      "and states the shape outright: the creator's leg is redirected to the trader; Sigma's leg and the LP leg are untouched",
+      cashPara.slice(0, 160)
+    );
+    check(
+      !/(?:slice of|out of|from|funded by) Sigma'?s (?:leg|share|40|60)/i.test(cashPara) && /creator'?s leg/i.test(cashPara),
+      "and never describes the rebate as carved from Sigma's leg — it is the creator's leg",
+      (cashPara.match(/.{0,60}Sigma'?s (?:leg|share).{0,30}/i) ?? [""])[0].trim()
     );
     // ⚠️ THE WHOLE FILE, NOT A 1000-CHARACTER WINDOW. The window closed around
     // line 100, and the two sentences the next author of a fee surface reads —
     // computeTradeFeesForTier's own docblock and its option's docstring — still
     // said "creator → cashback when on" and "redirects the creator's share to
     // traders", present tense, three lines above code that does neither.
-    const redirectClaims =
+    // The whole file, as before — but the claim to forbid changed sides: no
+    // docblock may say the toggle "moves nothing" or that "no program pays"
+    // cashback any more, and none may say the rebate comes out of Sigma's leg.
+    const staleClaims =
       feesRawSrc.match(
-        /creator → cashback when on|redirects the creator'?s share to traders|creator'?s (?:share|leg) (?:is |goes )?(?:redirected )?to traders/gi
+        /cashback toggle moves nothing|no program pays cashback|nothing implements cashback|(?:slice of|out of|funded from) Sigma'?s (?:leg|share)/gi
       ) ?? [];
     check(
-      redirectClaims.length === 0,
-      "and no docblock anywhere in fees.ts still describes the redirect as live",
-      redirectClaims.join(" | ")
+      staleClaims.length === 0,
+      "and no docblock anywhere in fees.ts still says the redirect is inert, unpaid, or Sigma-funded",
+      staleClaims.join(" | ")
     );
   }
 

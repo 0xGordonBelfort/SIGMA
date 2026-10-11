@@ -435,9 +435,20 @@ console.log("\n5. FEE ROUTING — no wei stranded by integer division");
   // matched, so appending `treasuryCut = fee * TREASURY_FEE_BPS / TRADE_FEE_BPS;`
   // — no parentheses, so the sibling negative check missed it too — left the
   // remainder as dead code while the legs stopped summing.
+  // ⚠️ AND A COMPOUND ASSIGNMENT IS A REASSIGNMENT. The `=`-only pattern let a
+  // `-=` through; widened to every assignment operator. Cashback (2026-10-11)
+  // redirects the CREATOR leg to the trader and never touches this remainder —
+  // the positive pin beside this one says exactly where its credit goes.
   ok(
-    !/treasuryCut\s*=(?!\s*fee - creatorCut - lpCut - referralCut)/.test(routeFee.replace("uint256 treasuryCut = fee - creatorCut - lpCut - referralCut;", "")),
-    "and treasuryCut is never reassigned after the remainder is taken"
+    !/treasuryCut\s*[-+*/]?=(?!\s*fee - creatorCut - lpCut - referralCut)/.test(
+      routeFee.replace("uint256 treasuryCut = fee - creatorCut - lpCut - referralCut;", "")
+    ),
+    "and treasuryCut is never reassigned after the remainder is taken — compound assignments included"
+  );
+  ok(
+    /\} else if \(isCashback\[m\.token\]\) \{\s*if \(creatorCut > 0\) \{\s*claimable\[msg\.sender\] \+= creatorCut;/.test(routeFee) &&
+      !/CASHBACK_FEE_BPS/.test(routeFee),
+    "and Cashback credits the RESOLVED creator leg to msg.sender — no rate of its own, nothing taken from the remainder"
   );
   ok(
     /uint256 treasuryCut = fee - creatorCut - lpCut - referralCut;/.test(routeFee),

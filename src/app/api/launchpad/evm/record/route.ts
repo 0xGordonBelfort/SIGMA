@@ -149,7 +149,10 @@ const Body = z.object({
   // route; the semantic rules (one destination, gold needs its hour) run
   // after parse below, where they can answer with the same codes.
   /** The creator-fee DESTINATION, one of three (D1). At most one true;
-   *  none → cashback (the plain default: creator fees route to the creator). */
+   *  none → cashback — ⚠️ superseded 2026-10-11 (spec §1.1): Cashback is a
+   *  binary fork that redirects the creator leg to the trader, so a plain
+   *  createLaunch must not be recorded as Cashback; derive it from the receipt
+   *  (CashbackLaunched / isCashback(token)). Pending client pass. */
   cashback: z.boolean().optional().default(false),
   gold: z.boolean().optional().default(false),
   /** Gold's hour (UTC, 0–23) in which the creator leg is not charged. */

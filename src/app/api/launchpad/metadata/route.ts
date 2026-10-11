@@ -123,10 +123,14 @@ interface MetadataPostBody {
    *  the choice is captured at creation. All default false. */
   tokenizedAgent?: boolean;
   /** ── The creator-fee DESTINATION, one of three (spec §1, D1) ──
-   *  `cashback` (the plain default: creator fees route to the creator, no
-   *  on-chain mechanic), `gold` (reflections to holders + the daily hour),
-   *  `bigRedButton` (the fee-funded buyback). At most ONE may be true;
-   *  none true persists cashback. */
+   *  `cashback` (the creator's leg redirected to the trader who paid it — a
+   *  binary fork locked at creation; live on Robinhood via
+   *  createCashbackLaunch, the Solana launchpad append pending), `gold`
+   *  (reflections to holders + the daily hour), `bigRedButton` (the
+   *  fee-funded buyback). At most ONE may be true; none true persists
+   *  cashback — ⚠️ superseded 2026-10-11 (spec §1.1): none must persist none,
+   *  and the flag must mirror the instruction actually sent. Pending client
+   *  pass. */
   cashback?: boolean;
   gold?: boolean;
   /** Gold's hour (UTC, 0–23) in which the creator leg is not charged.
@@ -500,16 +504,17 @@ export async function POST(req: Request) {
 
   // ── The creator-fee destination: ONE of Cashback · Gold · Big Red (D1) ──
   //
-  // Cashback is ACCEPTED here now, and the reason is the reverse of the one
-  // that used to refuse it. This route refused `cashback: true` because no
-  // program paid a rebate and persisting the flag showed traders one. That
-  // reading is retired by docs/TOKEN_CONTRACTS_SPEC.md §1.1: Cashback is the
-  // PLAIN-TOKEN DEFAULT — creator fees route to the creator, only the 1.3%
-  // total applies, and it implements NOTHING on chain because it is the
-  // launchpad's and DEX's existing default path. `git grep -i cashback --
-  // programs/ contracts/` still returns nothing, and that is now the point
-  // rather than the problem. The flag records which destination the creator
-  // picked, so a surface can show the Cashback glyph honestly.
+  // Cashback is ACCEPTED here now. This route once refused `cashback: true`
+  // because no program paid a rebate and persisting the flag showed traders
+  // one. Since 2026-10-11 (docs/TOKEN_CONTRACTS_SPEC.md §1.1) a program does:
+  // Cashback is a binary fork locked at creation that redirects the creator's
+  // leg to the trader who paid it — SigmaBondingCurve `isCashback` /
+  // createCashbackLaunch and SigmaPool `setCashback` on Robinhood; the Solana
+  // launchpad append is pending, so on Solana the flag records the pick while
+  // the chain still pays the creator. ⚠️ `cashbackOn` below still defaults ON
+  // when no destination is named — superseded: none must persist none, and
+  // the EVM value should be read from the receipt (CashbackLaunched /
+  // isCashback(token)) rather than the body. Pending client pass.
   //
   // What IS refused is more than one destination: the creator leg (0.5% on
   // Solana) goes to exactly one place, and two true flags would have two

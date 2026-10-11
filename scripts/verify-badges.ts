@@ -127,7 +127,7 @@ console.log("\n── 2. One glyph per badge, and copy that never says \"on top\
   }
   // The copy is EXECUTED here, so these pin the rendered sentence — with its
   // percentages derived from fees.ts, which verify-usd-surfaces §8a requires.
-  check(/route to the creator/i.test(BADGE_INFO.cashback) && BADGE_INFO.cashback.includes(TRADE_FEE_LABEL), `Cashback copy: creator fees route to the creator; only the ${TRADE_FEE_LABEL} total applies`);
+  check(/route to traders/i.test(BADGE_INFO.cashback) && /paid back to the trader/i.test(BADGE_INFO.cashback) && BADGE_INFO.cashback.includes(TRADE_FEE_LABEL), `Cashback copy: creator fees route to traders — paid back to the trader who paid them; only the ${TRADE_FEE_LABEL} total applies`);
   check(tradeFeeLabelFor("solana") === TRADE_FEE_LABEL && tradeFeeLabelFor("robinhood") === TRADE_FEE_LABEL, `and the one total label is honest for both chains (${TRADE_FEE_LABEL})`);
   check(/reflect to holders/i.test(BADGE_INFO.gold) && /0\.80%/.test(BADGE_INFO.gold) && /0\.60%/.test(BADGE_INFO.gold), "Gold copy: reflections to holders, and the hour prices 0.80% / 0.60%");
   check(goldHourFeeLabelFor("solana") === "0.80%" && goldHourFeeLabelFor("robinhood") === "0.60%", `Gold's hour: ${goldHourFeeLabelFor("solana")} Solana / ${goldHourFeeLabelFor("robinhood")} Robinhood (spec §1.2: 1.3% − creator leg)`);
@@ -315,7 +315,7 @@ console.log("\n── 6. No user-visible fee copy says \"on top\" ──");
   const infoEnd = row.indexOf("};", infoStart);
   const info = infoStart < 0 ? "" : row.slice(infoStart, infoEnd);
   check(info.length > 0, "TerminalTokenRow FEATURE_INFO was found");
-  check(/Cashback:\s*BADGE_INFO\.cashback/.test(info), "FEATURE_INFO.Cashback is BADGE_INFO.cashback (one source: creator fees route to the creator)");
+  check(/Cashback:\s*BADGE_INFO\.cashback/.test(info), "FEATURE_INFO.Cashback is BADGE_INFO.cashback (one source: creator fees route to traders)");
   check(/Gold:\s*BADGE_INFO\.gold/.test(info), "FEATURE_INFO.Gold is BADGE_INFO.gold (one source: all creator fees reflect to holders)");
   check(/"Big Red":\s*BADGE_INFO\.bigRed/.test(info) && /"Marketing Allocation":\s*BADGE_INFO\.marketing/.test(info), "and Big Red / Marketing read the same table");
   check(!/"Golden Hour":/.test(info), "FEATURE_INFO carries no standalone \"Golden Hour\" entry (merged into Gold)");

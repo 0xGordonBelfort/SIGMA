@@ -2862,19 +2862,21 @@ model TokenLaunch {
   // time; each one gates a downstream mechanic we build separately.
   // All default false so existing rows + non-opted launches stay off.
   tokenizedAgent Boolean @default(false) // automated buybacks + burns
-  cashback       Boolean @default(false) // creator rewards routed to traders
+  cashback       Boolean @default(false) // Cashback kind: the creator's fee leg redirected to the trader who paid it, locked at creation
   pairUsdc       Boolean @default(false) // create with USDC liquidity
   bigRedButton   Boolean @default(false) // Big Red — fee-funded buyback
   goldenHour     Boolean @default(false) // 1h/day zero creator rewards
 
   // ── Token-side contracts (docs/TOKEN_CONTRACTS_SPEC.md §1, §5) ──
   // The creator's fee leg has exactly ONE destination per launch, chosen at
-  // creation (D1): Cashback (the plain default) · Gold · Big Red. The three
-  // columns `cashback` / `gold` / `bigRedButton` are therefore mutually
-  // exclusive for every row written after this pass — the two routes that
-  // write them refuse more than one. Legacy rows with all three false are
-  // DISPLAYED as Cashback by the badge resolver (src/lib/launchpad/badges.ts),
-  // never rewritten.
+  // creation and locked (D1): Cashback (to the trader who paid it) · Gold (to
+  // holders) · Big Red (to the vault). The three columns `cashback` / `gold` /
+  // `bigRedButton` are therefore mutually exclusive for every row written
+  // after this pass — the two routes that write them refuse more than one.
+  // Legacy rows with all three false are PLAIN — the creator kept the leg and
+  // no rebate is paid, so they must not read as Cashback (the resolver still
+  // shows them as Cashback; that client pass is pending — TOKEN_CONTRACTS_SPEC
+  // §1.1). Never rewritten.
   //
   /// Gold — the merged Holders + Golden Hour contract: every creator fee
   /// reflects to enrolled holders, and one UTC hour a day the creator leg is

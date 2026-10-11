@@ -35,6 +35,7 @@ interface ISigmaPool {
     /// Gold only: tells the pool its creator leg reflects to holders and is
     /// waived inside the hour. Launchpad-only, pre-seed, one-shot.
     function setGoldToken(address token) external;
+    function setCashback() external;
 }
 
 /// Deploys Gold tokens — the ERC-20 that reflects the creator leg to its own
@@ -390,6 +391,14 @@ contract SigmaBondingCurve {
     /// them off chain; nothing off chain needs this bit from the tuple, since
     /// `isGold(token)` is its own getter.
     mapping(address => bool) public isGold;
+    /// @notice Cashback launch kind — a binary fork locked at creation: the
+    ///         creator's leg is redirected to the trader who paid it,
+    ///         pull-claimable; Sigma's 40 and the LP's 20 are a plain market's.
+    ///         A standalone mapping beside `isGold` for the reason
+    ///         its docblock records — `markets(address)`'s tuple is destructured
+    ///         positionally by the harnesses. Written in exactly one place
+    ///         (`_createCashbackLaunch`); no setter.
+    mapping(address => bool) public isCashback;
 
     // ── Bagwork (BAGWORK_CONTRACT_SPEC.md) ──────────────────────────────────
     /// @notice Deploys Bagwork launch tokens for `createBagworkLaunch`. Venue
@@ -596,6 +605,8 @@ contract SigmaBondingCurve {
     ///         creator made.
     event BagworkLaunch(address indexed token, uint16 taxBps);
     event BagworkConfigUpdated(address bagworkFactory);
+    event CashbackLaunched(address indexed token, address indexed creator);
+    event CashbackAccrued(address indexed token, address indexed trader, uint256 amount);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentrancy();
@@ -901,6 +912,58 @@ contract SigmaBondingCurve {
         // exclusive, and there is no path that attaches a vault afterwards.
         emit MarketCreated(token, msg.sender, m.virtualQuote, m.virtualToken, address(0));
         emit GoldLaunched(token, msg.sender, hourUtc);
+    }
+
+    /// @notice Create a CASHBACK market: a plain token on the same curve, where
+    ///         the creator's fee leg is redirected to the trader who paid it
+    ///         instead of to the creator — a binary fork, locked for the life of
+    ///         the token. The 1.3% total, Sigma's 40 and the LP's 20 are exactly
+    ///         a plain market's; only the creator leg's destination moves. No
+    ///         Big Red (the parameter does not exist on this path, so
+    ///         `Market.bigRed` is address(0) for life) and no Gold.
+    function createCashbackLaunch(string calldata name_, string calldata symbol_, uint32 delaySeconds)
+        external
+        nonReentrant
+        returns (address token)
+    {
+        token = _createCashbackLaunch(name_, symbol_, delaySeconds);
+    }
+
+    /// @notice Create a Cashback market and make the first buy. The creator's
+    ///         own first buy earns the creator the leg as the TRADER — there is
+    ///         no path on a Cashback market that pays the creator a fee as
+    ///         creator.
+    function launchAndBuyCashback(
+        string calldata name_,
+        string calldata symbol_,
+        uint256 minTokensOut,
+        uint32 delaySeconds
+    ) external payable nonReentrant returns (address token) {
+        token = _createCashbackLaunch(name_, symbol_, delaySeconds);
+        _buy(token, msg.value, minTokensOut, false);
+    }
+
+    function _createCashbackLaunch(string calldata name_, string calldata symbol_, uint32 delaySeconds)
+        internal
+        returns (address token)
+    {
+        if (paused) revert Paused();
+        if (delaySeconds > MAX_LAUNCH_DELAY) revert DelayTooLong();
+        // A plain token, exactly as `_createLaunch` mints one — never the Gold
+        // factory, never the Big Red branch.
+        SigmaLaunchToken t = new SigmaLaunchToken(name_, symbol_, TOTAL_SUPPLY, msg.sender);
+        token = address(t);
+        if (IERC20(token).balanceOf(address(this)) != TOTAL_SUPPLY) revert TransferFailed();
+        Market storage m = _openMarket(token, delaySeconds);
+        isCashback[token] = true;
+        allMarkets.push(token);
+        unchecked {
+            launchCount += 1;
+        }
+        // bigRed is address(0) here and always will be: Cashback takes no Big
+        // Red arguments and no path attaches a vault afterwards.
+        emit MarketCreated(token, msg.sender, m.virtualQuote, m.virtualToken, address(0));
+        emit CashbackLaunched(token, msg.sender);
     }
 
     /// @notice Create a BAGWORK market: the same curve, the same open-time rule
@@ -1405,6 +1468,10 @@ contract SigmaBondingCurve {
             ISigmaGoldLaunch(token).setPool(pool);
             ISigmaPool(pool).setGoldToken(token);
         }
+        // Before seed(), the `setGoldToken` precedent: seed() installs the
+        // staging recipient only once the pool knows its kind. The pinned
+        // seed() expression below is untouched.
+        if (isCashback[token]) ISigmaPool(pool).setCashback();
 
         // BAGWORK, A9: the token is told its pool BEFORE the seed moves, so the
         // move is the venue's own tokens between the venue's own accounts —
@@ -1759,6 +1826,21 @@ contract SigmaBondingCurve {
                     referralCut = 0;
                 } else if (creatorCut > 0) {
                     claimable[m.token] += creatorCut;
+                }
+            } else if (isCashback[m.token]) {
+                // CASHBACK takes the leg's fourth destination: the trader who
+                // paid it. The figure is the RESOLVED creator leg — the local
+                // `creatorCut`, which is the 60 plus the folded 10 when no
+                // partner is named and the 60 alone when one is (§1.6: the
+                // slice is taken first, the rest follows the kind's rule) —
+                // never a recomputed `fee * CREATOR_FEE_BPS / ...` (§10.5).
+                // lpCut and the treasury remainder are untouched, so Sigma's
+                // 40 and the LP's 20 are a plain market's to the wei.
+                // msg.sender is the trader at every call site: _routeFee is
+                // private and reached only from _buy and sell.
+                if (creatorCut > 0) {
+                    claimable[msg.sender] += creatorCut;
+                    emit CashbackAccrued(m.token, msg.sender, creatorCut);
                 }
             } else {
                 claimable[m.bigRed == address(0) ? m.creator : m.bigRed] += creatorCut;

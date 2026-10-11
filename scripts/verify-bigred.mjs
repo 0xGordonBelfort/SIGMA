@@ -815,6 +815,17 @@ check(
     `creatorLegRecipient is assigned EXACTLY once (found ${writes})`,
     "a second writer is a re-point of every market's creator fee stream"
   );
+  // The PARAMETER may be rewritten before that one write — Gold's token and
+  // Cashback's staging slot (2026-10-11) — and only those two, as literals: a
+  // third rewrite is a re-point by another spelling, which the count above
+  // cannot see.
+  const paramRewrites = [...pool.matchAll(/creatorLegRecipient_\s*=(?!=)/g)].length;
+  check(
+    paramRewrites === 2 &&
+      /if \(goldToken != address\(0\)\) creatorLegRecipient_ = goldToken;/.test(pool) &&
+      /if \(cashback\) creatorLegRecipient_ = address\(this\);/.test(pool),
+    `and its parameter is rewritten exactly twice before it — Gold's token and Cashback's staging slot, as literals (found ${paramRewrites})`
+  );
   const seedFn =
     pool.match(
       /function seed\(uint256 expectedQuote, uint256 expectedTokens, address creatorLegRecipient_\)[\s\S]*?\n    \}/

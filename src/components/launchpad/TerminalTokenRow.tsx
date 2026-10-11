@@ -2195,9 +2195,9 @@ function FeeBreakdown({
  *  sentences are BADGE_INFO's, one source for every surface, with every
  *  percentage derived from fees.ts (verify-usd-surfaces §8a: no typed rate on
  *  a fee surface). Cashback used to read "Not active … nothing is streamed":
- *  true while the card was refused, wrong now that it is the selectable
- *  default — Cashback implements nothing on chain because routing the creator
- *  leg to the creator IS the default path (spec §1.1), and the copy says so. */
+ *  true while the card was refused, wrong since it became the selectable
+ *  default — and since 2026-10-11 Cashback is a real fork: the creator leg is
+ *  redirected to the trader who paid it (spec §1.1), and the copy says so. */
 export const FEATURE_INFO: Record<string, string> = {
   Cashback: BADGE_INFO.cashback,
   Gold: BADGE_INFO.gold,

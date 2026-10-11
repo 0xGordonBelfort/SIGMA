@@ -1866,7 +1866,7 @@ the limiter's own row:
 
 | Contract | Solana | Robinhood EVM | Ethereum mainnet |
 |---|---|---|---|
-| Cashback | default path (no code) | default path (no code) | default path (no code) |
+| Cashback | not yet built — feasible as launchpad appends (creator leg → trader) | `SigmaBondingCurve` `isCashback` + `SigmaPool` `setCashback` (creator leg → trader; built 2026-10-11) | contract is chain-agnostic; **not deployed** |
 | Gold | `sigma-gold` hook + appends | `SigmaGoldToken` + factory + appends | contract is chain-agnostic; **not deployed** |
 | Big Red | deployed (devnet) | contract exists; deploy is the founder's | contract is chain-agnostic; **not deployed** |
 | Marketing Allocation | built (uncommitted) | deferred by design | deferred by design |
@@ -2002,7 +2002,12 @@ it there. The real inventory, read from the gate sources (two of them executed):
 greps `/cashback/i` on **raw source — comments included**, unlike `rustConst()`
 at `:76` which strips them. So **the word "cashback" in a comment in the limiter
 is enough to fail `verify:all`.** This spec may discuss Cashback; the code may
-not name it.
+not name it. **Superseded 2026-10-11:** Cashback shipped on EVM as the creator
+leg redirected to the trader (TOKEN_CONTRACTS_SPEC §1.1) and §4c now pins the
+set of files that implement it — exactly `SigmaBondingCurve.sol` and
+`SigmaPool.sol`, no Rust yet. A limiter file naming "cashback" would still
+fail, for a sharper reason: it is not on that list, and must not be — the
+limiter redirects nothing.
 
 **Things that SILENTLY SKIP a new program — the worse failure mode:**
 
@@ -2068,7 +2073,9 @@ measured, not read.
 
 **The 404 is the first launch kind whose creator leg differs in SIZE rather than
 in destination.** §15.2 states the old invariant plainly: Cashback, Gold and Big
-Red *"change only **where** the creator's leg goes, never its size"*. A 404's leg
+Red *"change only **where** the creator's leg goes, never its size"* (confirmed
+2026-10-11: Cashback sends it to the trader who paid it, Gold to holders, Big
+Red to the vault — none changes its size). A 404's leg
 is **50 bps gross** on both chains (D17), against 70 on a plain Robinhood launch.
 
 **So the invariant to record is about arithmetic, not about any one contract:**
@@ -2452,7 +2459,9 @@ In order, and nothing here is started.
    the `verify-gold.ts:477` tail literal; `verify:rust-units`' `-p` list; a
    third `forge-test.mjs` coverage guard; `verify-caller-accounts`' `IDL_NAMES`;
    the three `Anchor.toml` pin lists; and **the word "cashback" must not appear
-   in the limiter's source, comments included.** — ☑️ **one item shorter than
+   in the limiter's source, comments included** (since 2026-10-11 the sharper
+   form: the limiter is not on §4c's list of files that implement Cashback and
+   redirects no leg). — ☑️ **one item shorter than
    revision 2**: the 404 section in `verify-quote-registry` §§11/12 is no longer
    needed, because this program never reads a quote descriptor (§9.1.4).
 8. **Two disclosures that are not refusals, and must be on the swap surface at

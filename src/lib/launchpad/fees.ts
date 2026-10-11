@@ -112,20 +112,21 @@
 // ║  creator to return anything to. Every tier still states which — see    ║
 // ║  `FeeTier.referralInsideCreator`.                                      ║
 // ║                                                                          ║
-// ║  Cashback: NOT IMPLEMENTED ON CHAIN, AND NOT SHOWN AS A SPLIT.         ║
-// ║  This block used to say the toggle redirects "the creator's 0.45%" to  ║
-// ║  traders. Two things wrong with one sentence: the creator leg is 0.50% ║
-// ║  (CREATOR_FEE_BPS = 50), and nothing redirects anything — a repo-wide  ║
-// ║  grep of programs/ and contracts/ for "cashback" returns NOTHING on    ║
-// ║  either chain. split_trade_fee pays the creator their full leg on      ║
-// ║  every trade, and computeTradeFeesForTier no longer moves the leg.     ║
-// ║  Cashback is the SELECTABLE DEFAULT destination (D1): the create card  ║
-// ║  is on by default and /api/launchpad/metadata accepts the flag. It     ║
-// ║  implements nothing on chain — creator fees route to the creator. This ║
-// ║  block used to say the route refused the flag and the toggle was       ║
-// ║  disabled; verify:fees now asserts the inverse. This is the block that ║
-// ║  declares itself the source of truth, so a stale claim here is the one ║
-// ║  most likely to be copied.                                             ║
+// ║  Cashback: A BINARY FORK AT CREATION, LOCKED FOREVER (founder,         ║
+// ║  2026-10-11). The creator either keeps their leg or redirects it to    ║
+// ║  traders. On a Cashback launch the creator's leg of every trade        ║
+// ║  (CREATOR_FEE_BPS, plus the referral slice when no partner is named)   ║
+// ║  is redirected to the trader who paid it, pull-claimable, on the       ║
+// ║  curve and after graduation. Sigma's leg and the LP leg are untouched  ║
+// ║  and the total never moves, so the breakdown shows creator 0 and a     ║
+// ║  Cashback row equal to the creator leg, and the rows still sum to the  ║
+// ║  total. Implemented on EVM in SigmaBondingCurve._routeFee              ║
+// ║  (isCashback) and SigmaPool._rebateCashbackLeg (undeployed). The       ║
+// ║  Solana launchpad does not pay it yet (deployed, append-only; the      ║
+// ║  append is pending), so on Solana tiers the breakdown keeps the        ║
+// ║  creator leg with the creator until it lands - honesty over symmetry.  ║
+// ║  verify:fees section 4c pins the shape on both sides: the creator leg  ║
+// ║  moves, Sigma's and the LP's do not, and no rate is added.             ║
 // ║                                                                          ║
 // ║  ⚠️ ON-CHAIN ENFORCEMENT: the deployed Anchor programs charge/split the ║
 // ║  fee using their own Rust constants. The Rust constants in              ║
@@ -572,7 +573,9 @@ export const DEX_REFERRAL_FEE_BPS = FEE_TIERS.dex_standard.split.referral; // 10
 /** Sigma's Tier-1 AMM leg — STD_HOUSE_FEE_BPS, whole, attributed or not. */
 export const DEX_HOUSE_FEE_BPS = FEE_TIERS.dex_standard.split.house; // 60 · 0.60%
 export const DEX_LP_FEE_BPS = FEE_TIERS.dex_standard.split.lp; // 20 · 0.20%
-/** @deprecated DEX no longer pays trader cashback in the master model. */
+/** @deprecated Cashback is not a RATE: on a Cashback pool the creator leg itself
+ *  is redirected to the trader (SigmaPool.setCashback / _rebateCashbackLeg). Kept
+ *  at 0 for the old shape; nothing reads it. */
 export const DEX_CASHBACK_FEE_BPS = 0;
 /** @deprecated use DEX_REFERRAL_FEE_BPS. */
 export const DEX_AFFILIATE_FEE_BPS = DEX_REFERRAL_FEE_BPS; // 10
@@ -618,20 +621,10 @@ export const DEX_CREATOR_FEE_LABEL = feeLabel(DEX_CREATOR_FEE_BPS); // "0.50%"
 export const DEX_AFFILIATE_FEE_LABEL = feeLabel(DEX_REFERRAL_FEE_BPS); // "0.10%"
 export const DEX_LARGE_TRADE_FEE_LABEL = feeLabel(DEX_LARGE_TRADE_FEE_BPS); // "0.30%"
 
-/* ── Legacy per-toggle helpers (bonding curve cashback) ──────────────── */
-
-/** The creator's effective bonding-curve fee given the Cashback toggle: 0
- *  bps when cashback is on (their share goes to traders), else
- *  CREATOR_FEE_BPS. */
-export function creatorFeeBps(cashback: boolean): number {
-  return cashback ? 0 : CREATOR_FEE_BPS;
-}
-
-/** Bps returned to traders as cashback on the bonding curve:
- *  CREATOR_FEE_BPS when the toggle is on, else 0. */
-export function traderCashbackBps(cashback: boolean): number {
-  return cashback ? CREATOR_FEE_BPS : 0;
-}
+/* The old per-toggle helpers (`creatorFeeBps` / `traderCashbackBps`) are gone:
+ * they switched on the Solana constant with no chain axis and had no callers.
+ * The one rule is computeTradeFeesForTier — tier-aware, EVM-only until the
+ * Solana append lands. */
 
 /* ── Lifecycle / tier resolution ─────────────────────────────────────── */
 
@@ -852,10 +845,10 @@ export function tradeFeeLabelFor(chain?: FeeChain | null): string {
 /** A trade's fee split, in basis points, broken out by recipient. Every
  *  field is a share of the trade notional; they sum to `totalBps`. */
 export interface FeeRecipientsBps {
-  /** Token creator. Paid on every trade, on both chains, always — no toggle
-   *  redirects it. This said it was "redirected to `cashback` on the bonding
-   *  curve when the coin's Cashback toggle is on"; nothing implements cashback
-   *  and computeTradeFeesForTier no longer moves the leg. */
+  /** Token creator. Paid on every trade, on both chains — unless the launch
+   *  is Cashback, a fork locked at creation that redirects this whole leg to
+   *  the trader who paid it (`cashback` below carries it then, and this is 0).
+   *  Sigma's leg and the LP leg never move. */
   creator: number;
   /** The referral, as ACTUALLY PAID on this trade — unlike FeeSplitBps.referral
    *  this is never inside `creator`. On every tier that has a creator (bonding
@@ -872,9 +865,10 @@ export interface FeeRecipientsBps {
   /** Liquidity providers. Same correction as FeeSplitBps.lp above: not
    *  DEX-only, the bonding tiers carry 20 bps. */
   lp: number;
-  /** ALWAYS ZERO. Kept so the shape of the breakdown is stable for callers,
-   *  but no program on either chain pays a trader rebate, so nothing ever
-   *  populates it. See the CASHBACK note in computeTradeFeesForTier. */
+  /** The creator leg, when the launch is Cashback and the chain pays it:
+   *  EVM today (SigmaBondingCurve / SigmaPool); 0 on Solana until the
+   *  launchpad append lands; 0 on every other kind. See the CASHBACK note in
+   *  computeTradeFeesForTier. */
   cashback: number;
 }
 
@@ -888,7 +882,8 @@ export interface TradeFeeBreakdown {
   recipients: FeeRecipientsBps;
   /** Whether a referral share was carved out (vs. folded into the House). */
   hasReferrer: boolean;
-  /** Whether trader cashback applies (bonding toggle on). */
+  /** Whether the Cashback redirect was applied to this breakdown — the launch
+   *  is Cashback AND the tier is one whose chain pays it (EVM today). */
   cashbackEnabled: boolean;
 }
 
@@ -908,10 +903,10 @@ export interface ComputeTradeFeesOptions {
    *
    *  Defaults to true so the canonical published split is shown. */
   hasReferrer?: boolean;
-  /** Bonding curve ONLY: whether the coin's per-coin Cashback toggle is on.
-   *  It moves NO money — no program pays cashback, so the creator's share stays
-   *  the creator's (see computeTradeFeesForTier). Ignored on the DEX.
-   *  Default false. */
+  /** Whether the launch is the Cashback kind (locked at creation). On EVM
+   *  tiers, curve AND pool, it moves the whole creator leg to `cashback`; on
+   *  Solana tiers it moves nothing until the launchpad append lands (see
+   *  computeTradeFeesForTier). Default false. */
   cashbackEnabled?: boolean;
   /** Graduated tokens: market cap (USD) used to pick the DEX tier. Ignored
    *  on the bonding curve. */
@@ -919,9 +914,9 @@ export interface ComputeTradeFeesOptions {
 }
 
 /** Compute the full fee split for a trade at a given tier. Applies whichever
- *  referral rule the tier carries (see `FeeTier.referralInsideCreator`). The
- *  cashback toggle moves nothing: no program pays cashback, so the creator leg
- *  is always the creator's. */
+ *  referral rule the tier carries (see `FeeTier.referralInsideCreator`). On a
+ *  Cashback launch the creator leg is redirected to the trader — exactly that
+ *  leg, on the tiers whose chain pays it (EVM today). */
 export function computeTradeFeesForTier(
   tier: FeeTier,
   { hasReferrer = true, cashbackEnabled = false }: ComputeTradeFeesOptions = {}
@@ -950,33 +945,31 @@ export function computeTradeFeesForTier(
   const referral = hasReferrer ? s.referral : 0;
   let house = insideCreator ? s.house : hasReferrer ? s.house : s.house + s.referral;
 
-  // ⚠️ CASHBACK IS NOT PAID BY ANY PROGRAM, SO IT IS NOT SHOWN AS A SPLIT.
+  // ── CASHBACK: THE CREATOR LEG, REDIRECTED TO THE TRADER ──
+  // A binary fork at creation, locked forever (founder, 2026-10-11). On a
+  // Cashback launch the contracts credit the creator's leg to the trader who
+  // paid it — SigmaBondingCurve._routeFee under `isCashback`, and
+  // SigmaPool._rebateCashbackLeg after the pinned splitter — so the breakdown
+  // moves exactly that leg from the Creator row to the Cashback row. Sigma's
+  // leg (`house`) and `lp` are untouched, the referral slice is taken first
+  // as on every kind (§1.6), and the rows still sum to the total.
   //
-  // This used to zero the creator leg and re-label it "Cashback" whenever the
-  // per-coin toggle was on. On chain, `split_trade_fee`
-  // (programs/sigma-launchpad/src/lib.rs) computes `leg(CREATOR_FEE_BPS)` and
-  // pays the market creator, unconditionally — there is no cashback branch in
-  // any program or contract (`git grep -i cashback -- programs/ contracts/`
-  // returns nothing). So on a coin with the flag set, the Fast-Buy popover told
-  // the trader "Cashback -> you 0.50%" and DROPPED the Creator row entirely
-  // (rows are filtered by `bps > 0`), while the trader's 0.50% went to the
-  // creator exactly as before. Both halves of that breakdown were false.
+  // This block used to zero the creator leg and re-label it "Cashback" when
+  // NO program paid it, then swung to "moves nothing" when the refusal was
+  // lifted. Both were right for their day; the contract exists now.
   //
-  // The flag is ACCEPTED at creation — Cashback is the selectable default
-  // destination (D1; client AND /api/launchpad/metadata) and implements
-  // nothing on chain. This used to say the flag was refused; those refusals
-  // were removed deliberately and verify:fees asserts the inverse. New rows
-  // carry the flag as a matter of course, so this must be correct for every
-  // launch, not only for legacy data. The breakdown shows what the chain does.
-  //
-  // `cashbackEnabled` is still accepted and still surfaces on the FEATURE list;
-  // what it no longer does is move money on a screen where none moves on chain.
-  const cashbackApplies = false;
+  // EVM TIERS ONLY, FOR NOW. The Solana launchpad is deployed and append-only
+  // and does not pay a rebate yet; showing one there would promise what the
+  // chain does not do. verify:fees §4c pins this list — widen it, and the gate,
+  // together when the append lands.
+  const tierIsEvm = tier.id === "bonding_evm" || tier.id === "dex_evm";
+  const cashbackApplies = cashbackEnabled && tierIsEvm;
   // On a launch-referral tier the partner's slice comes OUT of this number, so
   // the rows still add up to the total; on a per-trade-referrer tier the
   // creator's leg is untouched by attribution.
-  const creator = insideCreator ? s.creator - referral : s.creator;
-  const cashback = 0;
+  const creatorLeg = insideCreator ? s.creator - referral : s.creator;
+  const creator = cashbackApplies ? 0 : creatorLeg;
+  const cashback = cashbackApplies ? creatorLeg : 0;
 
   const recipients: FeeRecipientsBps = {
     creator,

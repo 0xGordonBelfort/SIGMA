@@ -763,6 +763,11 @@ async function main() {
   // FIVE since the referral leg landed: SWAP, CREATOR, LP, REFERRAL, HOUSE. It
   // is a fourth LEG of the one schedule, not a second schedule — the sum check
   // above is what tells those two apart, and it still pins them to 130.
+  // STILL FIVE AFTER CASHBACK (2026-10-11). Cashback adds NO rate: it is a
+  // binary fork at creation that redirects the resolved creator leg to the
+  // trader, so a sixth rate-named declaration here would be exactly the second
+  // schedule this check exists to refuse. The pins under "CASHBACK" below hold
+  // the redirect to a move of that one leg, after the splitter.
   check(
     feeDecls.length === 5,
     `there is exactly ONE fee schedule in the pool — ${feeDecls.length} rate-named declaration(s) of any type or mutability`,
@@ -803,6 +808,48 @@ async function main() {
   check(
     !/if\s*\([^)]*\)[^;{]*\{?[^;]{0,200}?=\s*[A-Z_]*_BPS\s*;/.test(evmPool),
     "nor assigned inside a conditional — the schedule cannot fork on anything"
+  );
+
+  // ── CASHBACK: THE CREATOR LEG, REDIRECTED AFTER THE PINNED SPLITTER ──────
+  // The founder's design (2026-10-11): Cashback is a binary fork locked at
+  // creation — the creator either keeps their leg or redirects it to traders.
+  // On a Cashback pool the CREATOR leg (the 70, or the 60 beside a named
+  // partner's 10) goes to the trader who paid it; Sigma's 40, the LP's 20 and
+  // the 130 total are a plain pool's. So the pins are: no rate constant exists
+  // for it (above); _routeFee never sees it; seed() stages the leg under the
+  // pool's own address (the one `creatorLegRecipient =` write, counted by
+  // verify-bigred C4, is untouched because the PARAMETER is rewritten); the
+  // move runs after the splitter in BOTH swaps, moves exactly the staged
+  // figure with no division, and never touches totalClaimable; and the
+  // treasury can never be pointed at the staging slot.
+  check(
+    !/CASHBACK|cashback/.test(routeBody),
+    "the pinned splitter never sees Cashback — the creator leg is redirected AFTER _routeFee, between two keys of one total"
+  );
+  check(
+    (evmPool.match(/if \(cashback\) creatorLegRecipient_ = address\(this\);/g) ?? []).length === 1 &&
+      !/creatorLegRecipient\s*=\s*address\(this\)/.test(evmPool),
+    "and seed() stages the leg under the pool itself by rewriting the PARAMETER — the one recipient write is unchanged"
+  );
+  const rebateBody =
+    evmPool.match(/function _rebateCashbackLeg\(\) private returns \(uint256 r\) \{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  check(
+    rebateBody.length > 0 &&
+      /if \(!cashback\) return 0;/.test(rebateBody) &&
+      /r = claimable\[address\(this\)\];/.test(rebateBody) &&
+      /claimable\[address\(this\)\] = 0;/.test(rebateBody) &&
+      /claimable\[msg\.sender\] \+= r;/.test(rebateBody) &&
+      !/totalClaimable/.test(rebateBody) &&
+      !/[*\/]/.test(rebateBody.replace(/\/\/.*$/gm, "")),
+    "and the move is exactly the staged figure — no division, no multiplication, totalClaimable untouched"
+  );
+  check(
+    (evmPool.match(/uint256 waived = _takeBackGoldLeg\(fee, paidReferrer\);\s*_rebateCashbackLeg\(\);/g) ?? []).length === 2,
+    "and both swaps run it right after the Gold take-back, so the two kinds' hooks are adjacent and one is always a no-op"
+  );
+  check(
+    /if \(treasury_ == address\(this\)\) revert ZeroAmount\(\);/.test(evmPool),
+    "and setTreasury refuses the staging slot — Sigma's leg can never be routed through it to traders"
   );
 
   // ── A CLAMPED BUY MUST NOT BE TAXED ON WHAT IT GETS BACK ──

@@ -134,6 +134,11 @@ contract SigmaPool {
     error AlreadySet();
     /// @notice setGoldToken was handed an address that is not this pool's token.
     error WrongToken();
+    /// @dev Cashback and Gold both claim the creator leg — Cashback redirects
+    ///      it to the trader, Gold waives it inside the hour and streams it to
+    ///      holders outside — so a pool holds at most one, and each
+    ///      post-splitter hook assumes the other is a no-op.
+    error KindConflict();
 
     uint16 public constant BPS_DENOMINATOR = 10_000;
     uint16 public constant SWAP_FEE_BPS = 130; // 1.30% total
@@ -171,6 +176,16 @@ contract SigmaPool {
     /// immutable, seed() is one-shot and migrate() is one-shot, so a wrong
     /// value could never be corrected.
     address public creatorLegRecipient;
+    /// @notice Cashback launch kind — a binary fork locked at creation: the
+    ///         creator's leg (the 70, or 60 beside a named partner's 10) is
+    ///         redirected to the trader who paid it, pull-claimable. Sigma's
+    ///         40 and the LP's 20 are a plain pool's to the wei. Told by the
+    ///         launchpad BEFORE seed(), the `goldToken` precedent. When set,
+    ///         seed() rewrites `creatorLegRecipient` to address(this) — a
+    ///         STAGING slot nothing can ever claim — so the pinned splitter
+    ///         still credits exactly one recipient, and `_rebateCashbackLeg`
+    ///         moves that credit to the trader after every swap.
+    bool public cashback;
 
     /// @notice Set when this pool's token is a SigmaGoldToken: the creator leg
     ///         reflects to holders and is WAIVED inside the creator's hour.
@@ -338,6 +353,8 @@ contract SigmaPool {
     event Skimmed(uint256 surplusQuote, uint256 surplusToken);
     event TreasuryUpdated(address treasury);
     event GoldTokenSet(address token);
+    event CashbackSet();
+    event CashbackAccrued(address indexed trader, uint256 amount);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentrancy();
@@ -409,6 +426,13 @@ contract SigmaPool {
         // override lives here. The parameter is rewritten so the ONE write
         // below stays the one write.
         if (goldToken != address(0)) creatorLegRecipient_ = goldToken;
+        // THE SENTINEL. The parameter is rewritten so the one write below stays
+        // the one write (verify-bigred C4 counts it). The pool itself is a
+        // recipient nothing can claim, so the splitter's creator-leg credit is
+        // staged here and `_rebateCashbackLeg` moves it to the trader after
+        // every swap. Gold is exclusive (setCashback / setGoldToken), so the
+        // two rewrites never meet.
+        if (cashback) creatorLegRecipient_ = address(this);
         creatorLegRecipient = creatorLegRecipient_;
         if (expectedQuote == 0 || expectedTokens == 0) revert ZeroAmount();
         uint256 quoteBal = address(this).balance;
@@ -520,6 +544,7 @@ contract SigmaPool {
         // so `out` is what any other buyer gets; only what this one keeps
         // changes. Zero on every other pool.
         uint256 waived = _takeBackGoldLeg(fee, paidReferrer);
+        _rebateCashbackLeg();
         reserveQuote += inAfterFee + lpCut;
         reserveToken -= out;
 
@@ -601,6 +626,7 @@ contract SigmaPool {
         // it. The floor above was checked on the net figure, so this only
         // ever pays more than was promised.
         uint256 waived = _takeBackGoldLeg(fee, paidReferrer);
+        _rebateCashbackLeg();
         reserveToken += received;
         // The pool gives up `gross` and keeps the LP leg, exactly mirroring the
         // buy side.
@@ -771,6 +797,9 @@ contract SigmaPool {
     function setTreasury(address treasury_) external {
         if (msg.sender != launchpad) revert NotLaunchpad();
         if (treasury_ == address(0)) revert ZeroAmount();
+        // The pool is Cashback's staging slot: a treasury of address(this)
+        // would hand Sigma's leg to traders through `_rebateCashbackLeg`.
+        if (treasury_ == address(this)) revert ZeroAmount();
         treasury = treasury_;
         emit TreasuryUpdated(treasury_);
     }
@@ -787,10 +816,25 @@ contract SigmaPool {
         if (msg.sender != launchpad) revert NotLaunchpad();
         if (seeded) revert AlreadySeeded();
         if (goldToken != address(0)) revert AlreadySet();
+        if (cashback) revert KindConflict();
         if (token_ == address(0)) revert ZeroAmount();
         if (token_ != token) revert WrongToken();
         goldToken = token_;
         emit GoldTokenSet(token_);
+    }
+
+    /// @notice Mark this pool as a Cashback pool. Launchpad-only, pre-seed,
+    ///         one-shot — `setGoldToken`'s guards verbatim — plus the kind check:
+    ///         Cashback and Gold both claim the creator leg, the DB holds them
+    ///         mutually exclusive, and the two post-splitter hooks each assume
+    ///         the other is a no-op.
+    function setCashback() external {
+        if (msg.sender != launchpad) revert NotLaunchpad();
+        if (seeded) revert AlreadySeeded();
+        if (cashback) revert AlreadySet();
+        if (goldToken != address(0)) revert KindConflict();
+        cashback = true;
+        emit CashbackSet();
     }
 
     function claim() external nonReentrant {
@@ -1189,6 +1233,24 @@ contract SigmaPool {
         totalClaimable -= waived;
     }
 
+    /// @dev Cashback: move the creator leg the pinned splitter staged under
+    ///      address(this) to the trader who paid it. A move between two keys of
+    ///      ONE total — `totalClaimable` is unchanged, so skim()'s surplus and
+    ///      verify-bigred's accumulator-site count both hold. No division
+    ///      anywhere: the figure moved is exactly what `_routeFee` resolved —
+    ///      the creator's 60 plus the folded 10 when no partner was paid, the 60
+    ///      alone when one was (§1.6: the slice is taken first, the rest follows
+    ///      the kind's rule). Sigma's 40 and the LP's 20 are never read here.
+    ///      Gold and Cashback are exclusive by `setCashback` / `setGoldToken`,
+    ///      so of this and `_takeBackGoldLeg` one is always a no-op.
+    function _rebateCashbackLeg() private returns (uint256 r) {
+        if (!cashback) return 0;
+        r = claimable[address(this)];
+        if (r == 0) return 0;
+        claimable[address(this)] = 0;
+        claimable[msg.sender] += r;
+        emit CashbackAccrued(msg.sender, r);
+    }
     /// @dev Record the pre-block reserve on the FIRST mutating call of a block.
     ///      Called before any reserve write, so the snapshot is the value as of
     ///      the end of the previous block.

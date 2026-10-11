@@ -36,10 +36,17 @@ by this pass except where §4 below says so).
 5. **Honest UI.** Real flags only; no hash-derived feature, no invented figure;
    empty states are honest; `DEMO_MODE` fixtures only behind the flag. The word
    "airdrop" never appears in user-visible copy.
-6. **"cashback" must not appear in any `.rs` or `.sol`** — still true after this
-   pass, because Cashback is the plain-token default and implements NOTHING on
-   chain (§1). `scripts/verify-fee-invariants.ts §4c` keeps that premise and is
-   updated DELIBERATELY where it pinned the old "not available" copy (§6.3).
+6. ~~"cashback" must not appear in any `.rs` or `.sol`~~ **Superseded
+   2026-10-11 (founder): Cashback is a real launch KIND — a binary fork at
+   creation that redirects the CREATOR leg to the trader.** `scripts/
+   verify-fee-invariants.ts §4c` no longer bans the word; it pins the shape
+   instead — exactly the two EVM contracts implement it and no Rust program
+   yet; NO rate constant of its own (the rebate is the resolved creator leg,
+   never a second schedule); the curve credits `claimable[msg.sender] +=
+   creatorCut` under `isCashback` with the plain creator line and the treasury
+   remainder verbatim; the pool stages the leg under its own address in
+   `seed()` and moves it to the trader AFTER a splitter that never sees it
+   (§1.1).
 7. Toolchain: `export PATH="$HOME/.cargo/bin:$HOME/.avm/bin:$HOME/.local/share/solana/install/active_release/bin:$HOME/.foundry/bin:$PATH"`.
    Localnet always on `LOCALNET_PORT=18899`. Comments explain *why*, house voice.
 8. **Bagwork is NOT merged in this pass.** It stays on `claude/bagwork-spec`
@@ -48,20 +55,54 @@ by this pass except where §4 below says so).
 ## 1. The five contracts — settled semantics
 
 The creator's leg (0.5 Solana / 0.7 Robinhood) has exactly ONE destination per
-launch, chosen at creation (**D1, one-of**): **Cashback** (default) · **Gold** ·
-**Big Red**. Marketing Allocation is orthogonal to that choice (Solana only).
+launch, chosen at creation and locked for the life of the token (**D1,
+one-of**): **Cashback** (default — to the trader who paid it) · **Gold** (to
+holders) · **Big Red** (to the vault). Sigma's leg and the LP leg are never
+moved by any of the three (founder, 2026-10-11). Marketing Allocation is
+orthogonal to that choice (Solana only).
 Bagwork is a separate contract on a separate branch.
 
-### 1.1 Cashback — the plain-token default
-Creator fees route to the creator. Only Sigma's 1.3% total fee applies; no tax
-on buys or sells beyond it. Implements nothing on chain — it is the launchpad's
-and DEX's existing default path. Product changes: the create card is
-**selectable and ON by default** (it is the "destination" radio's default), the
-client and server refusals of `cashback: true` are removed, and the badge
-renders honestly: a token whose destination is Cashback shows the Cashback glyph
-on every surface. Legacy rows with `cashback=false, gold=false, bigRedButton=false`
-are DISPLAYED as Cashback (the plain default) — a derivation in one pure
-resolver (§6.1), never a DB rewrite.
+### 1.1 Cashback — the creator's leg, back to the trader
+**A binary fork at creation, locked forever: the creator either keeps their
+leg or redirects it to traders** (founder, 2026-10-11 — the same shape as
+Pump.fun's). On a Cashback launch the creator's leg — 50 bps on Solana, 70 on
+Robinhood (60 + the 10 bps referral slice) — is credited to the **trader who
+paid it**, on every trade, pull-claimable; the creator is paid nothing as
+creator. **Sigma keeps its 60/40 and the LP's 20 stays with the LP**, to the
+wei; only Sigma's 1.3% total applies, no tax on buys or sells beyond it. A
+named launch referral (§1.6) is taken first, as on every kind: partner 10,
+trader 60 on Robinhood (40 on Solana). There is **no Cashback rate**: the
+rebate is the resolved creator leg itself, never a second schedule.
+
+**Built (EVM, undeployed):** `SigmaBondingCurve` — `isCashback` mapping,
+`createCashbackLaunch` / `launchAndBuyCashback` (no Big Red parameter, so
+`Market.bigRed` is `address(0)` for life), the `else if (isCashback[m.token])`
+arm of `_routeFee` crediting the resolved `creatorCut` to `msg.sender` with
+`lpCut` and the treasury remainder untouched, `CashbackLaunched` /
+`CashbackAccrued`; `SigmaPool` — `setCashback()` (launchpad-only, pre-seed,
+one-shot, `KindConflict` with Gold both ways), `seed()` installing
+`address(this)` as the creator-leg recipient — a staging slot nothing can
+claim — and `_rebateCashbackLeg()` moving that credit to the trader right
+after the byte-pinned `_routeFee` (`totalClaimable` unchanged),
+`setTreasury` refusing the slot, `CashbackSet` / `CashbackAccrued`.
+`test/evm/SigmaCashback.t.sol`
+(28, two of them fuzz). **Solana (deployed, append-only): not
+yet built** — feasible as appends (new instruction + sibling `CashbackConfig`
+PDA + buy/sell body edits reading it from remaining accounts; no `Market`
+field, no wire change; the creator leg is already pushed per trade, so the
+redirect is a destination change on the existing push — the Gold-hour waiver
+precedent); pair-asset markets: mirror or refuse like Gold — the founder's
+call.
+
+Product consequences: the create card stays selectable and the radio's
+default (D1); a token whose kind is Cashback shows the Cashback glyph; the
+Robinhood create path calls `createCashbackLaunch`, not `createLaunch` (wired
+2026-10-11); the fee breakdown shows creator 0 / cashback = the creator leg on
+a Cashback launch (`fees.ts`). **A row with `cashback=false, gold=false,
+bigRedButton=false` is PLAIN, not Cashback** — a plain launch pays no rebate,
+so displaying it as Cashback would promise one (rule 5); the badge resolver
+and both write routes (`cashbackOn = destinations === 0 ? true : …`) still
+encode the old none→Cashback reading and are a pending client pass.
 
 ### 1.2 Gold — the merged Holders + Golden Hour contract (both chains)
 - **All creator fees reflect back to holders, constantly, forever.** The
@@ -159,7 +200,8 @@ system (§6.1) and the spec wording check is re-run.
   whole cut. The liquidity and Sigma legs never change. Works with any
   destination (Cashback / Gold / Big Red): the referral slice is taken first,
   the remaining creator leg follows the destination's rule (Gold's hour drops
-  the whole creator leg including the referral slice — nobody is paid).
+  the whole creator leg including the referral slice — nobody is paid;
+  Cashback credits the remainder to the trader who paid the fee).
 - **Who may be named (D9).** The wallet must correlate to a Sigma profile
   (`User.embeddedWalletAddress` / `walletAddress` / the `Wallet` table) and
   that profile must hold a verification badge: **gold** (org owner),
@@ -317,7 +359,7 @@ The shipped predicate, the id gate and the measured sites are listed in §10c.
 
 | Contract | Solana | Robinhood EVM | Ethereum mainnet |
 |---|---|---|---|
-| Cashback | default path (no code) | default path (no code) | default path (no code) |
+| Cashback | NOT YET BUILT — feasible as launchpad appends (creator leg → trader; §1.1) | `SigmaBondingCurve` `isCashback` + `createCashbackLaunch` and `SigmaPool` `setCashback` (built 2026-10-11, uncommitted) | contract is chain-agnostic; **not deployed** |
 | Gold | NEW `sigma-gold` hook + launchpad/DEX appends | NEW `SigmaGoldToken` + factory + curve/pool appends | contract is chain-agnostic; **not deployed** |
 | Big Red | deployed; client + cron wired here | contract exists; tests + client here; deploy is the founder's | contract is chain-agnostic; **not deployed** |
 | Marketing Allocation | built (uncommitted) | deferred by design | deferred by design |
@@ -462,7 +504,9 @@ Gates: `scripts/verify-caller-accounts.ts` IDL_NAMES += `sigma_gold`;
 `verify-client-ordinals` for the new builders; `verify-test-constants`
 mirrors; `verify-launchpad-id-parity` cross-pins (`LAUNCHPAD_PROGRAM_ID` in
 sigma-gold, `GOLD_PROGRAM_ID` in the DEX and launchpad); `verify-rust-units`
-adds the crate; `verify:fees` §4c scope widens to the new crate (no "cashback").
+adds the crate; `verify:fees` §4c keeps asserting sigma-gold never names
+Cashback (Gold and Cashback are exclusive kinds; §4c no longer bans the word
+repo-wide — it pins the two files that implement it).
 
 ## 4. Contracts — Gold on EVM (`contracts/evm`, new + appends)
 
@@ -515,7 +559,11 @@ agent: boolean, stockPair: boolean, chain: "solana" | "robinhood" }` from a
 `TokenBadgeInput` (`cashback, gold, bigRedButton, goldenHour (legacy → gold),
 marketingAllocation (MarketingCampaign relation present), tokenizedAgent,
 quoteAssetKey, chain`). Rule: `contract` = `bigRed` if `bigRedButton`, else
-`gold` if `gold || goldenHour`, else `cashback` (the plain default, D1). The
+`gold` if `gold || goldenHour`, else `cashback` (the plain default, D1).
+**⚠️ Superseded 2026-10-11 (§1.1): the `else cashback` fallback must become
+`cashback` only when the row's kind IS Cashback, and an all-false row PLAIN —
+a plain launch pays its creator and rebates nothing. Pending the client pass;
+the resolver still carries the old rule.** The
 glyph set: Cashback `HandCoins` green, Gold (gold-toned, replaces the Golden
 Hour clock), Big Red `Target` rose, Marketing `Megaphone` blue, Agent `Bot`,
 Stock-pair: ONE generic stock badge (not 190 symbols) — a small "STOCK" chip
@@ -549,17 +597,20 @@ user-visible fee copy contains "on top" (the Marketing "minted on top of the
 curve supply" phrasing is about supply, not fees, and is allowed — scope the
 check to files under `src/lib/launchpad/fees.ts`, the create form's fee lines,
 `TerminalTokenRow` FEATURE_INFO and the dashboard fee copy). Existing gates
-updated deliberately: `verify-fee-invariants.ts §4c` (keep the no-"cashback"
--in-programs premise; REPLACE the "card is disabled / not available" checks with
-"card is selectable, default on, copy says creator fees route to the creator";
-drop the metadata-route refusal check), `verify-indexer.mjs §5e` (the refusal
-is gone — assert instead that `cashback` is the default destination).
+updated deliberately: `verify-fee-invariants.ts §4c` (premise since
+2026-10-11: the creator leg is redirected to the trader, Sigma's leg and the
+LP's are untouched, no rate of its own — see rule 6; the card is selectable
+and default on; the copy says creator fees route to TRADERS; the breakdown
+moves exactly the creator leg to the cashback row; the metadata-route refusal
+check is gone), `verify-indexer.mjs §5e` (the refusal is gone — asserts
+`cashback` is the default destination).
 
 ### 6.3 The creation flow (`LaunchCreateInline.tsx`)
 - **Destination radio, D1:** Cashback (default) · Gold · Big Red — picking one
   turns the others off; each keeps its own config panel (Gold: hour picker;
   Big Red: mode, target, split slider 20–80). Copy for each states where the
-  creator leg goes and that the 1.3% total never changes. The old Golden Hour
+  creator leg goes — Cashback: to the trader who paid it, locked at creation
+  (§1.1) — and that the 1.3% total never changes. The old Golden Hour
   card is REMOVED (merged into Gold); the Cash back card's `disabled`/`on={false}`
   go away.
 - **Gold hour picker:** a 24-option select showing the creator's local wall
@@ -654,7 +705,7 @@ Then one commit on `feat/marketing-allocation`, no push.
 
 ## 9. Decisions taken here for the founder to confirm
 
-D1 one destination per launch (Cashback | Gold | Big Red); D2 Gold reflections
+D1 one destination per launch for the creator leg, locked at creation (Cashback → the trader | Gold → holders | Big Red → the vault; §1.1); D2 Gold reflections
 need a transfer hook, so D2a Gold ⟂ Marketing Allocation on Solana; D3 hour
 window drops the creator leg from what the trader PAYS (0.8% / 0.6% in that
 hour), referral/liquidity/Sigma unchanged; D4 opt-in enrollment, un-enrolled
@@ -679,9 +730,12 @@ all fixed across two runs), then the referral pass (§10b).
   `serializeForCard` takes a row with an optional `marketingCampaign` relation
   and carries raw flags (`features {cashback, gold, bigRed, goldenHour,
   tokenizedAgent, marketing}`, `quoteAssetKey`, `bigRedBuybackBps`,
-  `goldHourUtc`); the none→Cashback default lives only in the resolver. The
-  metadata route refuses more than one destination (`MULTIPLE_DESTINATIONS`),
-  persists `cashback=true` when none is set, refuses Gold with a marketing
+  `goldHourUtc`); the none→Cashback default lives only in the resolver
+  (**superseded 2026-10-11, §1.1/§6.1: none must read as PLAIN — pending**).
+  The metadata route refuses more than one destination (`MULTIPLE_DESTINATIONS`),
+  persists `cashback=true` when none is set (**superseded: none must persist
+  none, and the flag must mirror the instruction actually sent — pending**),
+  refuses Gold with a marketing
   allocation (`GOLD_WITH_MARKETING`), requires `goldHourUtc` 0–23 with Gold,
   validates `bigRedBuybackBps` 2000–8000 step 100 (null when absent — never a
   hardcoded 5000) and `quoteAssetKey` against the registry; the EVM record
@@ -701,13 +755,15 @@ all fixed across two runs), then the referral pass (§10b).
   (STOCK / USDC); Marketing and Agent glyphs show on the terminal row, token
   page, DEX popover and dashboard chips. Every `unit(mint, …)` feature roll is
   deleted; `terminalEntryFromLaunch` reads flags structurally (default false =
-  Cashback); the DEX screener joins `/api/market-tokens` rows to Sigma launches
+  Cashback — **superseded 2026-10-11: default false = plain, pending**); the
+  DEX screener joins `/api/market-tokens` rows to Sigma launches
   by mint through a second cheap read of `/api/launchpad/live` and its contract
   union is the resolver's. All FEATURE_INFO copy is single-sourced from
   `BADGE_INFO` with every rate derived from fees.ts labels (verify-usd-surfaces
   forbids typed rates). `scripts/verify-badges.ts` (117 checks) joins
-  `verify:all`; `verify-fee-invariants §4c` keeps the no-"cashback"-in-programs
-  premise and now pins the Cash back card SELECTABLE and default; `verify-indexer
+  `verify:all`; `verify-fee-invariants §4c` pins Cashback's shape (the creator
+  leg to the trader, Sigma's and the LP's untouched, no rate of its own — rule
+  6) and still pins the Cash back card SELECTABLE and default; `verify-indexer
   §5e` asserts Cashback is the default destination, not a refusal.
 - **Create form.** One `destination` state (`cashback` default | `gold` |
   `bigRed`) with the three booleans derived, so the payload cannot carry two.

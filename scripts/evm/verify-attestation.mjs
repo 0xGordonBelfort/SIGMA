@@ -286,7 +286,7 @@ try {
     // counts these replaced were 102 and 68.
     const RECORDED_MIN_CHECKS = {
       "scripts/evm/harness-bigred-latch.mjs": 102,
-      "scripts/evm/harness-fee-split.mjs": 68,
+      "scripts/evm/harness-fee-split.mjs": 75,
     };
     const recorded = RECORDED_MIN_CHECKS[h.rel];
     check(recorded !== undefined, `  ${h.rel} has a recorded minimum call-site count`);

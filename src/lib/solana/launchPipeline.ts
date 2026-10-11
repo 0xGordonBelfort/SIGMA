@@ -150,8 +150,10 @@ export interface AgentPersonaConfig {
 
 export interface LaunchFeatureFlags {
   tokenizedAgent: boolean;
-  /** The plain default: the creator leg routes to the creator. Nothing on
-   *  chain beyond the launchpad's existing path (spec §1.1). */
+  /** The Cashback kind (spec §1.1): the creator's leg redirected to the
+   *  trader who paid it, locked at creation. Live on Robinhood; on Solana the
+   *  launchpad instruction is a PENDING append — today this flag records the
+   *  pick while the chain still pays the creator. */
   cashback: boolean;
   /** Creator leg reflected to enrolled holders, one fee-free hour a day
    *  (spec §1.2). Solana: a Token-2022 mint with the sigma-gold hook. */

@@ -11,12 +11,17 @@
 // surfaces cannot disagree.
 //
 // ── D1: THE CREATOR LEG HAS EXACTLY ONE DESTINATION ──
-// Cashback (the plain default) · Gold · Big Red. A row with none of the three
-// set — every launch written before this pass — is DISPLAYED as Cashback,
-// because that is what the launchpad does with the creator leg when nothing
-// redirects it: it routes to the creator. The derivation lives here, not in a
-// DB rewrite and not on the wire: `cashback: false` on a legacy row is still
-// stored as false, and this function says what it MEANS.
+// Cashback (to the trader who paid it — a binary fork locked at creation,
+// 2026-10-11) · Gold · Big Red. ⚠️ A row with none of the three set — every
+// launch written before this pass — is STILL DISPLAYED as Cashback below, and
+// that reading is now WRONG: a plain launch pays its creator and rebates
+// nothing, so the glyph promises a rebate the chain never pays. The fix is a
+// client pass of its own (docs/TOKEN_CONTRACTS_SPEC.md §1.1/§6.1: all-false →
+// plain, no contract glyph; `TokenContractBadge` gains a null reading;
+// verify-badges §1 and the dashboard "No add-ons" pin flip with it). Until it
+// lands the derivation stands as written, and this note is the warning. The
+// derivation lives here, not in a DB rewrite and not on the wire:
+// `cashback: false` on a legacy row is still stored as false.
 //
 // Legacy `goldenHour` (the retired standalone card) reads as Gold — the hour
 // window is one half of the merged Gold contract, so the badge is the same.
@@ -234,7 +239,7 @@ export const BADGE_INFO: Record<
   TokenContractBadge | "marketing" | "agent" | "stockPair",
   string
 > = {
-  cashback: `Creator fees route to the creator; only the ${TRADE_FEE_LABEL} total fee applies — no tax on buys or sells beyond it.`,
+  cashback: `Creator fees route to traders — the creator's leg of every trade is paid back to the trader who paid it, locked at creation (live on Robinhood; Solana follows the launchpad append); only the ${TRADE_FEE_LABEL} total fee applies — no tax on buys or sells beyond it.`,
   gold: `All creator fees reflect to holders; one hour a day the creator leg is dropped so trading costs ${goldHourFeeLabelFor("solana")} on Solana / ${goldHourFeeLabelFor("robinhood")} on Robinhood. The ${TRADE_FEE_LABEL} total never rises.`,
   bigRed:
     "The creator leg funds a buyback pot: a buyback leg buys on the chart, then a liquidity leg thickens the pool, split 20/80 to 80/20 as the creator set it. Fires at a target market cap or by hand from the dashboard.",

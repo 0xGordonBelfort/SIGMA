@@ -41,7 +41,9 @@ comment.
    behind the flag. The word **"airdrop" never appears in user-visible copy**
    (Diamond points are the visible reward). The founder's own phrase "airdrop
    claim" is written as "allocation claim" everywhere in the product.
-5. **"cashback" must not appear** in any `.rs` (scripts/verify-fee-invariants.ts §4c).
+5. Marketing and paper-hands never implement a rebate; `scripts/verify-fee-invariants.ts §4c`
+   pins the set of files that implement Cashback (EVM only, 2026-10-11 — the creator
+   leg redirected to the trader; TOKEN_CONTRACTS_SPEC §1.1) and no `.rs` is on it.
 6. Toolchain: `export PATH="$HOME/.cargo/bin:$HOME/.avm/bin:$HOME/.local/share/solana/install/active_release/bin:$HOME/.foundry/bin:$PATH"`.
    Anchor 0.31.1, Agave 4.0.0, cargo 1.98. `anchor build` builds `programs/*`.
 7. Comments explain *why*, house voice, no padding.

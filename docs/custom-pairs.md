@@ -223,8 +223,9 @@ The create flow shows an **enabled** toggle
 > *(hover)* Launches your coin paired against USDC instead of SOL, so its price
 > is quoted in dollars and isn't affected by SOL's volatility.
 
-Its sibling "Cash back" card is **disabled at the control** with the honest copy
-*"Not available yet — no program pays it."* This one is not.
+Its sibling "Cash back" card is selectable (since 2026-10-11 a real launch kind:
+the creator's fee leg is redirected to the trader who paid it; Sigma's leg and
+the LP's untouched — TOKEN_CONTRACTS_SPEC §1.1). This one is not.
 
 ### 3.2 It is wrong in four independent ways
 
@@ -312,7 +313,7 @@ reference, not a boolean; a boolean cannot carry "USDG"):
 - The repo's own provenance index [fieldMap.ts:123](src/lib/terminal/fieldMap.ts:123)
 
 **If the selector is not built in this pass**, the toggle must be disabled at the
-control with honest copy, the way Cash back already is — not left enabled.
+control with honest copy — not left enabled.
 
 ℹ️ Out of scope, and deliberately: the Liquidity section's "USDC pairs" filter
 chip sits over a pool list that is **empty outside DEMO_MODE**

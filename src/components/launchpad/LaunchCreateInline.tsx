@@ -38,8 +38,8 @@
 //   • Destination (D1, ONE of three) — where the creator leg of the 1.3%
 //                        total goes. The 1.3% never changes; only its
 //                        creator leg is routed:
-//       Cash back      — to the creator (the plain default; nothing on
-//                        chain beyond the launchpad's existing path)
+//       Cash back      — to the trader who paid it (the default; a binary
+//                        fork locked at creation — createCashbackLaunch)
 //       Gold           — reflected to enrolled holders, with one UTC
 //                        hour a day in which the leg isn't charged
 //                        (GoldHourPicker; was the separate Golden Hour
@@ -396,8 +396,9 @@ export function LaunchCreateInline({
   const degen = false;
   // ── THE DESTINATION RADIO (D1) ────────────────────────────────────────────
   // The creator leg has exactly ONE destination per launch, chosen here:
-  // Cash back (the plain default — fees route to the creator, nothing extra
-  // on chain), Gold (reflected to holders, one fee-free hour a day) or Big
+  // Cash back (the default — the creator leg is paid back to the trader who
+  // paid it, locked at creation), Gold (reflected to holders, one fee-free
+  // hour a day) or Big
   // Red (a buyback vault). These used to be three independent booleans, two
   // of which ("cashback", "goldenHour") reached no instruction and one of
   // which was refused at submit; a radio makes the exclusivity structural
@@ -906,7 +907,9 @@ export function LaunchCreateInline({
       setEvmStep(
         gold
           ? "Deploying your Gold market on Robinhood…"
-          : "Deploying your market on Robinhood…"
+          : cashback
+            ? "Deploying your Cash back market on Robinhood…"
+            : "Deploying your market on Robinhood…"
       );
       // The timer, to the CONTRACT. It was previously sent only to the record
       // route, which stamped a launchOpensAt the chain knew nothing about — the
@@ -916,12 +919,16 @@ export function LaunchCreateInline({
       const delaySeconds = launchTimerHours * 3600;
       // The destination picks the CREATE. Gold is its own entry point
       // (createGoldLaunch deploys a SigmaGoldToken through the gold factory
-      // and pins the hour); Cash back and Big Red share createLaunch, where
-      // Big Red rides along in the SAME transaction: the curve deploys the
-      // vault and pins Market.bigRed, so the creator's leg is redirected from
-      // the first trade and keeps flowing after graduation (migrate hands the
-      // recipient to the pool). One wallet, one transaction either way. Both
-      // refuse before signing while NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM is unset.
+      // and pins the hour); Cash back is its own too (createCashbackLaunch
+      // marks the market isCashback, so the creator's leg is credited to the
+      // trader who paid it from the first trade and keeps flowing after
+      // graduation — migrate tells the pool); Big Red rides along in
+      // createLaunch in the SAME transaction: the curve deploys the vault and
+      // pins Market.bigRed. ⚠️ A Cash back pick MUST NOT fall through to
+      // createLaunch — that is a plain market that pays its creator, and the
+      // card would have promised traders a rebate the contract never pays. One
+      // wallet, one transaction every way. All refuse before signing while
+      // NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM is unset.
       const res = gold
         ? await evmLaunch.createGoldLaunch(
             name.trim(),
@@ -929,7 +936,9 @@ export function LaunchCreateInline({
             delaySeconds,
             goldHourUtc
           )
-        : await evmLaunch.createLaunch(
+        : cashback
+          ? await evmLaunch.createCashbackLaunch(name.trim(), ticker.toUpperCase(), delaySeconds)
+          : await evmLaunch.createLaunch(
             name.trim(),
             ticker.toUpperCase(),
             {
@@ -1094,12 +1103,13 @@ export function LaunchCreateInline({
     // wallet — could never create a Robinhood token, and the error message
     // named Solana env vars that had nothing to do with what they picked.
     //
-    // Cash back is NOT refused here any more. It is the plain default (D1,
-    // docs/TOKEN_CONTRACTS_SPEC.md §1.1): the creator leg routes to the
-    // creator exactly as the launchpad's existing path pays it, nothing extra
-    // on chain, so there is no promise in it that a program has to honour.
-    // The old refusal guarded copy that promised traders a rebate; that copy
-    // is gone with it.
+    // Cash back is NOT refused here any more. It is a launch kind the
+    // contracts honour (D1, docs/TOKEN_CONTRACTS_SPEC.md §1.1): a binary fork
+    // locked at creation that redirects the creator leg to the trader who paid
+    // it; submitRobinhood sends it to createCashbackLaunch, and Sigma's leg
+    // and the LP leg are untouched. The old refusal guarded copy that promised
+    // a rebate no program paid; the program exists now (Robinhood; the Solana
+    // launchpad append is pending).
 
     // Marketing allocation bounds — the same 1–20% create_launch_marketing
     // enforces on chain, checked here so a bad value is refused where the
@@ -1484,17 +1494,20 @@ export function LaunchCreateInline({
               icon={<HandCoins size={18} />}
               tone="green"
               title="Cash back"
-              subtitle="Creator fees route to you."
+              subtitle="Creator fees route to traders."
               info={
                 <div className="space-y-1.5">
                   <p>
-                    Creator fees route to you. Only the {tradeFeeLabel} total fee applies;
-                    no tax on buys or sells beyond it.
+                    Creator fees route to traders: your {creatorFeeLabel} creator leg of
+                    every trade is paid back to the trader who paid it, on the curve and
+                    after graduation, claimable any time. Only the {tradeFeeLabel} total
+                    fee applies; no tax on buys or sells beyond it.
                   </p>
                   <p>
-                    Your {creatorFeeLabel} creator leg of every trade is paid to your
-                    wallet, on the curve and after graduation. Nothing extra runs on
-                    chain — this is the plain token.
+                    A binary fork, locked at creation — a Cash back token never switches
+                    back to paying you. Sigma&apos;s share and the liquidity leg are
+                    unchanged. Live on Robinhood; Solana follows when the launchpad
+                    append lands.
                   </p>
                 </div>
               }
@@ -1913,11 +1926,16 @@ export function LaunchCreateInline({
                 <p className="mt-2 text-[11px] leading-relaxed text-ink-500">
                   {chainOption.fees.total} trading fee —{" "}
                   <span className="font-bold text-ink-300">
-                    {chainOption.fees.creator} to you
+                    {chainOption.fees.creator}{" "}
+                    {cashback && chainOption.chain === "robinhood"
+                      ? "to the trader who paid it (Cash back)"
+                      : "to you"}
                   </span>
                   , {chainOption.fees.platform} to Sigma.
                   {chainOption.chain === "robinhood"
-                    ? " Your share is paid in ETH, never in your own token."
+                    ? cashback
+                      ? " Paid in ETH to the trader, never in your own token."
+                      : " Your share is paid in ETH, never in your own token."
                     : ""}
                 </p>
               ) : null}

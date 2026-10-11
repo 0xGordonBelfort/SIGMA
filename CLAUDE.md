@@ -11,7 +11,7 @@ Meme token launchpad on Solana and Ethereum/Robinhood. We own the liquidity pool
 ## Smart contracts
 Big Red is the flagship, not the only contract. The contract layer also includes:
 - **Golden Hour** — timed launch mechanic
-- **Cashback** — fee rebate to holders
+- **Cashback** — a binary fork at creation, locked forever: the creator's fee leg is redirected to the trader who paid it, on every trade; Sigma's leg and the LP leg untouched, total stays 1.3%
 - More contracts incoming as the backend is built out
 
 When scoping any diff, check whether it touches or conflicts with these before assuming Big Red is the only thing in play. One contract's design must not silently break another's assumptions.
@@ -50,5 +50,5 @@ Design is 98% done. We are refining and fleshing out the backend. Scope was brou
 ## Working rules
 - 0XG refines prompts with Grok first, then hands them to Claude. The back-and-forth is intentional — assume intent survived scrutiny before it arrives.
 - Keep scope in mind: Big Red is one flagship mechanic, not the whole company. Don't let one feature swallow the project.
-- Before changing a contract, check the other contracts and the gates that encode their assumptions. `scripts/verify-fee-invariants.ts` asserts no program implements cashback and treats that as the premise of every check below it — so shipping Cashback makes that gate fail by design, and it needs updating deliberately rather than being read as a break.
+- Before changing a contract, check the other contracts and the gates that encode their assumptions. `scripts/verify-fee-invariants.ts` §4c pins Cashback to exactly the two EVM contracts that implement it (the creator leg redirected to the trader; Sigma's leg and the LP leg untouched; no rate of its own) and to NO Rust program yet — so the Solana append, when it lands, makes that gate fail by design and needs updating deliberately rather than being read as a break.
 - No Secrets, no migrations, no Phase B unless explicitly asked. Commit it. From now on every session starts knowing the whole product, not just the file it's editing.
