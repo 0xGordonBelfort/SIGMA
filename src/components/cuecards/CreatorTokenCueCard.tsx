@@ -127,10 +127,12 @@ export function toQuotedLaunch(
 }
 
 /** Round 22 — the contract glyph slot, following the r16 board convention
- *  (TerminalTokenRow tier 3 renders the same pair): ONE launch-contract
- *  icon — the badge resolver's `contract` (Big Red, else Gold incl. a legacy
- *  goldenHour row, else the plain Cashback default; docs/TOKEN_CONTRACTS_SPEC.md
- *  §6.1) — plus the PAIR marker alongside (the STOCK chip for an equity quote,
+ *  (TerminalTokenRow tier 3 renders the same pair): at most ONE launch-
+ *  contract icon — the badge resolver's `contract` (Big Red, else Gold incl.
+ *  a legacy goldenHour row, else Cashback only when the row's kind is
+ *  Cashback, else none: all-false → plain, the slot stays empty;
+ *  docs/TOKEN_CONTRACTS_SPEC.md §6.1) — plus the PAIR marker alongside (the
+ *  STOCK chip for an equity quote,
  *  the USDC glyph for a stable; it's a pair flag, not a launch type). Compact
  *  13px bare glyphs in the board's tone colors + glow.
  *
@@ -158,18 +160,18 @@ export function CueFeatureGlyphs({
   size?: number;
 }) {
   if (!features) return null;
-  // Slot 1 — the resolver's ONE contract. There is always one (D1: every
-  // launch has a destination), so the slot is never empty; a row with no
-  // flag set wears the Cashback glyph because that is where its creator leg
-  // goes. The chain is irrelevant to which glyph shows and only the flags
+  // Slot 1 — the resolver's ONE contract, or nothing. A row with no kind set
+  // is PLAIN (all-false → plain): its creator keeps the leg, so the slot
+  // stays empty rather than wearing a Cashback glyph that would promise a
+  // rebate the chain never pays; Cashback shows only when the row's kind is
+  // Cashback. The chain is irrelevant to which glyph shows and only the flags
   // reach this component, so the resolver is given the card's chain when it
   // has one and Solana otherwise.
   const badges = resolveTokenBadges({
     ...features,
     chain: chain ?? "solana",
   });
-  const contract = CONTRACT_GLYPHS[badges.contract];
-  const ContractIcon = contract.icon;
+  const contract = badges.contract ? CONTRACT_GLYPHS[badges.contract] : null;
   // Slot 2 — the pair marker ONLY (founder rule above): STOCK for an equity
   // quote, the USDC glyph for a stable pair, blank for the native coin. The
   // Marketing and Agent badges are orthogonal to the destination and show on
@@ -179,16 +181,18 @@ export function CueFeatureGlyphs({
     <span
       className="inline-flex items-center gap-1"
       data-testid="cue-feature-icons"
-      data-contract={badges.contract}
+      data-contract={badges.contract ?? "plain"}
     >
-      <span
-        aria-label={contract.label}
-        title={contract.label}
-        className={cn("inline-flex", contract.cls)}
-        style={{ filter: `drop-shadow(0 0 5px ${contract.glow})` }}
-      >
-        <ContractIcon size={size} />
-      </span>
+      {contract ? (
+        <span
+          aria-label={contract.label}
+          title={contract.label}
+          className={cn("inline-flex", contract.cls)}
+          style={{ filter: `drop-shadow(0 0 5px ${contract.glow})` }}
+        >
+          <contract.icon size={size} />
+        </span>
+      ) : null}
       {badges.stockPair ? (
         <StockPairChip variant="glyph" size={size} />
       ) : features.pairUsdc ? (

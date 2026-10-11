@@ -63,11 +63,17 @@ console.log("\n── 1. resolveTokenBadges — every combination that matters �
     check(resolveTokenBadges({ cashback: true, chain }).contract === "cashback", `[${chain}] cashback alone → cashback`);
     check(resolveTokenBadges({ gold: true, chain }).contract === "gold", `[${chain}] gold alone → gold`);
     check(resolveTokenBadges({ bigRed: true, chain }).contract === "bigRed", `[${chain}] bigRed alone → bigRed`);
-    // Nothing set — the legacy row — is the plain default, never null.
-    check(resolveTokenBadges({ chain }).contract === "cashback", `[${chain}] no flags → cashback (the plain default, D1)`);
+    // Nothing set — the legacy row, or a plain createLaunch market — is PLAIN:
+    // `contract` null, no glyph. Inverted deliberately 2026-10-11 (spec
+    // §1.1/§6.1): this used to pin "→ cashback (the plain default)", and once
+    // Cashback became a real fork (the creator leg paid back to the trader)
+    // that fallthrough promised a rebate the chain never pays on a row whose
+    // creator keeps the leg. Cashback is reported only when the kind IS
+    // Cashback.
+    check(resolveTokenBadges({ chain }).contract === null, `[${chain}] no flags → null (plain — no contract glyph, never Cashback)`);
     check(
-      resolveTokenBadges({ cashback: false, gold: false, bigRed: false, goldenHour: false, chain }).contract === "cashback",
-      `[${chain}] all three false → cashback`
+      resolveTokenBadges({ cashback: false, gold: false, bigRed: false, goldenHour: false, chain }).contract === null,
+      `[${chain}] all three false → null (plain)`
     );
     // Legacy goldenHour folds into Gold.
     check(resolveTokenBadges({ goldenHour: true, chain }).contract === "gold", `[${chain}] legacy goldenHour → gold`);
@@ -90,11 +96,12 @@ console.log("\n── 1. resolveTokenBadges — every combination that matters �
     check(resolveTokenBadges({ chain }).chain === chain, `[${chain}] chain passes through`);
   }
   // Exhaustive: every 2^3 of the destination flags × legacy flag resolves to
-  // the rule, with no exception.
+  // the rule, with no exception — and the all-false corner resolves to null,
+  // not to a default (2026-10-11).
   let combos = 0;
   for (const cashback of [false, true]) for (const gold of [false, true]) for (const bigRed of [false, true]) for (const goldenHour of [false, true]) {
     const input: TokenBadgeInput = { cashback, gold, bigRed, goldenHour, chain: "solana" };
-    const expect = bigRed ? "bigRed" : gold || goldenHour ? "gold" : "cashback";
+    const expect = bigRed ? "bigRed" : gold || goldenHour ? "gold" : cashback ? "cashback" : null;
     if (resolveTokenBadges(input).contract !== expect) {
       check(false, `combination ${JSON.stringify(input)} → ${resolveTokenBadges(input).contract}, expected ${expect}`);
     }
@@ -245,11 +252,23 @@ console.log("\n── 4. Every badge surface reads the one resolver module ─�
     check(!LADDER.test(src), `${s.file} has no private goldenHour-first ladder`);
     check(!/\bAlarmClock\b/.test(src), `${s.file} no longer draws the Golden Hour clock`);
   }
-  // The dashboard chips: one destination chip from the resolver, never
-  // "No add-ons" (every launch has a destination).
+  // The dashboard chips: one destination chip from the resolver, and an
+  // HONEST plain state for an all-false row. Flipped deliberately 2026-10-11:
+  // this used to pin the absence of any empty state ("a plain launch is a
+  // Cashback launch"), which is the reading the resolver pass retired — a
+  // plain launch pays its creator and promises nothing, so the chip must say
+  // "Plain", gated on the resolver's null, and never fall through to a kind.
+  // "No add-ons" stays forbidden for a different reason: the add-ons (Degen,
+  // Whitelist, Agent, Stock pair) are orthogonal to the destination, so a
+  // plain launch may well have some.
   const dash = stripComments(read("src/components/dashboard/DashboardPanels.tsx"));
-  check(!/No add-ons/.test(dash), "the dashboard chips have no \"No add-ons\" state — a plain launch is a Cashback launch");
+  check(!/No add-ons/.test(dash), "the dashboard chips have no \"No add-ons\" state — the add-ons are orthogonal to the (possibly absent) destination");
   check(/CONTRACT_GLYPHS\[badges\.contract\]\.label/.test(dash), "and the destination chip's label is the resolver's");
+  check(
+    /badges\.contract\s*\?\s*CONTRACT_GLYPHS\[badges\.contract\]\.label\s*:\s*"Plain"/.test(dash),
+    "and an all-false row renders the honest \"Plain\" chip — gated on the resolver's null, never a Cashback fallthrough"
+  );
+  check(!/\bairdrop\b/i.test(dash), "and the dashboard chips never say \"airdrop\"");
 }
 
 /* ── 5. Static: the chain pill on the five surfaces ────────────────────── */

@@ -58,8 +58,12 @@ The creator's leg (0.5 Solana / 0.7 Robinhood) has exactly ONE destination per
 launch, chosen at creation and locked for the life of the token (**D1,
 one-of**): **Cashback** (default — to the trader who paid it) · **Gold** (to
 holders) · **Big Red** (to the vault). Sigma's leg and the LP leg are never
-moved by any of the three (founder, 2026-10-11). Marketing Allocation is
-orthogonal to that choice (Solana only).
+moved by any of the three (founder, 2026-10-11). Marketing Allocation
+(Solana only) combines with **Big Red only**: Cashback and Gold are each
+created by their own instruction (`create_launch_cashback`,
+`create_launch_gold`) and `create_launch_marketing` carries neither, so the
+form disables the Marketing card under Cashback or Gold and the pipeline
+refuses the pair before a mint is consumed.
 Bagwork is a separate contract on a separate branch.
 
 ### 1.1 Cashback — the creator's leg, back to the trader
@@ -86,13 +90,62 @@ claim — and `_rebateCashbackLeg()` moving that credit to the trader right
 after the byte-pinned `_routeFee` (`totalClaimable` unchanged),
 `setTreasury` refusing the slot, `CashbackSet` / `CashbackAccrued`.
 `test/evm/SigmaCashback.t.sol`
-(28, two of them fuzz). **Solana (deployed, append-only): not
-yet built** — feasible as appends (new instruction + sibling `CashbackConfig`
-PDA + buy/sell body edits reading it from remaining accounts; no `Market`
-field, no wire change; the creator leg is already pushed per trade, so the
-redirect is a destination change on the existing push — the Gold-hour waiver
-precedent); pair-asset markets: mirror or refuse like Gold — the founder's
-call.
+(28, two of them fuzz). **Solana launchpad (deployed, append-only): built
+2026-10-11 as appends** — `create_launch_cashback` (the `create_launch` prefix
+verbatim plus `cashback_config`), the sibling `CashbackConfig` ["cashback",
+mint] whose existence is the kind, `find_cashback_config` reading it from the
+REMAINING accounts of `buy` / `sell` / `buy_v2` / `sell_v2` (no named slot
+moved, no `Market` field), the push shape of the Gold-hour waiver — on a buy
+the leg is never charged, on a sell it rides out with the proceeds, in SOL and
+in the pair asset alike — the partner's 10 taken first (§1.6), `configure_big_red`
+refusing the kind through the same probe (`CashbackMarket` 6062), errors
+6062–6065 and events `CashbackLaunched` / `CashbackAccrued` at the tails.
+`verify-deployed-idl-parity` §B green (every pre-existing definition
+wire-identical, `+1 appended (CashbackConfig)`), §C red by design until the
+founder redeploys (`sigma_launchpad.so` 1,188,232 → 1,262,344 B, 88 KB of
+programdata headroom). `tests/cashback.ts` (localnet). Omission of the
+CONFIG is the omitter's own loss: a trade sent without it pays the creator as
+a plain market would — pinned by a spec. **The referral state must be PROVED
+on a Cashback trade** (review, 2026-10-11): the referral's own omission
+contract — "leave the partner out and the slice folds to the creator, so the
+caller gains nothing" (§1.6) — inverts on a Cashback market, where the
+creator's remainder is the trader's; a trader who left the partner's accounts
+out would pocket the partner's 10. So when the kind is Cashback the canonical
+`["referral", mint]` address must ride in the remaining accounts, empty or
+not: empty proves "no partner" and the whole leg is the trader's; initialised
+means the partner's destination is demanded as on any referred trade
+(`ReferralWalletMismatch` if half-presented). Absent, the trade is refused —
+`CashbackReferralProofMissing` (launchpad 6065, DEX 6027; on the DEX an
+initialised referral must also have resolved `Payable`, so a half-presented
+partner is refused rather than folded). `configure_big_red` appends the
+config alone: it pays nobody and proves nothing. The clients
+(`cashbackKeys(mint, referralPresented)`) send the proof exactly when no
+partner pair is already on the wire; `useSigmaDex.swap` now reads the team
+wallet and presents it (it never had, so a partner went unpaid on every app
+AMM swap — fixed in the same pass). The creator's destination (Gold vault /
+Big Red vault / creator) is resolved only in the non-Cashback arm, so an
+enabled-by-omission Big Red flag can neither redirect the leg nor demand a
+vault an honest Cashback trade never passes. Known edge, consistent with the
+curve's own §1.6 behaviour: a recorded partner wallet that is not
+system-owned refuses Cashback swaps on the DEX as it already refuses every
+trade on the curve. **sigma_dex (post-graduation swaps):
+appended the same day** — `swap` reads the same PDA by offset from its
+remaining accounts (`read_cashback_config` / `find_cashback_config`, the
+`LaunchReferral` template, `LAUNCHPAD_CASHBACK_SEED`, 41-byte layout, errors
+6026 `CashbackConfigMismatch` / 6027 `CashbackReferralProofMissing`, event
+`CashbackAccrued`), pays `fees.creator`
+back to the trader on both directions — not charged on a buy, paid out with
+the proceeds on a sell — on SOL and quote pools alike, house and LP a plain
+pool's; `SwapEvent.creator_fee` reads 0. §B green (`+1 appended
+(CashbackAccrued)`, 6026 after the baseline), §C red by design until the
+founder redeploys both programs. `tests/cashback.ts` carries the AMM specs
+(15 in all). `fees.ts` shows the redirect on every platform tier. **Client
+(2026-10-11):** `launchPipeline` sends `create_launch_cashback` for the Cashback
+kind (`useSigma.createCashbackLaunch`, builder + `verify-client-ordinals` case),
+`useSigma.buy` / `sell` and `useSigmaDex.swap` append the config PDA when it
+exists (`readCashbackConfig` / `cashbackKeys`), `configureBigRed` appends it on
+enable and refuses before signing (`CASHBACK_MARKET`), `describeTxError` carries
+6062–6064; the Robinhood path calls `createCashbackLaunch`.
 
 Product consequences: the create card stays selectable and the radio's
 default (D1); a token whose kind is Cashback shows the Cashback glyph; the
@@ -101,8 +154,11 @@ Robinhood create path calls `createCashbackLaunch`, not `createLaunch` (wired
 a Cashback launch (`fees.ts`). **A row with `cashback=false, gold=false,
 bigRedButton=false` is PLAIN, not Cashback** — a plain launch pays no rebate,
 so displaying it as Cashback would promise one (rule 5); the badge resolver
-and both write routes (`cashbackOn = destinations === 0 ? true : …`) still
-encode the old none→Cashback reading and are a pending client pass.
+and both write routes (`cashbackOn = destinations === 0 ? true : …`) encoded
+the old none→Cashback reading — **done 2026-10-11:** the resolver returns
+`contract: null` for an all-false row (no glyph on any surface, a "Plain" chip
+on the dashboard) and both routes persist `cashback = body.cashback`, none
+stays none (`verify-badges` §1/§4, `verify-fee-invariants` §4c pin it).
 
 ### 1.2 Gold — the merged Holders + Golden Hour contract (both chains)
 - **All creator fees reflect back to holders, constantly, forever.** The
@@ -146,6 +202,18 @@ encode the old none→Cashback reading and are a pending client pass.
   holders" (total reflected so far, your claimable, Claim), dashboard Gold panel
   for the creator (total reflected, holders enrolled, the hour window with a
   REAL Save), and the Gold glyph on every card. Copy never says "on top".
+
+**Second look, 2026-10-11** ([docs/gold-second-look-2026-10-11.md](gold-second-look-2026-10-11.md)):
+the founder restated Gold as two mechanics — holder rewards (the fee accrues to a
+shared pool, pro-rata by position, several times an hour, $20 minimum, visible and
+verifiable) and a separate daily fee-free hour. The read found "several times an
+hour" and "$20 minimum" have NO counterpart in code on either chain; fifteen
+decisions are listed there. Two were delegated and are decided (§6 of that doc):
+**G1 — the minimum is a PAYOUT threshold**, a compiled native constant per chain
+(`MIN_PAYOUT_LAMPORTS` / `MIN_PAYOUT_WEI`, `BelowMinimumPayout` appended), no
+oracle, no eligibility cut; **G2 — cadence is PULL with a keeper that syncs**
+(`sync` / `pull()` on a cron, several times an hour; no distributor key, no new
+instruction). Neither is built yet; the other thirteen await the founder.
 
 ### 1.3 Big Red — the buyback contract (both chains)
 Solana contract is green (120 localnet passing, 53 specs incl. 12 firing + 6
@@ -359,7 +427,7 @@ The shipped predicate, the id gate and the measured sites are listed in §10c.
 
 | Contract | Solana | Robinhood EVM | Ethereum mainnet |
 |---|---|---|---|
-| Cashback | NOT YET BUILT — feasible as launchpad appends (creator leg → trader; §1.1) | `SigmaBondingCurve` `isCashback` + `createCashbackLaunch` and `SigmaPool` `setCashback` (built 2026-10-11, uncommitted) | contract is chain-agnostic; **not deployed** |
+| Cashback | launchpad + DEX appends built 2026-10-11 (`create_launch_cashback`, `CashbackConfig`, remaining-accounts probe on all four curve paths and on `swap`; §B green on both, §C awaits the founder's redeploy) | `SigmaBondingCurve` `isCashback` + `createCashbackLaunch` and `SigmaPool` `setCashback` (built 2026-10-11) | contract is chain-agnostic; **not deployed** |
 | Gold | NEW `sigma-gold` hook + launchpad/DEX appends | NEW `SigmaGoldToken` + factory + curve/pool appends | contract is chain-agnostic; **not deployed** |
 | Big Red | deployed; client + cron wired here | contract exists; tests + client here; deploy is the founder's | contract is chain-agnostic; **not deployed** |
 | Marketing Allocation | built (uncommitted) | deferred by design | deferred by design |
@@ -560,10 +628,11 @@ agent: boolean, stockPair: boolean, chain: "solana" | "robinhood" }` from a
 marketingAllocation (MarketingCampaign relation present), tokenizedAgent,
 quoteAssetKey, chain`). Rule: `contract` = `bigRed` if `bigRedButton`, else
 `gold` if `gold || goldenHour`, else `cashback` (the plain default, D1).
-**⚠️ Superseded 2026-10-11 (§1.1): the `else cashback` fallback must become
-`cashback` only when the row's kind IS Cashback, and an all-false row PLAIN —
-a plain launch pays its creator and rebates nothing. Pending the client pass;
-the resolver still carries the old rule.** The
+**Superseded 2026-10-11 (§1.1), and done the same day: the rule is now
+`cashback` only when the row's kind IS Cashback, else `null` — an all-false
+row is PLAIN (`TokenBadges.contract: TokenContractBadge | null`) and no
+surface draws a contract glyph for it — a plain launch pays its creator and
+rebates nothing.** The
 glyph set: Cashback `HandCoins` green, Gold (gold-toned, replaces the Golden
 Hour clock), Big Red `Target` rose, Marketing `Megaphone` blue, Agent `Bot`,
 Stock-pair: ONE generic stock badge (not 190 symbols) — a small "STOCK" chip
@@ -730,11 +799,14 @@ all fixed across two runs), then the referral pass (§10b).
   `serializeForCard` takes a row with an optional `marketingCampaign` relation
   and carries raw flags (`features {cashback, gold, bigRed, goldenHour,
   tokenizedAgent, marketing}`, `quoteAssetKey`, `bigRedBuybackBps`,
-  `goldHourUtc`); the none→Cashback default lives only in the resolver
-  (**superseded 2026-10-11, §1.1/§6.1: none must read as PLAIN — pending**).
+  `goldHourUtc`); the none→Cashback default lived only in the resolver
+  (**superseded 2026-10-11, §1.1/§6.1, done the same day: none reads as PLAIN,
+  `contract: null`**).
   The metadata route refuses more than one destination (`MULTIPLE_DESTINATIONS`),
-  persists `cashback=true` when none is set (**superseded: none must persist
-  none, and the flag must mirror the instruction actually sent — pending**),
+  persisted `cashback=true` when none was set (**superseded, done 2026-10-11:
+  none persists none on both write routes; reading the flag off the EVM
+  receipt rather than the body remains a verification the record route does
+  not yet perform**),
   refuses Gold with a marketing
   allocation (`GOLD_WITH_MARKETING`), requires `goldHourUtc` 0–23 with Gold,
   validates `bigRedBuybackBps` 2000–8000 step 100 (null when absent — never a
@@ -755,7 +827,8 @@ all fixed across two runs), then the referral pass (§10b).
   (STOCK / USDC); Marketing and Agent glyphs show on the terminal row, token
   page, DEX popover and dashboard chips. Every `unit(mint, …)` feature roll is
   deleted; `terminalEntryFromLaunch` reads flags structurally (default false =
-  Cashback — **superseded 2026-10-11: default false = plain, pending**); the
+  Cashback — **superseded 2026-10-11, done the same day: default false = plain,
+  no contract glyph**); the
   DEX screener joins `/api/market-tokens` rows to Sigma launches
   by mint through a second cheap read of `/api/launchpad/live` and its contract
   union is the resolver's. All FEATURE_INFO copy is single-sourced from

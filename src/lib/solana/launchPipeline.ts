@@ -89,9 +89,10 @@ export interface LaunchPipelineInput {
   degenMode: boolean;
   /** Creator feature toggles from the Create New Coin cue cards.
    *  Persisted on the metadata row. `cashback` / `gold` / `bigRedButton` are
-   *  the D1 destination radio — exactly one is true — and two of them change
-   *  the on-chain create: `gold` → `create_launch_gold`; `bigRedButton` → a
-   *  `configure_big_red` second transaction after the launch confirms. */
+   *  the D1 destination radio — exactly one is true — and each changes the
+   *  on-chain create: `cashback` → `create_launch_cashback` (2026-10-11);
+   *  `gold` → `create_launch_gold`; `bigRedButton` → a `configure_big_red`
+   *  second transaction after the launch confirms. */
   features: LaunchFeatureFlags;
   /** Gold's fee-free hour, UTC 0–23. Required when `features.gold`; sent on
    *  chain in create_launch_gold and persisted as `goldHourUtc`. */
@@ -150,10 +151,12 @@ export interface AgentPersonaConfig {
 
 export interface LaunchFeatureFlags {
   tokenizedAgent: boolean;
-  /** The Cashback kind (spec §1.1): the creator's leg redirected to the
-   *  trader who paid it, locked at creation. Live on Robinhood; on Solana the
-   *  launchpad instruction is a PENDING append — today this flag records the
-   *  pick while the chain still pays the creator. */
+  /** The Cashback kind (spec §1.1): the creator's leg paid back to the
+   *  trader who paid it, locked at creation. Live on Robinhood and, since
+   *  2026-10-11, on the Solana curve: the on-chain create is
+   *  `create_launch_cashback`, which inits the ["cashback", mint] config whose
+   *  existence IS the kind. This flag must mirror the instruction sent — the
+   *  metadata row records what the chain did, not a wish. */
   cashback: boolean;
   /** Creator leg reflected to enrolled holders, one fee-free hour a day
    *  (spec §1.2). Solana: a Token-2022 mint with the sigma-gold hook. */
@@ -301,6 +304,52 @@ export async function runFairLaunchPipeline(
         step: "claiming-mint",
         code: "GOLD_HOUR_INVALID",
         message: "Pick the hour of the day (UTC 0–23) when Gold charges no creator fee.",
+      });
+    }
+  }
+
+  // ── Cashback: refuse what the chain would refuse, before a mint is consumed ──
+  // (spec §1.1, 2026-10-11.) `create_launch_cashback` inits a plain legacy SPL
+  // mint and the ["cashback", mint] config beside the market; the kind is a
+  // DESTINATION for the creator leg, so it is one-of with Gold and Big Red
+  // (D1 — the metadata route refuses MULTIPLE_DESTINATIONS too, but after the
+  // coin is on chain, the wrong side of the wallet prompt; and the program
+  // would refuse the Big Red second transaction as CashbackMarket, leaving a
+  // live coin with a destination it did not get). A marketing allocation needs
+  // the hooked `create_launch_marketing` wire, which has no Cashback twin, so
+  // the pair is refused exactly as Gold + Marketing is. And a fixed-raise
+  // presale charges no trade fee, so there is no creator leg to pay back: the
+  // program refuses it (CashbackPresaleFixedUnsupported, 6063), and so does
+  // this module — with a sentence rather than a failed signature. The hook
+  // refuses it again (CASHBACK_FIXED_RAISE) for any caller that is not this
+  // pipeline.
+  const isCashback = input.features.cashback;
+  if (isCashback) {
+    if (isGold || input.features.bigRedButton) {
+      throw new PipelineError({
+        step: "claiming-mint",
+        code: "MULTIPLE_DESTINATIONS",
+        message:
+          "The creator fee goes to exactly one place. Cashback, Gold and Big Red are one-of — " +
+          "pick one destination.",
+      });
+    }
+    if (marketingBps > 0) {
+      throw new PipelineError({
+        step: "claiming-mint",
+        code: "CASHBACK_WITH_MARKETING",
+        message:
+          "Cashback and Marketing Allocation can't share a launch on Solana yet — a marketing " +
+          "launch needs the hooked create, which has no Cashback form. Turn one of them off.",
+      });
+    }
+    if (input.kind === "PUMP_MAX" && !input.whitelist?.handles?.length) {
+      throw new PipelineError({
+        step: "claiming-mint",
+        code: "CASHBACK_FIXED_RAISE",
+        message:
+          "A Cashback launch pays the creator's trade fee back to traders, and a fixed-raise " +
+          "presale charges no trade fee. Use Cashback with a Fair Launch or a whitelist presale.",
       });
     }
   }
@@ -519,6 +568,22 @@ export async function runFairLaunchPipeline(
         delaySeconds,
         firstBuySol: input.kind === "FAIR_LAUNCH" ? input.firstBuySol : 0,
         marketingBps,
+      });
+    } else if (isCashback) {
+      // ── THE CASHBACK PATH (spec §1.1, 2026-10-11) ──
+      // create_launch_cashback: the plain create_launch wire — the mint
+      // keypair from the grinded pool signs the `init`, legacy token program
+      // — plus the ["cashback", mint] config whose existence locks the kind.
+      // Kind, root and timer map exactly as the plain path below; the first
+      // buy is ATOMIC like createFairLaunch's (a plain mint fits the packet)
+      // and carries the config, so the creator's own buy is paid back too.
+      // Not gold, not marketing: both were refused up front, and the
+      // metadata write below sends `features.cashback` as the chain did it.
+      result = await sigma.createCashbackLaunch(mintKeypair, {
+        kind: input.kind,
+        whitelistRoot: input.kind === "PUMP_MAX" ? whitelistRoot : null,
+        delaySeconds,
+        firstBuySol: input.kind === "FAIR_LAUNCH" ? input.firstBuySol : 0,
       });
     } else if (input.kind === "FAIR_LAUNCH") {
       result = await sigma.createFairLaunch(

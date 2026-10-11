@@ -34,13 +34,16 @@ import {
 import { SIGMA_PROGRAM_ID, isSigmaConfigured } from "./programs";
 import type { ProgramError } from "./txErrorLogs";
 
-/** sigma-launchpad — the Big Red rows only (programs/sigma-launchpad/src/
- *  errors.rs, 6022–6031 and 6037 in declaration order; the IDL agrees). The
- *  launchpad is DEPLOYED, so these numbers are fixed: appends only. Listed
- *  because the dashboard's Fire / Top up / Reclaim are the first app surface
- *  to send these instructions, and "custom error 6026" is not a sentence a
- *  creator can act on. The trade-path codes stay generic on purpose — the
- *  panels that send buys and sells already pre-empt them before a signature. */
+/** sigma-launchpad — the Big Red rows and the Cashback rows (programs/
+ *  sigma-launchpad/src/errors.rs, 6022–6031, 6037 and 6062–6065 in
+ *  declaration order; the IDL agrees). The launchpad is DEPLOYED, so these
+ *  numbers are fixed: appends only. Listed because the dashboard's Fire /
+ *  Top up / Reclaim are the first app surface to send these instructions, and
+ *  "custom error 6026" is not a sentence a creator can act on. The Cashback
+ *  three (2026-10-11) are the kind's own refusals: Big Red on a Cashback
+ *  market, a fixed raise as Cashback, and a forged config. The trade-path
+ *  codes stay generic on purpose — the panels that send buys and sells
+ *  already pre-empt them before a signature. */
 const LAUNCHPAD_BIG_RED: Record<number, [name: string, sentence: string]> = {
   // 6002 Unauthorized is deliberately absent: the launchpad raises it from
   // several instructions, so a Big Red sentence there would describe the
@@ -68,6 +71,31 @@ const LAUNCHPAD_BIG_RED: Record<number, [name: string, sentence: string]> = {
   6037: [
     "BigRedSolOnly",
     "This market is paired to a quote asset whose pool is not SOL-denominated, so Big Red cannot fire against it from here.",
+  ],
+  // Cashback (spec §1.1, 2026-10-11) — the kind's own refusals. 6062 is the
+  // configure_big_red probe over the ["cashback", mint] config the client
+  // appends on enable; useSigma.configureBigRed pre-empts it as
+  // CASHBACK_MARKET, so this row is the fallback for a caller that did not.
+  6062: [
+    "CashbackMarket",
+    "This is a Cashback launch — its creator fee is paid back to the trader who paid it on every trade, for the life of the launch, " +
+      "so Big Red has nothing to redirect. The destination was chosen at creation.",
+  ],
+  6063: [
+    "CashbackPresaleFixedUnsupported",
+    "A fixed-raise presale cannot be a Cashback launch: it charges no trade fee, so there is no creator fee to pay back. " +
+      "Use Cashback with a Fair Launch or a whitelist presale.",
+  ],
+  6064: [
+    "CashbackConfigMismatch",
+    "The Cashback config passed with this transaction is not this market's. Retry — the client derives the real one; nothing moved.",
+  ],
+  // The referral PROOF (review, 2026-10-11): a Cashback trade must show the
+  // launch's ["referral", mint] state, because the creator's remainder is the
+  // trader's and an omitted partner would have been the trader's gain.
+  6065: [
+    "CashbackReferralProofMissing",
+    "This Cashback trade did not present the launch's referral state. Retry — the client sends it; nothing moved.",
   ],
 };
 
@@ -177,6 +205,12 @@ const SELF_DESCRIBING = new Set([
   // configureBigRed(enabled) on a Gold launch — the client's mirror of the
   // program's GoldMarket refusal (D1), written for the creator before the prompt.
   "GOLD_MARKET",
+  // configureBigRed(enabled) on a Cashback launch — the mirror of the program's
+  // CashbackMarket refusal (6062, D1), beside the Gold one (2026-10-11).
+  "CASHBACK_MARKET",
+  // createCashbackLaunch on a fixed-raise presale — the mirror of
+  // CashbackPresaleFixedUnsupported (6063), refused before the prompt.
+  "CASHBACK_FIXED_RAISE",
 ]);
 
 /**

@@ -27,7 +27,8 @@
 //   • Name length 2..32, tagline ≥4, description ≤400.
 //   • Optional URL validation for socials (must parse as URL).
 //   • ONE creator-fee destination (docs/TOKEN_CONTRACTS_SPEC.md §1, D1):
-//     at most one of cashback / gold / bigRedButton, none → cashback;
+//     at most one of cashback / gold / bigRedButton, none → none (a plain
+//     launch; the row stores exactly what the creator picked);
 //     gold needs goldHourUtc 0..23 and is refused beside a marketing
 //     allocation (D2a); bigRedBuybackBps 2000..8000 step 100;
 //     quoteAssetKey must be a Solana row of the quote-asset registry.
@@ -124,8 +125,8 @@ interface MetadataPostBody {
   tokenizedAgent?: boolean;
   /** ── The creator-fee DESTINATION, one of three (spec §1, D1) ──
    *  `cashback` (the creator's leg redirected to the trader who paid it — a
-   *  binary fork locked at creation; live on Robinhood via
-   *  createCashbackLaunch, the Solana launchpad append pending), `gold`
+   *  binary fork locked at creation; createCashbackLaunch on Robinhood,
+   *  create_launch_cashback on Solana), `gold`
    *  (reflections to holders + the daily hour), `bigRedButton` (the
    *  fee-funded buyback). At most ONE may be true; none true persists
    *  cashback — ⚠️ superseded 2026-10-11 (spec §1.1): none must persist none,
@@ -509,12 +510,15 @@ export async function POST(req: Request) {
   // one. Since 2026-10-11 (docs/TOKEN_CONTRACTS_SPEC.md §1.1) a program does:
   // Cashback is a binary fork locked at creation that redirects the creator's
   // leg to the trader who paid it — SigmaBondingCurve `isCashback` /
-  // createCashbackLaunch and SigmaPool `setCashback` on Robinhood; the Solana
-  // launchpad append is pending, so on Solana the flag records the pick while
-  // the chain still pays the creator. ⚠️ `cashbackOn` below still defaults ON
-  // when no destination is named — superseded: none must persist none, and
-  // the EVM value should be read from the receipt (CashbackLaunched /
-  // isCashback(token)) rather than the body. Pending client pass.
+  // createCashbackLaunch and SigmaPool `setCashback` on Robinhood, the
+  // launchpad's create_launch_cashback and the DEX's swap on Solana — both
+  // chains pay it. `cashbackOn` below is the body's flag
+  // and nothing else (resolver pass, 2026-10-11): a body that names no
+  // destination persists none, because a row stored as Cashback promises the
+  // trader a rebate, and a plain launch pays its creator instead. The create
+  // form always sends exactly one (its radio defaults to Cashback), so the
+  // only bodies this changes are the ones that never picked — which are the
+  // ones that must not be upgraded on their behalf.
   //
   // What IS refused is more than one destination: the creator leg (0.5% on
   // Solana) goes to exactly one place, and two true flags would have two
@@ -534,10 +538,13 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
-  // None chosen → the plain default. Persisted as `true` rather than left
-  // false so a row written after this pass states its destination outright;
-  // only PRE-pass rows rely on the resolver's "all false → Cashback" reading.
-  const cashbackOn = destinations === 0 ? true : !!body.cashback;
+  // None chosen → none persisted. This used to force `true` here so a row
+  // "stated its destination outright" — which made every destination-less
+  // body a Cashback launch on the row while the chain paid the creator. The
+  // resolver now reads all-false as PLAIN (no contract glyph; Cashback only
+  // when the row's kind is Cashback), so the column must carry the pick as
+  // made, not a default made for it.
+  const cashbackOn = !!body.cashback;
 
   // ── Gold ⟂ Marketing Allocation on Solana (D2a) ──
   // One transfer hook per mint: Gold needs sigma-gold on the mint, Marketing

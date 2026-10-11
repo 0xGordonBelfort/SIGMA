@@ -118,8 +118,9 @@ export const TERMINAL_FIELD_MAP: TerminalFieldMapping[] = [
   // ── Product features (glowing icon row) ──────────────────────────
   // RAW flags off TokenLaunch — never hashed. The badge resolver
   // (src/lib/launchpad/badges.ts) picks the one contract glyph: bigRed, else
-  // gold || goldenHour → Gold, else Cashback (the plain default).
-  { entryField: "features.cashback", bubble: "Cashback contract glyph (the plain default)", service: "sigma-db", endpoint: "board", responsePath: "features.cashback", transform: "boolean; resolver derives Cashback for an all-false legacy row" },
+  // gold || goldenHour → Gold, else Cashback only when `cashback` is true,
+  // else none (all-false → plain, no contract glyph).
+  { entryField: "features.cashback", bubble: "Cashback contract glyph (only when the row's kind is Cashback)", service: "sigma-db", endpoint: "board", responsePath: "features.cashback", transform: "boolean; an all-false legacy row is plain — the resolver reports no contract, never Cashback" },
   { entryField: "features.gold", bubble: "Gold contract glyph (reflections + daily hour)", service: "sigma-db", endpoint: "board", responsePath: "features.gold", transform: "boolean" },
   { entryField: "features.bigRed", bubble: "Big Red contract glyph", service: "sigma-db", endpoint: "board", responsePath: "features.bigRed", transform: "boolean" },
   { entryField: "features.goldenHour", bubble: "LEGACY standalone Golden Hour — folded into the Gold glyph", service: "sigma-db", endpoint: "board", responsePath: "features.goldenHour", transform: "boolean; resolver reads it as gold" },

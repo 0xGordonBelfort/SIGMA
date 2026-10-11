@@ -202,7 +202,8 @@ export const TV2_DEMO_TOKEN: Tv2TokenData = {
     presaleEndsAt: null,
   chain: "solana",
     // Design-preview fixture: no destination, pair or split was ever chosen,
-    // so all false (Cashback, the plain default per spec §1.1) and honest nulls.
+    // so all false (PLAIN — no contract glyph, spec §1.1; Cashback only when
+    // the row's kind is Cashback) and honest nulls.
     features: { cashback: false, gold: false, bigRed: false, goldenHour: false, tokenizedAgent: false, marketing: false },
     quoteAssetKey: null,
     bigRedBuybackBps: null,

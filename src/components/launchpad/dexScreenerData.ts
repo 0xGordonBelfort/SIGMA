@@ -142,7 +142,8 @@ function launchChainFor(
  * market-tokens route is "NEVER TokenLaunch", so these come from a second,
  * cheap lookup (useDexRows reads /api/launchpad/live) and are joined client
  * side. Flags are optional: a payload that predates a flag reads it as false,
- * which the resolver turns into the plain Cashback destination.
+ * and all-false is PLAIN — the resolver reports `contract: null`, no glyph;
+ * Cashback only when the row's kind is Cashback.
  */
 export type SigmaLaunchFacts = {
   mint: string;
@@ -161,7 +162,10 @@ export type SigmaLaunchFacts = {
 
 /** The row's badge set from its launch facts. External pairs (no facts)
  *  carry no Sigma perks — `contract: null`, every flag false — because an
- *  external pair has no creator leg for a destination to route. */
+ *  external pair has no creator leg for a destination to route. A Sigma row
+ *  can be `contract: null` too: a PLAIN launch (all-false → plain) keeps the
+ *  leg with its creator, and the resolver reports Cashback only when the
+ *  row's kind is Cashback. */
 function featuresFor(facts: SigmaLaunchFacts | null, chain: string): DexRow["features"] {
   if (!facts) {
     return { contract: null, marketing: false, agent: false, stockPair: false, pairUsdc: false };
@@ -326,7 +330,9 @@ export interface DexRow {
   /** The badge resolver's answer for this row (docs/TOKEN_CONTRACTS_SPEC.md
    *  §6.1). `contract` is the ONE creator-leg destination — Cashback · Gold ·
    *  Big Red — so the icon grid's contract square keeps its clean fixed
-   *  shape; null ONLY for an external pair, which has no creator leg. The
+   *  shape; null for an external pair (no creator leg) and for a PLAIN Sigma
+   *  launch (all-false → plain, the creator keeps the leg; Cashback only when
+   *  the row's kind is Cashback), both of which draw the placeholder. The
    *  retired "goldenHour" member reads as `gold` through the resolver, and
    *  "agent" left the union because an agent is not where fees go — it is
    *  the `agent` flag beside `marketing` and the STOCK `stockPair`, all

@@ -1866,7 +1866,7 @@ the limiter's own row:
 
 | Contract | Solana | Robinhood EVM | Ethereum mainnet |
 |---|---|---|---|
-| Cashback | not yet built — feasible as launchpad appends (creator leg → trader) | `SigmaBondingCurve` `isCashback` + `SigmaPool` `setCashback` (creator leg → trader; built 2026-10-11) | contract is chain-agnostic; **not deployed** |
+| Cashback | launchpad + DEX appends built 2026-10-11 (creator leg → trader; `create_launch_cashback` + `CashbackConfig`, read by `swap` too) | `SigmaBondingCurve` `isCashback` + `SigmaPool` `setCashback` (creator leg → trader; built 2026-10-11) | contract is chain-agnostic; **not deployed** |
 | Gold | `sigma-gold` hook + appends | `SigmaGoldToken` + factory + appends | contract is chain-agnostic; **not deployed** |
 | Big Red | deployed (devnet) | contract exists; deploy is the founder's | contract is chain-agnostic; **not deployed** |
 | Marketing Allocation | built (uncommitted) | deferred by design | deferred by design |
@@ -2004,10 +2004,11 @@ at `:76` which strips them. So **the word "cashback" in a comment in the limiter
 is enough to fail `verify:all`.** This spec may discuss Cashback; the code may
 not name it. **Superseded 2026-10-11:** Cashback shipped on EVM as the creator
 leg redirected to the trader (TOKEN_CONTRACTS_SPEC §1.1) and §4c now pins the
-set of files that implement it — exactly `SigmaBondingCurve.sol` and
-`SigmaPool.sol`, no Rust yet. A limiter file naming "cashback" would still
-fail, for a sharper reason: it is not on that list, and must not be — the
-limiter redirects nothing.
+set of files that implement it — the two EVM contracts and, since the same
+day, the launchpad's five `.rs` files (`create_launch_cashback` /
+`CashbackConfig`) and the DEX's four (`swap` reads the PDA by offset). A limiter file
+naming "cashback" would still fail, for a sharper reason: it is not on that
+list, and must not be — the limiter redirects nothing.
 
 **Things that SILENTLY SKIP a new program — the worse failure mode:**
 

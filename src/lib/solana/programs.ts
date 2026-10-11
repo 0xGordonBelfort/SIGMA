@@ -363,6 +363,26 @@ export function deriveLaunchReferral(mint: PublicKey): [PublicKey, number] {
   );
 }
 
+/** Derive the CashbackConfig PDA — the Cashback KIND (spec §1.1). Seeds =
+ *  ["cashback", mint] (CASHBACK_SEED in the launchpad's constants.rs).
+ *
+ *  THE ACCOUNT'S EXISTENCE IS THE KIND, the LaunchReferral / QuoteConfig
+ *  shape: `create_launch_cashback` inits it in the same transaction as the
+ *  market and nothing ever writes or closes it. On every trade of such a
+ *  market the creator leg (the whole 50 bps, or the 40 beside a named
+ *  partner's 10) is paid back to the trader who paid it — not charged on a
+ *  buy, paid out with the proceeds on a sell. Sigma's 60 and the LP's 20 are
+ *  untouched. The program reads it off `remaining_accounts`
+ *  (find_cashback_config), so a trade that omits it pays the creator like a
+ *  plain market — the omitter's own loss, which is why the house client
+ *  always appends it (cashbackKeys below). */
+export function deriveCashbackConfig(mint: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("cashback"), mint.toBuffer()],
+    SIGMA_PROGRAM_ID
+  );
+}
+
 /** Derive the prediction-market PDA. The market_id is a freshly
  *  generated 32-byte seed (any keypair pubkey works) so admin can
  *  create multiple markets without colliding. */
@@ -836,6 +856,13 @@ export function buildBuyInstruction(args: {
    *  Omitted/null sends no referral accounts, which is how the creator keeps
    *  their whole leg. */
   referralWallet?: PublicKey | null;
+  /** Is this a Cashback market (spec §1.1)? From `readCashbackConfig` — the
+   *  chain, never a database row. When true the ["cashback", mint] config
+   *  rides as one read-only remaining account and the program pays the
+   *  creator leg back to this buyer (not charged). Omitted/false sends
+   *  nothing, and on a Cashback market that is the BUYER's own loss: the
+   *  program then pays the creator as a plain market would. Default false. */
+  cashback?: boolean;
 }): TransactionInstruction {
   const [config] = deriveSigmaConfig();
   const [market] = deriveSigmaMarket(args.mint);
@@ -879,6 +906,14 @@ export function buildBuyInstruction(args: {
       // quote market is refused with QuoteMarketUseV2 by the probe above), so
       // the destination is the partner's own system-owned address.
       ...launchReferralKeys(args.mint, args.referralWallet),
+      // ── THE CASHBACK KIND, AS A REMAINING ACCOUNT (spec §1.1) ──────────
+      // One read-only entry or none, found by content like the referral
+      // (find_cashback_config). Present → the creator leg is not charged to
+      // this buyer; absent on a Cashback market → the buyer pays the creator
+      // and nobody else is short. Appended AFTER the referral so neither
+      // shifts the other; the referral proof rides along only when no partner
+      // keys were appended above.
+      ...(args.cashback ? cashbackKeys(args.mint, !!args.referralWallet) : []),
     ],
     data: Buffer.from(
       concatBytes(
@@ -909,6 +944,9 @@ export function buildSellInstruction(args: {
   bigRedEnabled?: boolean;
   /** This launch's referral partner (spec §1.6) — see buildBuyInstruction. */
   referralWallet?: PublicKey | null;
+  /** Is this a Cashback market (spec §1.1)? See buildBuyInstruction. On a
+   *  sell the creator leg is paid OUT to the seller with their proceeds. */
+  cashback?: boolean;
 }): TransactionInstruction {
   const [config] = deriveSigmaConfig();
   const [market] = deriveSigmaMarket(args.mint);
@@ -940,6 +978,9 @@ export function buildSellInstruction(args: {
       // The launch referral — see buildBuyInstruction. Same two entries, same
       // lamport destination: `sell` is the SOL path for the same reason.
       ...launchReferralKeys(args.mint, args.referralWallet),
+      // The Cashback kind — see buildBuyInstruction. Same tail, after the
+      // referral; on a sell the leg comes back with the proceeds.
+      ...(args.cashback ? cashbackKeys(args.mint, !!args.referralWallet) : []),
     ],
     data: Buffer.from(
       concatBytes(
@@ -1182,6 +1223,224 @@ export function launchReferralKeys(
   return [META(pda, false), META(destination, true)];
 }
 
+/* ── Cashback — the creator leg paid back to the trader (spec §1.1) ─────────
+ *
+ * A launch KIND, locked at creation (2026-10-11). The creator either keeps
+ * their leg or redirects it to the traders who pay it, decided once:
+ *
+ *   1. `buildCreateLaunchCashbackInstruction` — create_launch_cashback, the
+ *      plain create_launch wire plus ONE account: the ["cashback", mint]
+ *      config the program inits beside the market. A fresh legacy SPL mint
+ *      the program `init`s, so the mint SIGNS exactly as on create_launch.
+ *   2. `readCashbackConfig` — one cached chain read per market: does the
+ *      config exist? (Its existence is the kind.)
+ *   3. `cashbackKeys` — the ONE read-only remaining account buy/sell append.
+ *
+ * PUSH shape on chain, not a claim: on a buy the creator leg is simply not
+ * charged; on a sell it is paid out with the proceeds. The 10-bps referral
+ * slice is still taken first when a partner is named (§1.6: partner 10 +
+ * trader 40; no partner → trader 50). Sigma's 60 and the LP's 20 are a plain
+ * market's to the lamport, total 130.
+ *
+ * ⚠️ REMAINING ACCOUNT, NOT A NAMED SLOT — the launch referral's reason, one
+ * section up: every trading instruction's account list is wire. The program
+ * finds the config BY CONTENT (owner + discriminator + stored mint +
+ * re-derived address, find_cashback_config), so order among the remaining
+ * accounts is irrelevant and it goes last, after the referral pair.
+ *
+ * ⚠️ OMISSION HARMS ONLY THE OMITTER. A Cashback trade sent without the
+ * config pays the creator the leg as a plain market would — nothing fails,
+ * nobody else is short, and the trader simply forwent their own rebate. That
+ * is why the house client reads the kind on every trade and appends it, and
+ * why configure_big_red appends it too: the program refuses Big Red on a
+ * Cashback market (CashbackMarket, D1) only when it can SEE the config.
+ */
+
+// Discriminators COMPUTED by the house helpers, never pasted: the gate still
+// compares the instruction's eight bytes against the IDL (verify-client-
+// ordinals §2c), so a renamed instruction fails there rather than on chain.
+const IX_CREATE_LAUNCH_CASHBACK_DISCRIMINATOR = instructionDiscriminator("create_launch_cashback");
+/** `account:CashbackConfig` — equal to the IDL's accounts[] entry
+ *  ([114, 202, 118, 114, 155, 61, 164, 154]); the decoder compares against it
+ *  so a foreign account cannot be read as the kind. */
+const CASHBACK_CONFIG_ACCOUNT_DISCRIMINATOR = accountDiscriminator("CashbackConfig");
+
+/** CashbackConfig's exact size: 8 discriminator + 32 mint + 1 bump. */
+export const CASHBACK_CONFIG_ACCOUNT_SIZE = 41;
+
+/** Named accounts of create_launch_cashback, in IDL order. */
+export const CREATE_LAUNCH_CASHBACK_ACCOUNT_COUNT = 11;
+
+/** sigma_launchpad::create_launch_cashback(mode: LaunchMode, whitelist_root:
+ *  [u8;32], delay_seconds: u32) — create_launch's 45 data bytes exactly
+ *  (8 + 1 + 32 + 4), one more account: the ["cashback", mint] config.
+ *
+ *  `mint` and `creator` are both SIGNERS, as on create_launch: the program
+ *  `init`s a plain SPL mint, so the transaction is partial-signed with the
+ *  fresh mint Keypair before the wallet signs. The token program is pinned
+ *  to legacy SPL — a Cashback mint carries no hook (a hooked mint cannot
+ *  reach this path at all; `init` mints it), and the kind is a PDA fact, so
+ *  there is no Token-2022 argument for it here.
+ *
+ *  PresaleFixed is refused on chain (CashbackPresaleFixedUnsupported, 6063):
+ *  a fixed raise charges no trade fee, so there is no creator leg to pay back.
+ *  Refused HERE as well, before a signature. */
+export function buildCreateLaunchCashbackInstruction(args: {
+  mint: PublicKey;
+  creator: PublicKey;
+  /** LAUNCH_MODE_* byte. LAUNCH_MODE_PRESALE_FIXED is refused. */
+  mode: number;
+  /** 32 raw bytes; ZERO_WHITELIST_ROOT for non-whitelist launches. */
+  whitelistRoot: Uint8Array;
+  /** Launch timer in seconds, 0..MAX_LAUNCH_DELAY_SECONDS — required for the
+   *  same reason as on buildCreateLaunchInstruction. */
+  delaySeconds: number;
+}): TransactionInstruction {
+  if (args.whitelistRoot.length !== 32) {
+    throw new Error(
+      `whitelist_root must be 32 bytes, got ${args.whitelistRoot.length}`
+    );
+  }
+  if (
+    !Number.isInteger(args.delaySeconds) ||
+    args.delaySeconds < 0 ||
+    args.delaySeconds > MAX_LAUNCH_DELAY_SECONDS
+  ) {
+    throw new Error(
+      `delaySeconds must be an integer in 0..${MAX_LAUNCH_DELAY_SECONDS}, got ${args.delaySeconds}`
+    );
+  }
+  // The program's CashbackPresaleFixedUnsupported (6063), refused before a
+  // signature: a fixed raise charges no trade fee, so there is no creator leg
+  // to pay back.
+  if (args.mode === LAUNCH_MODE_PRESALE_FIXED) {
+    throw new Error(
+      "a fixed-raise presale cannot be a Cashback launch: it charges no trade fee, so there is no creator leg to pay back"
+    );
+  }
+  const [config] = deriveSigmaConfig();
+  const [market] = deriveSigmaMarket(args.mint);
+  const [vaultToken] = deriveSigmaVault(args.mint);
+  const [vault] = deriveSigmaVaultAuthority(args.mint);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      // 0-6: the create_launch prefix, verbatim — the mint SIGNS (init).
+      { pubkey: config, isSigner: false, isWritable: true },
+      { pubkey: market, isSigner: false, isWritable: true },
+      { pubkey: args.mint, isSigner: true, isWritable: true },
+      { pubkey: vaultToken, isSigner: false, isWritable: true },
+      { pubkey: vault, isSigner: false, isWritable: false },
+      { pubkey: args.creator, isSigner: true, isWritable: true },
+      { pubkey: deriveBigRedState(args.mint)[0], isSigner: false, isWritable: true },
+      // 7: the kind — ["cashback", mint], created here (rent from `creator`)
+      // and never written again.
+      { pubkey: deriveCashbackConfig(args.mint)[0], isSigner: false, isWritable: true },
+      // 8-10: legacy SPL, pinned (see the docblock).
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: SYSVAR_RENT_PUBKEY, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from(
+      concatBytes(
+        IX_CREATE_LAUNCH_CASHBACK_DISCRIMINATOR,
+        encodeU8(args.mode),
+        args.whitelistRoot,
+        encodeU32(args.delaySeconds)
+      )
+    ),
+  });
+}
+
+/** A decoded CashbackConfig. `mint` is redundant with the seed and kept
+ *  because the program re-checks it against `market.mint` on the trade path
+ *  — so this decoder checks it too rather than trusting the address. */
+export interface CashbackConfigSnapshot {
+  mint: PublicKey;
+  bump: number;
+}
+
+/** Decode a CashbackConfig account, or null when the bytes are not one
+ *  (wrong length, wrong discriminator). Null is never "not Cashback" — that
+ *  is the ABSENCE of the account; see readCashbackConfig. */
+export function decodeCashbackConfigAccount(
+  data: Uint8Array
+): CashbackConfigSnapshot | null {
+  if (data.length < CASHBACK_CONFIG_ACCOUNT_SIZE) return null;
+  for (let i = 0; i < 8; i++) {
+    if (data[i] !== CASHBACK_CONFIG_ACCOUNT_DISCRIMINATOR[i]) return null;
+  }
+  return {
+    mint: new PublicKey(data.slice(8, 40)),
+    bump: data[40],
+  };
+}
+
+/* The per-market cache behind readCashbackConfig — the launch referral's
+ * asymmetric TTLs, for the same reason. A POSITIVE answer is permanent: the
+ * config is `init`ed once and nothing writes or closes it. A NEGATIVE answer
+ * is almost always permanent too (the config is created in the SAME
+ * transaction as the market), but a read against a node that has not yet seen
+ * that transaction would miss, and a trade built on a cached miss omits the
+ * account — the trader forgoes their own rebate with nothing failing to say
+ * so. A short TTL keeps the miss cheap and self-correcting. */
+const CASHBACK_CONFIG_MISS_TTL_MS = 30_000;
+const cashbackConfigCache = new Map<string, { isCashback: boolean; fetchedAt: number }>();
+
+/** Is this launch a Cashback market? ONE chain read per market (see the cache
+ *  note above), so every trade path can ask.
+ *
+ *  ⚠️ AN RPC FAILURE ANSWERS `false` AND IS NOT CACHED — the launch
+ *  referral's rule. The two candidate behaviours are: send the trade without
+ *  the account (on a Cashback market the trader forgoes this trade's rebate,
+ *  which stays with the creator) or refuse to trade at all. Blocking every
+ *  buy on a launch because one read failed is worse for the trader than one
+ *  missed rebate, and the trader pays the same 1.30% either way. Not cached
+ *  so the next trade asks again rather than inheriting it. */
+export async function readCashbackConfig(
+  connection: Connection,
+  mint: PublicKey
+): Promise<boolean> {
+  const key = mint.toBase58();
+  const hit = cashbackConfigCache.get(key);
+  if (hit && (hit.isCashback || Date.now() - hit.fetchedAt < CASHBACK_CONFIG_MISS_TTL_MS)) {
+    return hit.isCashback;
+  }
+  const [pda] = deriveCashbackConfig(mint);
+  let isCashback = false;
+  try {
+    const account = await connection.getAccountInfo(pda, "confirmed");
+    if (account) {
+      const decoded = decodeCashbackConfigAccount(account.data);
+      // The stored mint must be this market's — the program's own check
+      // (CashbackConfigMismatch) — so a mismatch reads as "not Cashback"
+      // here rather than as a rebate to promise.
+      if (decoded && decoded.mint.equals(mint)) isCashback = true;
+    }
+  } catch {
+    return false;
+  }
+  cashbackConfigCache.set(key, { isCashback, fetchedAt: Date.now() });
+  return isCashback;
+}
+
+/** The remaining accounts a Cashback trade appends: the config PDA, read-only
+ *  and unsigned (the program only reads it), and — unless the trade already
+ *  carries the launch referral's own two keys — the canonical ["referral",
+ *  mint] address as the REFERRAL PROOF, empty or not. The program demands that
+ *  proof on every Cashback trade (CashbackReferralProofMissing): the creator's
+ *  remainder is the trader's, so "leave the partner out and the slice folds to
+ *  the creator" would have become "leave the partner out and pocket their 10".
+ *  `configure_big_red` passes `referralPresented = true` — it refuses the kind
+ *  and pays nobody, so it has nothing to prove. Callers append any of this only
+ *  when `readCashbackConfig` says the market is Cashback. */
+export function cashbackKeys(mint: PublicKey, referralPresented = false): AccountMeta[] {
+  const [pda] = deriveCashbackConfig(mint);
+  const keys = [META(pda, false)];
+  if (!referralPresented) keys.push(META(deriveLaunchReferral(mint)[0], false));
+  return keys;
+}
+
 /* ── Big Red — the creator's buyback, wired to the chain ───────────────────
  *
  * Four instructions on the deployed launchpad, hand-rolled like everything
@@ -1351,9 +1610,20 @@ export interface BigRedQuoteLeg {
  *  with `GoldMarket`. A client that omits it is NOT refused — the program
  *  stores an inert `enabled=true` on a Gold market, the creator funds the
  *  vault's rent, and every buy still routes the leg to Gold first (pinned in
- *  tests/gold.ts "configure_big_red WITHOUT the mint"). So the honest wire is
- *  six keys when enabling; the IDL's five named slots are unchanged and the
- *  disable wire stays exactly five (nothing to refuse on the way off). */
+ *  tests/gold.ts "configure_big_red WITHOUT the mint").
+ *
+ *  ⚠️ AND THE ["cashback", mint] CONFIG AS A SECOND ONE (2026-10-11). Cashback
+ *  and Big Red are exclusive for the same reason (D1): the creator leg is the
+ *  trader's for the life of a Cashback market, so Big Red would only ever buy
+ *  an inert config. The kind is a PDA fact, not a mint fact, so lib.rs
+ *  `refuse_cashback_market_if_passed` probes the remaining accounts for the
+ *  config and refuses with `CashbackMarket` (6062) when it finds one. Sent
+ *  unconditionally on enable — on a plain market the address holds no account
+ *  and the probe skips it — so the honest wire is SEVEN keys when enabling
+ *  (five named + mint + cashback config); the IDL's five named slots are
+ *  unchanged and the disable wire stays exactly five (nothing to refuse on
+ *  the way off). useSigma.configureBigRed mirrors the refusal before the
+ *  prompt (CASHBACK_MARKET), as it does GOLD_MARKET. */
 export function buildConfigureBigRedInstruction(args: {
   mint: PublicKey;
   creator: PublicKey;
@@ -1376,9 +1646,14 @@ export function buildConfigureBigRedInstruction(args: {
       { pubkey: deriveBigRedState(args.mint)[0], isSigner: false, isWritable: true },
       { pubkey: args.creator, isSigner: true, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-      // Remaining account, read-only: the program's only sight of the mint
-      // (docblock above). Enabling only — the disable path has no Gold rule.
-      ...(args.enabled ? [{ pubkey: args.mint, isSigner: false, isWritable: false }] : []),
+      // Remaining accounts, both read-only, enabling only — the disable path
+      // has no Gold rule and no Cashback rule. First the mint, the program's
+      // only sight of a Gold hook (docblock above); then the ["cashback",
+      // mint] config, its only sight of the Cashback kind. verify-client-
+      // ordinals §2d pins both tails and the bare five on disable.
+      ...(args.enabled
+        ? [{ pubkey: args.mint, isSigner: false, isWritable: false }, ...cashbackKeys(args.mint, true)]
+        : []),
     ],
     data: Buffer.from(
       concatBytes(

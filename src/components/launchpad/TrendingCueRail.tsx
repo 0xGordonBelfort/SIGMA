@@ -258,8 +258,10 @@ function computeRail(
         .slice(0, 10);
     // The contract categories read the ONE badge resolver, not the raw
     // booleans: a legacy `goldenHour` row is a Gold token here exactly as
-    // it is on its card, and a row carrying nothing is Cashback (so it is
-    // in none of these three), by the same rule everywhere (spec §6.1).
+    // it is on its card, and a row carrying nothing is PLAIN — `contract`
+    // null, no glyph, so it is in none of these rails (all-false → plain;
+    // Cashback only when the row's kind is Cashback), by the same rule
+    // everywhere (spec §6.1).
     case "golden":
       return all
         .filter((e) => entryBadges(e).contract === "gold")

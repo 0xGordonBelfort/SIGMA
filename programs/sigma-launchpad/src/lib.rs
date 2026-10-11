@@ -422,6 +422,81 @@ fn find_launch_referral<'a, 'info>(
     Ok(Some(dest))
 }
 
+/* ── Cashback (docs/TOKEN_CONTRACTS_SPEC.md §1.1) — APPENDED ──────────────── */
+
+/// Is this a Cashback market? The kind is the EXISTENCE of ["cashback", mint]
+/// on this program, which rides in the remaining accounts exactly as the
+/// launch referral does — the Market layout is frozen and every trading
+/// instruction's account list is wire. Verified by discriminator, stored mint
+/// and re-derived address, so a stranger's account cannot pose as it.
+///
+/// Omission is the trader's own loss and nobody else's: a Cashback trade sent
+/// without its config pays the creator the leg as a plain market would, and
+/// the only party short is the one who left the account out. The official
+/// client always passes it. This is the honest-client contract
+/// `find_launch_referral` already keeps, with the harm pointed at the omitter.
+fn find_cashback_config(market_mint: &Pubkey, remaining: &[AccountInfo]) -> Result<bool> {
+    for ai in remaining {
+        if ai.owner != &crate::ID || ai.data_is_empty() {
+            continue;
+        }
+        let cfg: CashbackConfig = {
+            let data = ai.try_borrow_data()?;
+            let mut slice: &[u8] = &data;
+            match CashbackConfig::try_deserialize(&mut slice) {
+                Ok(c) => c,
+                // Every other account this program owns rides other
+                // instructions' remaining accounts; a discriminator mismatch
+                // is "not this", not an error.
+                Err(_) => continue,
+            }
+        };
+        if cfg.mint != *market_mint {
+            continue;
+        }
+        let expected = Pubkey::create_program_address(
+            &[CASHBACK_SEED, market_mint.as_ref(), &[cfg.bump]],
+            &crate::ID,
+        )
+        .map_err(|_| LaunchpadError::CashbackConfigMismatch)?;
+        require_keys_eq!(*ai.key, expected, LaunchpadError::CashbackConfigMismatch);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// `configure_big_red` cannot name the config without moving its wire, so the
+/// client appends it and a Cashback market is refused — the `refuse_gold_mint_if_passed`
+/// contract. Omission buys the caller an inert flag and nothing else: the money
+/// path keeps the kind on every trade regardless, because the Cashback branch
+/// decides the leg BEFORE the Big Red vault is ever demanded — a flag flipped on
+/// by omission can neither redirect the leg nor brick an honest trade.
+fn refuse_cashback_market_if_passed(market_mint: &Pubkey, remaining: &[AccountInfo]) -> Result<()> {
+    if find_cashback_config(market_mint, remaining)? {
+        return Err(LaunchpadError::CashbackMarket.into());
+    }
+    Ok(())
+}
+
+/// A Cashback trade must PROVE the launch's referral state. The referral's own
+/// omission contract — "the slice folds to the creator, so leaving the partner
+/// out pays the caller nothing" — INVERTS on a Cashback market: the creator's
+/// remainder is the TRADER's, so a trader who left the partner's accounts out
+/// would pocket the partner's 10. So when the kind is Cashback the canonical
+/// ["referral", mint] address must be in the remaining accounts, empty or not:
+/// empty proves "no partner" and the whole leg is the trader's; initialised
+/// means `find_launch_referral` has already found it and demanded the partner's
+/// destination (or refused the trade). Absent, the trade is refused — the only
+/// way to leave the partner out is to say so where the program can see it.
+fn require_cashback_referral_proof(market_mint: &Pubkey, remaining: &[AccountInfo]) -> Result<()> {
+    let (referral, _) = Pubkey::find_program_address(&[REFERRAL_SEED, market_mint.as_ref()], &crate::ID);
+    require!(
+        remaining.iter().any(|ai| *ai.key == referral),
+        LaunchpadError::CashbackReferralProofMissing
+    );
+    Ok(())
+}
+
 /* ── Bagwork (BAGWORK_CONTRACT_SPEC.md) — APPENDED ────────────────────────── */
 
 /// The ONE thing the venue must check about a Bagwork mint that nothing else
@@ -1819,10 +1894,22 @@ pub mod sigma_launchpad {
         // destinations have to be settled before a lamport moves.
         let referral_dest =
             find_launch_referral(&ctx.accounts.market.mint, None, ctx.remaining_accounts)?;
+        // Cashback (spec §1.1): ["cashback", mint] rides in the remaining
+        // accounts too, and false is the common case. A Cashback market is a
+        // plain SPL mint, so `gold` is None whenever this is true — the two
+        // kinds are exclusive by construction, not by a check.
+        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        if cashback {
+            require_cashback_referral_proof(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        }
         // The creator leg the trader KEPT: non-zero only inside a Gold
         // market's hour, when nobody is paid it. Reported in the TradeEvent
         // so `sol_amount` stays "what was actually taken".
         let mut creator_leg_waived: u64 = 0;
+        // The creator leg the trader was PAID BACK on a Cashback market — the
+        // creator's remainder after a named partner's slice. Same accounting
+        // as the waiver: it never left the buyer, so it is not "taken".
+        let mut cashback_rebate: u64 = 0;
         if fee > 0 {
             // Big Red V2: when enabled, the creator's OWN leg is redirected into
             // the launch's ["bigred", mint] vault instead of their wallet. It
@@ -1870,25 +1957,6 @@ pub mod sigma_launchpad {
                 if gold_hour {
                     creator_leg_waived = creator_slice;
                 } else {
-                    // Where the creator's own remainder goes. Resolved before
-                    // anything moves so a missing Big Red vault cannot leave the
-                    // partner paid and the creator not.
-                    let creator_dest = if let Some(g) = gold.as_ref() {
-                        g.vault.clone()
-                    } else if ctx.accounts.big_red_state.enabled {
-                        // BIG RED IS A REDIRECT, NOT AN EXTRA FEE. Enabled, the
-                        // creator's own leg goes into the ["bigred", mint] vault to fund
-                        // the buyback; disabled, it goes to the creator's wallet exactly
-                        // as in the main program. It never comes out of the treasury's
-                        // share, which is what "same mechanics as Solana" has to mean.
-                        ctx.accounts
-                            .big_red_vault
-                            .as_ref()
-                            .ok_or(LaunchpadError::BigRedVaultMissing)?
-                            .to_account_info()
-                    } else {
-                        ctx.accounts.creator.to_account_info()
-                    };
                     if referral_cut > 0 {
                         system_program::transfer(
                             CpiContext::new(
@@ -1903,7 +1971,42 @@ pub mod sigma_launchpad {
                             referral_cut,
                         )?;
                     }
-                    if creator_cut > 0 {
+                    // CASHBACK (spec §1.1): the creator's remainder is the
+                    // TRADER'S. On a buy that means it is simply not charged —
+                    // the lamports never leave the buyer, exactly as the Gold
+                    // hour leaves them — while the partner's slice above was
+                    // still paid (§1.6: the slice is taken first, the kind's
+                    // rule applies to the rest). Sigma's and the LP legs rode
+                    // into the market PDA with `to_market` and are untouched.
+                    // Decided BEFORE Big Red, and before its vault is demanded:
+                    // the kind is locked at creation, so a flag flipped on
+                    // afterwards has nothing to redirect — and nothing to brick.
+                    if cashback {
+                        cashback_rebate = creator_cut;
+                    } else if creator_cut > 0 {
+                        // Where the creator's own remainder goes. Resolved only
+                        // when it is used: on a Cashback market the leg has no
+                        // destination, and demanding the Big Red vault for a leg
+                        // that never reaches it would let a flag flipped on by
+                        // omission refuse every honest trade. A failure here
+                        // still unwinds the partner's transfer above — the
+                        // transaction is one.
+                        let creator_dest = if let Some(g) = gold.as_ref() {
+                            g.vault.clone()
+                        } else if ctx.accounts.big_red_state.enabled {
+                            // BIG RED IS A REDIRECT, NOT AN EXTRA FEE. Enabled, the
+                            // creator's own leg goes into the ["bigred", mint] vault to fund
+                            // the buyback; disabled, it goes to the creator's wallet exactly
+                            // as in the main program. It never comes out of the treasury's
+                            // share, which is what "same mechanics as Solana" has to mean.
+                            ctx.accounts
+                                .big_red_vault
+                                .as_ref()
+                                .ok_or(LaunchpadError::BigRedVaultMissing)?
+                                .to_account_info()
+                        } else {
+                            ctx.accounts.creator.to_account_info()
+                        };
                         system_program::transfer(
                             CpiContext::new(
                                 ctx.accounts.system_program.to_account_info(),
@@ -1962,6 +2065,9 @@ pub mod sigma_launchpad {
             .protocol_fee_reserve
             .checked_add(treasury_cut)
             .ok_or(LaunchpadError::MathOverflow)?;
+        if cashback_rebate > 0 {
+            emit!(CashbackAccrued { mint: m.mint, trader: ctx.accounts.user.key(), amount: cashback_rebate });
+        }
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -1969,10 +2075,12 @@ pub mod sigma_launchpad {
             // What was ACTUALLY taken, not what was offered. On a clamped
             // graduating buy these differ, and the indexer reads this field
             // straight into raisedLamports/volume. Inside a Gold market's
-            // hour the creator leg was never taken, so it is not counted.
+            // hour the creator leg was never taken, so it is not counted —
+            // and neither is the leg a Cashback market never charged.
             sol_amount: sol_for_curve
                 .checked_add(fee)
                 .and_then(|v| v.checked_sub(creator_leg_waived))
+                .and_then(|v| v.checked_sub(cashback_rebate))
                 .ok_or(LaunchpadError::MathOverflow)?,
             token_amount: tokens_out,
             virtual_sol: m.virtual_sol,
@@ -2165,7 +2273,14 @@ pub mod sigma_launchpad {
         // curve, not the trader.
         let referral_dest =
             find_launch_referral(&ctx.accounts.market.mint, None, ctx.remaining_accounts)?;
+        // Cashback (spec §1.1) — see `buy`. On a sell the leg is paid OUT with
+        // the proceeds, the Gold-hour shape, to the seller instead of the creator.
+        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        if cashback {
+            require_cashback_referral_proof(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        }
         let mut creator_leg_waived: u64 = 0;
+        let mut cashback_rebate: u64 = 0;
         if fee > 0 {
             if creator_slice > 0 {
                 // The partner's slice comes out of this leg and is taken first;
@@ -2186,19 +2301,6 @@ pub mod sigma_launchpad {
                     debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), creator_slice)?;
                     creator_leg_waived = creator_slice;
                 } else {
-                    let creator_dest = if let Some(g) = gold.as_ref() {
-                        g.vault.clone()
-                    } else if ctx.accounts.big_red_state.enabled {
-                        // Big Red redirects the creator's OWN leg; with it off the
-                        // creator is paid directly, as in the main program.
-                        ctx.accounts
-                            .big_red_vault
-                            .as_ref()
-                            .ok_or(LaunchpadError::BigRedVaultMissing)?
-                            .to_account_info()
-                    } else {
-                        ctx.accounts.creator.clone()
-                    };
                     if referral_cut > 0 {
                         debit_market(
                             &ctx.accounts.market,
@@ -2206,7 +2308,28 @@ pub mod sigma_launchpad {
                             referral_cut,
                         )?;
                     }
-                    if creator_cut > 0 {
+                    // CASHBACK (spec §1.1): the creator's remainder goes back to
+                    // the seller with their proceeds — the partner's slice above
+                    // was still paid (§1.6), and Sigma's and the LP legs are held
+                    // exactly as on a plain market. Decided before the Big Red
+                    // vault is demanded — see `buy`.
+                    if cashback {
+                        debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), creator_cut)?;
+                        cashback_rebate = creator_cut;
+                    } else if creator_cut > 0 {
+                        let creator_dest = if let Some(g) = gold.as_ref() {
+                            g.vault.clone()
+                        } else if ctx.accounts.big_red_state.enabled {
+                            // Big Red redirects the creator's OWN leg; with it off the
+                            // creator is paid directly, as in the main program.
+                            ctx.accounts
+                                .big_red_vault
+                                .as_ref()
+                                .ok_or(LaunchpadError::BigRedVaultMissing)?
+                                .to_account_info()
+                        } else {
+                            ctx.accounts.creator.clone()
+                        };
                         debit_market(&ctx.accounts.market, &creator_dest, creator_cut)?;
                     }
                 }
@@ -2230,14 +2353,19 @@ pub mod sigma_launchpad {
             .protocol_fee_reserve
             .checked_add(treasury_cut)
             .ok_or(LaunchpadError::MathOverflow)?;
+        if cashback_rebate > 0 {
+            emit!(CashbackAccrued { mint: m.mint, trader: ctx.accounts.user.key(), amount: cashback_rebate });
+        }
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
             is_buy: false,
             // What the seller actually received: inside a Gold market's hour
-            // the creator leg came back to them with the proceeds.
+            // the creator leg came back to them with the proceeds — and on a
+            // Cashback market it always does.
             sol_amount: sol_out
                 .checked_add(creator_leg_waived)
+                .and_then(|v| v.checked_add(cashback_rebate))
                 .ok_or(LaunchpadError::MathOverflow)?,
             // What the curve ABSORBED — equal to tokens_in for a plain mint,
             // net of the Bagwork tax for a Bagwork one. Reporting tokens_in
@@ -2646,6 +2774,12 @@ pub mod sigma_launchpad {
                 ctx.remaining_accounts,
                 LaunchpadError::GoldMarket,
             )?;
+            // Cashback and Big Red are exclusive for the same reason (D1): the
+            // creator leg is the trader's for the life of a Cashback market, so
+            // Big Red would only ever buy an inert config. The kind is a PDA
+            // fact, not a mint fact, so the client appends ["cashback", mint]
+            // and the probe refuses it; the money path wins either way.
+            refuse_cashback_market_if_passed(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
         }
         // The AUTO trigger is a terminal one-shot. Once it has fired, refuse a new
         // non-zero target_sol so configure can't advertise an AUTO threshold that
@@ -3538,6 +3672,13 @@ pub mod sigma_launchpad {
             qdec,
         )?;
 
+        // Cashback (spec §1.1) — the same remaining-accounts probe as `buy`; on
+        // a pair market the leg that is not charged stays in `user_quote`.
+        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        if cashback {
+            require_cashback_referral_proof(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        }
+        let mut cashback_rebate: u64 = 0;
         // ── The creator leg. THE ONLY LEG THAT LEAVES DURING BONDING. ──
         // Big Red enabled: into ["bigred_vault", mint], the creator's buyback
         // pot in the pair asset. Disabled: straight to the creator's own quote
@@ -3584,7 +3725,11 @@ pub mod sigma_launchpad {
                     qdec,
                 )?;
             }
-            if creator_cut > 0 {
+            // CASHBACK (spec §1.1): not charged — the units never leave the
+            // buyer's quote account; the partner's slice above was still paid.
+            if cashback {
+                cashback_rebate = creator_cut;
+            } else if creator_cut > 0 {
                 token_interface::transfer_checked(
                     CpiContext::new(
                         ctx.accounts.quote_token_program.to_account_info(),
@@ -3635,11 +3780,18 @@ pub mod sigma_launchpad {
             .ok_or(LaunchpadError::MathOverflow)?;
         m.protocol_fee_reserve = m.protocol_fee_reserve.checked_add(treasury_cut).ok_or(LaunchpadError::MathOverflow)?;
         m.last_activity_at = Clock::get()?.unix_timestamp;
+        if cashback_rebate > 0 {
+            emit!(CashbackAccrued { mint: m.mint, trader: ctx.accounts.user.key(), amount: cashback_rebate });
+        }
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
             is_buy: true,
-            sol_amount: quote_for_curve.checked_add(fee).ok_or(LaunchpadError::MathOverflow)?,
+            // Net of the leg a Cashback market never charged — see `buy`.
+            sol_amount: quote_for_curve
+                .checked_add(fee)
+                .and_then(|v| v.checked_sub(cashback_rebate))
+                .ok_or(LaunchpadError::MathOverflow)?,
             token_amount: tokens_out,
             virtual_sol: m.virtual_sol,
             virtual_token: m.virtual_token,
@@ -3778,6 +3930,13 @@ pub mod sigma_launchpad {
             )?;
         }
 
+        // Cashback (spec §1.1) — see `sell`: the leg is paid out to the seller
+        // from the quote vault with the same Market-PDA-signed transfer.
+        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        if cashback {
+            require_cashback_referral_proof(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        }
+        let mut cashback_rebate: u64 = 0;
         // The creator leg — again the ONLY leg that leaves during bonding, and
         // again into the creator's own custody on both branches.
         //
@@ -3820,6 +3979,12 @@ pub mod sigma_launchpad {
                     qdec,
                 )?;
             }
+            // CASHBACK (spec §1.1): the creator's remainder is paid to the
+            // seller's quote account instead; the partner's slice above stands.
+            let dest = if cashback { ctx.accounts.user_quote.to_account_info() } else { dest };
+            if cashback {
+                cashback_rebate = creator_cut;
+            }
             if creator_cut > 0 {
                 token_interface::transfer_checked(
                     CpiContext::new_with_signer(
@@ -3846,6 +4011,9 @@ pub mod sigma_launchpad {
         m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
         m.protocol_fee_reserve = m.protocol_fee_reserve.checked_add(treasury_cut).ok_or(LaunchpadError::MathOverflow)?;
         m.last_activity_at = Clock::get()?.unix_timestamp;
+        if cashback_rebate > 0 {
+            emit!(CashbackAccrued { mint: m.mint, trader: ctx.accounts.user.key(), amount: cashback_rebate });
+        }
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -4108,6 +4276,98 @@ pub mod sigma_launchpad {
             creator: ctx.accounts.creator.key(),
             wallet,
         });
+        Ok(())
+    }
+
+    /* ── Cashback (docs/TOKEN_CONTRACTS_SPEC.md §1.1) — APPENDED ──────────── */
+
+    /// Create a CASHBACK launch: a plain SPL mint on the same curve, exactly as
+    /// `create_launch` mints one, plus the ["cashback", mint] config whose
+    /// existence is the kind. From the first trade the creator's leg is paid
+    /// back to the trader who paid it — not charged on a buy, paid out with
+    /// the proceeds on a sell — while Sigma's and the LP legs are a plain
+    /// market's to the lamport. A binary fork, locked for the life of the
+    /// token: there is no setter and no closer. Never a fixed-raise presale
+    /// (no trade fee, nothing to pay back); `configure_big_red` refuses the
+    /// kind, and a hooked mint cannot reach this path at all (`init` mints it).
+    pub fn create_launch_cashback(
+        ctx: Context<CreateLaunchCashback>,
+        mode: LaunchMode,
+        whitelist_root: [u8; 32],
+        delay_seconds: u32,
+    ) -> Result<()> {
+        require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        require!(
+            (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
+            LaunchpadError::DelayTooLong
+        );
+        require!(
+            !matches!(mode, LaunchMode::PresaleFixed),
+            LaunchpadError::CashbackPresaleFixedUnsupported
+        );
+
+        // The curve's supply, exactly as `create_launch` mints it, then the
+        // mint authority revoked for a fixed supply forever.
+        let mint_key = ctx.accounts.mint.key();
+        let market_seeds: &[&[u8]] =
+            &[MARKET_SEED, mint_key.as_ref(), &[ctx.bumps.market]];
+        token_interface::mint_to(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                MintTo {
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.vault_token.to_account_info(),
+                    authority: ctx.accounts.market.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            TOTAL_SUPPLY,
+        )?;
+        token_interface::set_authority(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                SetAuthority {
+                    current_authority: ctx.accounts.market.to_account_info(),
+                    account_or_mint: ctx.accounts.mint.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            AuthorityType::MintTokens,
+            None,
+        )?;
+
+        open_market(
+            &mut ctx.accounts.market,
+            &mut ctx.accounts.big_red_state,
+            &ctx.accounts.config,
+            mint_key,
+            ctx.accounts.creator.key(),
+            mode,
+            whitelist_root,
+            delay_seconds,
+            ctx.bumps.vault,
+            ctx.bumps.market,
+            ctx.bumps.big_red_state,
+        )?;
+
+        let cfg_mut = &mut ctx.accounts.config;
+        cfg_mut.launch_count = cfg_mut.launch_count.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
+
+        // The kind, written once. `init` on the account is what makes it a
+        // fork rather than a setting: nothing in this program writes it again.
+        let cb = &mut ctx.accounts.cashback_config;
+        cb.mint = mint_key;
+        cb.bump = ctx.bumps.cashback_config;
+
+        let m = &ctx.accounts.market;
+        emit!(MarketCreated {
+            mint: mint_key,
+            creator: m.creator,
+            launch_mode: mode,
+            virtual_sol: m.virtual_sol,
+            virtual_token: m.virtual_token,
+        });
+        emit!(CashbackLaunched { mint: mint_key, creator: m.creator });
         Ok(())
     }
 }
@@ -5243,6 +5503,74 @@ pub struct ConfigureBigRed<'info> {
     #[account(mut)]
     pub creator: Signer<'info>,
     pub system_program: Program<'info, System>,
+}
+
+/* ── Cashback accounts (docs/TOKEN_CONTRACTS_SPEC.md §1.1) — APPENDED ─────── */
+
+/// `create_launch_cashback` — the `create_launch` prefix VERBATIM (the mint
+/// `init`ed and signing, as a plain launch's is), then the one new account,
+/// then the programs. Typed accounts are Boxed for the same 4 KB-frame reason
+/// as CreateLaunchGold; boxing changes nothing on the wire.
+#[derive(Accounts)]
+pub struct CreateLaunchCashback<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, Config>>,
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + Market::INIT_SPACE,
+        seeds = [MARKET_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub market: Box<Account<'info, Market>>,
+    /// New SPL mint (client supplies a fresh keypair). Authority = market PDA,
+    /// revoked after the supply is minted. A plain mint by construction: no
+    /// hook, so never Gold, never Bagwork.
+    #[account(
+        init,
+        payer = creator,
+        mint::decimals = TOKEN_DECIMALS,
+        mint::authority = market,
+    )]
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    /// Vault token account holding the full supply. Authority = Vault PDA.
+    #[account(
+        init,
+        payer = creator,
+        seeds = [VAULT_SEED, mint.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = vault,
+    )]
+    pub vault_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: Vault PDA — token-account authority + signer seed only (no data).
+    #[account(seeds = [VAULT_SEED, mint.key().as_ref(), b"auth"], bump)]
+    pub vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    /// Big Red config + latch, created for every launch — see CreateLaunch.
+    /// Inert on a Cashback market (D1), but its presence is what buy/sell require.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + BigRedState::INIT_SPACE,
+        seeds = [BIG_RED_STATE_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
+    /// ["cashback", mint] — the kind. `init`, not `init_if_needed`: created in
+    /// the same transaction as the market, once, and never written again.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + CashbackConfig::INIT_SPACE,
+        seeds = [CASHBACK_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub cashback_config: Box<Account<'info, CashbackConfig>>,
+    pub token_program: Interface<'info, TokenInterface>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
 }
 
 #[derive(Accounts)]

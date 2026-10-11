@@ -87,8 +87,9 @@ export interface TerminalEntry {
    *  `features`, or a fixture that sets them explicitly) — NEVER hashed
    *  from the mint. Surfaces hand this object to resolveTokenBadges
    *  (src/lib/launchpad/badges.ts) rather than reading the booleans; the
-   *  default for an absent flag is false, which the resolver reads as the
-   *  plain Cashback destination (docs/TOKEN_CONTRACTS_SPEC.md §1.1, D1).
+   *  default for an absent flag is false, and all-false reads as PLAIN — no
+   *  contract glyph; Cashback only when the row's kind is Cashback
+   *  (docs/TOKEN_CONTRACTS_SPEC.md §1.1, D1).
    *  `gold` / `marketing` / `quoteAssetKey` are optional only so the live
    *  board mapper (src/lib/terminal/source.ts) — which spreads the API's
    *  five-key shape — keeps typechecking until the board route carries them. */
@@ -338,8 +339,9 @@ function buildEntry(
     // view disagreed about which contract a token launched on. The flags come
     // off the launch object now (serializeForCard carries them; a fixture
     // sets them explicitly) and default to FALSE — which the badge resolver
-    // reads as the plain Cashback destination, the truth for a row that
-    // never chose Gold or Big Red (spec §1.1).
+    // reads as PLAIN, no contract glyph: the truth for a row that never chose
+    // Cashback, Gold or Big Red (spec §1.1; Cashback only when the row's kind
+    // is Cashback).
     features: featuresFromLaunch(launch),
     twitterUrl: launch.socials?.twitter,
   };

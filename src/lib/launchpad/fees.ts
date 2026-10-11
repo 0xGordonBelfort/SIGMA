@@ -116,17 +116,21 @@
 // ║  2026-10-11). The creator either keeps their leg or redirects it to    ║
 // ║  traders. On a Cashback launch the creator's leg of every trade        ║
 // ║  (CREATOR_FEE_BPS, plus the referral slice when no partner is named)   ║
-// ║  is redirected to the trader who paid it, pull-claimable, on the       ║
-// ║  curve and after graduation. Sigma's leg and the LP leg are untouched  ║
-// ║  and the total never moves, so the breakdown shows creator 0 and a     ║
-// ║  Cashback row equal to the creator leg, and the rows still sum to the  ║
-// ║  total. Implemented on EVM in SigmaBondingCurve._routeFee              ║
-// ║  (isCashback) and SigmaPool._rebateCashbackLeg (undeployed). The       ║
-// ║  Solana launchpad does not pay it yet (deployed, append-only; the      ║
-// ║  append is pending), so on Solana tiers the breakdown keeps the        ║
-// ║  creator leg with the creator until it lands - honesty over symmetry.  ║
-// ║  verify:fees section 4c pins the shape on both sides: the creator leg  ║
-// ║  moves, Sigma's and the LP's do not, and no rate is added.             ║
+// ║  is redirected to the trader who paid it, on the curve and after       ║
+// ║  graduation. Sigma's leg and the LP leg are untouched and the total    ║
+// ║  never moves, so the breakdown shows creator 0 and a Cashback row      ║
+// ║  equal to the creator leg, and the rows still sum to the total.        ║
+// ║  Implemented on EVM in SigmaBondingCurve._routeFee (isCashback) and    ║
+// ║  SigmaPool._rebateCashbackLeg (undeployed), pull-claimable; and on the ║
+// ║  Solana CURVE (2026-10-11): create_launch_cashback locks the kind as   ║
+// ║  the ["cashback", mint] PDA, and buy/sell/buy_v2/sell_v2 pay the leg   ║
+// ║  back push-shaped - not charged on a buy, paid out with a sell - when  ║
+// ║  that PDA rides in the remaining accounts; and on the Solana DEX (the  ║
+// ║  same day): sigma_dex's swap reads the same PDA from its remaining     ║
+// ║  accounts and pays the leg back on both directions, on SOL and quote   ║
+// ║  pools alike. verify:fees section 4c pins the shape on every venue:    ║
+// ║  the creator leg moves, Sigma's and the LP's do not, and no rate is    ║
+// ║  added.                                                                ║
 // ║                                                                          ║
 // ║  ⚠️ ON-CHAIN ENFORCEMENT: the deployed Anchor programs charge/split the ║
 // ║  fee using their own Rust constants. The Rust constants in              ║
@@ -623,8 +627,9 @@ export const DEX_LARGE_TRADE_FEE_LABEL = feeLabel(DEX_LARGE_TRADE_FEE_BPS); // "
 
 /* The old per-toggle helpers (`creatorFeeBps` / `traderCashbackBps`) are gone:
  * they switched on the Solana constant with no chain axis and had no callers.
- * The one rule is computeTradeFeesForTier — tier-aware, EVM-only until the
- * Solana append lands. */
+ * The one rule is computeTradeFeesForTier — tier-aware: every platform tier
+ * (both EVM tiers, the Solana curve and both Solana DEX tiers) pays the rebate
+ * since the sigma_dex append (2026-10-11); the non-platform tiers never do. */
 
 /* ── Lifecycle / tier resolution ─────────────────────────────────────── */
 
@@ -866,9 +871,10 @@ export interface FeeRecipientsBps {
    *  DEX-only, the bonding tiers carry 20 bps. */
   lp: number;
   /** The creator leg, when the launch is Cashback and the chain pays it:
-   *  EVM today (SigmaBondingCurve / SigmaPool); 0 on Solana until the
-   *  launchpad append lands; 0 on every other kind. See the CASHBACK note in
-   *  computeTradeFeesForTier. */
+   *  EVM (SigmaBondingCurve / SigmaPool) and the Solana CURVE (the launchpad's
+   *  create_launch_cashback + the trade handlers, 2026-10-11) and both Solana
+   *  DEX tiers (the sigma_dex append, the same day); 0 on every other kind.
+   *  See the CASHBACK note in computeTradeFeesForTier. */
   cashback: number;
 }
 
@@ -883,7 +889,8 @@ export interface TradeFeeBreakdown {
   /** Whether a referral share was carved out (vs. folded into the House). */
   hasReferrer: boolean;
   /** Whether the Cashback redirect was applied to this breakdown — the launch
-   *  is Cashback AND the tier is one whose chain pays it (EVM today). */
+   *  is Cashback AND the tier is one whose chain pays it (both EVM tiers and
+   *  the Solana curve; not the Solana DEX tiers yet). */
   cashbackEnabled: boolean;
 }
 
@@ -904,9 +911,9 @@ export interface ComputeTradeFeesOptions {
    *  Defaults to true so the canonical published split is shown. */
   hasReferrer?: boolean;
   /** Whether the launch is the Cashback kind (locked at creation). On EVM
-   *  tiers, curve AND pool, it moves the whole creator leg to `cashback`; on
-   *  Solana tiers it moves nothing until the launchpad append lands (see
-   *  computeTradeFeesForTier). Default false. */
+   *  tiers, curve AND pool, and on every Solana platform tier (curve and both
+   *  DEX tiers) it moves the whole creator leg to `cashback`; the non-platform
+   *  tiers move nothing (see computeTradeFeesForTier). Default false. */
   cashbackEnabled?: boolean;
   /** Graduated tokens: market cap (USD) used to pick the DEX tier. Ignored
    *  on the bonding curve. */
@@ -916,7 +923,8 @@ export interface ComputeTradeFeesOptions {
 /** Compute the full fee split for a trade at a given tier. Applies whichever
  *  referral rule the tier carries (see `FeeTier.referralInsideCreator`). On a
  *  Cashback launch the creator leg is redirected to the trader — exactly that
- *  leg, on the tiers whose chain pays it (EVM today). */
+ *  leg, on every platform tier (both EVM tiers, the Solana curve and both
+ *  Solana DEX tiers — `cashbackPaidOnTier`); never on a non-platform tier. */
 export function computeTradeFeesForTier(
   tier: FeeTier,
   { hasReferrer = true, cashbackEnabled = false }: ComputeTradeFeesOptions = {}
@@ -958,12 +966,31 @@ export function computeTradeFeesForTier(
   // NO program paid it, then swung to "moves nothing" when the refusal was
   // lifted. Both were right for their day; the contract exists now.
   //
-  // EVM TIERS ONLY, FOR NOW. The Solana launchpad is deployed and append-only
-  // and does not pay a rebate yet; showing one there would promise what the
-  // chain does not do. verify:fees §4c pins this list — widen it, and the gate,
-  // together when the append lands.
-  const tierIsEvm = tier.id === "bonding_evm" || tier.id === "dex_evm";
-  const cashbackApplies = cashbackEnabled && tierIsEvm;
+  // WHICH TIERS PAY IT, AS OF 2026-10-11 — the literal verify:fees §4c pins.
+  //   bonding_evm, dex_evm — live: SigmaBondingCurve._routeFee / SigmaPool.
+  //   bonding              — LIVE NOW, the Solana launchpad curve. The append
+  //                          landed: create_launch_cashback locks the kind as
+  //                          the ["cashback", mint] PDA, and buy / sell /
+  //                          buy_v2 / sell_v2 pay the creator leg back to the
+  //                          trader — not charged on a buy, paid out with a
+  //                          sell — when the client appends that PDA
+  //                          (lib.rs find_cashback_config; the house client
+  //                          always does).
+  //   dex_standard, dex_large — LIVE NOW too (same day): sigma_dex's swap
+  //                          reads the same ["cashback", mint] PDA from its
+  //                          remaining accounts (lib.rs find_cashback_config)
+  //                          and pays `fees.creator` back to the trader on
+  //                          both directions — on the LARGE tier that is the
+  //                          5 bps the tier gives the creator, which is why
+  //                          the row is derived, never typed.
+  //   every other tier     — never: no creator leg to redirect.
+  const cashbackPaidOnTier =
+    tier.id === "bonding_evm" ||
+    tier.id === "dex_evm" ||
+    tier.id === "bonding" ||
+    tier.id === "dex_standard" ||
+    tier.id === "dex_large";
+  const cashbackApplies = cashbackEnabled && cashbackPaidOnTier;
   // On a launch-referral tier the partner's slice comes OUT of this number, so
   // the rows still add up to the total; on a per-trade-referrer tier the
   // creator's leg is untouched by attribution.

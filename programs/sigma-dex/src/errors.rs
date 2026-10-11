@@ -55,4 +55,10 @@ pub enum DexError {
     GoldAccountsMissing,
     #[msg("a Gold pool is SOL-denominated in this release: a quote-denominated Gold pool is not supported")]
     GoldQuotePoolUnsupported,
+    // ── Cashback (docs/TOKEN_CONTRACTS_SPEC.md §1.1) — APPENDED (6026) ──
+    #[msg("an account posing as this launch's ['cashback', mint] config does not derive from its stored bump: pass the real config or none")]
+    CashbackConfigMismatch,
+    // 6027.
+    #[msg("a Cashback swap must present the launch's referral state: pass ['referral', mint] in the remaining accounts (and, when it names a partner, pay that partner) — leaving it out would hand the partner's slice to the trader")]
+    CashbackReferralProofMissing,
 }

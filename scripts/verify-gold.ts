@@ -257,8 +257,10 @@ async function main(): Promise<void> {
   if (dexIdl) {
     eq(
       (dexIdl.errors ?? []).filter((e) => e.code >= 6024).map((e) => `${e.code} ${e.name}`),
-      ["6024 GoldAccountsMissing", "6025 GoldQuotePoolUnsupported"],
-      "DEX Gold errors are APPENDED after 6023 (BadReferrerAccount)"
+      // Cashback's one DEX error (2026-10-11) follows the two Gold ones — the
+      // roster stays exact so the NEXT append has to be written here too.
+      ["6024 GoldAccountsMissing", "6025 GoldQuotePoolUnsupported", "6026 CashbackConfigMismatch", "6027 CashbackReferralProofMissing"],
+      "DEX Gold errors are APPENDED after 6023 (BadReferrerAccount), and Cashback's two after them"
     );
     check(dexIdl.instructions.find((i) => i.name === "swap")!.accounts.length === 19, "swap keeps its 19 named accounts: the gold config and vault ride in remaining accounts, no slot moved");
   }
@@ -557,6 +559,37 @@ async function main(): Promise<void> {
     );
   }
   check(!!dex && dex.includes('from "@/lib/gold/hookAccounts"'), "useSigmaDex imports the Gold hook module");
+
+  /* ── 8. The trade paths read the Cashback kind and present the referral state ── */
+  // Cashback (spec §1.1) rides REMAINING accounts like the referral, so
+  // verify-client-ordinals §2 cannot see a hook that stopped reading the kind;
+  // §2f pins what the BUILDERS append, this pins that the hooks ASK them to.
+  // And the program demands the referral state on every Cashback trade
+  // (CashbackReferralProofMissing): a hook presenting the config without the
+  // partner trades red, and a hook presenting neither pays the creator the leg
+  // the trader was promised back. Text-level, like §7, with §7's `between`.
+  console.log("\n── 8. Every app trade path reads the Cashback kind and presents the referral state ──");
+  const cbPaths: [string, string | null, string, string, string[]][] = [
+    ["useSigma.buy", sigma, "const buy = useCallback(", "const sell = useCallback(",
+      ["readLaunchReferral(connection, mint),", "readCashbackConfig(connection, mint),", "referralWallet,", "cashback,"]],
+    ["useSigma.sell", sigma, "const sell = useCallback(", "const claimPresale = useCallback(",
+      ["readLaunchReferral(connection, mint),", "readCashbackConfig(connection, mint),", "referralWallet,", "cashback,"]],
+    ["useSigmaDex.swap", dex, "const swap = useCallback(", "const addLiquidity = useCallback(",
+      ["readLaunchReferral(connection, mint),", "readCashbackConfig(connection, mint),", "const referrer = team ?? nominee;",
+        "...launchReferralKeys(mint, team),", "...(isCashback ? cashbackKeys(mint, !!team) : []),"]],
+  ];
+  for (const [label, src, from, to, calls] of cbPaths) {
+    const body = between(src, from, to);
+    check(body.length > 0, `${label}: the callback sits where the gate expects it`);
+    for (const call of calls) check(body.includes(call), `${label}: ${call}`);
+  }
+  const programsTs = read("src/lib/solana/programs.ts");
+  check(!!programsTs && programsTs.split("cashbackKeys(args.mint, !!args.referralWallet)").length === 3,
+    "programs.ts: buildBuyInstruction and buildSellInstruction append cashbackKeys(mint, !!referralWallet) — the proof rides exactly when no partner pair does");
+  check(!!programsTs && programsTs.includes("...cashbackKeys(args.mint, true)]"),
+    "programs.ts: configure_big_red appends the config alone — it pays nobody, so it proves nothing");
+  check(between(programsTs, "export function cashbackKeys(", "\n}").includes("if (!referralPresented) keys.push(META(deriveLaunchReferral(mint)[0], false));"),
+    'cashbackKeys: the proof is the canonical ["referral", mint] address, read-only, unsigned');
 
   console.log(failures === 0 ? "\nverify-gold: all checks passed.\n" : `\nverify-gold: ${failures} check(s) FAILED.\n`);
   process.exit(failures === 0 ? 0 : 1);

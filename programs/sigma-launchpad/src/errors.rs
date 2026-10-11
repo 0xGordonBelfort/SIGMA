@@ -186,4 +186,17 @@ pub enum LaunchpadError {
     BagworkQuoteHasNoFloor,
     #[msg("the accumulator vault holds less than this claim's grossed-up payout, so the harvest crank has not run: the tax is still withheld inside the accounts that received the taxed transfers, where no claim can reach it. Run harvest_withheld_tokens_to_mint over the holding accounts, then sigma_bagwork::withdraw_withheld_to_vault, then claim again — this is a LAG, not a shortfall, and nothing on the claim path can clear it because withdraw_withheld_to_vault needs the mint writable and ClaimReflections cannot carry it")]
     BagworkAccumulatorShort,
+    // ── Cashback (docs/TOKEN_CONTRACTS_SPEC.md §1.1) — APPENDED AFTER `BagworkAccumulatorShort`. ──
+    // Ordinals 62, 63 and 64 — codes 6062, 6063 and 6064. Read off the enum, not
+    // asserted; verify-deployed-idl-parity §B requires every new code to follow
+    // the deployed roster, and src/lib/solana/describeTxError.ts carries the rows.
+    #[msg("this is a Cashback market: the creator leg is paid back to the trader who paid it for the life of the launch, so Big Red has nothing to redirect (D1: one destination per launch)")]
+    CashbackMarket,
+    #[msg("a fixed-raise presale cannot be a Cashback launch: it charges no trade fee, so there is no creator leg to pay back")]
+    CashbackPresaleFixedUnsupported,
+    #[msg("an account posing as this market's ['cashback', mint] config does not derive from its stored bump: pass the real config or none")]
+    CashbackConfigMismatch,
+    // Ordinal 65 — code 6065.
+    #[msg("a Cashback trade must present the launch's referral state: pass ['referral', mint] in the remaining accounts, empty or not — leaving it out would hand the partner's slice to the trader")]
+    CashbackReferralProofMissing,
 }

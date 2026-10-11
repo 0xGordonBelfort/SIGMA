@@ -58,7 +58,8 @@ export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
   // SAME terminalEntryFromLaunch fold the board uses, so a token's icons
   // agree everywhere. The fold reads REAL flags off the launch object (it
   // used to hash them from the mint); the card hands them to the badge
-  // resolver, which also derives the plain Cashback default (spec §6.1).
+  // resolver, which reads all-false as PLAIN — no contract glyph; Cashback
+  // only when the row's kind is Cashback (spec §6.1).
   const feat = terminalEntryFromLaunch(l).features;
   const bondPctRaw = bondingCurvePct(l);
   return {

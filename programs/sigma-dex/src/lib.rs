@@ -595,6 +595,49 @@ fn transfer_pool_token<'info>(
     .map_err(Into::into)
 }
 
+/* ── Cashback (docs/TOKEN_CONTRACTS_SPEC.md §1.1) — APPENDED ──────────────── */
+
+/// `bump` out of the launchpad's `CashbackConfig` for `mint`, read by offset
+/// (constants.rs), or None when `ai` is not that account. The same four checks
+/// `read_launch_referral` makes, for the same reason: this crate cannot depend
+/// on the launchpad's (the launchpad depends on it).
+fn read_cashback_config(ai: &AccountInfo, mint: &Pubkey) -> Result<Option<u8>> {
+    if ai.owner != &LAUNCHPAD_PROGRAM_ID || ai.data_is_empty() {
+        return Ok(None);
+    }
+    let data = ai.try_borrow_data()?;
+    if data.len() < CASHBACK_CONFIG_LEN
+        || data[..8] != CASHBACK_CONFIG_DISCRIMINATOR
+        || data[CASHBACK_CONFIG_MINT_OFFSET..CASHBACK_CONFIG_MINT_OFFSET + 32] != mint.to_bytes()
+    {
+        return Ok(None);
+    }
+    Ok(Some(data[CASHBACK_CONFIG_BUMP_OFFSET]))
+}
+
+/// Is this pool's launch Cashback? Mirrors the launchpad's
+/// `find_cashback_config`: the kind is the EXISTENCE of ["cashback", mint] on
+/// the LAUNCHPAD, riding in the swap's remaining accounts (no named slot moves
+/// on a deployed instruction), verified by owner, discriminator, stored mint
+/// and the address re-derived from its own stored bump. Omission is the
+/// trader's own loss — the swap pays the creator the leg as a plain pool
+/// would — the honest-client contract the team wallet already keeps here
+/// (`resolve_referral`), with the harm pointed at the omitter.
+fn find_cashback_config(mint: &Pubkey, remaining: &[AccountInfo]) -> Result<bool> {
+    for ai in remaining {
+        if let Some(bump) = read_cashback_config(ai, mint)? {
+            let expected = Pubkey::create_program_address(
+                &[LAUNCHPAD_CASHBACK_SEED, mint.as_ref(), &[bump]],
+                &LAUNCHPAD_PROGRAM_ID,
+            )
+            .map_err(|_| DexError::CashbackConfigMismatch)?;
+            require_keys_eq!(*ai.key, expected, DexError::CashbackConfigMismatch);
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub mod constants;
 pub mod errors;
 pub mod events;
@@ -1068,11 +1111,49 @@ pub mod sigma_dex {
         // Gold is SOL-only in this release.
         let gold = find_gold_route(&ctx.accounts.token_mint.to_account_info(), ctx.remaining_accounts)?;
         require!(!(gold.is_some() && is_quote), DexError::GoldQuotePoolUnsupported);
+        // ── Is this a Cashback pool? (spec §1.1) ─────────────────────────
+        // Decided by the launchpad's ["cashback", mint] in the remaining
+        // accounts, before any leg moves. Only a launch Sigma seeded can be
+        // one (`has_creator`), and a Cashback mint is a plain SPL mint, so
+        // `gold` is None whenever this is true. On a Cashback pool the
+        // creator's leg — `fees.creator` as compute_fees resolved it, the
+        // folded slice included when no team wallet is paid — is the TRADER's:
+        // never charged on a buy, paid out with the proceeds on a sell. House
+        // and LP are a plain pool's. Quote pools included: every leg below
+        // moves through the same `q` helpers either way.
+        let cashback = has_creator && find_cashback_config(&ctx.accounts.token_mint.key(), ctx.remaining_accounts)?;
+        // A Cashback swap must PROVE the referral state — the launchpad's rule,
+        // for the same reason: the creator's remainder is the TRADER's here, so
+        // the referral's "omission folds to the creator, the caller gains
+        // nothing" contract inverts, and a trader who left the team wallet out
+        // would pocket the partner's 10. The canonical ["referral", mint]
+        // address must be in the remaining accounts, empty or not; and when it
+        // is initialised the partner must actually have been honoured
+        // (`resolve_referral` → Payable), so a half-presented referral cannot
+        // fold the slice to the trader either. Absent or half-presented, the
+        // swap is refused rather than mis-paid.
+        if cashback {
+            let tmint = ctx.accounts.token_mint.key();
+            let (referral, _) =
+                Pubkey::find_program_address(&[LAUNCHPAD_REFERRAL_SEED, tmint.as_ref()], &LAUNCHPAD_PROGRAM_ID);
+            let proof = ctx
+                .remaining_accounts
+                .iter()
+                .find(|ai| *ai.key == referral)
+                .ok_or(DexError::CashbackReferralProofMissing)?;
+            require!(
+                proof.data_is_empty() || referrer_kind == Referrer::Payable,
+                DexError::CashbackReferralProofMissing
+            );
+        }
         let (creator_lamports, referrer_lamports) = if is_quote {
             (None, None)
         } else {
             (
-                if gold.is_some() { None } else { ctx.accounts.creator.as_ref().map(|c| c.lamports()) },
+                // No creator credit is coming on a Gold or a Cashback pool, so
+                // the rent fold has nothing to protect — and on a Cashback pool
+                // it would have moved the trader's leg into House.
+                if gold.is_some() || cashback { None } else { ctx.accounts.creator.as_ref().map(|c| c.lamports()) },
                 // The HONOURED wallet's balance, not the caller's nominee's.
                 // On a Sigma market those are different accounts whenever the
                 // caller nominated anyone else, and the rent test has to be
@@ -1120,6 +1201,10 @@ pub mod sigma_dex {
         };
         let q = qleg.as_ref();
 
+        // The creator leg a Cashback pool handed back to the trader on THIS swap
+        // — the Gold `gold_waived` shape, one variable for both branches so the
+        // event below can report it.
+        let mut cashback_rebate: u64 = 0;
         let (amount_out, fees, amount_in_charged) = if sol_to_token {
             // ── BUY: fee skimmed from the input SOL ──
             let mut fees = compute_fees(amount_in, &split, has_creator, referrer_kind)?;
@@ -1152,6 +1237,12 @@ pub mod sigma_dex {
                 }
                 _ => 0,
             };
+            // Cashback (spec §1.1): the creator's resolved leg is the buyer's
+            // — it never leaves them. `to_pool` already excludes it, so the
+            // reserves see the same lamports as on a plain pool.
+            if cashback {
+                cashback_rebate = fees.creator;
+            }
 
             let sys = ctx.accounts.system_program.to_account_info();
             let user_ai = ctx.accounts.user.to_account_info();
@@ -1169,6 +1260,10 @@ pub mod sigma_dex {
                     let to_vault = fees.creator.checked_sub(gold_waived).ok_or(DexError::MathOverflow)?;
                     pay_from_user(q, &sys, &user_ai, g.vault, None, to_vault)?;
                     fees.creator = to_vault;
+                } else if cashback {
+                    // Not charged. The event reports 0 to the creator;
+                    // CashbackAccrued below carries the figure.
+                    fees.creator = 0;
                 } else {
                     let c = ctx.accounts.creator.as_ref().unwrap().to_account_info();
                     pay_from_user(q, &sys, &user_ai, &c,
@@ -1202,8 +1297,16 @@ pub mod sigma_dex {
             let p = &mut ctx.accounts.pool;
             p.sol_reserves = p.sol_reserves.checked_add(to_pool).ok_or(DexError::MathOverflow)?;
             p.token_reserves = p.token_reserves.checked_sub(out).ok_or(DexError::MathOverflow)?;
-            // The buyer moved amount_in less the waived leg — nothing else.
-            (out, fees, amount_in.checked_sub(gold_waived).ok_or(DexError::MathOverflow)?)
+            // The buyer moved amount_in less the waived leg — and less the
+            // leg a Cashback pool never charged — nothing else.
+            (
+                out,
+                fees,
+                amount_in
+                    .checked_sub(gold_waived)
+                    .and_then(|v| v.checked_sub(cashback_rebate))
+                    .ok_or(DexError::MathOverflow)?,
+            )
         } else {
             // ── SELL: fee skimmed from the output SOL ──
             //
@@ -1269,10 +1372,18 @@ pub mod sigma_dex {
                 }
                 _ => 0,
             };
+            // Cashback (spec §1.1): the creator's resolved leg is paid OUT to
+            // the seller with the proceeds — one debit, the Gold-hour shape.
+            if cashback {
+                cashback_rebate = fees.creator;
+            }
             // SOL out from the pool PDA (each debit checks rent-exemption).
             pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &ctx.accounts.user.to_account_info(),
                 ctx.accounts.user_quote.as_deref(),
-                trader_net.checked_add(gold_waived).ok_or(DexError::MathOverflow)?)?;
+                trader_net
+                    .checked_add(gold_waived)
+                    .and_then(|v| v.checked_add(cashback_rebate))
+                    .ok_or(DexError::MathOverflow)?)?;
             pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &ctx.accounts.treasury.to_account_info(),
                 ctx.accounts.treasury_quote.as_deref(), fees.house)?;
             if fees.creator > 0 {
@@ -1283,6 +1394,9 @@ pub mod sigma_dex {
                     let to_vault = fees.creator.checked_sub(gold_waived).ok_or(DexError::MathOverflow)?;
                     pay_from_pool(q, &ctx.accounts.pool, pool_seeds, g.vault, None, to_vault)?;
                     fees.creator = to_vault;
+                } else if cashback {
+                    // Already paid to the seller above. See the buy branch.
+                    fees.creator = 0;
                 } else {
                     let c = ctx.accounts.creator.as_ref().unwrap().to_account_info();
                     pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &c,
@@ -1297,8 +1411,9 @@ pub mod sigma_dex {
             }
 
             // SOL leaving the pool = trader_net + creator + ref + house = out_gross - lp.
-            // A waived Gold leg went to the trader instead of the creator, so
-            // the total leaving the pool is unchanged.
+            // A waived Gold leg — or a Cashback pool's creator leg — went to
+            // the trader instead of the creator, so the total leaving the pool
+            // is unchanged.
             let sol_out = out_gross.checked_sub(fees.lp).ok_or(DexError::MathOverflow)?;
             let p = &mut ctx.accounts.pool;
             // `received`, which is also what the fill above was priced on — so
@@ -1314,7 +1429,14 @@ pub mod sigma_dex {
             // in transit, and this field is documented just below as what the
             // trader MOVED. `received` is what the POOL gained — a different
             // quantity, and the one the reserve above is credited with.
-            (trader_net.checked_add(gold_waived).ok_or(DexError::MathOverflow)?, fees, amount_in)
+            (
+                trader_net
+                    .checked_add(gold_waived)
+                    .and_then(|v| v.checked_add(cashback_rebate))
+                    .ok_or(DexError::MathOverflow)?,
+                fees,
+                amount_in,
+            )
         };
 
         let p = &ctx.accounts.pool;
@@ -1340,6 +1462,14 @@ pub mod sigma_dex {
             house_fee: fees.house,
             lp_fee: fees.lp,
         });
+        if cashback_rebate > 0 {
+            emit!(CashbackAccrued {
+                pool: p.key(),
+                mint: p.token_mint,
+                trader: ctx.accounts.user.key(),
+                amount: cashback_rebate,
+            });
+        }
         Ok(())
     }
 
@@ -3726,5 +3856,61 @@ mod tests {
             gold_hour_waiver(&omitted, LEG, &s).unwrap(),
             "the Gold hour must waive the creator's OWN leg, never a folded referral slice"
         );
+    }
+
+    /* ── Cashback (docs/TOKEN_CONTRACTS_SPEC.md §1.1) — APPENDED ────────── */
+
+    #[test]
+    fn cashback_config_discriminator_is_anchors() {
+        let h = anchor_lang::solana_program::hash::hash(b"account:CashbackConfig");
+        assert_eq!(&h.to_bytes()[..8], &CASHBACK_CONFIG_DISCRIMINATOR);
+    }
+
+    /// A `CashbackConfig` buffer in sigma-launchpad/src/state.rs's field order
+    /// (8 disc + 32 mint + 1 bump). The DEX reads it BY OFFSET — the launchpad
+    /// depends on this crate, not the reverse — so the offsets must land on the
+    /// right bytes or a bump is read out of the mint.
+    fn cashback_config_buf(mint: &Pubkey, bump: u8) -> Vec<u8> {
+        let mut v = Vec::with_capacity(CASHBACK_CONFIG_LEN);
+        v.extend_from_slice(&CASHBACK_CONFIG_DISCRIMINATOR);
+        v.extend_from_slice(&mint.to_bytes());
+        v.push(bump);
+        assert_eq!(v.len(), CASHBACK_CONFIG_LEN);
+        v
+    }
+
+    /// Through the READER, not around it: a real AccountInfo at the canonical
+    /// address, owned by the launchpad, yields the bump; a stranger's owner, a
+    /// stranger's mint or a wrong-bump buffer yields None or a refusal.
+    #[test]
+    fn read_cashback_config_reads_the_bump_by_offset_and_refuses_strangers() {
+        let mint = Pubkey::new_unique();
+        let (key, bump) =
+            Pubkey::find_program_address(&[LAUNCHPAD_CASHBACK_SEED, mint.as_ref()], &LAUNCHPAD_PROGRAM_ID);
+        let owner = LAUNCHPAD_PROGRAM_ID;
+        let mut buf = cashback_config_buf(&mint, bump);
+        let mut lamports = 1u64;
+        let ai = AccountInfo::new(&key, false, false, &mut lamports, &mut buf, &owner, false, 0);
+        assert_eq!(read_cashback_config(&ai, &mint).unwrap(), Some(bump), "the stored bump, read by offset");
+        assert_eq!(read_cashback_config(&ai, &Pubkey::new_unique()).unwrap(), None, "another market's config is not this one's");
+        assert!(find_cashback_config(&mint, std::slice::from_ref(&ai)).unwrap(), "and the address re-derives from it");
+        let stranger = Pubkey::new_unique();
+        let mut buf2 = cashback_config_buf(&mint, bump);
+        let mut l2 = 1u64;
+        let ai2 = AccountInfo::new(&key, false, false, &mut l2, &mut buf2, &stranger, false, 0);
+        assert_eq!(read_cashback_config(&ai2, &mint).unwrap(), None, "the right bytes under the wrong owner are nobody's config");
+        let mut buf3 = cashback_config_buf(&mint, bump.wrapping_add(1));
+        let mut l3 = 1u64;
+        let ai3 = AccountInfo::new(&key, false, false, &mut l3, &mut buf3, &owner, false, 0);
+        assert!(find_cashback_config(&mint, std::slice::from_ref(&ai3)).is_err(), "a bump that does not derive to the address is refused, not skipped");
+    }
+
+    #[test]
+    fn cashback_config_offsets_land_on_the_right_bytes() {
+        let mint = Pubkey::new_unique();
+        let buf = cashback_config_buf(&mint, 253);
+        assert_eq!(&buf[CASHBACK_CONFIG_MINT_OFFSET..CASHBACK_CONFIG_MINT_OFFSET + 32], &mint.to_bytes());
+        assert_eq!(buf[CASHBACK_CONFIG_BUMP_OFFSET], 253);
+        assert_eq!(CASHBACK_CONFIG_BUMP_OFFSET + 1, CASHBACK_CONFIG_LEN, "bump is the last byte");
     }
 }

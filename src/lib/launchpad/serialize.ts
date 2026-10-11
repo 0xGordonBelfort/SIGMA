@@ -218,9 +218,11 @@ export function serializeForCard(row: CardLaunchRow): LaunchCardData {
     // serializes exactly as before.
     chain: (row.chain === "robinhood" ? "robinhood" : "solana") as LaunchChain,
     // Raw flags off the row. The three destinations are stored as three
-    // booleans and this is deliberately NOT where the "none → Cashback"
-    // default lives (spec §1.1: one pure resolver, never a DB rewrite), so a
-    // legacy row serializes exactly what it holds and the resolver decides.
+    // booleans and this is deliberately NOT where any destination reading
+    // lives (spec §1.1: one pure resolver, never a DB rewrite), so a legacy
+    // row serializes exactly what it holds and the resolver decides — an
+    // all-false row is plain (no contract glyph), and Cashback is reported
+    // only when the row's kind is Cashback.
     features: {
       cashback: row.cashback,
       gold: row.gold,

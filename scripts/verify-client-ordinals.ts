@@ -236,6 +236,15 @@ const CASES: Case[] = [
   // it earlier in the same tx), 47 data bytes (create_launch's 45 + u16 bps).
   { ix: "create_launch_marketing", idl: lpIdl, via: "buildCreateLaunchMarketingInstruction",
     build: () => lp.buildCreateLaunchMarketingInstruction({ mint: MINT, creator: CREATOR, mode: 0, whitelistRoot: new Uint8Array(32), delaySeconds: 0, marketingBps: 2000 }) },
+  // The Cashback sibling (spec §1.1, 2026-10-11): create_launch's 10 accounts
+  // plus the ["cashback", mint] config at ordinal 7 — 11 declared, the mint a
+  // SIGNER again (the program `init`s it, unlike the two hooked creators above
+  // and below), and create_launch's exact 45 data bytes (mode u8 + root
+  // [u8;32] + delay u32), so 2c holds it to EQUALITY. No `remaining`: it
+  // creates PDAs and reads nothing by key. 2f asserts the CONTENT of slot 7
+  // and the mint's signature, which the role check here sees only as flags.
+  { ix: "create_launch_cashback", idl: lpIdl, via: "buildCreateLaunchCashbackInstruction",
+    build: () => lp.buildCreateLaunchCashbackInstruction({ mint: MINT, creator: CREATOR, mode: 0, whitelistRoot: new Uint8Array(32), delaySeconds: 0 }) },
   { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (bigRedEnabled: false)",
     build: () => lp.buildBuyInstruction({ mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR, solIn: 1n, minTokensOut: 0n, proof: [] }) },
   { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (bigRedEnabled: true)",
@@ -270,10 +279,12 @@ const CASES: Case[] = [
 /* ── Big Red (spec §6.4) — the four creator/keeper instructions ──────────────
  * The first app surface to SEND these: the dashboard's Fire / Top up / Reclaim
  * and the AUTO keeper. configure_big_red is 5 named accounts and 19 data bytes
- * (bool + u16 + u64) — plus the MINT as one trailing remaining account when
- * `enabled`, which is how the program sees a Gold mint to refuse (D1,
- * `refuse_gold_mint_if_passed`); the disable wire stays at the bare five, so
- * both get a case. top_up / execute / reclaim each carry Phase I quote
+ * (bool + u16 + u64) — plus TWO trailing remaining accounts when `enabled`:
+ * the MINT, which is how the program sees a Gold mint to refuse (D1,
+ * `refuse_gold_mint_if_passed`), and since 2026-10-11 the ["cashback", mint]
+ * config, which is how it sees the Cashback kind to refuse (D1 again,
+ * `refuse_cashback_market_if_passed`, CashbackMarket 6062); the disable wire
+ * stays at the bare five, so both get a case. top_up / execute / reclaim each carry Phase I quote
  * slots as Anchor Optionals, so BOTH branches get a case — None on a SOL
  * market, the real leg on a quote market — and 2d below asserts the CONTENT
  * of those slots the way 2b does for the DEX, because the count alone passed
@@ -288,7 +299,9 @@ const CASES: Case[] = [
 const BR_TOKEN_PROGRAM = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const BR_QUOTE = { quoteMint: K(30), quoteTokenProgram: K(31) };
 CASES.push(
-  { ix: "configure_big_red", idl: lpIdl, via: "buildConfigureBigRedInstruction (enabled: true, + mint as remaining)", remaining: 1,
+  // `remaining` was 1 (the mint) until 2026-10-11; the Cashback config is the
+  // second, and 2d pins WHICH account sits in each tail slot.
+  { ix: "configure_big_red", idl: lpIdl, via: "buildConfigureBigRedInstruction (enabled: true, + mint and cashback config as remaining)", remaining: 2,
     build: () => lp.buildConfigureBigRedInstruction({ mint: MINT, creator: CREATOR, enabled: true, buybackBps: 5000, targetSol: 0n }) },
   { ix: "configure_big_red", idl: lpIdl, via: "buildConfigureBigRedInstruction (enabled: false)",
     build: () => lp.buildConfigureBigRedInstruction({ mint: MINT, creator: CREATOR, enabled: false, buybackBps: 0, targetSol: 0n }) },
@@ -615,23 +628,31 @@ console.log("\n── 2d. Big Red's optional slots carry the RIGHT ACCOUNTS, bot
     reclaim_big_red: ["big_red_quote_vault", "creator_quote", "quote_mint", "quote_token_program"],
   } as const;
 
-  // configure_big_red: the mint rides as ONE trailing remaining account when
-  // enabling and not otherwise. The program finds it BY KEY and refuses a
-  // sigma-gold-hooked mint (GoldMarket, D1); a build that dropped it would
-  // still land on chain and enable an inert Big Red on a Gold market — the
-  // defect the count check in section 2 cannot see on its own, since the
-  // declared prefix would be intact. Read-only and unsigned: the program only
-  // decodes its TransferHook extension.
+  // configure_big_red: TWO trailing remaining accounts when enabling and none
+  // otherwise. The program finds both BY KEY/CONTENT: the mint, to refuse a
+  // sigma-gold-hooked mint (GoldMarket, D1), and — since 2026-10-11 — the
+  // ["cashback", mint] config, to refuse a Cashback market (CashbackMarket,
+  // D1 again). A build that dropped either would still land on chain and
+  // enable an inert Big Red on a Gold or Cashback market — the defect the
+  // count check in section 2 cannot see on its own, since the declared prefix
+  // would be intact. Both read-only and unsigned: the program only decodes a
+  // TransferHook extension and a CashbackConfig. (`declared + 1` was the pin
+  // until the Cashback append; it is `declared + 2` now, deliberately.)
   {
     const cfgOn: TransactionInstruction = lp.buildConfigureBigRedInstruction({ mint: MINT, creator: CREATOR, enabled: true, buybackBps: 5000, targetSol: 0n });
     const cfgOff: TransactionInstruction = lp.buildConfigureBigRedInstruction({ mint: MINT, creator: CREATOR, enabled: false, buybackBps: 0, targetSol: 0n });
     const declared = lpIdl.instructions.find((i) => i.name === "configure_big_red")!.accounts.length;
-    const tail = cfgOn.keys[cfgOn.keys.length - 1];
-    check(cfgOn.keys.length === declared + 1 && tail.pubkey.equals(MINT) && !tail.isSigner && !tail.isWritable,
-      `configure_big_red enabled=true  — the MINT is the one trailing remaining account, read-only, unsigned`,
-      `keys=${cfgOn.keys.length} (declared ${declared}); tail=${tail.pubkey.toBase58().slice(0, 8)}… signer=${tail.isSigner} writable=${tail.isWritable}`);
-    check(cfgOff.keys.length === declared && !cfgOff.keys.some((k) => k.pubkey.equals(MINT)),
-      `  └ configure_big_red enabled=false — exactly the ${declared} declared accounts, no mint (nothing to refuse on the way off)`,
+    const CASHBACK_PDA: PublicKey = lp.deriveCashbackConfig(MINT)[0];
+    const mintTail = cfgOn.keys[declared];
+    const cfgTail = cfgOn.keys[cfgOn.keys.length - 1];
+    check(cfgOn.keys.length === declared + 2 && !!mintTail && mintTail.pubkey.equals(MINT) && !mintTail.isSigner && !mintTail.isWritable,
+      `configure_big_red enabled=true  — the MINT is the first trailing remaining account, read-only, unsigned`,
+      `keys=${cfgOn.keys.length} (declared ${declared}); keys[${declared}]=${mintTail?.pubkey.toBase58().slice(0, 8)}… signer=${mintTail?.isSigner} writable=${mintTail?.isWritable}`);
+    check(cfgOn.keys.length === declared + 2 && cfgTail.pubkey.equals(CASHBACK_PDA) && !cfgTail.isSigner && !cfgTail.isWritable,
+      `  └ and the ["cashback", mint] config is the second (last), read-only, unsigned — the program's only sight of the Cashback kind`,
+      `tail=${cfgTail.pubkey.toBase58().slice(0, 8)}… want ${CASHBACK_PDA.toBase58().slice(0, 8)}… signer=${cfgTail.isSigner} writable=${cfgTail.isWritable}`);
+    check(cfgOff.keys.length === declared && !cfgOff.keys.some((k) => k.pubkey.equals(MINT) || k.pubkey.equals(CASHBACK_PDA)),
+      `  └ configure_big_red enabled=false — exactly the ${declared} declared accounts, no mint, no cashback config (nothing to refuse on the way off)`,
       `keys=${cfgOff.keys.length}`);
   }
 
@@ -705,6 +726,102 @@ console.log("\n── 2e. set_launch_referral carries the PARTNER's wallet, not 
       `${String((e as Error).message).slice(0, 200)}\n` +
       `        src/lib/solana/programs.ts must export buildSetLaunchReferralInstruction ` +
       `({ mint, creator, wallet }) — spec §1.6. The instruction is in the IDL.`);
+  }
+}
+
+console.log("\n── 2f. Cashback (spec §1.1): the create carries the KIND's PDA, and trades append it — with the referral PROOF — only when asked ──");
+{
+  // The 2b/2d lesson once more, for the launch kind that landed 2026-10-11.
+  // Section 2 sees create_launch_cashback as 11 slots with the right flags;
+  // it cannot see that slot 7 is THIS market's ["cashback", mint] (a stranger's
+  // PDA fails on chain as a seeds violation, after the prompt) or that the
+  // mint is the signer BECAUSE the program `init`s it. And buy/sell gained no
+  // named slot — the config rides in REMAINING accounts like the referral — so
+  // nothing in section 2 measures that the builders append it at all. A client
+  // that silently stopped appending it would trade green on a Cashback market
+  // and pay the creator the leg the trader was promised back (the program
+  // treats omission as the omitter's loss, deliberately). So assert CONTENT.
+  try {
+    const spec = lpIdl.instructions.find((i) => i.name === "create_launch_cashback")!;
+    const idx = (n: string) => spec.accounts.findIndex((a) => a.name === n);
+    const CASHBACK_PDA: PublicKey = lp.deriveCashbackConfig(MINT)[0];
+    const ix: TransactionInstruction = lp.buildCreateLaunchCashbackInstruction({
+      mint: MINT, creator: CREATOR, mode: 0, whitelistRoot: new Uint8Array(32), delaySeconds: 0,
+    });
+    const cfg = ix.keys[idx("cashback_config")];
+    check(idx("cashback_config") >= 0 && !!cfg && cfg.pubkey.equals(CASHBACK_PDA) && cfg.isWritable && !cfg.isSigner,
+      `create_launch_cashback slot ${idx("cashback_config")} (cashback_config) is the derived ["cashback", mint] PDA — writable (created here), unsigned`,
+      cfg ? `got ${cfg.pubkey.toBase58().slice(0, 8)}… want ${CASHBACK_PDA.toBase58().slice(0, 8)}… signer=${cfg.isSigner} writable=${cfg.isWritable}` : "slot missing");
+    const mintSlot = ix.keys[idx("mint")];
+    check(!!mintSlot && mintSlot.pubkey.equals(MINT) && mintSlot.isSigner && mintSlot.isWritable,
+      "  └ the MINT signs and is writable — the program `init`s a plain SPL mint, as create_launch (not as the hooked creators)");
+    check(ix.keys.length === 11 && spec.accounts.length === 11,
+      `  └ 11 declared accounts, no remaining (client ${ix.keys.length}, IDL ${spec.accounts.length})`);
+    check(ix.data.length === 8 + 1 + 32 + 4,
+      `  └ 45 data bytes — create_launch's exact wire (disc 8 + mode u8 + root [u8;32] + delay u32), got ${ix.data.length}`);
+    check(ix.keys[idx("token_program")].pubkey.equals(BR_TOKEN_PROGRAM),
+      "  └ token_program is legacy SPL, pinned — a Cashback mint carries no hook");
+    // The program's CashbackPresaleFixedUnsupported (6063), before a signature.
+    let refusedFixed = false;
+    try {
+      lp.buildCreateLaunchCashbackInstruction({ mint: MINT, creator: CREATOR, mode: 1, whitelistRoot: new Uint8Array(32), delaySeconds: 0 });
+    } catch { refusedFixed = true; }
+    check(refusedFixed, "  └ and mode PresaleFixed (1) is refused by the builder — a fixed raise has no creator leg to pay back (6063 mirrored)");
+
+    // The trade side. With `cashback: true` and NO partner, TWO read-only
+    // remaining accounts after everything else: the config, then the canonical
+    // ["referral", mint] address as the REFERRAL PROOF the program demands on a
+    // Cashback trade (CashbackReferralProofMissing — the creator's remainder is
+    // the trader's, so an omitted partner would have been the trader pocketing
+    // the partner's 10). With a partner the referral pair already carries the
+    // proof, so exactly ONE more — the config — follows it, and the address is
+    // never doubled. NOTHING of either when cashback is off.
+    const REFERRAL_PDA: PublicKey = lp.deriveLaunchReferral(MINT)[0];
+    const PARTNER = PublicKey.unique();
+    const base = { mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR };
+    const buyOff: TransactionInstruction = lp.buildBuyInstruction({ ...base, solIn: 1n, minTokensOut: 0n, proof: [] });
+    const buyOn: TransactionInstruction = lp.buildBuyInstruction({ ...base, solIn: 1n, minTokensOut: 0n, proof: [], cashback: true });
+    const sellOff: TransactionInstruction = lp.buildSellInstruction({ ...base, tokensIn: 1n, minSolOut: 0n });
+    const sellOn: TransactionInstruction = lp.buildSellInstruction({ ...base, tokensIn: 1n, minSolOut: 0n, cashback: true });
+    const ro = (k: { isSigner: boolean; isWritable: boolean } | undefined) => !!k && !k.isSigner && !k.isWritable;
+    for (const [label, off, on] of [["buy", buyOff, buyOn], ["sell", sellOff, sellOn]] as const) {
+      const n = on.keys.length;
+      const cfgK = on.keys[n - 2];
+      const proofK = on.keys[n - 1];
+      check(n === off.keys.length + 2 && cfgK.pubkey.equals(CASHBACK_PDA) && ro(cfgK) && proofK.pubkey.equals(REFERRAL_PDA) && ro(proofK),
+        `${label}: cashback: true with no partner appends exactly TWO trailing remaining accounts — the ["cashback", mint] config, then the ["referral", mint] proof, both read-only, unsigned`,
+        `off=${off.keys.length} on=${n} tail-1=${cfgK?.pubkey.toBase58().slice(0, 8)}… tail=${proofK?.pubkey.toBase58().slice(0, 8)}…`);
+      check(!off.keys.some((k) => k.pubkey.equals(CASHBACK_PDA) || k.pubkey.equals(REFERRAL_PDA)),
+        `  └ ${label}: and sends neither otherwise — the declared wire section 2 measures is untouched`);
+      // The declared prefix is byte-identical: the append moved no ordinal.
+      const prefixSame = off.keys.every((k, i) => k.pubkey.equals(on.keys[i].pubkey) && k.isSigner === on.keys[i].isSigner && k.isWritable === on.keys[i].isWritable);
+      check(prefixSame, `  └ ${label}: every pre-existing slot is unmoved by the append`);
+    }
+    const buyRef: TransactionInstruction = lp.buildBuyInstruction({ ...base, solIn: 1n, minTokensOut: 0n, proof: [], referralWallet: PARTNER, cashback: true });
+    const sellRef: TransactionInstruction = lp.buildSellInstruction({ ...base, tokensIn: 1n, minSolOut: 0n, referralWallet: PARTNER, cashback: true });
+    for (const [label, off, on] of [["buy", buyOff, buyRef], ["sell", sellOff, sellRef]] as const) {
+      const n = on.keys.length;
+      check(n === off.keys.length + 3 && on.keys[n - 3].pubkey.equals(REFERRAL_PDA) && ro(on.keys[n - 3]) &&
+          on.keys[n - 2].pubkey.equals(PARTNER) && on.keys[n - 2].isWritable && !on.keys[n - 2].isSigner &&
+          on.keys[n - 1].pubkey.equals(CASHBACK_PDA) && ro(on.keys[n - 1]),
+        `${label}: with a partner, the referral pair (PDA read-only, wallet writable) then the config — three appended, in that order`,
+        `off=${off.keys.length} on=${n}`);
+      check(on.keys.filter((k) => k.pubkey.equals(REFERRAL_PDA)).length === 1,
+        `  └ ${label}: the ["referral", mint] address appears exactly once — the pair IS the proof`);
+    }
+    // cashbackKeys is the one helper the trade builders, configure_big_red and
+    // useSigmaDex.swap all use, so the tails above cannot drift apart.
+    const keys: { pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[] = lp.cashbackKeys(MINT);
+    check(keys.length === 2 && keys[0].pubkey.equals(CASHBACK_PDA) && ro(keys[0]) && keys[1].pubkey.equals(REFERRAL_PDA) && ro(keys[1]),
+      'cashbackKeys(mint) is the config then the ["referral", mint] proof, both read-only, unsigned');
+    const keysP: { pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[] = lp.cashbackKeys(MINT, true);
+    check(keysP.length === 1 && keysP[0].pubkey.equals(CASHBACK_PDA) && ro(keysP[0]),
+      "cashbackKeys(mint, true) is the config alone — the partner pair already on the wire is the proof (and configure_big_red proves nothing)");
+  } catch (e) {
+    check(false, "the Cashback builders are callable",
+      `${String((e as Error).message).slice(0, 200)}\n` +
+      `        src/lib/solana/programs.ts must export buildCreateLaunchCashbackInstruction, deriveCashbackConfig ` +
+      `and cashbackKeys, and buildBuy/SellInstruction must take \`cashback?: boolean\` — spec §1.1.`);
   }
 }
 

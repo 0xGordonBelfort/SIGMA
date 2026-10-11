@@ -10,18 +10,20 @@
 // question "which glyph does this token wear" is answered here, once, so the
 // surfaces cannot disagree.
 //
-// ── D1: THE CREATOR LEG HAS EXACTLY ONE DESTINATION ──
+// ── D1: THE CREATOR LEG HAS AT MOST ONE DESTINATION ──
 // Cashback (to the trader who paid it — a binary fork locked at creation,
-// 2026-10-11) · Gold · Big Red. ⚠️ A row with none of the three set — every
-// launch written before this pass — is STILL DISPLAYED as Cashback below, and
-// that reading is now WRONG: a plain launch pays its creator and rebates
-// nothing, so the glyph promises a rebate the chain never pays. The fix is a
-// client pass of its own (docs/TOKEN_CONTRACTS_SPEC.md §1.1/§6.1: all-false →
-// plain, no contract glyph; `TokenContractBadge` gains a null reading;
-// verify-badges §1 and the dashboard "No add-ons" pin flip with it). Until it
-// lands the derivation stands as written, and this note is the warning. The
-// derivation lives here, not in a DB rewrite and not on the wire:
-// `cashback: false` on a legacy row is still stored as false.
+// 2026-10-11) · Gold · Big Red · or NONE. A row with none of the three set —
+// every launch written before the token-contracts pass, and any plain
+// `createLaunch` market whose creator keeps the leg — is PLAIN: its creator is
+// paid and nothing is rebated, so it wears NO contract glyph (`contract:
+// null`). It used to fall through to Cashback here, and once the Cashback copy
+// said "paid back to the trader who paid it" that fallthrough promised a
+// rebate the chain never pays (docs/TOKEN_CONTRACTS_SPEC.md §1.1/§6.1,
+// resolver pass 2026-10-11). Cashback is reported ONLY when the row's kind is
+// Cashback (`cashback: true`). The derivation lives here, not in a DB rewrite
+// and not on the wire: `cashback: false` on a legacy row is still stored as
+// false, and the write routes persist exactly what the creator picked — none
+// stays none.
 //
 // Legacy `goldenHour` (the retired standalone card) reads as Gold — the hour
 // window is one half of the merged Gold contract, so the badge is the same.
@@ -84,10 +86,12 @@ export interface TokenBadgeInput {
   chain: BadgeChain;
 }
 
-/** The resolved badge set a surface renders. `contract` is never null: under
- *  D1 every launch has a destination, and the plain default is Cashback. */
+/** The resolved badge set a surface renders. `contract` is null for a PLAIN
+ *  launch — none of the three kinds set, the creator keeps the leg — and a
+ *  surface renders NO contract glyph for it (all-false → plain; Cashback only
+ *  when the row's kind is Cashback). */
 export interface TokenBadges {
-  contract: TokenContractBadge;
+  contract: TokenContractBadge | null;
   marketing: boolean;
   agent: boolean;
   /** The paired asset's registry class is `equity` — the ONE generic "STOCK"
@@ -98,17 +102,22 @@ export interface TokenBadges {
 
 /**
  * The rule: `bigRed` if bigRed, else `gold` if gold || goldenHour, else
- * `cashback`. Big Red wins over Gold only as a DISPLAY tiebreak for a row
- * that somehow carries both — the create form and the program refuse the
- * pair (`GoldMarket`), so the branch exists for malformed legacy data, not
- * for a real launch.
+ * `cashback` ONLY if cashback, else null (plain — no contract glyph). Big Red
+ * wins over Gold wins over Cashback only as a DISPLAY tiebreak for a row that
+ * somehow carries two — the create form and both write routes refuse the pair
+ * (`MULTIPLE_DESTINATIONS`, `GoldMarket`), so those branches exist for
+ * malformed legacy data, not for a real launch. There is no fallthrough: a
+ * row that names no kind is reported as none, because reporting it as
+ * Cashback would promise a rebate the chain never pays.
  */
 export function resolveTokenBadges(input: TokenBadgeInput): TokenBadges {
-  const contract: TokenContractBadge = input.bigRed
+  const contract: TokenContractBadge | null = input.bigRed
     ? "bigRed"
     : input.gold || input.goldenHour
       ? "gold"
-      : "cashback";
+      : input.cashback
+        ? "cashback"
+        : null;
   return {
     contract,
     marketing: Boolean(input.marketing),
@@ -239,7 +248,7 @@ export const BADGE_INFO: Record<
   TokenContractBadge | "marketing" | "agent" | "stockPair",
   string
 > = {
-  cashback: `Creator fees route to traders — the creator's leg of every trade is paid back to the trader who paid it, locked at creation (live on Robinhood; Solana follows the launchpad append); only the ${TRADE_FEE_LABEL} total fee applies — no tax on buys or sells beyond it.`,
+  cashback: `Creator fees route to traders — the creator's leg of every trade is paid back to the trader who paid it, locked at creation, on both chains; only the ${TRADE_FEE_LABEL} total fee applies — no tax on buys or sells beyond it.`,
   gold: `All creator fees reflect to holders; one hour a day the creator leg is dropped so trading costs ${goldHourFeeLabelFor("solana")} on Solana / ${goldHourFeeLabelFor("robinhood")} on Robinhood. The ${TRADE_FEE_LABEL} total never rises.`,
   bigRed:
     "The creator leg funds a buyback pot: a buyback leg buys on the chart, then a liquidity leg thickens the pool, split 20/80 to 80/20 as the creator set it. Fires at a target market cap or by hand from the dashboard.",

@@ -148,11 +148,14 @@ const Body = z.object({
   // panel and fee copy all read false. Same shapes as the Solana metadata
   // route; the semantic rules (one destination, gold needs its hour) run
   // after parse below, where they can answer with the same codes.
-  /** The creator-fee DESTINATION, one of three (D1). At most one true;
-   *  none → cashback — ⚠️ superseded 2026-10-11 (spec §1.1): Cashback is a
-   *  binary fork that redirects the creator leg to the trader, so a plain
-   *  createLaunch must not be recorded as Cashback; derive it from the receipt
-   *  (CashbackLaunched / isCashback(token)). Pending client pass. */
+  /** The creator-fee DESTINATION, one of three (D1). At most one true; none
+   *  → none (resolver pass, 2026-10-11, spec §1.1): Cashback is a binary fork
+   *  that redirects the creator leg to the trader, so a plain `createLaunch`
+   *  is recorded with all three false and the resolver reads it as PLAIN —
+   *  no contract glyph; Cashback only when the row's kind is Cashback. The
+   *  flag mirrors what the client sent beside its receipt; reading it off the
+   *  receipt itself (CashbackLaunched / isCashback(token)) is a verification
+   *  the record route does not yet perform. */
   cashback: z.boolean().optional().default(false),
   gold: z.boolean().optional().default(false),
   /** Gold's hour (UTC, 0–23) in which the creator leg is not charged. */
@@ -234,8 +237,11 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
-  // None chosen → the plain default, stated outright on the row.
-  const cashbackOn = destinations === 0 ? true : body.cashback;
+  // None chosen → none persisted (2026-10-11). This used to force `true` for
+  // a destination-less body, which recorded a plain `createLaunch` — whose
+  // creator keeps the leg — as a Cashback launch that promises the trader a
+  // rebate. The row carries the pick as made; all-false is plain.
+  const cashbackOn = body.cashback;
   // Gold's hour is a createGoldLaunch ARGUMENT, so a Gold launch always has one
   // and `gold` without it is malformed. Off → null, like the Big Red target
   // outside its mode.

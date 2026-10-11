@@ -2,7 +2,8 @@
 
 // useSigma — client hook for talking to the on-chain `sigma_launchpad`
 // program. Provides the mutating actions (createFairLaunch /
-// createPumpMax → create_launch, buy, sell, claimPresale) plus the
+// createPumpMax → create_launch, createCashbackLaunch →
+// create_launch_cashback, buy, sell, claimPresale) plus the
 // read side (fetchMarket / fetchContribution / quoteBuy / quoteSell).
 //
 // Instruction encoding lives in ./programs (IDL-faithful builders);
@@ -74,6 +75,9 @@ import {
   buildSellInstruction,
   buildSetLaunchReferralInstruction,
   readLaunchReferral,
+  // ── Cashback (spec §1.1) ──
+  buildCreateLaunchCashbackInstruction,
+  readCashbackConfig,
   deriveSigmaConfig,
   deriveSigmaContribution,
   deriveSigmaMarket,
@@ -703,6 +707,22 @@ export interface CreateGoldLaunchArgs {
   hourUtc: number;
 }
 
+/** Arguments to `createCashbackLaunch` — exactly the two plain creators'
+ *  inputs (docs/TOKEN_CONTRACTS_SPEC.md §1.1): the kind carries no parameter
+ *  of its own, it is a fork locked at creation. */
+export interface CreateCashbackLaunchArgs {
+  kind: "FAIR_LAUNCH" | "PUMP_MAX";
+  /** 32-byte root → PresaleWhitelist (PUMP_MAX only, as createPumpMax). A
+   *  PUMP_MAX with no root is PresaleFixed, which the program refuses
+   *  (CashbackPresaleFixedUnsupported) and so does this hook, before the prompt. */
+  whitelistRoot?: Uint8Array | null;
+  /** Launch timer in SECONDS, 0..86_400. */
+  delaySeconds?: number;
+  /** Atomic first buy in SOL (FAIR_LAUNCH only); 0 to skip. Atomic, as on
+   *  createFairLaunch: a plain mint, so the launch plus a buy fits the packet. */
+  firstBuySol?: number;
+}
+
 /** Compute units for the hooked launch transaction. The default budget is
  *  200k per instruction, and create_launch_marketing alone runs three
  *  programs (launchpad → marketing → paper-hands) and inits five accounts,
@@ -796,6 +816,24 @@ export interface UseSigmaApi {
   createGoldLaunch: (
     mint: Keypair,
     args: CreateGoldLaunchArgs
+  ) => Promise<SigmaTxResult>;
+
+  /** Launch as CASHBACK — `create_launch_cashback` (spec §1.1): the plain
+   *  create_launch wire on a fresh legacy SPL mint the program `init`s (the
+   *  mint co-signs, as on createFairLaunch / createPumpMax), plus the
+   *  ["cashback", mint] config whose existence is the kind. From then on the
+   *  creator leg of every trade is paid back to the trader who paid it — not
+   *  charged on a buy, paid out with a sell's proceeds — for the life of the
+   *  launch; a named partner's 10 bps is still taken first, and Sigma's 60
+   *  and the LP's 20 never move. Same kind / root / timer mapping as the two
+   *  plain creators; the first buy is ATOMIC like createFairLaunch's, and
+   *  carries the config so the creator's own first buy is paid back too.
+   *  Throws TxError CASHBACK_FIXED_RAISE for a PUMP_MAX launch with no
+   *  whitelist root (the program's CashbackPresaleFixedUnsupported): a fixed
+   *  raise charges no trade fee, so there is no creator leg to pay back. */
+  createCashbackLaunch: (
+    mint: Keypair,
+    args: CreateCashbackLaunchArgs
   ) => Promise<SigmaTxResult>;
 
   /** Buy on a live market (presale contribution OR fair-launch buy
@@ -1597,6 +1635,97 @@ export function useSigma(): UseSigmaApi {
     [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
   );
 
+  /** The Cashback launch (spec §1.1). ONE transaction, the plain shape:
+   *
+   *    create_launch_cashback(mode, root, delay)      ← mint + creator sign
+   *    [ATA + buy, for an atomic first buy]
+   *
+   *  No client-side mint creation and no hook: the program `init`s a plain
+   *  legacy SPL mint exactly as create_launch does, so this is createLaunch
+   *  with one more account on the wire (the ["cashback", mint] config) and a
+   *  different discriminator. The atomic first buy APPENDS that config as its
+   *  remaining account: the config exists by the time the buy executes
+   *  (created by the instruction before it), so the creator's own first buy
+   *  is paid back its creator leg like every later trade. */
+  const createCashbackLaunch = useCallback(
+    async (mintKeypair: Keypair, args: CreateCashbackLaunchArgs): Promise<SigmaTxResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      const creator = new PublicKey(wallet.address);
+      const mint = mintKeypair.publicKey;
+      const delaySeconds = args.delaySeconds ?? 0;
+      const lamports = BigInt(Math.round((args.firstBuySol ?? 0) * LAMPORTS_PER_SOL));
+      // createLaunch's rule, for the same reason: the first buy is in the SAME
+      // transaction, and the open gate would take the launch down with it.
+      if (delaySeconds > 0 && lamports > 0n) {
+        throw new TxError({
+          message:
+            "A launch timer and an atomic first buy cannot be combined: the " +
+            "market is closed until the timer ends, so the first buy would " +
+            "revert and cancel the launch with it. Set one or the other.",
+          code: "DELAY_WITH_FIRST_BUY",
+        });
+      }
+      const whitelistRoot = args.whitelistRoot ?? null;
+      // Mode mapping exactly as createPumpMax / createFairLaunch.
+      const mode =
+        args.kind === "FAIR_LAUNCH"
+          ? LAUNCH_MODE_FAIR_LAUNCH
+          : whitelistRoot
+            ? LAUNCH_MODE_PRESALE_WHITELIST
+            : LAUNCH_MODE_PRESALE_FIXED;
+      // The program refuses PresaleFixed (CashbackPresaleFixedUnsupported,
+      // 6063: a fixed raise charges no trade fee, so there is no creator leg
+      // to pay back); say so before the prompt, as createGoldLaunch does.
+      if (mode === LAUNCH_MODE_PRESALE_FIXED) {
+        throw new TxError({
+          message:
+            "A Cashback launch pays the creator's trade fee back to traders, and a fixed-raise " +
+            "presale charges no trade fee. Use Cashback with a Fair Launch or a whitelist presale.",
+          code: "CASHBACK_FIXED_RAISE",
+        });
+      }
+      const instructions: TransactionInstruction[] = [
+        buildCreateLaunchCashbackInstruction({
+          mint,
+          creator,
+          mode,
+          whitelistRoot: whitelistRoot ?? ZERO_WHITELIST_ROOT,
+          delaySeconds,
+        }),
+      ];
+      if (lamports > 0n) {
+        const treasury = await requireTreasury(connection);
+        const { userToken, setupIxs } = await ensureUserTokenAccount(mint, creator, {
+          assumeMissing: true,
+        });
+        instructions.push(
+          ...setupIxs,
+          buildBuyInstruction({
+            mint,
+            user: creator,
+            userToken,
+            treasury,
+            // No chain read, as on createLaunch: the Market does not exist yet
+            // to read from, and create_launch_cashback sets `market.creator`
+            // to this same signer.
+            creator,
+            solIn: lamports,
+            minTokensOut: 0n,
+            proof: [],
+            // The config is created by the instruction before this one, so it
+            // is there to be found — and this buy is paid back its creator leg.
+            cashback: true,
+          })
+        );
+      }
+      const signature = await sendInstructions(instructions, wallet.address, [mintKeypair]);
+      const tradingStartsAt = await readTradingStartsAt(connection, mint);
+      return { signature, mint: mint.toBase58(), tradingStartsAt };
+    },
+    [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
+  );
+
   const buy = useCallback(
     async (
       mint: PublicKey,
@@ -1660,7 +1789,7 @@ export function useSigma(): UseSigmaApi {
         // bug in one branch, not a precondition for trading.
       }
 
-      const [treasury, marketCreator, referralWallet] = await Promise.all([
+      const [treasury, marketCreator, referralWallet, cashback] = await Promise.all([
         requireTreasury(connection),
         requireCreator(connection, mint),
         // The launch's referral partner (spec §1.6), cached per market in
@@ -1668,6 +1797,12 @@ export function useSigma(): UseSigmaApi {
         // free afterwards. Null when the launch has none, which is most of
         // them: the creator then receives their whole leg.
         readLaunchReferral(connection, mint),
+        // The Cashback kind (spec §1.1), the same cached per-market read. True
+        // → the ["cashback", mint] config rides as a remaining account and the
+        // program does not charge this buyer the creator leg. Omitting it on a
+        // Cashback market would be the BUYER's own loss, so it is never left
+        // to chance here.
+        readCashbackConfig(connection, mint),
       ]);
       // Which program owns the mint decides the ATA address and the
       // token_program slot; whether it is hooked decides the extra accounts.
@@ -1699,6 +1834,9 @@ export function useSigma(): UseSigmaApi {
         // Appended as remaining accounts when the launch named a partner; the
         // builder sends both or neither (spec §1.6).
         referralWallet,
+        // Appended as one remaining account when the launch is Cashback
+        // (spec §1.1), after the referral pair.
+        cashback,
       });
       // A buy moves tokens vault_token → user_token, signed by the vault
       // authority PDA — that PDA is the source OWNER the hook keys its row
@@ -1742,12 +1880,15 @@ export function useSigma(): UseSigmaApi {
       requireConfigured();
       if (!wallet.address) throw new NoWalletError();
       const user = new PublicKey(wallet.address);
-      const [treasury, marketCreator, referralWallet] = await Promise.all([
+      const [treasury, marketCreator, referralWallet, cashback] = await Promise.all([
         requireTreasury(connection),
         requireCreator(connection, mint),
         // See `buy` — the same cached per-market read, so a sell pays the
         // partner on exactly the markets a buy does.
         readLaunchReferral(connection, mint),
+        // See `buy` — on a Cashback market the creator leg comes back to the
+        // seller with their proceeds, but only when the config is passed.
+        readCashbackConfig(connection, mint),
       ]);
       const mintInfo = await readMintInfoOrLegacy(connection, mint);
       requireKnownHook(mintInfo, mint);
@@ -1762,6 +1903,7 @@ export function useSigma(): UseSigmaApi {
         minSolOut: opts.minSolOut ?? 0n,
         tokenProgram: mintInfo.tokenProgram,
         referralWallet,
+        cashback,
       });
       const instructions: TransactionInstruction[] = [];
       let paperHandsTax: SigmaTxResult["paperHandsTax"];
@@ -1989,6 +2131,20 @@ export function useSigma(): UseSigmaApi {
               "This is a Gold launch — its creator fee already reflects to holders on every trade, " +
               "so Big Red cannot be enabled on it. The destination was chosen at creation.",
             code: "GOLD_MARKET",
+          });
+        }
+        // D1 again, for the Cashback kind (2026-10-11): the creator leg is the
+        // trader's for the life of a Cashback market, so Big Red would only
+        // ever buy an inert config. The kind is the EXISTENCE of the
+        // ["cashback", mint] PDA, which the builder appends as a second
+        // remaining account so the program refuses too (CashbackMarket,
+        // 6062) — this is the same refusal before the wallet prompt.
+        if (await readCashbackConfig(connection, mint)) {
+          throw new TxError({
+            message:
+              "This is a Cashback launch — its creator fee is paid back to the trader who paid it on every trade, " +
+              "so Big Red cannot be enabled on it. The destination was chosen at creation.",
+            code: "CASHBACK_MARKET",
           });
         }
       }
@@ -2281,6 +2437,7 @@ export function useSigma(): UseSigmaApi {
     createFairLaunch,
     createMarketingLaunch,
     createGoldLaunch,
+    createCashbackLaunch,
     buy,
     sell,
     claimPresale,

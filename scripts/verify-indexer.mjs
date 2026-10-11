@@ -505,8 +505,8 @@ console.log("\n── 5e. Cashback is the default destination, not a refusal ─
   // computeTradeFeesForTier once re-labelled the creator leg "cashback to
   // traders" while split_trade_fee paid the creator in full. The display lie
   // is long fixed (verify:fees §4c pins which contracts pay the rebate — the
-  // creator leg, to the trader who paid it, on EVM; the Solana append is
-  // pending), and Cashback is the destination radio's DEFAULT (D1: Cashback ·
+  // creator leg, to the trader who paid it, on EVM, the Solana launchpad and
+  // the Solana DEX), and Cashback is the destination radio's DEFAULT (D1: Cashback ·
   // Gold · Big Red, exactly one) — a binary fork locked at creation, so the
   // default is an irreversible redirect, not a plain launch. A refusal of the
   // default would refuse the kind the founder made the default.

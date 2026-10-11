@@ -50,15 +50,24 @@ const wallet = (provider.wallet as anchor.Wallet).payer;
 
 // The house pattern (tests/bounty-escrow.test.ts:48-52): load the IDL JSON that
 // `anchor build` writes and construct an untyped Program from it. That build is
-// the user's step — see the header — so until it runs this file cannot load.
-const idl = JSON.parse(
-  fs.readFileSync(path.join(process.cwd(), "target", "idl", "sigma_nft_royalty.json"), "utf8"),
-);
-const program = new anchor.Program(idl as anchor.Idl, provider);
+// the user's step — see the header — so until it runs this file cannot load
+// the program. ⚠️ IT MUST NOT THROW AT MODULE LOAD: mocha imports every file
+// under tests/**/*.ts before it runs ANY of them, so a throw here aborts the
+// whole `npm run test:anchor` — which is exactly what it did on 2026-10-11,
+// taking the Cashback suite down with it. The suite skips itself, visibly,
+// until the IDL exists.
+const IDL_PATH = path.join(process.cwd(), "target", "idl", "sigma_nft_royalty.json");
+const HAS_IDL = fs.existsSync(IDL_PATH);
+let program: anchor.Program;
 // `Program<Idl>` does not know this program's account names until a generated
 // type exists in target/types/, which arrives with the same build. Cast once,
 // here, rather than six times below.
-const accounts = program.account as any;
+let accounts: any;
+if (HAS_IDL) {
+  const idl = JSON.parse(fs.readFileSync(IDL_PATH, "utf8"));
+  program = new anchor.Program(idl as anchor.Idl, provider);
+  accounts = program.account as any;
+}
 
 const SIGMA_TRADE_FEE_BPS = 100; // must equal the Rust constant — pinned there by fee_constants_are_pinned
 const MAX_ROYALTY_BPS = 500;
@@ -117,7 +126,7 @@ async function payRoyalty(config: PublicKey, lamports: number) {
   await provider.sendAndConfirm(tx, [wallet]);
 }
 
-describe("sigma-nft-royalty", () => {
+(HAS_IDL ? describe : describe.skip)("sigma-nft-royalty (skipped until target/idl/sigma_nft_royalty.json exists — the three reserved steps in the header)", () => {
   it("initialize pins royalty_bps, the parties, and the seeds", async () => {
     const f = await fixture(250);
     const c = await accounts.royaltyConfig.fetch(f.config);

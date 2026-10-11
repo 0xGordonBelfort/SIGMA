@@ -71,7 +71,8 @@ function toQuotedLaunch(c: CommunityCardVM): LaunchCardData {
     presaleEndsAt: null,
     chain: "solana",
     // The discovery VM records no destination, pair or split — all false reads
-    // as Cashback, the plain default (spec §1.1); the nulls are "not recorded".
+    // as PLAIN, no contract glyph (spec §1.1; Cashback only when the row's
+    // kind is Cashback); the nulls are "not recorded".
     features: { cashback: false, gold: false, bigRed: false, goldenHour: false, tokenizedAgent: false, marketing: false },
     quoteAssetKey: null,
     bigRedBuybackBps: null,

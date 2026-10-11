@@ -106,11 +106,15 @@ const CREATOR_LAUNCHES: {
     ticker: "MICHI",
     colorRgb: "224,168,90",
     raisedSol: 85, // = its graduationSol
+    // ONE kind per row (2026-10-11): this carried cashback AND bigRed, a pair
+    // the chain and both write routes refuse. Big Red is the row's story (the
+    // pot below), so Cashback is dropped — the resolver's tiebreak hid it
+    // anyway, but a fixture should not rehearse a launch that cannot exist.
     features: {
       degenMode: true,
       whitelist: false,
       goldenHour: false,
-      cashback: true,
+      cashback: false,
       tokenizedAgent: true,
       bigRed: true,
     },
@@ -128,12 +132,16 @@ const CREATOR_LAUNCHES: {
     // Same defect as GOAT/MICHI above, one row further down: 98.4 against an
     // 85 target rendered "98.4 / 85.00 ◎ raised" at a clamped 100%.
     raisedSol: 85, // = its graduationSol
+    // ONE kind per row (2026-10-11): this carried gold AND cashback, a pair
+    // the chain and both write routes refuse. Gold is kept (the resolver
+    // showed Gold anyway); Cashback is dropped so the fixture is a launch
+    // that can exist.
     features: {
       degenMode: false,
       whitelist: false,
       goldenHour: false,
       gold: true,
-      cashback: true,
+      cashback: false,
       tokenizedAgent: false,
       bigRed: false,
     },

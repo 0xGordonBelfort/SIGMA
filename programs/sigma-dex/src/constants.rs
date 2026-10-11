@@ -339,3 +339,24 @@ pub const BAGWORK_CONFIG_SEED: &[u8] = b"bagwork";
 /// fee satisfies every other clause, and every pool transfer of it would be
 /// taxed 99.99% into an account nobody can sign for.
 pub const BAGWORK_MAX_TAX_BPS: u16 = 300;
+
+// ──────────────────────────────────────────────────────────────────────────
+// Cashback — docs/TOKEN_CONTRACTS_SPEC.md §1.1. APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// Mirror of the launchpad's `CASHBACK_SEED` — ["cashback", mint], its own
+/// PDA whose EXISTENCE is the kind: the creator either kept their leg or
+/// redirected it to traders, decided once at creation. Keep in lockstep with
+/// sigma-launchpad/src/constants.rs (`CASHBACK_SEED = b"cashback"`), exactly
+/// like `LAUNCHPAD_REFERRAL_SEED` above.
+pub const LAUNCHPAD_CASHBACK_SEED: &[u8] = b"cashback";
+
+/// sha256("account:CashbackConfig")[..8] — Anchor's discriminator for that
+/// struct. Pinned by `cashback_config_discriminator_is_anchors` in the unit
+/// tests, the same way the LaunchReferral and Gold ones are.
+pub const CASHBACK_CONFIG_DISCRIMINATOR: [u8; 8] = [114, 202, 118, 114, 155, 61, 164, 154];
+/// 8 (discriminator) + 32 (`mint`) + 1 (`bump`) — sigma-launchpad/src/state.rs
+/// `CashbackConfig`, read by offset for the same reason `LaunchReferral` is.
+pub const CASHBACK_CONFIG_LEN: usize = 41;
+pub const CASHBACK_CONFIG_MINT_OFFSET: usize = 8;
+pub const CASHBACK_CONFIG_BUMP_OFFSET: usize = 8 + 32;

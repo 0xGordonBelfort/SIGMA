@@ -158,3 +158,30 @@ pub struct ReflectionsClaimed {
     /// Reporting the gross would overstate every claim by the tax rate.
     pub amount: u64,
 }
+
+// ── Cashback (docs/TOKEN_CONTRACTS_SPEC.md §1.1) — APPENDED ─────────────────
+
+/// Emitted once per Cashback launch, beside the usual `MarketCreated`. The kind
+/// is a sibling PDA rather than a Market field, so this log line is how the
+/// indexer learns it without a second account read — and it is the chain's
+/// half of a fact the metadata row also records from the form.
+#[event]
+pub struct CashbackLaunched {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+}
+
+/// Emitted on every trade of a Cashback market that paid the trader back the
+/// creator leg. `TradeEvent.sol_amount` is already net of it (the Gold-hour
+/// precedent: "what was actually taken"); this carries the figure itself, per
+/// trader, so "given back in cashback" is countable from the log stream rather
+/// than reconstructed as gross minus net.
+#[event]
+pub struct CashbackAccrued {
+    pub mint: Pubkey,
+    pub trader: Pubkey,
+    /// In the market's quote denomination — lamports on a SOL market, base
+    /// units of the pair asset on a quote market. The 40 beside a named
+    /// partner's 10, the whole 50 otherwise.
+    pub amount: u64,
+}

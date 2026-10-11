@@ -683,8 +683,10 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // smart contract the token launched on — instead of the old every-flag
   // row. The ONE is now the resolver's `contract` (docs/TOKEN_CONTRACTS_SPEC.md
   // §6.1): Big Red, else Gold (a legacy goldenHour row reads as Gold), else
-  // Cashback — every launch has a destination, so every row wears exactly one
-  // contract glyph; nothing is derived from a precedence ladder here. The
+  // Cashback ONLY when the row's kind is Cashback, else none — a plain launch
+  // (all-false) wears NO contract glyph, because its creator keeps the leg and
+  // a glyph would promise a rebate the chain never pays. So a row wears at
+  // most one contract glyph; nothing is derived from a precedence ladder here. The
   // Marketing megaphone and the Agent bot are ORTHOGONAL to the destination
   // (a Cashback or Big Red token on Solana can carry an allocation; Gold
   // cannot, D2a, and Robinhood has no Marketing, §1.4), so they render beside
@@ -695,7 +697,9 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
     ...features,
     chain: badgeChainFrom(launch.chain),
   });
-  const contractGlyph: BadgeGlyph = CONTRACT_GLYPHS[badges.contract];
+  const contractGlyph: BadgeGlyph | null = badges.contract
+    ? CONTRACT_GLYPHS[badges.contract]
+    : null;
   const sideGlyphs: BadgeGlyph[] = [
     ...(badges.marketing ? [MARKETING_GLYPH] : []),
     ...(badges.agent ? [AGENT_GLYPH] : []),
@@ -1303,19 +1307,22 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                 (tier 3) → Fast Buy (tier 4). flex-row-reverse pins the
                 launch icon to the right EDGE in dense (the pair marker
                 rides inboard of it); the board's order + markup are
-                untouched. Always rendered now: every launch has a
-                destination glyph (D1). */}
+                untouched. The contract icon renders only when the row
+                names a kind — a plain launch (all-false → plain) has
+                none, and the side glyphs / pair marker take the slot. */}
             <span
               className={cn(
                 "flex shrink-0 items-center gap-1",
                 dense && "flex-row-reverse"
               )}
             >
-              <FeatureIcon
-                tone={contractGlyph.tone}
-                label={contractGlyph.label}
-                icon={<contractGlyph.icon size={18} />}
-              />
+              {contractGlyph ? (
+                <FeatureIcon
+                  tone={contractGlyph.tone}
+                  label={contractGlyph.label}
+                  icon={<contractGlyph.icon size={18} />}
+                />
+              ) : null}
               {sideGlyphs.map((g) => (
                 <FeatureIcon
                   key={g.label}

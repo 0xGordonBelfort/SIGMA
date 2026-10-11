@@ -462,7 +462,10 @@ export function LaunchCreateInline({
    *  picked there, and a switch back — in which case Gold wins, the card shows
    *  "Not with Gold", and 0 bps goes over the wire. Every reader below uses
    *  THIS, never the raw toggle. */
-  const marketingOn = marketingAllocation && !isRobinhood && !gold;
+  // Marketing rides the hooked `create_launch_marketing`; Cashback is its own
+  // plain-mint instruction and Gold its own hooked one — no instruction carries
+  // two, so Marketing combines with Big Red only (spec §1, 2026-10-11).
+  const marketingOn = marketingAllocation && !isRobinhood && !gold && !cashback;
 
   // ── THE REFERRAL PARTNER (spec §1.6) ─────────────────────────────────────
   // ONE wallet, named at creation, paid 0.10% of every curve trade OUT OF THE
@@ -1108,8 +1111,8 @@ export function LaunchCreateInline({
     // locked at creation that redirects the creator leg to the trader who paid
     // it; submitRobinhood sends it to createCashbackLaunch, and Sigma's leg
     // and the LP leg are untouched. The old refusal guarded copy that promised
-    // a rebate no program paid; the program exists now (Robinhood; the Solana
-    // launchpad append is pending).
+    // a rebate no program paid; the programs exist now on both chains
+    // (createCashbackLaunch on Robinhood, create_launch_cashback on Solana).
 
     // Marketing allocation bounds — the same 1–20% create_launch_marketing
     // enforces on chain, checked here so a bad value is refused where the
@@ -1500,14 +1503,15 @@ export function LaunchCreateInline({
                   <p>
                     Creator fees route to traders: your {creatorFeeLabel} creator leg of
                     every trade is paid back to the trader who paid it, on the curve and
-                    after graduation, claimable any time. Only the {tradeFeeLabel} total
-                    fee applies; no tax on buys or sells beyond it.
+                    after graduation — on Solana with every trade (not charged on a buy,
+                    paid out with a sell), on Robinhood claimable any time. Only the{" "}
+                    {tradeFeeLabel} total fee applies; no tax on buys or sells beyond it.
                   </p>
                   <p>
                     A binary fork, locked at creation — a Cash back token never switches
                     back to paying you. Sigma&apos;s share and the liquidity leg are
-                    unchanged. Live on Robinhood; Solana follows when the launchpad
-                    append lands.
+                    unchanged. Not combinable with a Marketing Allocation, which rides
+                    its own instruction.
                   </p>
                 </div>
               }
@@ -1657,8 +1661,16 @@ export function LaunchCreateInline({
           tone="blue"
           title="Marketing Allocation"
           subtitle="Mint up to 20% extra into a vault for X engagement rewards."
-          disabled={isRobinhood || gold}
-          badge={isRobinhood ? "Solana only" : gold ? "Not with Gold" : undefined}
+          disabled={isRobinhood || gold || cashback}
+          badge={
+            isRobinhood
+              ? "Solana only"
+              : gold
+                ? "Not with Gold"
+                : cashback
+                  ? "Not with Cash back"
+                  : undefined
+          }
           info={
             isRobinhood ? (
               <p>The EVM twin is deferred.</p>
@@ -1666,8 +1678,15 @@ export function LaunchCreateInline({
               <p>
                 One transfer hook per mint: Marketing Allocation enforces its paper-hands
                 rule with a hook of its own, and Gold already uses the mint&apos;s one
-                hook to track holders. Pick Cash back or Big Red as the destination to
-                add a Marketing Allocation.
+                hook to track holders. Pick Big Red as the destination to add a Marketing
+                Allocation.
+              </p>
+            ) : cashback ? (
+              <p>
+                One instruction per launch: Cash back is created by its own
+                create_launch_cashback and Marketing Allocation by create_launch_marketing,
+                and neither carries the other. Pick Big Red as the destination to add a
+                Marketing Allocation.
               </p>
             ) : (
               <div className="space-y-2">
@@ -1927,16 +1946,16 @@ export function LaunchCreateInline({
                   {chainOption.fees.total} trading fee —{" "}
                   <span className="font-bold text-ink-300">
                     {chainOption.fees.creator}{" "}
-                    {cashback && chainOption.chain === "robinhood"
-                      ? "to the trader who paid it (Cash back)"
-                      : "to you"}
+                    {cashback ? "to the trader who paid it (Cash back)" : "to you"}
                   </span>
                   , {chainOption.fees.platform} to Sigma.
                   {chainOption.chain === "robinhood"
                     ? cashback
                       ? " Paid in ETH to the trader, never in your own token."
                       : " Your share is paid in ETH, never in your own token."
-                    : ""}
+                    : cashback
+                      ? " Paid back to the trader with every trade."
+                      : ""}
                 </p>
               ) : null}
               {chainOptions

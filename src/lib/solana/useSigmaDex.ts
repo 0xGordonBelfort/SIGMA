@@ -49,6 +49,14 @@ import { appendHookAccounts } from "@/lib/marketing/client/hookAccounts";
 // on a Gold outflow: Gold and Marketing Allocation are exclusive on one mint
 // (D2a), so there is no marketing row for the hook to measure.
 import { appendGoldHookAccounts, isGoldHookProgram } from "@/lib/gold/hookAccounts";
+// Cashback (docs/TOKEN_CONTRACTS_SPEC.md §1.1): the launchpad client's two
+// helpers, reused as-is — the DEX reads the SAME launchpad PDA.
+import {
+  cashbackKeys,
+  launchReferralKeys,
+  readCashbackConfig,
+  readLaunchReferral,
+} from "@/lib/solana/programs";
 import {
   priorityFeeSolToMicroLamportsPerCu,
   type TradeExecutionOverrides,
@@ -347,8 +355,22 @@ export function useSigmaDex(): UseSigmaDexApi {
       // distinction matters: under the old fold a self-referral enriched
       // Sigma, so the client guard protected Sigma; it now protects the
       // CREATOR, which is whose leg the slice comes out of.
-      const referrer =
+      const nominee =
         opts.referrer && !opts.referrer.equals(userPk) ? opts.referrer : null;
+      // ⚠️ THE TEAM WALLET IS THE MARKET'S, NOT THE CALLER'S (spec §1.6 D8), and
+      // the program honours it only when the launchpad's ["referral", mint] PDA
+      // rides in the remaining accounts — which this client never sent, so a
+      // partner a creator named at launch went unpaid on every AMM swap from
+      // the app while the creator kept the slice. Read it here (one cached
+      // read, as useSigma.buy does) and honour it: the named slot carries the
+      // wallet, the PDA goes below. On a Cashback pool this is also the proof
+      // the program DEMANDS (CashbackReferralProofMissing) — the trader must
+      // present the referral state, because the creator's remainder is theirs.
+      const [team, isCashback] = await Promise.all([
+        readLaunchReferral(connection, mint),
+        readCashbackConfig(connection, mint),
+      ]);
+      const referrer = team ?? nominee;
 
       let minOut = opts.minOut;
       if (minOut === undefined) {
@@ -417,6 +439,25 @@ export function useSigmaDex(): UseSigmaDexApi {
         const [poolPda] = deriveDexPool(mint);
         if (solToToken) appendGoldHookAccounts(swapIx, mint, poolPda, userPk);
         else appendGoldHookAccounts(swapIx, mint, userPk, poolPda);
+      }
+      // Cashback (spec §1.1): on a Cashback pool the creator leg is paid back
+      // to the trader, and sigma_dex learns the kind from the launchpad's
+      // ["cashback", mint] PDA in the swap's remaining accounts
+      // (find_cashback_config). Appended OUTSIDE the two hook branches above —
+      // a Cashback mint is a plain SPL mint, so neither fires for it, and
+      // verify-gold §7 counts those branches — and only when the PDA exists:
+      // an omitted config pays the creator, which is the trader's own loss and
+      // nobody else's, so the honest client never omits it.
+      const extra = [
+        // The partner's PDA + wallet whenever the launch has one — the program
+        // pays the slice only if it can see both.
+        ...launchReferralKeys(mint, team),
+        // The kind's config, plus the referral PROOF when no partner keys sit
+        // above; nothing on a market that is not Cashback.
+        ...(isCashback ? cashbackKeys(mint, !!team) : []),
+      ];
+      for (const k of extra) {
+        if (!swapIx.keys.some((m) => m.pubkey.equals(k.pubkey))) swapIx.keys.push(k);
       }
       const ixs: TransactionInstruction[] = [
         // Idempotent — needed so a BUY can receive tokens; no-op for a SELL.

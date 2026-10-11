@@ -107,7 +107,8 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
     graduationPct,
     chain,
     // RAW flags off the row; the chips call the badge resolver for the one
-    // contract glyph (bigRed, else gold || goldenHour, else Cashback).
+    // contract glyph (bigRed, else gold || goldenHour, else Cashback only
+    // when `cashback` is set, else none — all-false → plain, no glyph).
     features: {
       degenMode: row.degenMode,
       whitelist: row.whitelistBondingCurve,

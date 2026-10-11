@@ -882,8 +882,10 @@ function RowIconGrid({
           aria-hidden
         />
       )}
-      {/* smart-contract destination — every Sigma row has one (D1);
-          light-gray placeholder square on an external pair */}
+      {/* smart-contract destination — the row's kind when it names one;
+          light-gray placeholder square on an external pair AND on a plain
+          Sigma launch (all-false → plain, no contract glyph; Cashback only
+          when the row's kind is Cashback) */}
       {c && ContractIcon ? (
         <span className="group/contract relative inline-flex">
           <span className={cn(GRID_BADGE, c.cls)}>
@@ -1687,9 +1689,10 @@ function DexRowItem({
   // shared fee popover (FeeHoverPopover) shows the exact same breakdown. Keys
   // off the row's own bucket + market cap. (`cashbackEnabled` moves the whole
   // creator leg to the Cashback row on Robinhood rows whose kind is Cashback,
-  // nothing on Solana until the launchpad append lands — see fees.ts. ⚠️ It is
-  // keyed on the badge resolver, which still reads an all-false legacy row as
-  // Cashback: pending client pass, spec §1.1.)
+  // nothing on Solana until the launchpad append lands — see fees.ts. It is
+  // keyed on the badge resolver, which reports Cashback only when the row's
+  // kind is Cashback; an all-false legacy row is plain — `contract` null — so
+  // its popover prices the creator leg to the creator, spec §1.1.)
   // ⚠️ isPlatformLaunch IS THE WHOLE POINT ON THIS SCREEN.
   // Every row from /api/market-tokens is an EXTERNAL pair (isSigma:false), and
   // without this flag they all resolved to Sigma's PLATFORM bonding tier: the

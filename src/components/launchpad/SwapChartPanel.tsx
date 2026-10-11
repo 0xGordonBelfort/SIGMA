@@ -271,7 +271,8 @@ export function SwapChartPanel({
         presaleEndsAt: null,
         chain: "solana",
         // A synthetic pair context has no launch row behind it — all false reads
-        // as Cashback, the plain default (spec §1.1); nothing is invented.
+        // as PLAIN, no contract glyph (spec §1.1; Cashback only when the row's
+        // kind is Cashback); nothing is invented.
         features: { cashback: false, gold: false, bigRed: false, goldenHour: false, tokenizedAgent: false, marketing: false },
         quoteAssetKey: null,
         bigRedBuybackBps: null,

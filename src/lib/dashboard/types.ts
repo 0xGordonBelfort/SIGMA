@@ -16,8 +16,9 @@ export type LaunchKind = "FAIR_LAUNCH" | "PUMP_MAX";
  *  RAW flags off the TokenLaunch row — never hashed. The three creator-fee
  *  destinations (docs/TOKEN_CONTRACTS_SPEC.md §1, D1) are `cashback` / `gold`
  *  / `bigRed`; the badge resolver (src/lib/launchpad/badges.ts) picks the one
- *  glyph (bigRed, else gold || goldenHour → Gold, else Cashback) and the chips
- *  call it rather than reading the booleans. */
+ *  glyph (bigRed, else gold || goldenHour → Gold, else Cashback only when
+ *  `cashback` is set, else none — all-false → plain, no contract glyph) and
+ *  the chips call it rather than reading the booleans. */
 export interface LaunchFeatures {
   degenMode: boolean;
   whitelist: boolean;

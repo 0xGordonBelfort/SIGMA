@@ -350,6 +350,19 @@ const _: () = assert!(
 pub const REFERRAL_SEED: &[u8] = b"referral";
 
 // ──────────────────────────────────────────────────────────────────────────
+// Cashback — docs/TOKEN_CONTRACTS_SPEC.md §1.1. APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// PDA seed for `CashbackConfig` — ["cashback", mint], this program's own
+/// account. Its EXISTENCE is the whole flag, exactly as `LaunchReferral`'s is:
+/// no field on `Market` (a frozen layout three live markets and one client
+/// decoder read by offset), a sibling PDA created once by
+/// `create_launch_cashback` and never written again. The kind is a binary fork
+/// locked at creation — there is no setter and no closer, which is what
+/// "locked forever" means on the wire.
+pub const CASHBACK_SEED: &[u8] = b"cashback";
+
+// ──────────────────────────────────────────────────────────────────────────
 // Bagwork — BAGWORK_CONTRACT_SPEC.md. The rules live in programs/sigma-bagwork;
 // what is here is only what the VENUE needs to open the launch and pay a claim.
 // APPENDED.

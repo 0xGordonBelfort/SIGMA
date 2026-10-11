@@ -657,9 +657,12 @@ function TopBar({
   // The contract glyph is the badge resolver's ONE destination (Cashback ·
   // Gold · Big Red — docs/TOKEN_CONTRACTS_SPEC.md §6.1), the same call every
   // card surface makes, so this header can never show a different contract
-  // than the row that opened it. Marketing and the Tokenized Agent are
-  // orthogonal to the destination and show whenever the token has them; the
-  // pair marker is STOCK for an equity quote, USDC for a stable pair.
+  // than the row that opened it. A PLAIN launch (all-false → null; Cashback
+  // only when the row's kind is Cashback) gets no contract tile at all — the
+  // creator keeps the leg, and a tile would promise a rebate or reflection
+  // the chain never pays. Marketing and the Tokenized Agent are orthogonal to
+  // the destination and show whenever the token has them; the pair marker is
+  // STOCK for an equity quote, USDC for a stable pair.
   const badges = resolveTokenBadges({
     ...entry.features,
     chain: badgeChainFrom(launch.chain),
@@ -699,10 +702,14 @@ function TopBar({
     ...(badges.marketing
       ? [glyphTile(MARKETING_GLYPH, FEATURE_INFO["Marketing Allocation"])]
       : []),
-    glyphTile(
-      CONTRACT_GLYPHS[badges.contract],
-      FEATURE_INFO[CONTRACT_GLYPHS[badges.contract].label]
-    ),
+    ...(badges.contract
+      ? [
+          glyphTile(
+            CONTRACT_GLYPHS[badges.contract],
+            FEATURE_INFO[CONTRACT_GLYPHS[badges.contract].label]
+          ),
+        ]
+      : []),
   ];
 
   // Social links — hover shows the actual URL. Fall back to a handle-derived

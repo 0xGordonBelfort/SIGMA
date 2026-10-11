@@ -140,7 +140,8 @@ function StatusBadge({ phase }: { phase: LaunchPhase }) {
  *  destination itself (Cashback · Gold · Big Red) is one chip, resolved below
  *  by the one badge resolver — never read off the raw booleans here, so a
  *  legacy `goldenHour` row reads "Gold" and a row with nothing set reads
- *  "Cashback", exactly as on its card (docs/TOKEN_CONTRACTS_SPEC.md §6.1). */
+ *  "Plain" (all-false → plain, no contract glyph on its card; Cashback only
+ *  when the row's kind is Cashback — docs/TOKEN_CONTRACTS_SPEC.md §6.1). */
 const ADDON_LABELS: { key: keyof LaunchFeatures; label: string }[] = [
   { key: "degenMode", label: "Degen" },
   { key: "whitelist", label: "Whitelist" },
@@ -165,11 +166,19 @@ function FeatureChips({
     quoteAssetKey,
     chain,
   });
-  // There is always a destination chip (D1), so the old "No add-ons" empty
-  // state is gone: a plain launch is a Cashback launch, and saying so is
-  // the honest reading, not a missing feature.
+  // The destination chip is the resolver's kind, or "Plain" when the row
+  // names none (all-false → plain; Cashback only when the row's kind is
+  // Cashback). "Plain" is a positive statement — the creator keeps the leg
+  // and no rebate, reflection or buyback is promised — on the one surface
+  // where the creator reads their own launch, so an empty slot could not be
+  // mistaken for a chip that failed to load. The add-ons below are
+  // orthogonal to the destination, so a plain launch still lists its Degen /
+  // Whitelist / Agent / Stock-pair chips beside it.
   const chips: { key: string; label: string }[] = [
-    { key: "contract", label: CONTRACT_GLYPHS[badges.contract].label },
+    {
+      key: "contract",
+      label: badges.contract ? CONTRACT_GLYPHS[badges.contract].label : "Plain",
+    },
     ...(badges.marketing ? [{ key: "marketing", label: MARKETING_GLYPH.label }] : []),
     ...(badges.agent ? [{ key: "agent", label: "Agent" }] : []),
     ...(badges.stockPair ? [{ key: "stock", label: "Stock pair" }] : []),

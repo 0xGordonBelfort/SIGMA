@@ -403,3 +403,29 @@ pub struct LaunchReferral {
     pub wallet: Pubkey,
     pub bump: u8,
 }
+
+// ──────────────────────────────────────────────────────────────────────────
+// Cashback — docs/TOKEN_CONTRACTS_SPEC.md §1.1. APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// ["cashback", mint] — the Cashback kind, as a sibling PDA whose existence is
+/// the fact (the `LaunchReferral` / `NativeQuoteLock` shape). Created by
+/// `create_launch_cashback` in the same transaction as the market and never
+/// written again: the creator either keeps their leg or redirects it to the
+/// traders, decided once. On every trade of this market the creator's leg —
+/// the whole 50 bps, or the 40 beside a named partner's 10 — is paid back to
+/// the trader who paid it: not charged on a buy, paid out with the proceeds
+/// on a sell. Sigma's 60 and the LP's 20 are a plain market's to the lamport.
+///
+/// Read on the trade path from the remaining accounts (`find_cashback_config`),
+/// never from a named slot: every trading instruction's account list is wire.
+#[account]
+#[derive(InitSpace)]
+pub struct CashbackConfig {
+    /// The launch mint this belongs to. Redundant with the seed and kept so a
+    /// decoded account is self-describing, and load-bearing on the trade
+    /// path, where the venue re-checks it against `market.mint` and re-derives
+    /// the address from `bump` before it treats the market as Cashback.
+    pub mint: Pubkey,
+    pub bump: u8,
+}

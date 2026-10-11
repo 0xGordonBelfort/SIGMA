@@ -167,8 +167,8 @@ export interface TerminalApiToken {
   // product features (glowing icon row) — RAW flags off the TokenLaunch row,
   // never hashed. One pure resolver (src/lib/launchpad/badges.ts) turns them
   // into the badge set: `bigRed` if set, else `gold` if gold || goldenHour
-  // (the legacy standalone card), else Cashback — the plain default, which is
-  // also what an all-false legacy row reads as.
+  // (the legacy standalone card), else Cashback only when `cashback` is set,
+  // else none — an all-false legacy row is plain and wears no contract glyph.
   features: {
     cashback: boolean;
     /** Gold — the merged Holders + Golden Hour contract. */

@@ -1266,24 +1266,26 @@ function main() {
     `platformFeeLabelFor: solana ${platformFeeLabelFor("solana")} / robinhood ${platformFeeLabelFor("robinhood")}`
   );
 
-  // ── 4c. CASHBACK IMPLEMENTS NOTHING ON CHAIN, SO NOTHING IS PROMISED FOR IT ──
-  // The fee breakdown used to zero the creator leg and re-label it "Cashback"
-  // whenever a coin's toggle was on. No program pays one — so the trader was
-  // told 0.50% came back to them, the Creator row was dropped from the popover
-  // entirely (rows filter on `bps > 0`), and on chain their 0.50% went to the
-  // creator exactly as before. Both halves of that breakdown were false, and
-  // the only guard was a check in the browser.
-  //
-  // ⚠️ UPDATED DELIBERATELY (docs/TOKEN_CONTRACTS_SPEC.md §6.2, 2026-10-03).
-  // The PREMISE stays — no program or contract implements cashback, and the
-  // fee breakdown never moves the creator leg — because Cashback is now the
-  // plain-token DEFAULT destination: the creator leg routes to the creator,
-  // which is what the launchpad and DEX already do when nothing redirects it.
-  // What CHANGED is everything that pinned the old "not available" product
-  // state: the metadata route no longer refuses the flag, the create card is
-  // selectable and the radio's default, and the copy says where the creator
-  // leg goes rather than that nothing pays it. Those checks are inverted
-  // below, not deleted, so the new truths are pinned as firmly as the old.
+  // ── 4c. CASHBACK IS THE CREATOR LEG, PAID BACK TO THE TRADER — ON EVERY VENUE ──
+  // History, because every version of this section was a different promise:
+  // the fee breakdown first zeroed the creator leg and re-labelled it
+  // "Cashback" while NO program paid one (the trader was told 0.50% came back,
+  // the Creator row vanished, and on chain the 0.50% went to the creator);
+  // then (2026-10-03) the toggle was held INERT and this section pinned that no
+  // program or contract implemented cashback at all; then (2026-10-10/11) the
+  // founder made Cashback a real launch kind — a binary fork locked at
+  // creation that redirects the CREATOR leg to the trader who paid it, Sigma's
+  // leg and the LP leg untouched, no rate of its own — and it shipped on all
+  // four venues: SigmaBondingCurve / SigmaPool (EVM, undeployed), the Solana
+  // launchpad (create_launch_cashback + the ["cashback", mint] PDA read from
+  // remaining accounts by buy / sell / buy_v2 / sell_v2) and the Solana DEX
+  // (swap reads the same PDA). What this section pins now is the SHAPE —
+  // exactly which files implement it, that the leg moved is the resolved
+  // creator cut and nothing else, that the breakdown moves exactly that leg on
+  // exactly the tiers whose chain pays it — and the product truths that
+  // survived every version: the card is selectable and the radio's default,
+  // the route refuses more than one destination, the copy says where the leg
+  // goes. Nothing below is deleted when the truth moves; it is inverted.
   console.log("");
   {
     // The fact the whole fix rests on. If a program ever DOES implement
@@ -1340,21 +1342,109 @@ function main() {
     // NOTHING implemented cashback, and the founder decided Cashback is a real
     // launch kind — a binary fork locked at creation: the creator either keeps
     // their leg or redirects it to traders (2026-10-11). On a Cashback market
-    // the CREATOR leg (the 70, or the 60 beside a named partner's 10) is
-    // credited to the trader who paid it; Sigma's 40, the LP's 20 and the 130
-    // total are untouched. So what the client checks below rely on is no
-    // longer "cashback does not exist" but "cashback never touches Sigma's leg,
-    // the LP's leg or the total, and adds no rate of its own" — pinned here
-    // against the contract source rather than assumed. The EVM pair implements
-    // it; the Solana launchpad (deployed, append-only) does not yet, and that
-    // half is pinned as still absent so it cannot land unreviewed.
+    // the CREATOR leg (EVM: the 70, or the 60 beside a named partner's 10;
+    // Solana: the 50, or the 40 beside the 10) is paid back to the trader who
+    // paid it; Sigma's leg, the LP's 20 and the 130 total are untouched. So
+    // what the client checks below rely on is no longer "cashback does not
+    // exist" but "cashback never touches Sigma's leg, the LP's leg or the
+    // total, and adds no rate of its own" — pinned here against the contract
+    // AND program source rather than assumed.
+    //
+    // ⚠️ AND THE SOLANA LAUNCHPAD HALF LANDED (2026-10-11, the same day's later
+    // pass). This pinned the launchpad as "still absent so it cannot land
+    // unreviewed"; it has now landed, reviewed: `create_launch_cashback` inits
+    // ["cashback", mint] (CashbackConfig — its EXISTENCE is the kind, the
+    // LaunchReferral shape), and buy / sell / buy_v2 / sell_v2 read it off the
+    // remaining accounts (`find_cashback_config`) and pay the creator leg back
+    // PUSH-shaped: not charged on a buy, paid out with the proceeds on a sell.
+    // The five launchpad files that now say "cashback" are named one by one,
+    // so a sixth — math.rs, or any file in another crate — fails here first.
+    // And the DEX (same day): sigma_dex's swap reads the same PDA by offset —
+    // its four files are named too, so a fifth fails here first. Every crate
+    // that is NOT on this list (gold, marketing, paperhands, bagwork, the
+    // escrows) stays absent by the same count.
     const paying = programFiles.filter((f) => /cashback/i.test(readFileSync(join(ROOT, f), "utf8")));
     const EVM_CASHBACK = ["contracts/evm/SigmaBondingCurve.sol", "contracts/evm/SigmaPool.sol"];
+    const LAUNCHPAD_CASHBACK = [
+      "programs/sigma-launchpad/src/lib.rs",
+      "programs/sigma-launchpad/src/constants.rs",
+      "programs/sigma-launchpad/src/state.rs",
+      "programs/sigma-launchpad/src/errors.rs",
+      "programs/sigma-launchpad/src/events.rs",
+    ];
+    const DEX_CASHBACK = [
+      "programs/sigma-dex/src/lib.rs",
+      "programs/sigma-dex/src/constants.rs",
+      "programs/sigma-dex/src/errors.rs",
+      "programs/sigma-dex/src/events.rs",
+    ];
+    const PAYING_EXPECTED = [...EVM_CASHBACK, ...LAUNCHPAD_CASHBACK, ...DEX_CASHBACK];
     check(
-      paying.length === EVM_CASHBACK.length && EVM_CASHBACK.every((f) => paying.includes(f)),
-      "cashback is implemented in exactly the two EVM contracts — in no Rust program yet",
-      paying.join(", ")
+      paying.length === PAYING_EXPECTED.length && PAYING_EXPECTED.every((f) => paying.includes(f)),
+      "cashback is implemented in exactly the two EVM contracts, the five sigma-launchpad files and the four sigma-dex files (lib, constants, errors, events) — nowhere else",
+      `found: ${paying.join(", ")}`
     );
+    // ── The DEX's shape (2026-10-11), pinned like the launchpad's below ──
+    // The kind is read BY OFFSET from the launchpad's PDA (the DEX cannot depend
+    // on the launchpad crate), under the stored bump; the rebate is
+    // `fees.creator` as compute_fees resolved it, on both directions; the
+    // creator is paid nothing and the event says 0; no rate constant exists.
+    const dexLib = stripComments(readFileSync(join(ROOT, DEX_CASHBACK[0]), "utf8"));
+    const dexConst = stripComments(readFileSync(join(ROOT, DEX_CASHBACK[1]), "utf8"));
+    check(
+      /fn read_cashback_config\(ai: &AccountInfo, mint: &Pubkey\) -> Result<Option<u8>>/.test(dexLib) &&
+        /fn find_cashback_config\(mint: &Pubkey, remaining: &\[AccountInfo\]\) -> Result<bool>/.test(dexLib) &&
+        /let cashback = has_creator && find_cashback_config\(&ctx\.accounts\.token_mint\.key\(\), ctx\.remaining_accounts\)\?;/.test(dexLib),
+      "the DEX finds the launchpad's ['cashback', mint] in the swap's remaining accounts, by offset and stored bump, only on a creator-bearing pool"
+    );
+    check(
+      (dexLib.match(/if cashback \{\s*cashback_rebate = fees\.creator;\s*\}/g) ?? []).length === 2 &&
+        (dexLib.match(/\} else if cashback \{\s*fees\.creator = 0;\s*\} else \{/g) ?? []).length === 2,
+      "and on BOTH swap directions the rebate is the RESOLVED creator cut, the creator is paid nothing, and the event reports 0 to the creator"
+    );
+    check(
+      /pub const LAUNCHPAD_CASHBACK_SEED: &\[u8\] = b"cashback";/.test(dexConst) &&
+        /pub const CASHBACK_CONFIG_LEN: usize = 41;/.test(dexConst) &&
+        !/CASHBACK_[A-Z_]*BPS/.test(dexConst + dexLib),
+      "and the DEX mirrors the launchpad's seed and the 41-byte layout, with no Cashback rate constant of its own"
+    );
+    // ── The Rust side's shape, pinned like the EVM's below ──
+    // The rebate is the RESOLVED creator cut — the same `creator_cut` a plain
+    // market would hand the creator, after the partner's slice — under a
+    // plain `if cashback {` in each of the four trade handlers; the kind is
+    // found by content in the remaining accounts, never by a named slot (the
+    // trade wire is deployed); and no CASHBACK_*_BPS exists, so no rate was
+    // added. split_trade_fee's treasury expression (fee − creator − lp) is
+    // already pinned in §3d and is NOT re-pinned here — do not break it.
+    {
+      // §3d's LIB_RS is block-scoped to its own section; the path is the same.
+      const lpLib = stripComments(readFileSync(join(ROOT, "programs/sigma-launchpad/src/lib.rs"), "utf8"), ".rs");
+      const lpConsts = stripComments(readFileSync(LAUNCHPAD_RS, "utf8"), ".rs");
+      check(
+        /fn find_cashback_config\(/.test(lpLib),
+        "the launchpad finds the Cashback kind BY CONTENT in the remaining accounts (fn find_cashback_config) — no named slot moved on the deployed trade wire"
+      );
+      const handlerBody = (name: string): string => {
+        const at = lpLib.search(new RegExp(`pub fn ${name}\\s*[<(]`));
+        if (at < 0) return "";
+        const rest = lpLib.slice(at + 1);
+        const next = rest.search(/\n\s*pub fn /);
+        return next < 0 ? lpLib.slice(at) : lpLib.slice(at, at + 1 + next);
+      };
+      for (const h of ["buy", "sell", "buy_v2", "sell_v2"]) {
+        const body = handlerBody(h);
+        check(
+          body.length > 0 &&
+            /if cashback \{\s*(?:debit_market\([^;]*;\s*)?cashback_rebate = creator_cut;/.test(body),
+          `${h}: under \`if cashback {\` the rebate IS the resolved creator cut (cashback_rebate = creator_cut) — the partner's slice already taken, Sigma's and the LP's legs untouched`,
+          body.length === 0 ? `pub fn ${h} not found in lib.rs` : undefined
+        );
+      }
+      check(
+        !/CASHBACK_[A-Z_]*BPS/.test(lpConsts) && /pub const CASHBACK_SEED/.test(lpConsts),
+        "and the launchpad adds NO rate of its own — no CASHBACK_*_BPS constant; CASHBACK_SEED (the PDA seed) is Cashback's only constant"
+      );
+    }
     const curveSol = stripComments(readFileSync(join(ROOT, EVM_CASHBACK[0]), "utf8"));
     const poolSol = stripComments(readFileSync(join(ROOT, EVM_CASHBACK[1]), "utf8"));
     check(
@@ -1378,10 +1468,16 @@ function main() {
       "and the pool stages the leg under its own address and moves it to the trader AFTER a splitter that never sees it"
     );
     const feesSrc2 = stripComments(readFileSync(join(ROOT, "src/lib/launchpad/fees.ts"), "utf8"));
+    // ⚠️ THE LITERAL WIDENED TWICE ON 2026-10-11: `tierIsEvm` (bonding_evm |
+    // dex_evm) became `cashbackPaidOnTier` with the Solana curve, then with the
+    // Solana DEX — every platform tier whose venue pays the rebate, and only
+    // those. The non-platform tiers have no creator leg to redirect and stay
+    // out; the premise check above is what says which venues pay.
     check(
-      /const tierIsEvm = tier\.id === "bonding_evm" \|\| tier\.id === "dex_evm";\s*const cashbackApplies = cashbackEnabled && tierIsEvm;/.test(feesSrc2) &&
-        /const creator = cashbackApplies \? 0 : creatorLeg;\s*const cashback = cashbackApplies \? creatorLeg : 0;/.test(feesSrc2),
-      "and the fee breakdown moves exactly the creator leg to the Cashback row, on the EVM tiers whose chain pays it"
+      /const cashbackPaidOnTier =\s*tier\.id === "bonding_evm" \|\|\s*tier\.id === "dex_evm" \|\|\s*tier\.id === "bonding" \|\|\s*tier\.id === "dex_standard" \|\|\s*tier\.id === "dex_large";\s*const cashbackApplies = cashbackEnabled && cashbackPaidOnTier;/.test(
+        feesSrc2
+      ) && /const creator = cashbackApplies \? 0 : creatorLeg;\s*const cashback = cashbackApplies \? creatorLeg : 0;/.test(feesSrc2),
+      "and the fee breakdown moves exactly the creator leg to the Cashback row on every platform tier — bonding_evm, dex_evm, bonding, dex_standard, dex_large — and on no other"
     );
     // The creator leg must survive the toggle. Executed, not grepped: this is
     // the number the popover prints.
@@ -1397,16 +1493,21 @@ function main() {
     // nothing, so hold the referral world fixed and vary only the toggle. Both
     // worlds, because the toggle must be inert in each.
     // ⚠️ THE PROPERTY FLIPPED WITH THE PREMISE (2026-10-11). This held the
-    // toggle INERT because nothing paid it. Now: on the EVM tiers the fork moves
-    // EXACTLY the creator leg — creator 0, cashback == the creator leg the same
-    // trade would otherwise pay, referral/house/lp identical — and on the Solana
-    // tiers it still moves nothing, because the launchpad append is pending and
-    // a row the chain does not pay would be a promise. Both worlds, both kinds
-    // of partner, executed.
+    // toggle INERT because nothing paid it. Then: on the EVM tiers the fork
+    // moved EXACTLY the creator leg and on the Solana tiers nothing, because
+    // the launchpad append was pending.
+    // ⚠️ AND WIDENED TWICE THE SAME DAY, as the launchpad and then the DEX
+    // appends landed: every platform tier now moves exactly the creator leg —
+    // creator 0, cashback == the creator leg the same trade would otherwise
+    // pay (50, or 40 beside a partner's 10; 5 on the LARGE tier), referral /
+    // house / lp identical — and the NON-platform tiers (an external pair, a
+    // cross-chain route) move nothing, because they have no creator leg to
+    // redirect. Both worlds, both kinds of partner, executed.
     for (const hasReferrer of [false, true]) {
-      for (const t of [FEE_TIERS.bonding_evm, FEE_TIERS.dex_evm]) {
+      for (const t of [FEE_TIERS.bonding_evm, FEE_TIERS.dex_evm, FEE_TIERS.bonding, FEE_TIERS.dex_standard, FEE_TIERS.dex_large]) {
         const on = computeTradeFeesForTier(t, { hasReferrer, cashbackEnabled: true });
         const off = computeTradeFeesForTier(t, { hasReferrer, cashbackEnabled: false });
+        const chain = t.id.endsWith("_evm") ? "EVM" : "Solana";
         check(
           on.recipients.creator === 0 &&
             on.recipients.cashback === off.recipients.creator &&
@@ -1415,21 +1516,34 @@ function main() {
             on.recipients.house === off.recipients.house &&
             on.recipients.lp === off.recipients.lp &&
             on.cashbackEnabled === true,
-          `EVM ${t.id}: Cashback moves EXACTLY the creator leg (partner ${hasReferrer ? "named" : "not named"}: creator ${off.recipients.creator} -> cashback ${on.recipients.cashback} bps; house ${on.recipients.house}, lp ${on.recipients.lp} unchanged)`,
+          `${chain} ${t.id}: Cashback moves EXACTLY the creator leg (partner ${hasReferrer ? "named" : "not named"}: creator ${off.recipients.creator} -> cashback ${on.recipients.cashback} bps; house ${on.recipients.house}, lp ${on.recipients.lp} unchanged)`,
           `on=${JSON.stringify(on.recipients)} off=${JSON.stringify(off.recipients)}`
         );
       }
-      for (const t of [FEE_TIERS.bonding, FEE_TIERS.dex_standard]) {
+      for (const t of [FEE_TIERS.nonplatform_solana, FEE_TIERS.nonplatform_evm, FEE_TIERS.cross_chain]) {
         const on = computeTradeFeesForTier(t, { hasReferrer, cashbackEnabled: true });
         const off = computeTradeFeesForTier(t, { hasReferrer, cashbackEnabled: false });
         check(
           JSON.stringify(on.recipients) === JSON.stringify(off.recipients) &&
             on.recipients.cashback === 0 &&
             on.cashbackEnabled === false,
-          `Solana ${t.id}: the toggle moves NOTHING until the launchpad append lands (partner ${hasReferrer ? "named" : "not named"}: creator ${on.recipients.creator} bps, unchanged)`,
+          `${t.id}: the toggle moves NOTHING on a tier with no creator leg (partner ${hasReferrer ? "named" : "not named"})`,
           `on=${JSON.stringify(on.recipients)} off=${JSON.stringify(off.recipients)}`
         );
       }
+    }
+    // The Solana curve's whole leg, accounted for — the EVM twin of this check
+    // is just below; the 50 is the launchpad's CREATOR_FEE_BPS via the tier.
+    {
+      const sol = computeTradeFeesForTier(FEE_TIERS.bonding, { hasReferrer: true, cashbackEnabled: true });
+      check(
+        sol.recipients.cashback + sol.recipients.referral === FEE_TIERS.bonding.split.creator && sol.recipients.creator === 0,
+        `and the creator's whole leg is accounted for on the Solana curve — ${sol.recipients.cashback} to the trader + ${sol.recipients.referral} to the partner == ${FEE_TIERS.bonding.split.creator} bps, creator 0`
+      );
+      check(
+        sol.recipients.creator + sol.recipients.referral + sol.recipients.house + sol.recipients.lp + sol.recipients.cashback === sol.totalBps,
+        `and the Solana rows still sum to the total (${sol.totalBps} bps) — nothing on top`
+      );
     }
     const withToggle = computeTradeFeesForTier(FEE_TIERS.bonding_evm, {
       hasReferrer: true,
@@ -1453,8 +1567,8 @@ function main() {
     // This used to pin a refusal: `if (body.cashback) { issues.push(…) }` in
     // the metadata route, found by brace balance. The refusal is retired by
     // docs/TOKEN_CONTRACTS_SPEC.md §1.1 — Cashback is the DEFAULT kind, the
-    // creator leg redirected to the trader who paid it (EVM live, Solana
-    // append pending) — so the route records the flag like any other kind and
+    // creator leg redirected to the trader who paid it (live on both chains
+    // since 2026-10-11) — so the route records the flag like any other kind and
     // refuses only a body that names MORE than one (the creator leg goes to
     // exactly one place, D1). Both halves are pinned: the old refusal is gone,
     // the one-of rule is present.
@@ -1469,6 +1583,25 @@ function main() {
       /MULTIPLE_DESTINATIONS/.test(metaRoute) &&
         /\[!!body\.cashback, goldOn, bigRedOn\]\.filter\(Boolean\)\.length/.test(metaRoute),
       "and refuses MORE than one destination — Cashback, Gold and Big Red are one-of"
+    );
+    // ── Neither write route defaults Cashback ON (resolver pass, 2026-10-11) ──
+    // Both routes carried `cashbackOn = destinations === 0 ? true : …`, which
+    // recorded every destination-less body as a Cashback launch. With Cashback
+    // a real fork (the creator leg paid back to the trader) that default wrote
+    // a rebate promise onto a row whose creator keeps the leg; the resolver
+    // now reads all-false as PLAIN, so the column must carry the pick as made
+    // (spec §1.1). The create form always names one, so this bites only the
+    // bodies that never picked — which are exactly the ones not to upgrade.
+    check(
+      !/destinations === 0 \? true/.test(metaRoute),
+      "the metadata route no longer defaults cashback ON when no destination is named (none persists none)"
+    );
+    const evmRecordRoute = stripComments(
+      readFileSync(join(ROOT, "src/app/api/launchpad/evm/record/route.ts"), "utf8")
+    );
+    check(
+      !/destinations === 0 \? true/.test(evmRecordRoute),
+      "and neither does the EVM record route — a plain createLaunch is recorded plain"
     );
     // The popover copy is where a trader reads what a trade costs them.
     // ⚠️ POSITIVE PINS, AS BEFORE — a blocklist of phrases loses to the next
