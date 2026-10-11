@@ -16,14 +16,15 @@
 //                 them a column of PostCard silhouettes for a post feed the
 //                 page no longer opens on.
 //
-// WHAT FeedTabs ACTUALLY RENDERS NOW: two tiles, Trenches (active — it is the
-// default tab) and Thesis Markets, in a grid-cols-2; then the trending
+// WHAT FeedTabs ACTUALLY RENDERS NOW: three tiles — Trenches (active — it is the
+// default tab), Feed — the Global/Following dropdown tile, restored
+// 2026-10-11 — and Thesis Markets, in a grid-cols-3; then the trending
 // carousel; then the centre docking station. The ghost below mirrors the
 // workspace PANEL rather than a post column, because Trenches is what the
 // page commits to.
 //
 // Pure presentational JSX, no client JS — ships in the initial chunk.
-import { Coins } from "lucide-react";
+import { Coins, Globe } from "lucide-react";
 import { ThesisMarketGlyph } from "@/components/icons/ThesisMarketGlyph";
 
 /** Static (non-interactive) stand-in for FeedTabs' TabButton — the same
@@ -109,15 +110,17 @@ export default function FeedLoading() {
         <div className="ml-2 inline-flex h-10 w-10 shrink-0 items-center justify-center self-center rounded-2xl">
           <div className="h-[26px] w-[26px] rounded-md bg-ink-800" />
         </div>
-        <div className="flex-1 grid grid-cols-2 gap-1.5 px-2 py-1.5">
+        <div className="flex-1 grid grid-cols-3 gap-1.5 px-2 py-1.5">
           <TabGhost active dense label="Trenches" icon={<Coins size={13} />} />
+          <TabGhost dense label="Feed" icon={<Globe size={13} />} />
           <TabGhost dense label="Thesis" icon={<ThesisMarketGlyph size={13} />} />
         </div>
       </div>
 
       {/* ── Desktop tab strip — same profile-tile treatment. ── */}
-      <div className="hidden lg:grid grid-cols-2 gap-2 px-4 py-2 border-b border-ink-600 -mx-4">
+      <div className="hidden lg:grid grid-cols-3 gap-2 px-4 py-2 border-b border-ink-600 -mx-4">
         <TabGhost active label="Trenches" icon={<Coins size={14} />} />
+        <TabGhost label="Feed" icon={<Globe size={14} />} />
         <TabGhost label="Thesis Markets" icon={<ThesisMarketGlyph size={14} />} />
       </div>
 

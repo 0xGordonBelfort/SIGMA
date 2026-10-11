@@ -41,11 +41,21 @@
 // trending module. The Live grid lives on /streams + the dock.)
 //
 // Keyboard- and swipe-friendly across both tabs.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
-import { Coins, Compass, Play } from "lucide-react";
-import type { PostCardData } from "@/components/post/PostCard";
+import {
+  Check,
+  ChevronDown,
+  Coins,
+  Compass,
+  Globe,
+  Loader2,
+  Play,
+  RotateCw,
+  UserCheck,
+} from "lucide-react";
+import { PostCard, type PostCardData } from "@/components/post/PostCard";
 import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { useHandOffLiveRoom } from "@/components/liveroom/useHandOffLiveRoom";
@@ -130,7 +140,25 @@ import { cn } from "@/lib/utils";
  *  counts below are HARDCODED and do not read this union, so a tab added or
  *  removed here must be counted there by hand or the strip renders a phantom
  *  third column. */
-type Tab = "creators" | "thesis";
+// ⚠️ "foryou" AND "following" ARE ONE TAB, TWO MODES — not two tabs. The
+// Feed tile lights for either (see FEED_TABS below), and the arrow on it
+// switches between them. Restored 2026-10-11: the design pass removed the
+// Feed tile and ~850 lines of machinery with it, and the founder wants it
+// back with its Global/Following dropdown.
+type Tab = "creators" | "foryou" | "following" | "thesis";
+
+/** The two modes the single Feed tile covers. `FEED_TABS.includes(tab)` is
+ *  how one tile stays lit across both. */
+const FEED_TABS: Tab[] = ["foryou", "following"];
+
+/** The Feed tab's own menu vocabulary. NOT interchangeable with `Tab`:
+ *  "global" maps to the tab member "foryou". */
+type FeedMode = "global" | "following";
+
+/** Page size for both feed fetchers. ⚠️ MUST MATCH /feed/page.tsx's own
+ *  PAGE_SIZE — the server SSRs page 0 at that size and the client asks for
+ *  page 1 next; a mismatch overlaps or skips rows. */
+const PAGE_SIZE = 20;
 
 /** Client mirror of the server's ForYouFeedItem union
  *  (src/lib/feed/scoring.ts) — `post` is widened to PostCardData, which is
@@ -166,16 +194,15 @@ export type FeedItem =
  * ══════════════════════════════════════════════════════════════════════ */
 
 export function FeedTabs({
+  initialForYou = [],
+  initialForYouCursor = null,
+  viewerUserId,
   railColumns,
 }: {
-  /** ⚠️ ACCEPTED AND DELIBERATELY NOT DESTRUCTURED (2026-10-09). The ranked
-   *  For You page these two props carry is no longer rendered here — the Feed
-   *  tab is gone (see this file's header). They stay in the TYPE so
-   *  /feed/page.tsx, /preview's ForYouPreviewClient and anything else passing
-   *  them keep compiling unchanged, and they stay OUT of the destructure so
-   *  nothing in this component can quietly half-read them. Dropping them is a
-   *  server-side change (page.tsx stops building the ranked window), not a
-   *  rename here. */
+  /** The server's first ranked page. READ AGAIN as of 2026-10-11 — these
+   *  were accepted-and-ignored while the Feed tab was gone, so /feed has
+   *  been SSR-ing a ranked window on every request and throwing it away.
+   *  The Feed tab consumes it as page 0 and pages from there. */
   initialForYou?: FeedItem[];
   /** Page-index cursor for the next For You page; null = exhausted. */
   initialForYouCursor?: number | null;
@@ -194,6 +221,160 @@ export function FeedTabs({
   // Trenches opens the page (founder 2026-10-06).
   const [tab, setTab] = useState<Tab>("creators");
   const swipeRef = useRef<HTMLDivElement>(null);
+
+  /* ── FEED TAB STATE (restored 2026-10-11) ──────────────────────────
+     ⚠️ NO DEMO_MODE SEED. The deleted version composed PHASE2_DEMO_QCARDS,
+     a mock timeline and an interleaved discovery deck into both tabs when
+     the flag was on — roughly three hundred lines of fixture. It is NOT
+     restored: beta runs with NEXT_PUBLIC_DEMO_MODE=1, so bringing it back
+     would publish invented posts to the live feed, and the founder asked
+     for the tab and its dropdown, not the fixtures. An empty feed renders
+     its honest empty state. */
+
+  // For You — page-index cursor; the server's nextCursor drives it.
+  const [forYouItems, setForYouItems] = useState<FeedItem[]>(initialForYou);
+  const [forYouCursor, setForYouCursor] = useState<number | null>(initialForYouCursor);
+  const [forYouDone, setForYouDone] = useState(initialForYouCursor === null);
+  // ⚠️ SEPARATE FROM `done` ON PURPOSE. A failed page must never latch the
+  // tab into its "caught up"/empty state — that is how a network blip became
+  // a permanent empty feed with no retry.
+  const [forYouFailed, setForYouFailed] = useState(false);
+  const [forYouLoading, setForYouLoading] = useState(false);
+
+  // Following — ISO feed-timestamp cursor.
+  const [followingPosts, setFollowingPosts] = useState<PostCardData[]>([]);
+  const [followingFailed, setFollowingFailed] = useState(false);
+  const [followingCursor, setFollowingCursor] = useState<string | null>(null);
+  const [followingDone, setFollowingDone] = useState(false);
+  const [followingLoaded, setFollowingLoaded] = useState(false);
+  // ⚠️ TWO LOADING FLAGS, NOT ONE. A shared flag let an in-flight For You
+  // page make the Following INITIAL load bail on its guard with
+  // `followingLoaded` still false — nothing retried and the tab stayed
+  // permanently blank until you switched away and back.
+  const [followingLoading, setFollowingLoading] = useState(false);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  /** Whether the Feed tile's Global/Following menu is open. */
+  const [feedMenuOpen, setFeedMenuOpen] = useState(false);
+  /** Which mode the Feed tile is showing — survives switching to another
+   *  tab and back, so the tile does not silently reset to Global. */
+  const [feedMode, setFeedMode] = useState<FeedMode>("global");
+  const onFeed = FEED_TABS.includes(tab);
+
+  useEffect(() => {
+    if (tab === "following" && !followingLoaded) loadFollowing(null, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
+  // PostCard is memoized, so these must be referentially stable.
+  const handleForYouDeleted = useCallback(
+    (deletedId: string) =>
+      setForYouItems((cur) =>
+        cur.filter((x) => x.kind !== "post" || x.post.id !== deletedId)
+      ),
+    []
+  );
+  const handleFollowingDeleted = useCallback(
+    (deletedId: string) => setFollowingPosts((cur) => cur.filter((x) => x.id !== deletedId)),
+    []
+  );
+
+  async function loadForYou() {
+    if (forYouCursor === null || forYouDone || forYouLoading) return;
+    setForYouLoading(true);
+    try {
+      const res = await fetch(`/api/posts?page=${forYouCursor}&limit=${PAGE_SIZE}`);
+      // A 5xx/401 body carries no `items`; treating it as an empty page would
+      // latch `done` and end pagination silently. Leave the cursor where it
+      // is so Retry re-requests the SAME page.
+      if (!res.ok) {
+        setForYouFailed(true);
+        return;
+      }
+      const data = await res.json();
+      const next: FeedItem[] = data.items ?? [];
+      setForYouItems((prev) => {
+        // The ranked window is recomputed per request — drop anything that
+        // already rendered on an earlier page.
+        const seen = new Set(
+          prev.flatMap((x) => (x.kind === "post" ? [x.post.id] : [x.id]))
+        );
+        return [
+          ...prev,
+          ...next.filter((x) => (x.kind === "post" ? !seen.has(x.post.id) : !seen.has(x.id))),
+        ];
+      });
+      const nextCursor = (data.nextCursor as number | null) ?? null;
+      setForYouCursor(nextCursor);
+      if (nextCursor === null) setForYouDone(true);
+      setForYouFailed(false);
+    } catch {
+      setForYouFailed(true);
+    } finally {
+      setForYouLoading(false);
+    }
+  }
+
+  async function loadFollowing(cursor: string | null, replace = false) {
+    if (followingLoading) return;
+    if (!replace && (cursor === null || followingDone)) return;
+    setFollowingLoading(true);
+    try {
+      const url = cursor
+        ? `/api/posts/following?cursor=${encodeURIComponent(cursor)}&limit=${PAGE_SIZE}`
+        : `/api/posts/following?limit=${PAGE_SIZE}`;
+      let next: PostCardData[] = [];
+      let nextCursor: string | null = null;
+      try {
+        const res = await fetch(url);
+        if (!res.ok) {
+          setFollowingFailed(true);
+          return;
+        }
+        const data = await res.json();
+        next = data.posts ?? [];
+        nextCursor = (data.nextCursor as string | null) ?? null;
+        setFollowingFailed(false);
+      } catch {
+        setFollowingFailed(true);
+        return;
+      }
+      setFollowingPosts((prev) => {
+        if (replace) return next;
+        // A post that surfaced as a repost on an earlier page can re-arrive
+        // organically later — the cursor walks the merged feed timestamp,
+        // not post createdAt.
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...next.filter((x) => !seen.has(x.id))];
+      });
+      if (nextCursor === null) {
+        setFollowingDone(true);
+        setFollowingCursor(null);
+      } else {
+        setFollowingCursor(nextCursor);
+      }
+      setFollowingLoaded(true);
+    } finally {
+      setFollowingLoading(false);
+    }
+  }
+
+  // Infinite scroll for the two PostCard modes. The other tabs render no
+  // sentinel, so `sentinelRef.current` is null there and this no-ops.
+  useEffect(() => {
+    const node = sentinelRef.current;
+    if (!node) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (!entries[0].isIntersecting) return;
+        if (tab === "foryou") loadForYou();
+        else if (tab === "following" && followingCursor !== null) loadFollowing(followingCursor);
+      },
+      { rootMargin: "400px 0px" }
+    );
+    obs.observe(node);
+    return () => obs.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, forYouCursor, forYouDone, followingCursor, followingDone]);
 
   // Round 32 (item 7): the r30 per-page slot registration is GONE — the
   // trending dropdown + gold Σ boost are SHELL DEFAULTS now (TopBarContext
@@ -281,11 +462,13 @@ export function FeedTabs({
           including iOS Safari which has historically mishandled
           sticky-inside-flex layouts.
 
-          ⚠️ grid-cols-2, COUNTED BY HAND. It was grid-cols-3 for the
-          Trenches / Feed / Thesis strip; with the Feed tile gone a stale 3
-          would leave a phantom third column and shrink both surviving tiles
-          to two thirds width. Tailwind cannot derive this from the Tab union
-          — the count is a literal in the class string. */}
+          ⚠️ grid-cols-3, COUNTED BY HAND — Trenches / Feed / Thesis.
+          Tailwind cannot derive this from the Tab union; the count is a
+          literal in the class string, and it is wrong in BOTH directions:
+          a stale 3 with two tiles leaves a phantom column, a stale 2 with
+          three tiles overflows. It went 3 -> 2 when the Feed tile was
+          removed and back to 3 now. The desktop strip below is the second
+          copy — change both. */}
       <div className="lg:hidden fixed top-0 inset-x-0 z-30 bg-black/80 backdrop-blur border-b border-ink-600 h-14 flex items-stretch">
         <button
           type="button"
@@ -295,12 +478,23 @@ export function FeedTabs({
         >
           <SigmaMark size={26} />
         </button>
-        <div className="flex-1 grid grid-cols-2 gap-1.5 px-2 py-1.5">
+        <div className="flex-1 grid grid-cols-3 gap-1.5 px-2 py-1.5">
           <TabButton
             active={tab === "creators"}
             onClick={() => setTab("creators")}
             icon={<Coins size={13} />}
             label="Trenches"
+            dense
+          />
+          <FeedTabButton
+            active={onFeed}
+            mode={feedMode}
+            open={feedMenuOpen}
+            onOpenChange={setFeedMenuOpen}
+            onPick={(m: FeedMode) => {
+              setFeedMode(m);
+              setTab(m === "following" ? "following" : "foryou");
+            }}
             dense
           />
           <TabButton
@@ -319,12 +513,22 @@ export function FeedTabs({
           LeftSidebar owns page-level navigation; this strip switches the
           surfaces in place. Same hand-counted grid-cols note as the mobile
           bar above. */}
-      <div className="hidden lg:grid grid-cols-2 gap-2 px-4 py-2 border-b border-ink-600 -mx-4 lg:shrink-0">
+      <div className="hidden lg:grid grid-cols-3 gap-2 px-4 py-2 border-b border-ink-600 -mx-4 lg:shrink-0">
         <TabButton
           active={tab === "creators"}
           onClick={() => setTab("creators")}
           icon={<Coins size={14} />}
           label="Trenches"
+        />
+        <FeedTabButton
+          active={onFeed}
+          mode={feedMode}
+          open={feedMenuOpen}
+          onOpenChange={setFeedMenuOpen}
+          onPick={(m: FeedMode) => {
+              setFeedMode(m);
+              setTab(m === "following" ? "following" : "foryou");
+            }}
         />
         <TabButton
           active={tab === "thesis"}
@@ -382,7 +586,30 @@ export function FeedTabs({
         className="lg:relative lg:flex-1 lg:min-h-0 lg:overflow-y-auto no-scrollbar"
         style={{ scrollbarWidth: "none" }}
       >
-        {tab === "thesis" ? (
+        {onFeed ? (
+          // ── FEED ── the X-style PostCard column, in Global or Following.
+          // Restored 2026-10-11 with its Global/Following dropdown.
+          <FeedColumn
+            tab={tab}
+            viewerUserId={viewerUserId}
+            forYouItems={forYouItems}
+            followingPosts={followingPosts}
+            forYouFailed={forYouFailed}
+            followingFailed={followingFailed}
+            forYouLoading={forYouLoading}
+            followingLoading={followingLoading}
+            forYouDone={forYouDone}
+            followingDone={followingDone}
+            followingLoaded={followingLoaded}
+            onForYouDeleted={handleForYouDeleted}
+            onFollowingDeleted={handleFollowingDeleted}
+            onRetryForYou={() => loadForYou()}
+            onRetryFollowing={() =>
+              loadFollowing(followingCursor, followingPosts.length === 0)
+            }
+            sentinelRef={sentinelRef}
+          />
+        ) : tab === "thesis" ? (
           // ── THESIS MARKETS ── the open markets, in the reading column.
           <ThesisMarketsPanel />
         ) : (
@@ -409,6 +636,275 @@ export function FeedTabs({
           <CreatorsWorkspace />
         )}
       </div>
+    </div>
+  );
+}
+
+/** The Feed column — For You (Global) or Following.
+ *
+ *  ⚠️ `initialEmpty` IS GUARDED ON THE FAILURE FLAGS. Without that, a failed
+ *  first fetch renders "Quiet on Sigma. Start the conversation." over a feed
+ *  that exists and simply did not load — telling the user their network is
+ *  empty when it is the request that broke. Empty means empty; broken gets
+ *  the Retry strip. */
+function FeedColumn({
+  tab,
+  viewerUserId,
+  forYouItems,
+  followingPosts,
+  forYouFailed,
+  followingFailed,
+  forYouLoading,
+  followingLoading,
+  forYouDone,
+  followingDone,
+  followingLoaded,
+  onForYouDeleted,
+  onFollowingDeleted,
+  onRetryForYou,
+  onRetryFollowing,
+  sentinelRef,
+}: {
+  tab: Tab;
+  viewerUserId?: string | null;
+  forYouItems: FeedItem[];
+  followingPosts: PostCardData[];
+  forYouFailed: boolean;
+  followingFailed: boolean;
+  forYouLoading: boolean;
+  followingLoading: boolean;
+  forYouDone: boolean;
+  followingDone: boolean;
+  followingLoaded: boolean;
+  onForYouDeleted: (id: string) => void;
+  onFollowingDeleted: (id: string) => void;
+  onRetryForYou: () => void;
+  onRetryFollowing: () => void;
+  sentinelRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const isForYou = tab === "foryou";
+  const itemCount = isForYou ? forYouItems.length : followingPosts.length;
+  const loading = isForYou ? forYouLoading : followingLoading;
+  const done = isForYou ? forYouDone : followingDone;
+  const failed = isForYou ? forYouFailed : followingFailed;
+  // Following has not "loaded empty" until its first request came back.
+  const settled = isForYou ? true : followingLoaded;
+  const initialEmpty = itemCount === 0 && !loading && !failed && settled;
+
+  return (
+    // -mx-4 cancels the column gutter: PostCard draws its own full-bleed
+    // row separators, exactly as it does on the profile timeline.
+    <div className="-mx-4">
+      {initialEmpty && (
+        <div className="px-6 py-16 text-center text-ink-400">
+          {isForYou
+            ? "Quiet on Sigma. Start the conversation."
+            : "Your Following feed is empty. Follow accounts and their posts will land here."}
+        </div>
+      )}
+
+      {isForYou
+        ? forYouItems.map((item) =>
+            item.kind === "post" ? (
+              <PostCard
+                key={item.post.id}
+                post={item.post}
+                viewerUserId={viewerUserId}
+                onDeleted={onForYouDeleted}
+              />
+            ) : (
+              <DiscoveryCard key={item.id} item={item} />
+            )
+          )
+        : followingPosts.map((p) => (
+            <PostCard
+              key={p.id}
+              post={p}
+              viewerUserId={viewerUserId}
+              onDeleted={onFollowingDeleted}
+            />
+          ))}
+
+      {failed && !loading && (
+        <FeedLoadError
+          label={
+            isForYou
+              ? "Couldn't load more posts."
+              : "Couldn't load your Following feed."
+          }
+          onRetry={isForYou ? onRetryForYou : onRetryFollowing}
+        />
+      )}
+
+      <div ref={sentinelRef} className="flex h-12 items-center justify-center">
+        {loading && <Loader2 size={18} className="animate-spin text-ink-400" />}
+        {done && itemCount > 0 && (
+          <span className="text-xs text-ink-400">You&apos;re caught up.</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The FEED tab: one button, two modes, and the arrow that switches them
+ *  (founder 2026-10-06). Clicking the tab body selects the tab in its
+ *  CURRENT mode; clicking the arrow opens the pair. Deliberately the same
+ *  tile chrome as its neighbours — it is a tab that happens to carry a
+ *  menu, not a dropdown pretending to be a tab. */
+function FeedTabButton({
+  active,
+  mode,
+  open,
+  onOpenChange,
+  onPick,
+  dense = false,
+}: {
+  active: boolean;
+  mode: FeedMode;
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  onPick: (mode: FeedMode) => void;
+  dense?: boolean;
+}) {
+  const label = mode === "following" ? "Feed · Following" : "Feed · Global";
+  return (
+    <div className="relative">
+      <div
+        className={cn(
+          "group relative flex w-full items-center justify-center gap-1 rounded-xl border text-center transition-all duration-150 ease-out",
+          dense ? "h-full px-1" : "h-11 px-2",
+          active
+            ? "-translate-y-px border-green-400/70 bg-ink-800 shadow-[0_0_14px_-3px_rgba(74,222,128,0.55)]"
+            : "border-ink-700/70 bg-ink-950 hover:-translate-y-px hover:border-green-400/40 hover:bg-ink-800"
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => onPick(mode)}
+          aria-pressed={active}
+          title={label}
+          className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 focus-visible:outline-none"
+        >
+          <span
+            aria-hidden
+            className={cn(
+              "shrink-0 transition-colors",
+              active ? "text-green-400" : "text-ink-500 group-hover:text-green-300"
+            )}
+          >
+            {mode === "following" ? (
+              <UserCheck size={dense ? 13 : 14} />
+            ) : (
+              <Globe size={dense ? 13 : 14} />
+            )}
+          </span>
+          <span
+            className={cn(
+              "truncate transition-colors",
+              dense ? "text-[11px]" : "text-[13px]",
+              active
+                ? "font-extrabold text-white"
+                : "font-bold text-ink-400 group-hover:text-ink-200"
+            )}
+          >
+            Feed
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpenChange(!open)}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label="Switch feed between global and following"
+          title="Global or Following"
+          className={cn(
+            "shrink-0 rounded-md p-0.5 transition-colors focus-visible:outline-none",
+            active ? "text-ink-300 hover:text-white" : "text-ink-500 hover:text-ink-200"
+          )}
+        >
+          <ChevronDown
+            size={dense ? 12 : 13}
+            className={cn("transition-transform", open && "rotate-180")}
+          />
+        </button>
+      </div>
+
+      {open && (
+        <>
+          <button
+            type="button"
+            aria-label="Close feed menu"
+            onClick={() => onOpenChange(false)}
+            className="fixed inset-0 z-[90] cursor-default"
+          />
+          <div
+            role="menu"
+            className="absolute left-0 top-full z-[100] mt-1.5 w-44 overflow-hidden rounded-xl border border-ink-700 bg-ink-900 shadow-2xl"
+          >
+            {(
+              [
+                { id: "global" as const, label: "Global", icon: <Globe size={12} /> },
+                {
+                  id: "following" as const,
+                  label: "Following",
+                  icon: <UserCheck size={12} />,
+                },
+              ]
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active && mode === m.id}
+                onClick={() => {
+                  onPick(m.id);
+                  onOpenChange(false);
+                }}
+                className={cn(
+                  "flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] font-bold transition-colors",
+                  active && mode === m.id
+                    ? "bg-white/[0.06] text-white"
+                    : "text-ink-300 hover:bg-white/[0.04] hover:text-white"
+                )}
+              >
+                <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-green-400">
+                  {m.icon}
+                </span>
+                {m.label}
+                {active && mode === m.id && (
+                  <Check className="ml-auto h-3.5 w-3.5 shrink-0 text-green-400" />
+                )}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Feed load failure + Retry — the dock modules' failed-state grammar
+ *  (TrendingModule / LiveTokensModule: muted line + pill Retry button
+ *  with the RotateCw glyph), sized for the feed column. Rendered instead
+ *  of latching the tab into a false "caught up"/empty state. */
+function FeedLoadError({
+  label,
+  onRetry,
+}: {
+  label: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="px-6 py-10 text-center">
+      <p className="text-sm text-ink-400">{label}</p>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="mt-2 inline-flex items-center gap-1 px-2.5 h-6 rounded-full bg-white/5 border border-white/15 text-[10px] font-bold text-ink-200 hover:bg-white/10 hover:text-white transition"
+      >
+        <RotateCw size={10} />
+        Retry
+      </button>
     </div>
   );
 }
