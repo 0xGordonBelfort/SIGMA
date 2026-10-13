@@ -75,7 +75,23 @@ export default async function PortfolioPage() {
       creator={creator}
       // DEMO_MODE-only by construction: getCreatorRevenueDemo() returns null
       // with the flag off and the component renders nothing.
-      creatorRevenue={<CreatorRevenueSections />}
+      creatorRevenue={
+        /* The whitelist block needs the creator's own launches, and this
+           surface already has them in `creator`. Without this it renders its
+           honest empty state on the one page the founder actually manages
+           from. Filtered on `kind` — PUMP_MAX is a pre-sale, and only a
+           pre-sale has whitelist spots; a fair launch has none. */
+        <CreatorRevenueSections
+          launches={creator.launches
+            .filter((l) => l.kind === "PUMP_MAX")
+            .map((l) => ({
+              mint: l.mint,
+              name: l.name,
+              symbol: l.ticker,
+              kind: "presale" as const,
+            }))}
+        />
+      }
       founderTools={founder ? <FounderToolsSection /> : null}
     />
   );

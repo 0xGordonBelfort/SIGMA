@@ -43,16 +43,18 @@
 // lib/portfolio/demoStory, so the referral cut is the real 39% / 20% rule-sheet
 // arithmetic and "creator earnings" reads identically on /portfolio.
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowRight,
   BadgeCheck,
   Banknote,
   ListChecks,
+  Search,
   TrendingUp,
   UserPlus,
   Users,
 } from "lucide-react";
+import { BadgeIcon, type UserBadge } from "@/components/org/BadgeIcon";
 import { cn } from "@/lib/utils";
 import { formatUsd, formatCompactUsd } from "@/lib/portfolio/format";
 import { getCreatorRevenueDemo } from "@/lib/dashboard/demo";
@@ -524,16 +526,49 @@ function ManageWhitelist({ launches }: { launches: ManagedLaunch[] }) {
   const [openMint, setOpenMint] = useState<string | null>(null);
   const [curated, setCurated] = useState<Record<string, string[]>>({});
   const [draft, setDraft] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [results, setResults] = useState<SearchUser[]>([]);
+  const [searching, setSearching] = useState(false);
 
   const inScope = launches.filter((l) => l.kind === scope);
   const open = launches.find((l) => l.mint === openMint) ?? null;
   const list = openMint ? curated[openMint] ?? [] : [];
 
-  function add() {
-    const h = draft.trim().replace(/^@+/, "").toLowerCase();
-    if (!h || !openMint || list.includes(h)) return;
-    setCurated({ ...curated, [openMint]: [...list, h] });
-    setDraft("");
+  /* Debounced because the route hits the database on every call. `cancelled`
+     drops a stale answer so a slow early reply cannot overwrite a fast one. */
+  useEffect(() => {
+    if (!adding) return;
+    const q = draft.trim();
+    if (!q) {
+      setResults([]);
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/users/search?q=${encodeURIComponent(q)}&limit=8`
+        );
+        if (cancelled) return;
+        const data = (await res.json()) as { users?: SearchUser[] };
+        if (!cancelled) setResults(data.users ?? []);
+      } catch {
+        if (!cancelled) setResults([]);
+      } finally {
+        if (!cancelled) setSearching(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [draft, adding]);
+
+  function addUser(username: string) {
+    if (!openMint || list.includes(username)) return;
+    setCurated({ ...curated, [openMint]: [...list, username] });
   }
   function remove(h: string) {
     if (!openMint) return;
@@ -552,7 +587,7 @@ function ManageWhitelist({ launches }: { launches: ManagedLaunch[] }) {
   }
 
   return (
-    <section>
+    <section className="xl:col-span-2">
       <Header
         icon={<ListChecks size={18} />}
         title="Manage whitelist"
@@ -649,35 +684,127 @@ function ManageWhitelist({ launches }: { launches: ManagedLaunch[] }) {
               </div>
             </div>
 
-            <div className="mb-3 flex gap-2">
-              <div className="relative flex-1">
-                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13.5px] text-ink-500">
-                  @
-                </span>
-                <input
-                  value={draft}
-                  onChange={(e) =>
-                    setDraft(e.target.value.replace(/^@+/, "").replace(/[^a-zA-Z0-9_]/g, ""))
-                  }
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      add();
-                    }
-                  }}
-                  placeholder="handle"
-                  aria-label="Add a curated handle"
-                  className="w-full rounded-xl border border-[#232723] bg-[#1e221e] py-2.5 pl-7 pr-3 text-[13.5px] text-white placeholder:text-ink-500 focus:border-green-400/50 focus:outline-none"
-                />
-              </div>
+            {/* ── ADD: SEARCH REAL ACCOUNTS ────────────────────────────
+                A bare handle box let a creator add a string that matches
+                nobody. GET /api/users/search returns real users ALREADY
+                DECORATED with real badges (it runs getBadgesForUsers before
+                responding), so each result shows the square-rounded avatar,
+                the name and whatever affiliate or verification badges that
+                account actually holds — rendered with the app's own BadgeIcon
+                rather than a second set of glyphs. */}
+            {!adding ? (
               <button
                 type="button"
-                onClick={add}
-                className="shrink-0 rounded-xl border border-[#2b302b] bg-[#1e221e] px-3 text-[12.5px] font-bold text-white transition-colors hover:border-[#3a413a]"
+                onClick={() => setAdding(true)}
+                className="mb-3 inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#2b302b] bg-[#1e221e] px-3 text-[12.5px] font-bold text-white transition-colors hover:border-[#3a413a]"
               >
-                Add
+                <UserPlus size={14} /> Add accounts
               </button>
-            </div>
+            ) : (
+              <div className="mb-3 rounded-xl border border-[#232723] bg-[#1e221e] p-2.5">
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Search
+                      size={14}
+                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-500"
+                    />
+                    <input
+                      autoFocus
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      placeholder="Search by name or @handle"
+                      aria-label="Search accounts to add"
+                      className="w-full rounded-lg border border-[#232723] bg-[#151815] py-2 pl-8 pr-3 text-[13px] text-white placeholder:text-ink-500 focus:border-green-400/50 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdding(false);
+                      setDraft("");
+                      setResults([]);
+                    }}
+                    className="shrink-0 rounded-lg px-2 text-[12.5px] font-bold text-ink-400 transition-colors hover:text-white"
+                  >
+                    Done
+                  </button>
+                </div>
+
+                <div className="mt-2">
+                  {searching ? (
+                    <p className="px-1 py-2 text-[12px] text-ink-500">
+                      Searching…
+                    </p>
+                  ) : draft.trim().length === 0 ? (
+                    <p className="px-1 py-2 text-[12px] text-ink-500">
+                      Type a name or handle.
+                    </p>
+                  ) : results.length === 0 ? (
+                    <p className="px-1 py-2 text-[12px] text-ink-500">
+                      Nobody matches &ldquo;{draft.trim()}&rdquo;.
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      {results.map((u) => {
+                        const already = list.includes(u.username);
+                        return (
+                          <button
+                            key={u.id}
+                            type="button"
+                            disabled={already}
+                            onClick={() => addUser(u.username)}
+                            className={cn(
+                              ROW_HOVER,
+                              "flex w-full items-center gap-2.5 px-2 py-1.5 text-left",
+                              already && "opacity-50"
+                            )}
+                          >
+                            {/* Square with rounded corners — `.avatar-square`
+                                is the app-wide helper, not a bespoke radius. */}
+                            {u.avatarUrl ? (
+                              /* eslint-disable-next-line @next/next/no-img-element */
+                              <img
+                                src={u.avatarUrl}
+                                alt=""
+                                aria-hidden
+                                width={28}
+                                height={28}
+                                className="avatar-square h-7 w-7 shrink-0 bg-[#1e221e] object-cover"
+                              />
+                            ) : (
+                              <span
+                                aria-hidden
+                                className="avatar-square grid h-7 w-7 shrink-0 place-items-center bg-[#1e221e] text-[11px] font-bold uppercase text-ink-400"
+                              >
+                                {u.username.slice(0, 1)}
+                              </span>
+                            )}
+                            <span className="min-w-0 flex-1">
+                              <span className="flex min-w-0 items-center gap-1">
+                                <span className="truncate text-[13px] font-bold text-white">
+                                  {u.displayName || u.username}
+                                </span>
+                                {/* The account's REAL badges, from the same
+                                    resolver the rest of the app uses. */}
+                                {u.badges?.map((b, i) => (
+                                  <BadgeIcon key={i} badge={b} size={12} />
+                                ))}
+                              </span>
+                              <span className="block truncate text-[11.5px] text-ink-400">
+                                @{u.username}
+                              </span>
+                            </span>
+                            <span className="shrink-0 text-[11.5px] font-bold text-ink-400">
+                              {already ? "Added" : "Add"}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {list.length === 0 ? (
               <p className="text-[12.5px] text-ink-400">
@@ -739,6 +866,16 @@ function ManageWhitelist({ launches }: { launches: ManagedLaunch[] }) {
   );
 }
 
+/** One row of GET /api/users/search — real users, already decorated with real
+ *  badges by the route itself. */
+type SearchUser = {
+  id: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  badges?: UserBadge[];
+};
+
 export type ManagedLaunch = {
   mint: string;
   name: string;
@@ -763,11 +900,20 @@ export function CreatorRevenueSections({
     // biggest answer to "everything is stretched out across the wide screen".
     <div className="mx-auto mt-6 grid max-w-[1280px] gap-3 pt-5 xl:grid-cols-2">
       <EarningsOverTime rev={rev} />
-      {/* Directly after the earnings chart, which is where the founder asked
-          for it — first in the second column at xl, immediately below the
-          chart when the grid collapses to one. */}
-      <ManageWhitelist launches={launches} />
       <Referrals rev={rev} />
+      {/* ⚠️ FULL WIDTH, AND AFTER THE FIRST ROW — NOT A GRID CELL.
+          Mounted second, this took the cell to the RIGHT of the earnings chart
+          and re-paired everything behind it: Referrals dropped to row 2 col 1,
+          Subscribers to row 2 col 2, and Payouts was left alone on row 3. The
+          original pairs are Earnings|Referrals and Subscribers|Payouts, and
+          they are restored here.
+
+          Spanning both columns is what puts it BELOW the chart at every width
+          rather than beside it, and it is why this sits third: a col-span-2
+          item placed second would not fit beside Earnings, so the grid would
+          leave a hole in row 1 and push it to row 2 anyway — with an empty
+          cell above it. */}
+      <ManageWhitelist launches={launches} />
       <Subscribers rev={rev} />
       <Payouts rev={rev} />
     </div>
