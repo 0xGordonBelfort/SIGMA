@@ -35,7 +35,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
-  Check,
   Coins,
   Images,
   Layers,
@@ -55,9 +54,9 @@ type Chain = "SOLANA" | "ROBINHOOD" | "ETHEREUM";
 const TABS: { key: CreateKind; label: string; icon: typeof Coins }[] = [
   { key: "coins", label: "Coins", icon: Coins },
   { key: "nfts", label: "NFTs", icon: Images },
-  // "the 404 is the token-and-NFT-pegged hybrid" (founder). The parenthetical
-  // is part of the label, not a subtitle — it is the name people use.
-  { key: "hybrids", label: "Hybrids (404)", icon: Layers },
+  // SINGULAR, AND THE 404 IS QUOTED (founder 2026-10-13). It is the name of
+  // one thing — the token-and-NFT-pegged hybrid — not a category of several.
+  { key: "hybrids", label: 'Hybrid "404"', icon: Layers },
 ];
 
 const CHAIN_LABEL: Record<Chain, string> = {
@@ -95,20 +94,28 @@ const UNAVAILABLE_REASON: Record<CreateKind, string> = {
    PER-CHAIN MECHANICS — THE PART THAT ACTUALLY DIFFERS
    ══════════════════════════════════════════════════════════════════════ */
 
-/** The fee tier a COIN trades on at launch, by chain.
+/** One row of GET /api/launchpad/chains — the SAME feed the real coin
+ *  composer's chain picker reads.
  *
- *  This is the founder's "differences are mechanics and fee structure by
- *  chain", and it is a real difference rather than a cosmetic one: both chains
- *  charge the same 1.30% total, but they SPLIT it differently on purpose
- *  (founder 2026-09-06) — the creator takes 0.50% on Solana and 0.60% on
- *  Robinhood, with the house taking correspondingly less. Read, never typed. */
-function coinTierFor(chain: Chain) {
-  return chain === "SOLANA" ? FEE_TIERS.bonding : FEE_TIERS.bonding_evm;
-}
+ *  ⚠️ THIS CONSOLE USED TO FORMAT FEE_TIERS ITSELF, AND THAT WAS THE BUG THE
+ *  ENDPOINT EXISTS TO PREVENT. Its docblock states it outright: "a picker that
+ *  hardcodes its options offers chains the server will refuse, and a single
+ *  module-level fee label describes only one chain… so the create screen
+ *  cannot show Solana's 0.50% creator share above a Robinhood button."
+ *  Reading the feed means this console and the Terminal composer can never
+ *  quote different numbers for the same launch, and availability is decided
+ *  where it is actually known — server-side, from deployment config. */
+type LaunchChainInfo = {
+  chain: "solana" | "robinhood";
+  label: string;
+  available: boolean;
+  reason: string | null;
+  fees: { total: string; creator: string; platform: string };
+};
 
-function pct(bps: number): string {
-  return `${(bps / BPS_DENOMINATOR) * 100}%`;
-}
+/** The LP leg, which the endpoint does not carry because it is the one number
+ *  that does not move between the two chains. Read, not typed. */
+const LP_LABEL = `${(FEE_TIERS.bonding.split.lp / BPS_DENOMINATOR) * 100}%`;
 
 /* ══════════════════════════════════════════════════════════════════════
    THE CONSOLE
@@ -150,6 +157,28 @@ export function CreateConsole({
    *  which economics to show. Blanking the picker because a readiness probe
    *  timed out would strand a creator who only wanted to read the terms. The
    *  note is additive; its absence hides nothing and claims nothing. */
+  /** GET /api/launchpad/chains — availability AND per-chain fee copy for a
+   *  TOKEN launch, from the one endpoint the Terminal composer already uses.
+   *  Empty until it answers; the panel says it is reading rather than
+   *  inventing a number to fill the gap. */
+  const [launchChains, setLaunchChains] = useState<LaunchChainInfo[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/launchpad/chains");
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { chains?: LaunchChainInfo[] };
+        if (!cancelled && Array.isArray(data.chains)) setLaunchChains(data.chains);
+      } catch {
+        // The panel degrades to "reading…" rather than to a wrong number.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const [deployNote, setDeployNote] = useState<Partial<Record<Chain, string>>>(
     {}
   );
@@ -392,11 +421,17 @@ export function CreateConsole({
                   className={cn(
                     "inline-flex h-10 items-center gap-2 rounded-xl border px-3.5 text-[13px] font-bold transition-all duration-150 ease-out",
                     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                    // Selected reads CHARCOAL, exactly like the active tab
+                    // above it (founder 2026-10-13: "drop the green glow and
+                    // border on the selected chain chip. Match the top tab
+                    // style"). The green accent was doing two jobs on one
+                    // screen — tab selection and chain selection — in two
+                    // different visual languages.
                     !offered
                       ? "cursor-not-allowed border-[#232723] bg-[#151815] text-[#4e554e]"
                       : selected
-                        ? "border-green-400/60 bg-green-400/10 text-white"
-                        : "border-[#232723] bg-[#1e221e] text-[#c7cec7] hover:-translate-y-0.5 hover:text-white"
+                        ? "border-[#2b302b] bg-[#1e221e] text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
+                        : "border-[#232723] bg-[#151815] text-[#8a938a] hover:-translate-y-0.5 hover:text-white"
                   )}
                 >
                   {/* The green dot — the same marker the marketplace and swap
@@ -406,21 +441,18 @@ export function CreateConsole({
                     aria-hidden
                     className={cn(
                       "h-2 w-2 shrink-0 rounded-full",
-                      // Hollow when offered-but-unpicked, SOLID only when
-                      // picked. The unavailable dot is hollow too, just
-                      // dimmer — a filled grey dot read as MORE "on" than the
-                      // live chains beside it, which is backwards.
+                      // Hollow when offered-but-unpicked, filled white when
+                      // picked. White rather than green: the chip now speaks
+                      // the tab strip's language, where selection is a tone
+                      // change and not an accent.
                       !offered
                         ? "border border-[#343a34]"
                         : selected
-                          ? "bg-green-400"
+                          ? "bg-white"
                           : "border border-[#4e554e]"
                     )}
                   />
                   {CHAIN_LABEL[c]}
-                  {selected ? (
-                    <Check size={14} className="text-green-400" />
-                  ) : null}
                 </button>
               );
             })}
@@ -555,7 +587,17 @@ export function CreateConsole({
 
           {/* ── Mechanics and fees for the picked chain ── */}
           <div className="mt-4">
-            <MechanicsPanel kind={kind} chain={chain} />
+            <MechanicsPanel
+              kind={kind}
+              chain={chain}
+              launchInfo={
+                chain === "SOLANA"
+                  ? launchChains.find((c) => c.chain === "solana") ?? null
+                  : chain === "ROBINHOOD"
+                    ? launchChains.find((c) => c.chain === "robinhood") ?? null
+                    : null
+              }
+            />
           </div>
 
           {/* ── Submit. No confirmation screen, by instruction. ── */}
@@ -630,9 +672,11 @@ export function CreateConsole({
 function MechanicsPanel({
   kind,
   chain,
+  launchInfo,
 }: {
   kind: CreateKind;
   chain: Chain | null;
+  launchInfo: LaunchChainInfo | null;
 }) {
   if (!chain) {
     return (
@@ -653,46 +697,56 @@ function MechanicsPanel({
         </span>
       </div>
 
-      {kind === "coins" ? <CoinMechanics chain={chain} /> : null}
+      {kind === "coins" ? <CoinMechanics chain={chain} info={launchInfo} /> : null}
       {kind === "nfts" ? <NftMechanics chain={chain} /> : null}
       {kind === "hybrids" ? <HybridMechanics chain={chain} /> : null}
     </div>
   );
 }
 
-/** Coins: the real bonding-curve split, read from FEE_TIERS. */
-function CoinMechanics({ chain }: { chain: Chain }) {
-  const tier = coinTierFor(chain);
-  const rows: { label: string; bps: number; note?: string }[] = [
+/** Coins: the per-chain figures AS THE SERVER REPORTS THEM.
+ *
+ *  Presented as three legs — creator / liquidity / Sigma — rather than four,
+ *  because that is how the house model is written down everywhere else: the
+ *  referral is not a fourth recipient, it is a slice carved out of one of the
+ *  other legs, and which leg differs by chain. `platformFeeLabelFor` already
+ *  encodes that: on Solana the referral is dormant and folds into Sigma
+ *  (50 + 10 = 0.60%); on Robinhood it is paid live and does not. */
+function CoinMechanics({
+  chain,
+  info,
+}: {
+  chain: Chain;
+  info: LaunchChainInfo | null;
+}) {
+  if (chain === "ETHEREUM") return null;
+  if (!info) {
+    return (
+      <p className="text-[12px] text-[#6f776f]">
+        Reading {CHAIN_LABEL[chain]}&rsquo;s fee schedule…
+      </p>
+    );
+  }
+  const rows: { label: string; value: string; note?: string }[] = [
     {
       label: "You (creator)",
-      bps: tier.split.creator,
+      value: info.fees.creator,
       note:
         chain === "ROBINHOOD"
           ? "paid in ETH, never the token"
           : "paid on every trade",
     },
-    { label: "Liquidity", bps: tier.split.lp, note: "accrues, seeds the pool" },
-    {
-      label: "Referral",
-      bps: tier.split.referral,
-      note:
-        chain === "ROBINHOOD"
-          ? "carved from your leg, paid live"
-          : "carved from the total, held until attribution ships",
-    },
-    { label: "Sigma", bps: tier.split.house },
+    { label: "Liquidity providers", value: LP_LABEL },
+    { label: "Sigma", value: info.fees.platform },
   ];
 
   return (
     <>
       <div className="mb-3 flex items-baseline gap-2">
         <span className="text-[20px] font-extrabold tabular-nums text-white">
-          {pct(tier.totalBps)}
+          {info.fees.total}
         </span>
-        <span className="text-[11.5px] text-[#8a938a]">
-          total trade fee · {tier.label}
-        </span>
+        <span className="text-[11.5px] text-[#8a938a]">total trade fee</span>
       </div>
       <dl className="grid gap-1.5">
         {rows.map((r) => (
@@ -706,18 +760,19 @@ function CoinMechanics({ chain }: { chain: Chain }) {
               ) : null}
             </dt>
             <dd className="shrink-0 text-[12.5px] font-bold tabular-nums text-white">
-              {pct(r.bps)}
+              {r.value}
             </dd>
           </div>
         ))}
       </dl>
-      {/* The split genuinely differs by chain — say which one they are reading
-          so the number is not mistaken for a universal rate. */}
-      <p className="mt-2.5 text-[11px] leading-snug text-[#6f776f]">
-        {chain === "SOLANA"
-          ? "Solana and Robinhood both charge 1.30%, but split it differently — on Robinhood your share is 0.60%."
-          : "Solana and Robinhood both charge 1.30%, but split it differently — on Solana your share is 0.50%."}
-      </p>
+      {/* The server's own words when a chain cannot be launched on. It is the
+          one thing a creator can act on, so it is not hidden on hover. */}
+      {!info.available && info.reason ? (
+        <p className="mt-2.5 flex items-start gap-1.5 text-[11px] leading-snug text-amber-200/80">
+          <AlertTriangle size={12} className="mt-px shrink-0 text-amber-400" />
+          {info.reason}
+        </p>
+      ) : null}
     </>
   );
 }

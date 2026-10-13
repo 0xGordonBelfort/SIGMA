@@ -1118,7 +1118,8 @@ function NavIconTile({ children }: { children: React.ReactNode }) {
 
 /* ⚠️ "Create Coin" AND "Create Collection" ARE ONE ROW NOW (founder
    2026-10-13): "Merge create coin and create collection into one center-page
-   console … The button label changes from create coin to create token."
+   console." The label went to "Create Token" on 2026-10-13 and was reverted
+   the same day — the nav row says "Create Coin".
    Both used to be separate entries pointing at surfaces that lived in
    different places and looked nothing alike — /launchpad?create=coin took the
    full width, /diamonds?create=collection opened a phone-width three-step
@@ -1128,7 +1129,7 @@ function NavIconTile({ children }: { children: React.ReactNode }) {
    The other three rows are untouched: a pre-sale, a thesis market and a
    callout are not token launches and do not belong in that console. */
 const CREATE_OPTIONS = [
-  { key: "token", label: "Create Token", icon: Coins },
+  { key: "token", label: "Create Coin", icon: Coins },
   { key: "presale", label: "Create Pre-sale", icon: Flame },
   { key: "prediction", label: "Create Thesis Market", icon: TrendingUp },
   { key: "callout", label: "Create Callout", icon: Megaphone },
