@@ -577,8 +577,14 @@ function main() {
     resolveFeeTier({ graduated: true, chain: "robinhood", marketCapUsd: 50_000_000 }).id === "dex_evm",
     "resolveFeeTier: a $50M robinhood token still gets dex_evm, not the Solana cliff"
   );
+  // Updated deliberately 2026-10-13 (founder): the Robinhood creator label was
+  // 0.60% — the leg NET of a referral carved out of that same leg. The leg is
+  // 0.70%. With platformFeeLabelFor's existing fold this makes both chains'
+  // three disclosed legs sum to 1.30%: Solana 0.50/0.20/0.60, Robinhood
+  // 0.70/0.20/0.40. §4b's prose above already called the EVM split "creator
+  // 0.70%". `split` is untouched and still sums to totalBps.
   check(
-    creatorFeeLabelFor("robinhood") === "0.60%" && creatorFeeLabelFor("solana") === "0.50%",
+    creatorFeeLabelFor("robinhood") === "0.70%" && creatorFeeLabelFor("solana") === "0.50%",
     `creatorFeeLabelFor: solana ${creatorFeeLabelFor("solana")} / robinhood ${creatorFeeLabelFor("robinhood")}`
   );
   check(

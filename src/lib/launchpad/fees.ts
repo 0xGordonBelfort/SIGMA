@@ -597,7 +597,32 @@ export function bondingTierFor(chain?: FeeChain | null): FeeTier {
  *  chain's referral (70 -> 60), which is why the two differ by 10 rather than
  *  the 20 they did before creator-pays. */
 export function creatorFeeLabelFor(chain?: FeeChain | null): string {
-  return feeLabel(bondingTierFor(chain).split.creator);
+  const t = bondingTierFor(chain);
+  /* ⚠️ THE CREATOR'S LEG INCLUDES THE REFERRAL ON EVM, BECAUSE THAT IS WHERE
+     THE REFERRAL IS CARVED FROM. This is the exact mirror of
+     platformFeeLabelFor below, and the two together are what make each chain's
+     three legs sum to the 1.30% total:
+
+       Solana    creator 0.50 · LP 0.20 · Sigma 0.60   (referral folds to Sigma,
+                                                        where it is dormant)
+       Robinhood creator 0.70 · LP 0.20 · Sigma 0.40   (referral folds to the
+                                                        creator, whose leg it
+                                                        is carved out of)
+
+     This returned 0.60% for Robinhood — the creator's leg NET of a referral
+     that may not exist on a given trade — which understated the creator's
+     share on the one surface where they decide whether to launch at all.
+     Corrected by the founder 2026-10-13; the header's own EVM block already
+     said "Referral 0.10% carved from the CREATOR's leg", and §15.1 of the 404
+     spec tabulates the Robinhood curve creator at 70.
+
+     ⚠️ DISPLAY ONLY — this does NOT touch `split`, which must keep summing to
+     totalBps for computeTradeFees. The split stays creator 60 / referral 10;
+     only the label folds them. */
+  const referralComesFromCreator = chain === "robinhood";
+  return feeLabel(
+    t.split.creator + (referralComesFromCreator ? t.split.referral : 0)
+  );
 }
 /** Sigma's take at the BONDING stage: "0.60%" on Solana, "0.40%" on Robinhood.
  *

@@ -143,6 +143,10 @@ export function CreateConsole({
   // (the curve sets both), so they render only where they mean something.
   const [supply, setSupply] = useState("");
   const [price, setPrice] = useState("");
+  // Hybrid-only. The 404 has no supply input by design — see FIXED_404_SUPPLY.
+  const [marketingOn, setMarketingOn] = useState(false);
+  const [contract, setContract] = useState<ContractId | null>(null);
+  const [split, setSplit] = useState({ dev: 0, team: 0, holders: 0 });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -220,6 +224,8 @@ export function CreateConsole({
     if (next === kind) return;
     setKind(next);
     setChain(null);
+    setContract(null);
+    setSplit({ dev: 0, team: 0, holders: 0 });
   }
 
   const available = CHAIN_AVAILABILITY[kind];
@@ -554,9 +560,10 @@ export function CreateConsole({
 
           {/* ── Per-tab fields ──────────────────────────────────────────
               A bonding-curve coin has no supply or mint price to set — the
-              curve decides both — so those inputs render only where they
-              mean something rather than sitting greyed on every tab. */}
-          {kind !== "coins" ? (
+              curve decides both. A 404 has no supply input EITHER, for a
+              different reason (the contract fixes it). Only a collection
+              actually asks for both. */}
+          {kind === "nfts" ? (
             <div className="mt-3.5 grid gap-3.5 sm:grid-cols-2">
               <Field label="Supply" htmlFor="create-supply">
                 <input
@@ -570,7 +577,11 @@ export function CreateConsole({
                   className={cn(INPUT, "tabular-nums")}
                 />
               </Field>
-              <Field label="Mint price (USD)" htmlFor="create-price">
+              {/* SOL, and only SOL. The schema's CollectionCurrency also has
+                  DIAMONDS and the modal this replaces offers it — but diamonds
+                  are Sigma's own reward unit and are never the price of
+                  somebody else's project (founder 2026-10-13). */}
+              <Field label="Mint price (SOL)" htmlFor="create-price">
                 <input
                   id="create-price"
                   value={price}
@@ -578,11 +589,35 @@ export function CreateConsole({
                     setPrice(e.target.value.replace(/[^0-9.]/g, ""))
                   }
                   inputMode="decimal"
-                  placeholder="35.00"
+                  placeholder="0.75"
                   className={cn(INPUT, "tabular-nums")}
                 />
               </Field>
             </div>
+          ) : null}
+
+          {/* ── Coins: the chain is only the first step ──
+              After it the creator picks one of three contracts, and Gold's
+              split sliders are the only thing that then depends on the chain
+              (the leg they sum to is 50 bps on Solana, 70 on Robinhood). */}
+          {kind === "coins" && chain && chain !== "ETHEREUM" ? (
+            <>
+              <ContractStep
+                chain={chain}
+                picked={contract}
+                setPicked={setContract}
+                split={split}
+                setSplit={setSplit}
+              />
+              <MarketingBoltOn on={marketingOn} setOn={setMarketingOn} />
+            </>
+          ) : null}
+
+          {kind === "hybrids" ? (
+            <>
+              <HybridFields />
+              <MarketingBoltOn on={marketingOn} setOn={setMarketingOn} />
+            </>
           ) : null}
 
           {/* ── Mechanics and fees for the picked chain ── */}
@@ -699,7 +734,7 @@ function MechanicsPanel({
 
       {kind === "coins" ? <CoinMechanics chain={chain} info={launchInfo} /> : null}
       {kind === "nfts" ? <NftMechanics chain={chain} /> : null}
-      {kind === "hybrids" ? <HybridMechanics chain={chain} /> : null}
+      {kind === "hybrids" ? <HybridMechanics chain={chain} info={launchInfo} /> : null}
     </div>
   );
 }
@@ -777,67 +812,488 @@ function CoinMechanics({
   );
 }
 
-/** NFTs: what the chain changes, and an explicit gap where a number does not
- *  exist. There is no royalty column on Collection (GAP_ROYALTY), so this
- *  panel must not print a royalty rate. */
+/** NFTs: the marketplace's own rate, and NOT the coin fee stack.
+ *
+ *  Founder 2026-10-13: "1% trade fee on the NFT marketplace, because creators
+ *  can set royalties up to 5%. Don't show the 1.3% coin fee structure here."
+ *  A collection does not trade on a bonding curve and has no LP leg, so the
+ *  creator/LP/Sigma split is meaningless on this tab — showing it was the
+ *  clearest symptom of the NFT tab having been built as a token form.
+ *
+ *  ⚠️ NEITHER NUMBER IS IN THE CODE YET, and this is the only place on the
+ *  page where that is true. `GAP_ROYALTY` records that Collection has NO
+ *  royalty column — "the creator's resale royalty is shown on the … needs
+ *  Collection.royaltyBps Int plus the recipient" — so a creator cannot set one
+ *  at create time today, and nothing stores it. The 1% has no tier behind it
+ *  either (D35's close proposes a tier PAIR in fees.ts on the launched-with-us
+ *  axis, not a constant in component code). Both are founder decisions stated
+ *  ahead of their implementation; the royalty line says so rather than
+ *  implying a control exists. */
+const NFT_MARKET_FEE_LABEL = "1.00%";
+const NFT_ROYALTY_MAX_LABEL = "5%";
+
 function NftMechanics({ chain }: { chain: Chain }) {
   return (
     <>
+      <div className="mb-3 flex items-baseline gap-2">
+        <span className="text-[20px] font-extrabold tabular-nums text-white">
+          {NFT_MARKET_FEE_LABEL}
+        </span>
+        <span className="text-[11.5px] text-[#8a938a]">
+          trade fee on the NFT marketplace
+        </span>
+      </div>
+
       <ul className="grid gap-1.5">
         <Mech
-          label="Mint currency"
-          value={chain === "SOLANA" ? "SOL or diamonds" : "ETH"}
+          label="Creator royalty"
+          value={`Up to ${NFT_ROYALTY_MAX_LABEL}`}
         />
+        <Mech label="Mint currency" value="SOL" />
         <Mech
           label="Compressed mint"
-          value={chain === "SOLANA" ? "Available" : "Solana only"}
+          // Verified against the server, not assumed: POST /api/collections
+          // refuses `compressed` on any chain but Solana with
+          // COMPRESSION_UNSUPPORTED, and a DB CHECK backs it. Robinhood and
+          // Ethereum mint standard NFTs.
+          value={chain === "SOLANA" ? "Yes — Bubblegum" : "Standard NFTs on this chain"}
           muted={chain !== "SOLANA"}
         />
-        <Mech label="Secondary trading" value="Sigma marketplace" />
+        <Mech label="Secondary trading" value="Any aggregator" />
       </ul>
+
       <p className="mt-2.5 flex items-start gap-1.5 text-[11px] leading-snug text-[#6f776f]">
         <AlertTriangle size={12} className="mt-px shrink-0 text-amber-400/80" />
         <span>
-          Creator royalties aren&rsquo;t configurable yet — collections carry no
-          royalty field, so none is set at create time.
+          The royalty isn&rsquo;t settable yet — collections carry no royalty
+          field, so nothing stores one at create time.
         </span>
       </p>
     </>
   );
 }
 
-/** Hybrids: the 404 mechanic, and the plainest possible statement that it has
- *  no backend yet.
+/* ══════════════════════════════════════════════════════════════════════
+   THE CONTRACT STEP — COINS
+   ══════════════════════════════════════════════════════════════════════ */
+
+/** The three launch contracts, on BOTH chains (founder 2026-10-13).
  *
- *  ⚠️ DO NOT SOFTEN THIS. The 404 peg does not exist in the data model —
- *  lib/marketplace/peg.ts verifies that four ways and is the single seam. The
- *  contract is specified, not deployed. A create form that looks live for a
- *  product that cannot be created is the worst thing on this page, so the
- *  notice is part of the panel rather than a footnote under it. */
-function HybridMechanics({ chain }: { chain: Chain }) {
+ *  ⚠️ WHAT IS ACTUALLY IN THIS TREE, because the three are not at the same
+ *  stage and the console must not imply they are:
+ *    • Big Red   — BUILT. `configure_big_red(buyback_bps, target_sol)` in
+ *                  programs/sigma-launchpad/src/lib.rs, buyback_bps <= 10_000.
+ *    • Gold      — IN FLIGHT on feat/marketing-allocation and NOT on this
+ *                  branch. The three-slider split is the fee-split pivot of
+ *                  2026-10-11; `create_launch_gold` is retired there in favour
+ *                  of a split path still being built.
+ *    • Bagwork   — the CONTRACT (not the bounty board) is specced on
+ *                  claude/bagwork-spec and is not in programs/ here.
+ *  Nothing below claims otherwise; each card states its own mechanic and the
+ *  ones that cannot be configured yet say so. */
+type ContractId = "gold" | "bigred" | "bagwork";
+
+const CONTRACTS: {
+  id: ContractId;
+  name: string;
+  line: string;
+  built: boolean;
+}[] = [
+  {
+    id: "gold",
+    name: "Gold Standard",
+    line: "Holder rewards — split your fee leg across dev, team and holders.",
+    built: false,
+  },
+  {
+    id: "bigred",
+    name: "Big Red",
+    line: "A buyback that fires at a target, funded from your fee stream.",
+    built: true,
+  },
+  {
+    id: "bagwork",
+    name: "Bagwork",
+    line: "A reflection tax on every movement, plus a throttle on the way out.",
+    built: false,
+  },
+];
+
+/** The creator's leg, in bps, for the chain in play — what the Gold sliders
+ *  must sum to. 50 on Solana, 70 on EVM (the fee-split pivot's F3: "three
+ *  sliders, whole bps only; the sum must equal the leg"). */
+function creatorLegBps(chain: Chain): number {
+  return chain === "ROBINHOOD" ? 70 : 50;
+}
+
+/** ⚠️ 10 BPS PER STEP, AND NEVER A FRACTION (founder 2026-10-13: "they can't
+ *  be fractional — 1, 2, 3, not 1.2"). That makes five steps on Solana and
+ *  seven on Robinhood, and it is COARSER than the written spec, which says
+ *  whole bps. Recorded rather than reconciled: the founder's instruction is
+ *  the newer one, and a 10-bps grid is a strict subset of whole bps, so
+ *  nothing the slider can express is invalid under the spec. */
+const SPLIT_STEP_BPS = 10;
+
+function ContractStep({
+  chain,
+  picked,
+  setPicked,
+  split,
+  setSplit,
+}: {
+  chain: Chain;
+  picked: ContractId | null;
+  setPicked: (v: ContractId) => void;
+  split: { dev: number; team: number; holders: number };
+  setSplit: (v: { dev: number; team: number; holders: number }) => void;
+}) {
+  const leg = creatorLegBps(chain);
+  const steps = leg / SPLIT_STEP_BPS;
+  const used = (split.dev + split.team + split.holders) / SPLIT_STEP_BPS;
+  const balanced = used === steps;
+
+  return (
+    <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
+      <FieldLabel>Contract</FieldLabel>
+      <div className="grid gap-2 sm:grid-cols-3">
+        {CONTRACTS.map((c) => {
+          const on = picked === c.id;
+          return (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => setPicked(c.id)}
+              aria-pressed={on}
+              className={cn(
+                "rounded-xl border p-2.5 text-left transition-colors",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                on
+                  ? "border-[#2b302b] bg-[#1e221e]"
+                  : "border-[#232723] bg-[#151815] hover:border-[#2b302b]"
+              )}
+            >
+              <div className="flex items-center gap-1.5">
+                <span
+                  aria-hidden
+                  className={cn(
+                    "h-2 w-2 shrink-0 rounded-full",
+                    on ? "bg-white" : "border border-[#4e554e]"
+                  )}
+                />
+                <span className="text-[13px] font-bold text-white">
+                  {c.name}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] leading-snug text-[#8a938a]">
+                {c.line}
+              </p>
+              {!c.built ? (
+                <span className="mt-1.5 inline-block rounded-full border border-amber-400/40 px-1.5 py-px text-[9px] font-bold uppercase tracking-wider text-amber-300">
+                  Coming
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ── Gold's three sliders ── */}
+      {picked === "gold" ? (
+        <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
+          <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+              Your fee leg · {(leg / 100).toFixed(2)}%
+            </span>
+            <span
+              className={cn(
+                "text-[11.5px] font-bold tabular-nums",
+                balanced ? "text-green-400" : "text-amber-300"
+              )}
+            >
+              {used}/{steps} allocated
+            </span>
+          </div>
+          {(
+            [
+              ["dev", "Dev wallet"],
+              ["team", "Team wallet"],
+              ["holders", "Holders"],
+            ] as const
+          ).map(([k, label]) => (
+            <div key={k} className="mb-2 last:mb-0">
+              <div className="mb-1 flex items-baseline justify-between gap-2">
+                <span className="text-[12px] text-[#c7cec7]">{label}</span>
+                <span className="text-[12px] font-bold tabular-nums text-white">
+                  {(split[k] / 100).toFixed(2)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={leg}
+                // The grid IS the control: a range that can only land on
+                // multiples of 10 bps cannot express 1.2 steps.
+                step={SPLIT_STEP_BPS}
+                value={split[k]}
+                onChange={(e) =>
+                  setSplit({ ...split, [k]: Number(e.target.value) })
+                }
+                className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
+              />
+            </div>
+          ))}
+          <p className="mt-1.5 text-[11px] leading-snug text-[#6f776f]">
+            The three must add up to your whole leg — {steps} steps of 0.10%.
+            Locked at creation; there is no setter afterwards.
+          </p>
+        </div>
+      ) : null}
+
+      {/* ── Big Red / Bagwork: their real mechanics, not a generic blurb ── */}
+      {picked === "bigred" ? (
+        <p className="mt-3 text-[11.5px] leading-snug text-[#6f776f]">
+          Big Red routes your fee stream into a buyback that fires at a target
+          you set. On chain it is a buyback share plus that target; it must work
+          on every pool, including stock-paired ones.
+        </p>
+      ) : null}
+      {picked === "bagwork" ? (
+        <p className="mt-3 text-[11.5px] leading-snug text-[#6f776f]">
+          Bagwork taxes every movement and throttles every movement out — the
+          rules follow the wallet rather than the pool, so they bind on the
+          curve and the AMM alike. Set the tax to zero and reflections stop; the
+          throttle stays on.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** THE 404's SUPPLY IS NOT A FIELD, AND THAT IS THE WHOLE POINT.
+ *
+ *  `programs/sigma-launchpad/src/constants.rs:13` —
+ *  `pub const TOTAL_SUPPLY: u64 = 1_000_000_000 * 1_000_000` — one billion,
+ *  compiled in. The creator never chooses it, so the console must not render
+ *  an input that implies they do (founder 2026-10-13).
+ *
+ *  The ONE exception is the marketing allocation, and it is an exception to
+ *  "where the tokens come from" rather than to the fixed supply: the launchpad
+ *  mints the billion PLUS the allocation into a vault. The pivot doc is
+ *  explicit — it "is EXTRA supply on top of the curve's 1e9, never a fraction
+ *  of it" — which is why opting in does not reduce anybody's share of the
+ *  billion. */
+const FIXED_404_SUPPLY = "1,000,000,000";
+
+function HybridFields() {
+  return (
+    <div className="mt-3.5 grid gap-3.5">
+      <div className="rounded-xl border border-[#232723] bg-[#131613] p-3">
+        <FieldLabel>Supply</FieldLabel>
+        <div className="flex flex-wrap items-baseline gap-2">
+          <span className="text-[17px] font-extrabold tabular-nums text-white">
+            {FIXED_404_SUPPLY}
+          </span>
+          <span className="text-[11.5px] text-[#6f776f]">
+            fixed by the contract — not a choice
+          </span>
+        </div>
+      </div>
+
+      {/* ── Contract ──
+          One option today, and it is shown as a selection rather than as
+          prose because the founder's framing is a contract CHOICE — the list
+          grows, the shape should not have to change when it does. */}
+      <div className="rounded-xl border border-[#232723] bg-[#131613] p-3">
+        <FieldLabel>Contract</FieldLabel>
+        <div className="inline-flex items-center gap-2 rounded-xl border border-[#2b302b] bg-[#1e221e] px-3 py-2">
+          <span className="h-2 w-2 shrink-0 rounded-full bg-white" />
+          <span className="text-[13px] font-bold text-white">
+            404 · blind auction
+          </span>
+        </div>
+        {/* The account step, stated because it is a real precondition rather
+            than an implementation detail: the 404 keeps a per-PROJECT account
+            — Config PDA ["s404", mint], holding the mint, the swap authority
+            that may credit it, and the vault ATA, three addresses fixed at
+            creation. Nothing can be swapped or metered until it exists. */}
+        <p className="mt-2 text-[11.5px] leading-snug text-[#6f776f]">
+          A 404 opens a project account when it launches — it holds the mint,
+          the vault and the one authority allowed to credit it. Nothing can
+          trade through the contract until that account exists, so it is part
+          of the launch rather than something set up afterwards.
+        </p>
+      </div>
+
+    </div>
+  );
+}
+
+/** The marketing allocation — a BOLT-ON, not a contract (founder 2026-10-13:
+ *  "The marketing allocation is not a fourth contract — it's a bolt-on
+ *  mechanic the creator can attach to any of the three… Nothing carries it
+ *  natively").
+ *
+ *  Mounted identically by the Coins tab and the Hybrid tab for exactly that
+ *  reason: one component, one copy, so the two surfaces cannot drift into
+ *  describing it as native somewhere and optional somewhere else.
+ *
+ *  ⚠️ PRESENT BUT INERT. The mechanic is still being built — the marketing
+ *  program is not on this branch and `create_launch_marketing` is retired in
+ *  favour of the split path still in flight — so the control shows the choice
+ *  is coming and cannot record an intent nothing would honour. */
+function MarketingBoltOn({
+  on,
+  setOn,
+}: {
+  on: boolean;
+  setOn: (v: boolean) => void;
+}) {
+  return (
+    <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <FieldLabel>Marketing allocation</FieldLabel>
+        <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+          Coming
+        </span>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        disabled
+        onClick={() => setOn(!on)}
+        className="mt-1 inline-flex items-center gap-2.5 opacity-60"
+      >
+        <span
+          className={cn(
+            "relative h-5 w-9 shrink-0 rounded-full transition-colors",
+            on ? "bg-green-500/60" : "bg-[#2b302b]"
+          )}
+        >
+          <span
+            className={cn(
+              "absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform",
+              on ? "translate-x-[18px]" : "translate-x-0.5"
+            )}
+          />
+        </span>
+        <span className="text-[12.5px] font-semibold text-[#c7cec7]">
+          Airdrop allocation
+        </span>
+      </button>
+      <p className="mt-2 text-[11.5px] leading-snug text-[#6f776f]">
+        Attaches to any contract. Mints an extra 20% of supply on top — ten
+        million tokens per percent, so two hundred million on a billion — into
+        an airdrop vault and airdrops it to holders, with a hundred-wallet
+        minimum threshold and a leaderboard on the communities page. It is
+        additional supply, never a slice of the billion.
+      </p>
+    </div>
+  );
+}
+
+/** The 404 hybrid: TWO rates, because it is two venues in one product.
+ *
+ *  Founder 2026-10-13: "the 1% applies to NFT-side transactions, while pool
+ *  transactions use the 1.3% chain fee. The hybrid panel should show both
+ *  rates clearly."
+ *
+ *  The pool side INHERITS the chain's split rather than carrying its own — so
+ *  it reads the same /api/launchpad/chains feed the Coins tab does, and a
+ *  correction to either chain's split reaches this panel without a second
+ *  edit. Solana fees on Solana, EVM fees on Robinhood.
+ *
+ *  ⚠️ THE 1% IS NOT IN fees.ts, AND IT IS THE ONLY TYPED NUMBER ON THIS PAGE.
+ *  Every other figure here is read. This one is a founder decision with no
+ *  tier behind it yet — `GAP_NFT_FEE_MODEL` is the repo's open question for
+ *  exactly this, and the 404 spec's D35 close proposes a tier PAIR in
+ *  fees.ts on the launched-with-us axis rather than a constant in component
+ *  code. When that tier lands, delete this constant and read it.
+ *
+ *  ⚠️ DO NOT SOFTEN THE NOTICE BELOW. The 404 contract is specified, not
+ *  deployed, and the peg has no data model — lib/marketplace/peg.ts verifies
+ *  that four ways. A create form that looks live for a product that cannot be
+ *  created is the worst thing on this page. */
+const HYBRID_NFT_FEE_LABEL = "1.00%";
+
+function HybridMechanics({
+  chain,
+  info,
+}: {
+  chain: Chain;
+  info: LaunchChainInfo | null;
+}) {
   return (
     <>
       <ul className="grid gap-1.5">
-        <Mech label="Peg" value="One collection ⇄ one token" />
+        <Mech label="Peg" value="One collection \u21c4 one token" />
         <Mech
           label="Mechanic"
-          value="Escrow the NFT, hold the tokens — return the tokens, the NFT comes back"
-        />
-        <Mech
-          label="Settlement"
-          value={chain === "SOLANA" ? "SOL" : "ETH"}
+          value="Escrow the NFT, hold the tokens \u2014 return the tokens, the NFT comes back"
         />
       </ul>
+
+      {/* The two rates, side by side — which venue a trade touches decides
+          which one it pays, so neither is "the" fee and showing one would
+          misprice half the product. */}
+      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+        <div className="rounded-lg border border-[#232723] bg-[#151815] p-2.5">
+          <div className="text-[10.5px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+            NFT side
+          </div>
+          <div className="mt-1 text-[17px] font-extrabold tabular-nums text-white">
+            {HYBRID_NFT_FEE_LABEL}
+          </div>
+          <div className="mt-0.5 text-[11px] leading-snug text-[#6f776f]">
+            Buying or selling the NFT itself.
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-[#232723] bg-[#151815] p-2.5">
+          <div className="text-[10.5px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+            Into the pool
+          </div>
+          <div className="mt-1 text-[17px] font-extrabold tabular-nums text-white">
+            {info ? info.fees.total : "\u2014"}
+          </div>
+          <div className="mt-0.5 text-[11px] leading-snug text-[#6f776f]">
+            {CHAIN_LABEL[chain]}&rsquo;s trade fee, inherited.
+          </div>
+        </div>
+      </div>
+
+      {/* The inherited split, spelled out — "1.3%" alone does not tell a
+          creator what their share of it is, which is the number they are
+          actually deciding on. */}
+      {info ? (
+        <dl className="mt-2.5 grid gap-1.5">
+          <SplitRow label="You (creator)" value={info.fees.creator} />
+          <SplitRow label="Liquidity providers" value={LP_LABEL} />
+          <SplitRow label="Sigma" value={info.fees.platform} />
+        </dl>
+      ) : null}
+
       <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-400/30 bg-amber-400/[0.06] p-2.5">
         <AlertTriangle size={13} className="mt-px shrink-0 text-amber-400" />
         <p className="text-[11.5px] leading-snug text-amber-200/90">
           <span className="font-bold">Not launchable yet.</span> The 404
-          contract is specified but not deployed, and the token↔collection peg
-          has no home in the data model — so nothing here can be created today.
-          The form is live so the terms can be read.
+          contract is specified but not deployed, and the token&#8644;collection
+          peg has no home in the data model — so nothing here can be created
+          today. The form is live so the terms can be read.
         </p>
       </div>
     </>
+  );
+}
+
+function SplitRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3">
+      <dt className="text-[12px] text-[#c7cec7]">{label}</dt>
+      <dd className="shrink-0 text-[12.5px] font-bold tabular-nums text-white">
+        {value}
+      </dd>
+    </div>
   );
 }
 
