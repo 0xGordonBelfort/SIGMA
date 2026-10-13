@@ -530,8 +530,22 @@ function ManageWhitelist({ launches }: { launches: ManagedLaunch[] }) {
   const [results, setResults] = useState<SearchUser[]>([]);
   const [searching, setSearching] = useState(false);
 
-  const inScope = launches.filter((l) => l.kind === scope);
-  const open = launches.find((l) => l.mint === openMint) ?? null;
+  /* ⚠️ THE FALLBACK IS PER SCOPE, NOT ALL-OR-NOTHING, and it has to be:
+     COLLECTIONS ARE NOT IN CreatorLaunchVM AT ALL, so the hosts can only ever
+     pass pre-sales. An all-or-nothing fallback therefore left the NFTs tab
+     permanently empty the moment a creator had one pre-sale — which is most of
+     them — and the tab could not be judged at all.
+
+     Consistent rather than a lie: the band is demo-gated end to end
+     (getCreatorRevenueDemo returns null with the flag off and the whole thing
+     renders nothing) and its header carries a Preview chip. Real rows always
+     win within their own scope; the sample only fills a scope the host has
+     nothing for. */
+  const real = launches.filter((l) => l.kind === scope);
+  const inScope =
+    real.length > 0 ? real : DEMO_WHITELISTS.filter((l) => l.kind === scope);
+  const rows = [...launches, ...DEMO_WHITELISTS];
+  const open = rows.find((l) => l.mint === openMint) ?? null;
   const list = openMint ? curated[openMint] ?? [] : [];
 
   /* Debounced because the route hits the database on every call. `cancelled`
@@ -587,7 +601,7 @@ function ManageWhitelist({ launches }: { launches: ManagedLaunch[] }) {
   }
 
   return (
-    <section className="xl:col-span-2">
+    <section>
       <Header
         icon={<ListChecks size={18} />}
         title="Manage whitelist"
@@ -876,6 +890,15 @@ type SearchUser = {
   badges?: UserBadge[];
 };
 
+/** Shape-only sample so both tabs render with content. Mirrors the demo
+ *  launches' tone; never shown when the host passes real ones. */
+const DEMO_WHITELISTS: ManagedLaunch[] = [
+  { mint: "demo-nebl", name: "Nebula Networks", symbol: "NEBL", kind: "presale" },
+  { mint: "demo-pyr", name: "Pyrite Finance", symbol: "PYR", kind: "presale" },
+  { mint: "demo-netz", name: "Netizens", symbol: "NTZN", kind: "collection" },
+  { mint: "demo-gcc", name: "Green Candle Club", symbol: "GCC", kind: "collection" },
+];
+
 export type ManagedLaunch = {
   mint: string;
   name: string;
@@ -901,18 +924,16 @@ export function CreatorRevenueSections({
     <div className="mx-auto mt-6 grid max-w-[1280px] gap-3 pt-5 xl:grid-cols-2">
       <EarningsOverTime rev={rev} />
       <Referrals rev={rev} />
-      {/* ⚠️ FULL WIDTH, AND AFTER THE FIRST ROW — NOT A GRID CELL.
-          Mounted second, this took the cell to the RIGHT of the earnings chart
-          and re-paired everything behind it: Referrals dropped to row 2 col 1,
-          Subscribers to row 2 col 2, and Payouts was left alone on row 3. The
-          original pairs are Earnings|Referrals and Subscribers|Payouts, and
-          they are restored here.
+      {/* ⚠️ ONE CELL WIDE, AND THIRD — THAT PAIR OF FACTS IS THE PLACEMENT.
+          Third in source order puts it at row 2 column 1 under normal grid
+          flow, which is directly below the earnings chart; one cell wide
+          makes it exactly the chart's width.
 
-          Spanning both columns is what puts it BELOW the chart at every width
-          rather than beside it, and it is why this sits third: a col-span-2
-          item placed second would not fit beside Earnings, so the grid would
-          leave a hole in row 1 and push it to row 2 anyway — with an empty
-          cell above it. */}
+          Two earlier attempts and why they were wrong: mounted SECOND it took
+          the cell to the RIGHT of the chart and re-paired everything behind
+          it. Spanning BOTH columns put it below the chart but broke the
+          band's two-up rhythm, so the cue cards under it lost their eye line.
+          Neither the span nor the position can change alone. */}
       <ManageWhitelist launches={launches} />
       <Subscribers rev={rev} />
       <Payouts rev={rev} />
