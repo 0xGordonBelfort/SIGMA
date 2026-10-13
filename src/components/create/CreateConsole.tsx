@@ -146,6 +146,20 @@ export function CreateConsole({
   // Hybrid-only. The 404 has no supply input by design — see FIXED_404_SUPPLY.
   const [marketingOn, setMarketingOn] = useState(false);
   const [contract, setContract] = useState<ContractId | null>(null);
+  const [artwork, setArtwork] = useState<"single" | "generative">("single");
+  const [mktPct, setMktPct] = useState(5);
+  const [mktWindow, setMktWindow] = useState(2); // 7d, the default
+  // Account setup — every flow. The banner is a SECOND, required slot; the
+  // main graphic doubles as the account's profile picture.
+  const [bannerUrl, setBannerUrl] = useState<string | null>(null);
+  const [handle, setHandle] = useState("");
+  const [bio, setBio] = useState("");
+  const [handleState, setHandleState] = useState<HandleState>({
+    kind: "idle",
+    message: "3–20 characters, letters, numbers and underscores.",
+  });
+  // Every launch gets one. 24h is the default (founder 2026-10-13).
+  const [launchHours, setLaunchHours] = useState(24);
   const [split, setSplit] = useState({ dev: 0, team: 0, holders: 0 });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -182,6 +196,63 @@ export function CreateConsole({
       cancelled = true;
     };
   }, []);
+
+  /* Live availability, debounced. The endpoint is public and RATE-LIMITED, so
+     a request per keystroke would get the creator throttled while they type —
+     300ms after they stop is one request per handle they actually consider.
+     `cancelled` drops a stale answer so a slow early reply cannot overwrite a
+     fast later one. */
+  useEffect(() => {
+    const q = handle.trim();
+    if (!q) {
+      setHandleState({
+        kind: "idle",
+        message: "3–20 characters, letters, numbers and underscores.",
+      });
+      return;
+    }
+    if (q.length < 3) {
+      setHandleState({ kind: "bad", message: "At least 3 characters." });
+      return;
+    }
+    setHandleState({ kind: "checking", message: "Checking…" });
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/users/check-handle?q=${encodeURIComponent(q)}`
+        );
+        if (cancelled) return;
+        const data = (await res.json()) as {
+          available?: boolean;
+          reason?: string;
+        };
+        if (cancelled) return;
+        setHandleState(
+          data.available
+            ? { kind: "ok", message: `@${q} is available.` }
+            : {
+                kind: "bad",
+                // The route's OWN words. Its docblock certifies `reason` safe
+                // to render raw and warns against classifying by text match —
+                // that bug leaked a private admin note once already.
+                message: data.reason ?? "That handle isn't available.",
+              }
+        );
+      } catch {
+        if (!cancelled) {
+          setHandleState({
+            kind: "idle",
+            message: "Couldn't check that handle just now.",
+          });
+        }
+      }
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [handle]);
 
   const [deployNote, setDeployNote] = useState<Partial<Record<Chain, string>>>(
     {}
@@ -242,7 +313,13 @@ export function CreateConsole({
   const noteApplies = kind !== "coins";
 
   const fieldsReady =
-    name.trim().length > 0 && symbol.trim().length > 0 && !!artUrl;
+    name.trim().length > 0 &&
+    symbol.trim().length > 0 &&
+    !!artUrl &&
+    // The banner is a REQUIRED second slot, not a nicety: this is the
+    // creator's page as much as the token's.
+    !!bannerUrl &&
+    handleState.kind === "ok";
 
   /* ⚠️ WHAT EACH TAB CAN ACTUALLY CREATE TODAY, AND WHY.
      This console is a surface; it did not grow a backend. Only ONE of the
@@ -531,18 +608,22 @@ export function CreateConsole({
             </Field>
           </div>
 
-          <div className="mt-3.5">
-            <FieldLabel>Main graphic</FieldLabel>
-            {/* The generic authenticated image endpoint — the same one the
-                collection and bounty composers post to. A second
-                near-identical upload route would be one more thing to keep
-                in step for no gain. */}
-            <ImageDropzone
-              value={artUrl}
-              onChange={setArtUrl}
-              label="Add the main graphic"
-            />
-          </div>
+          {/* Two graphic slots, the @handle and the bio — the creator's Sigma
+              page, set up alongside the launch. Uploads go to the generic
+              authenticated image endpoint the collection and bounty composers
+              already post to; a second near-identical route would be one more
+              thing to keep in step for no gain. */}
+          <AccountSetup
+            artUrl={artUrl}
+            setArtUrl={setArtUrl}
+            bannerUrl={bannerUrl}
+            setBannerUrl={setBannerUrl}
+            handle={handle}
+            setHandle={setHandle}
+            bio={bio}
+            setBio={setBio}
+            handleState={handleState}
+          />
 
           <div className="mt-3.5">
             <Field label="Description" htmlFor="create-desc">
@@ -564,36 +645,17 @@ export function CreateConsole({
               different reason (the contract fixes it). Only a collection
               actually asks for both. */}
           {kind === "nfts" ? (
-            <div className="mt-3.5 grid gap-3.5 sm:grid-cols-2">
-              <Field label="Supply" htmlFor="create-supply">
-                <input
-                  id="create-supply"
-                  value={supply}
-                  onChange={(e) =>
-                    setSupply(e.target.value.replace(/[^0-9]/g, ""))
-                  }
-                  inputMode="numeric"
-                  placeholder="5000"
-                  className={cn(INPUT, "tabular-nums")}
-                />
-              </Field>
-              {/* SOL, and only SOL. The schema's CollectionCurrency also has
-                  DIAMONDS and the modal this replaces offers it — but diamonds
-                  are Sigma's own reward unit and are never the price of
-                  somebody else's project (founder 2026-10-13). */}
-              <Field label="Mint price (SOL)" htmlFor="create-price">
-                <input
-                  id="create-price"
-                  value={price}
-                  onChange={(e) =>
-                    setPrice(e.target.value.replace(/[^0-9.]/g, ""))
-                  }
-                  inputMode="decimal"
-                  placeholder="0.75"
-                  className={cn(INPUT, "tabular-nums")}
-                />
-              </Field>
-            </div>
+            <>
+              <NftFields
+                supply={supply}
+                setSupply={setSupply}
+                price={price}
+                setPrice={setPrice}
+                artwork={artwork}
+                setArtwork={setArtwork}
+              />
+              <NftNotYet />
+            </>
           ) : null}
 
           {/* ── Coins: the chain is only the first step ──
@@ -609,15 +671,34 @@ export function CreateConsole({
                 split={split}
                 setSplit={setSplit}
               />
-              <MarketingBoltOn on={marketingOn} setOn={setMarketingOn} />
+              <MarketingBoltOn
+                on={marketingOn}
+                setOn={setMarketingOn}
+                pct={mktPct}
+                setPct={setMktPct}
+                windowIdx={mktWindow}
+                setWindowIdx={setMktWindow}
+              />
             </>
           ) : null}
 
           {kind === "hybrids" ? (
             <>
               <HybridFields />
-              <MarketingBoltOn on={marketingOn} setOn={setMarketingOn} />
+              <MarketingBoltOn
+                on={marketingOn}
+                setOn={setMarketingOn}
+                pct={mktPct}
+                setPct={setMktPct}
+                windowIdx={mktWindow}
+                setWindowIdx={setMktWindow}
+              />
             </>
+          ) : null}
+
+          {/* Every launch gets a timer, marketing mechanic or not. */}
+          {kind !== "nfts" ? (
+            <LaunchTimer hours={launchHours} setHours={setLaunchHours} />
           ) : null}
 
           {/* ── Mechanics and fees for the picked chain ── */}
@@ -672,8 +753,8 @@ export function CreateConsole({
               </span>
             ) : !locked && !fieldsReady ? (
               <span className="text-[11.5px] text-[#6f776f]">
-                Name, {kind === "coins" ? "ticker" : "symbol"} and a graphic are
-                required.
+                Name, {kind === "coins" ? "ticker" : "symbol"}, both graphics and
+                an available @handle are required.
               </span>
             ) : null}
           </div>
@@ -870,6 +951,327 @@ function NftMechanics({ chain }: { chain: Chain }) {
         </span>
       </p>
     </>
+  );
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   NFTs — A COLLECTION PRODUCT
+   ══════════════════════════════════════════════════════════════════════ */
+
+/** The collection fields, against what the schema ACTUALLY holds.
+ *
+ *  Deep-dived before building (founder 2026-10-13). What is real:
+ *    • `TraitLayer` {name, zIndex, required} and `TraitValue` {name, imageUrl,
+ *      weight} — generative layers with per-value weights. The weight is a
+ *      RELATIVE selection weight, not a percentage, and the schema says so in
+ *      as many words; the generator normalises across whatever the layer
+ *      holds. So a percentage is DERIVED for display and never stored.
+ *    • `GeneratedItem` {index, traits, rarityScore, rarityRank} — rarity is
+ *      computed and ranked once every piece exists.
+ *    • `supply` (Int), `mintPriceMicroUsd`, `mintStartsAt`/`mintEndsAt`,
+ *      `compressed`.
+ *
+ *  ⚠️ AND THE ORDER IS NOT NEGOTIABLE. Traits and generation are keyed by
+ *  collection id — POST /api/collections/[id]/generate — so they cannot
+ *  precede the row. The platform's real sequence is CREATE → upload layers →
+ *  generate (assigns traits + rank, renders nothing) → render (a batch job;
+ *  `imagesRendered` flips only when every piece has an image). The artwork
+ *  step below says that rather than pretending one page does all four.
+ *
+ *  ⚠️ WHAT HAS NO COLUMN, grouped once instead of six separate badges:
+ *  open edition (supply is a required Int), allowlist, presale, Dutch auction
+ *  (a collection has ONE mint window), reveal, and the royalty — GAP_ROYALTY
+ *  records that Collection has no royalty field at all. They are named rather
+ *  than rendered as controls that would silently drop what a creator typed. */
+function NftFields({
+  supply,
+  setSupply,
+  price,
+  setPrice,
+  artwork,
+  setArtwork,
+}: {
+  supply: string;
+  setSupply: (v: string) => void;
+  price: string;
+  setPrice: (v: string) => void;
+  artwork: "single" | "generative";
+  setArtwork: (v: "single" | "generative") => void;
+}) {
+  return (
+    <>
+      <div className="mt-3.5 grid gap-3.5 sm:grid-cols-2">
+        <Field label="Supply" htmlFor="create-supply">
+          <input
+            id="create-supply"
+            value={supply}
+            onChange={(e) => setSupply(e.target.value.replace(/[^0-9]/g, ""))}
+            inputMode="numeric"
+            placeholder="5000"
+            className={cn(INPUT, "tabular-nums")}
+          />
+        </Field>
+        {/* SOL, and only SOL. CollectionCurrency also has DIAMONDS and the
+            modal this replaces offers it — but diamonds are Sigma's own reward
+            unit and are never the price of somebody else's project. */}
+        <Field label="Mint price (SOL)" htmlFor="create-price">
+          <input
+            id="create-price"
+            value={price}
+            onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))}
+            inputMode="decimal"
+            placeholder="0.75"
+            className={cn(INPUT, "tabular-nums")}
+          />
+        </Field>
+      </div>
+
+      {/* ── Artwork ── */}
+      <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
+        <FieldLabel>Artwork</FieldLabel>
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              ["single", "Single files"],
+              ["generative", "Generative layers"],
+            ] as const
+          ).map(([k, label]) => {
+            const on = artwork === k;
+            return (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setArtwork(k)}
+                aria-pressed={on}
+                className={cn(
+                  "inline-flex h-9 items-center gap-2 rounded-xl border px-3 text-[12.5px] font-bold transition-colors",
+                  on
+                    ? "border-[#2b302b] bg-[#1e221e] text-white"
+                    : "border-[#232723] bg-[#151815] text-[#8a938a] hover:text-white"
+                )}
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "h-2 w-2 shrink-0 rounded-full",
+                    on ? "bg-white" : "border border-[#4e554e]"
+                  )}
+                />
+                {label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-2 text-[11.5px] leading-snug text-[#6f776f]">
+          {artwork === "generative"
+            ? "Upload one layer per trait type — background, body, accessory — with a weight on each value. Heavier values appear more often, and the rarity percentage is worked out across the layer, so you can add a value later without restating the rest."
+            : "Upload one image per item."}
+        </p>
+        <p className="mt-2 border-t border-[#232723] pt-2 text-[11px] leading-snug text-[#6f776f]">
+          Layers and traits are set on the collection once it exists — create
+          it here, upload the layers, then generate. Generating assigns traits
+          and ranks rarity instantly; compositing the images is a separate
+          batch job, so the art appears after it finishes.
+        </p>
+      </div>
+    </>
+  );
+}
+
+/** The honest list, in one place. */
+function NftNotYet() {
+  return (
+    <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <FieldLabel>Not configurable yet</FieldLabel>
+        <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+          Coming
+        </span>
+      </div>
+      <p className="-mt-0.5 text-[11.5px] leading-snug text-[#6f776f]">
+        A collection has one mint window and a fixed supply today, so open
+        editions, allowlists, presales and Dutch auctions aren&rsquo;t settable
+        — nor is a hidden-art reveal. Creator royalties have no field to store
+        them in, which is why the panel states the rate rather than offering a
+        control for it.
+      </p>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   ACCOUNT SETUP — EVERY FLOW
+   ══════════════════════════════════════════════════════════════════════ */
+
+/** The creator is setting up their Sigma page alongside the launch (founder
+ *  2026-10-13), so every tab asks for the same four things.
+ *
+ *  TWO GRAPHIC SLOTS, and the first one does double duty: the main graphic is
+ *  also the account's profile picture. The banner is SEPARATE and required —
+ *  a page with no banner is not a page, which is the same reason the
+ *  collection composer makes both mandatory.
+ *
+ *  ⚠️ THE HANDLE CHECK IS THE REAL ONE. GET /api/users/check-handle is the
+ *  endpoint signup uses, and it is public and rate-limited by design. It
+ *  returns `{available}` plus a machine-readable `code` (FORMAT / RESERVED /
+ *  BLACKLISTED / TAKEN) and a `reason` its own docblock certifies as safe to
+ *  render raw — the private admin note is deliberately never echoed. Render
+ *  `reason`, never invent copy for a code, and never text-match the prose:
+ *  that route's header records a bug where classifying by regex over the
+ *  validator's wording leaked a founder's private note to anonymous visitors. */
+function AccountSetup({
+  artUrl,
+  setArtUrl,
+  bannerUrl,
+  setBannerUrl,
+  handle,
+  setHandle,
+  bio,
+  setBio,
+  handleState,
+}: {
+  artUrl: string | null;
+  setArtUrl: (v: string | null) => void;
+  bannerUrl: string | null;
+  setBannerUrl: (v: string | null) => void;
+  handle: string;
+  setHandle: (v: string) => void;
+  bio: string;
+  setBio: (v: string) => void;
+  handleState: HandleState;
+}) {
+  return (
+    <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
+      <div className="mb-2.5">
+        <FieldLabel>Your Sigma page</FieldLabel>
+        <p className="-mt-0.5 text-[11.5px] text-[#6f776f]">
+          Set up alongside the launch. The main graphic is also your profile
+          picture.
+        </p>
+      </div>
+
+      <div className="grid gap-3.5 sm:grid-cols-2">
+        <div>
+          <FieldLabel>Main graphic</FieldLabel>
+          <ImageDropzone
+            value={artUrl}
+            onChange={setArtUrl}
+            label="Add the main graphic"
+          />
+        </div>
+        <div>
+          <FieldLabel>Banner</FieldLabel>
+          <ImageDropzone
+            value={bannerUrl}
+            onChange={setBannerUrl}
+            label="Add a banner"
+          />
+        </div>
+      </div>
+
+      <div className="mt-3.5 grid gap-3.5 sm:grid-cols-2">
+        <Field label="@handle" htmlFor="create-handle">
+          <div className="relative">
+            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13.5px] text-[#5c635c]">
+              @
+            </span>
+            <input
+              id="create-handle"
+              value={handle}
+              // The route's own format gate: 3–20 of [a-z0-9_]. Mirrored here
+              // so a capital or a space never becomes a request that comes
+              // back FORMAT — the check is for the things only the server can
+              // know (reserved, blacklisted, taken).
+              onChange={(e) =>
+                setHandle(
+                  e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 20)
+                )
+              }
+              placeholder="yourhandle"
+              className={cn(INPUT, "pl-7")}
+              aria-describedby="create-handle-state"
+            />
+          </div>
+          <p
+            id="create-handle-state"
+            className={cn(
+              "mt-1 text-[11px] leading-snug",
+              handleState.kind === "ok"
+                ? "text-green-400"
+                : handleState.kind === "bad"
+                  ? "text-rose-300"
+                  : "text-[#6f776f]"
+            )}
+          >
+            {handleState.message}
+          </p>
+        </Field>
+
+        <Field label="Bio" htmlFor="create-bio">
+          <textarea
+            id="create-bio"
+            value={bio}
+            onChange={(e) => setBio(e.target.value)}
+            maxLength={280}
+            rows={3}
+            placeholder="Who you are, in a line or two."
+            className={cn(INPUT, "resize-y leading-snug")}
+          />
+        </Field>
+      </div>
+    </div>
+  );
+}
+
+type HandleState = {
+  kind: "idle" | "checking" | "ok" | "bad";
+  message: string;
+};
+
+/* ══════════════════════════════════════════════════════════════════════
+   LAUNCH TIMER — EVERY FLOW
+   ══════════════════════════════════════════════════════════════════════ */
+
+/** Hours until Sigma surfaces allow buys.
+ *
+ *  ⚠️ APP-LAYER POLICY, NOT A PROGRAM RULE — the Terminal composer's own note:
+ *  "the program has no time logic". It is a surface gate, and saying so keeps
+ *  anyone from reading it as an on-chain lock.
+ *
+ *  1–24 hours, default 24 (founder 2026-10-13: "every launch gets a timer
+ *  regardless of whether the marketing mechanic is on"). That differs from the
+ *  Terminal composer, whose field is a <select> defaulting to 0 — i.e. trading
+ *  opens immediately. A minimum of one hour means "no timer" is no longer
+ *  expressible here, which is the point of "every launch gets one". */
+function LaunchTimer({
+  hours,
+  setHours,
+}: {
+  hours: number;
+  setHours: (v: number) => void;
+}) {
+  return (
+    <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
+      <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
+        <FieldLabel>Launch timer</FieldLabel>
+        <span className="text-[12.5px] font-bold tabular-nums text-white">
+          {hours}h
+        </span>
+      </div>
+      <input
+        type="range"
+        min={1}
+        max={24}
+        step={1}
+        value={hours}
+        onChange={(e) => setHours(Number(e.target.value))}
+        aria-label="Hours until trading opens"
+        className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
+      />
+      <p className="mt-1.5 text-[11px] leading-snug text-[#6f776f]">
+        Trading opens {hours} hour{hours === 1 ? "" : "s"} after launch.
+      </p>
+    </div>
   );
 }
 
@@ -1144,25 +1546,68 @@ function HybridFields() {
 }
 
 /** The marketing allocation — a BOLT-ON, not a contract (founder 2026-10-13:
- *  "The marketing allocation is not a fourth contract — it's a bolt-on
- *  mechanic the creator can attach to any of the three… Nothing carries it
- *  natively").
+ *  "it attaches to any contract, coins or hybrid, never NFTs").
  *
- *  Mounted identically by the Coins tab and the Hybrid tab for exactly that
- *  reason: one component, one copy, so the two surfaces cannot drift into
- *  describing it as native somewhere and optional somewhere else.
+ *  Mounted identically by the Coins tab and the Hybrid tab — one component,
+ *  one copy — and by NEITHER the NFTs tab, because a collection has no token
+ *  supply to allocate from. The pivot doc says the same thing about venues:
+ *  "curve + DEX + 404 (NFTs out)".
  *
- *  ⚠️ PRESENT BUT INERT. The mechanic is still being built — the marketing
- *  program is not on this branch and `create_launch_marketing` is retired in
- *  favour of the split path still in flight — so the control shows the choice
- *  is coming and cannot record an intent nothing would honour. */
+ *  Every number below is the pivot doc's, not invented:
+ *    • 1–20% of supply, whole percents, TEN MILLION TOKENS PER PERCENT on a
+ *      billion — and it is "EXTRA supply on top of the curve's 1e9, never a
+ *      fraction of it", so opting in dilutes nobody's share of the billion.
+ *    • The wallet threshold SCALES — five wallets per percent. 3% needs 15,
+ *      10% needs 50, 20% needs 100.
+ *    • The window is 24 h to 21 days, chosen at creation, default 7 days.
+ *    • Miss it and the allocation BURNS. No refund, no extension — stated
+ *      because it is the one irreversible consequence on this page.
+ *    • Paper-hands tax: selling more than 20% of the allocation in any 24-hour
+ *      window triggers 33% on the EXCESS, paid back to the creator through the
+ *      launch-time split.
+ *
+ *  ⚠️ STILL BEING BUILT. The marketing program is not on this branch and
+ *  `create_launch_marketing` is retired in favour of the split path in flight,
+ *  so the card carries a Coming marker. The controls are live so the shape can
+ *  be reviewed; nothing here is submitted, because the coin path has no server
+ *  route at all (see submitState). */
+const MARKETING_TOGGLE_COPY =
+  "Add a marketing allocation. A token vault unlocks as you hit your wallet threshold — if you don't reach it in your chosen window, the allocation burns automatically.";
+
+/** Ten million tokens per percent on a billion supply. */
+const TOKENS_PER_PERCENT = 10_000_000;
+/** Five wallets per percent — the threshold scales with the allocation. */
+const WALLETS_PER_PERCENT = 5;
+
+/** Window presets, 24 h to 21 days. A slider over days would make "24 hours"
+ *  unreachable, so the control steps through the real choices instead. */
+const MARKETING_WINDOWS: { label: string; hours: number }[] = [
+  { label: "24h", hours: 24 },
+  { label: "3d", hours: 72 },
+  { label: "7d", hours: 168 },
+  { label: "14d", hours: 336 },
+  { label: "21d", hours: 504 },
+];
+
 function MarketingBoltOn({
   on,
   setOn,
+  pct,
+  setPct,
+  windowIdx,
+  setWindowIdx,
 }: {
   on: boolean;
   setOn: (v: boolean) => void;
+  pct: number;
+  setPct: (v: number) => void;
+  windowIdx: number;
+  setWindowIdx: (v: number) => void;
 }) {
+  const tokens = pct * TOKENS_PER_PERCENT;
+  const wallets = pct * WALLETS_PER_PERCENT;
+  const win = MARKETING_WINDOWS[windowIdx] ?? MARKETING_WINDOWS[2];
+
   return (
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1171,18 +1616,18 @@ function MarketingBoltOn({
           Coming
         </span>
       </div>
+
       <button
         type="button"
         role="switch"
         aria-checked={on}
-        disabled
         onClick={() => setOn(!on)}
-        className="mt-1 inline-flex items-center gap-2.5 opacity-60"
+        className="mt-1 inline-flex items-center gap-2.5"
       >
         <span
           className={cn(
             "relative h-5 w-9 shrink-0 rounded-full transition-colors",
-            on ? "bg-green-500/60" : "bg-[#2b302b]"
+            on ? "bg-green-500" : "bg-[#2b302b]"
           )}
         >
           <span
@@ -1196,13 +1641,85 @@ function MarketingBoltOn({
           Airdrop allocation
         </span>
       </button>
+
       <p className="mt-2 text-[11.5px] leading-snug text-[#6f776f]">
-        Attaches to any contract. Mints an extra 20% of supply on top — ten
-        million tokens per percent, so two hundred million on a billion — into
-        an airdrop vault and airdrops it to holders, with a hundred-wallet
-        minimum threshold and a leaderboard on the communities page. It is
-        additional supply, never a slice of the billion.
+        {MARKETING_TOGGLE_COPY}
       </p>
+
+      {on ? (
+        <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
+          {/* ── Allocation ── */}
+          <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
+            <span className="text-[12px] text-[#c7cec7]">Allocation</span>
+            <span className="text-[12.5px] font-bold tabular-nums text-white">
+              {pct}% · {tokens.toLocaleString("en-US")} tokens
+            </span>
+          </div>
+          <input
+            type="range"
+            min={1}
+            max={20}
+            step={1}
+            value={pct}
+            onChange={(e) => setPct(Number(e.target.value))}
+            aria-label="Airdrop allocation, percent of supply"
+            className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
+          />
+          <p className="mt-1 text-[11px] text-[#6f776f]">
+            Extra supply minted on top of the billion — ten million per percent.
+          </p>
+
+          {/* ── Threshold, derived not chosen ── */}
+          <div className="mt-3 flex items-baseline justify-between gap-3 border-t border-[#232723] pt-2.5">
+            <span className="text-[12px] text-[#c7cec7]">
+              Wallet threshold
+              <span className="ml-1.5 text-[11px] text-[#6f776f]">
+                five per percent
+              </span>
+            </span>
+            <span className="text-[12.5px] font-bold tabular-nums text-white">
+              {wallets} wallets
+            </span>
+          </div>
+
+          {/* ── Window ── */}
+          <div className="mt-3 border-t border-[#232723] pt-2.5">
+            <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
+              <span className="text-[12px] text-[#c7cec7]">Window</span>
+              <span className="text-[12.5px] font-bold tabular-nums text-white">
+                {win.label}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={MARKETING_WINDOWS.length - 1}
+              step={1}
+              value={windowIdx}
+              onChange={(e) => setWindowIdx(Number(e.target.value))}
+              aria-label="Airdrop window"
+              className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
+            />
+          </div>
+
+          {/* ── The two disclosures that must not be softened ── */}
+          <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-400/30 bg-amber-400/[0.06] p-2.5">
+            <AlertTriangle size={13} className="mt-px shrink-0 text-amber-400" />
+            <p className="text-[11.5px] leading-snug text-amber-200/90">
+              Reach {wallets} wallets within {win.label} or the whole{" "}
+              {tokens.toLocaleString("en-US")} burns — automatically, with no
+              refund and no extension.
+            </p>
+          </div>
+
+          <p className="mt-2 text-[11px] leading-snug text-[#6f776f]">
+            Selling more than 20% of your airdrop allocation in any 24-hour
+            window triggers a 33% tax on the excess, paid back to you through
+            your launch-time split. Holders see this when the allocation lands,
+            not only here.
+          </p>
+        </div>
+      ) : null}
     </div>
   );
 }
