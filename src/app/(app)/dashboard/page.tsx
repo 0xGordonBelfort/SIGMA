@@ -46,7 +46,19 @@ export default async function DashboardPage() {
           DEMO_MODE-only by construction (getCreatorRevenueDemo returns null with
           the flag off and the component renders nothing), because none of the
           four has a read layer — see CreatorRevenueSections. */}
-      <CreatorRevenueSections />
+      {/* The whitelist block needs the creator's own launches — this is the
+          only mount site that has them. `kind` is "token" for all of them
+          today because collections are not in CreatorLaunchVM; when a
+          collection's whitelist is managed here too, widen the loader rather
+          than guessing a kind from the shape. */}
+      <CreatorRevenueSections
+        launches={data.launches.map((l) => ({
+          mint: l.mint,
+          name: l.name,
+          symbol: l.ticker,
+          kind: "token" as const,
+        }))}
+      />
       {founder ? <FounderToolsSection /> : null}
     </>
   );

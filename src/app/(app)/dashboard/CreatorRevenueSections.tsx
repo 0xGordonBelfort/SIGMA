@@ -43,10 +43,12 @@
 // lib/portfolio/demoStory, so the referral cut is the real 39% / 20% rule-sheet
 // arithmetic and "creator earnings" reads identically on /portfolio.
 import Link from "next/link";
+import { useState } from "react";
 import {
   ArrowRight,
   BadgeCheck,
   Banknote,
+  ListChecks,
   TrendingUp,
   UserPlus,
   Users,
@@ -486,7 +488,238 @@ function Payouts({ rev }: { rev: CreatorRevenueVM }) {
 
 /* ── The band ──────────────────────────────────────────────────────── */
 
-export function CreatorRevenueSections() {
+/* ══════════════════════════════════════════════════════════════════════
+   MANAGE WHITELIST
+   ══════════════════════════════════════════════════════════════════════ */
+
+/** The creator's PRIVATE control over a grind whitelist (founder 2026-10-13).
+ *
+ *  The leaderboard under Communities is the PUBLIC view — who is grinding and
+ *  where they rank. This is the other half: the place a creator physically
+ *  adds or removes people. Manual picks always beat grind results, which is
+ *  the whole reason this surface exists rather than the list being purely
+ *  mechanical.
+ *
+ *  The grind side is unchanged by any of it: holders tag the hashtag on X, the
+ *  API is pulled every 24 hours, and the leaderboard fills whatever spots the
+ *  creator has not claimed by hand.
+ *
+ *  ⚠️ NOTHING HERE PERSISTS, AND THERE IS NO WHITELIST MODEL. No table, no
+ *  spot allocation, no leaderboard, and no X pull — verified 2026-10-13: there
+ *  is no X OAuth anywhere (Privy is `loginMethods: ["email"]`) and no
+ *  authorisation button on the profile page. Edits live for the session so the
+ *  shape can be reviewed and nothing is claimed to be saved.
+ *
+ *  ⚠️ AND IT INHERITS THIS BAND'S DEMO GATE. CreatorRevenueSections returns
+ *  null when getCreatorRevenueDemo() does, so with NEXT_PUBLIC_DEMO_MODE off
+ *  this block does not render at all. That is right while it is a shape and
+ *  wrong the moment it is real: when the whitelist ships it needs its own read
+ *  layer and must move out from behind a demo-only parent, or creators in
+ *  production will never see it. */
+function ManageWhitelist({ launches }: { launches: ManagedLaunch[] }) {
+  const [openMint, setOpenMint] = useState<string | null>(null);
+  const [curated, setCurated] = useState<Record<string, string[]>>({});
+  const [draft, setDraft] = useState("");
+
+  const open = launches.find((l) => l.mint === openMint) ?? null;
+  const list = openMint ? curated[openMint] ?? [] : [];
+
+  function add() {
+    const h = draft.trim().replace(/^@+/, "").toLowerCase();
+    if (!h || !openMint || list.includes(h)) return;
+    setCurated({ ...curated, [openMint]: [...list, h] });
+    setDraft("");
+  }
+  function remove(h: string) {
+    if (!openMint) return;
+    setCurated({ ...curated, [openMint]: list.filter((x: string) => x !== h) });
+  }
+  /** Reorder by one place. Order is the creator's priority, so it has to be
+   *  editable — the leaderboard cannot express "this one first". */
+  function move(h: string, dir: -1 | 1) {
+    if (!openMint) return;
+    const i = list.indexOf(h);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= list.length) return;
+    const next = [...list];
+    [next[i], next[j]] = [next[j], next[i]];
+    setCurated({ ...curated, [openMint]: next });
+  }
+
+  return (
+    <section>
+      <Header
+        icon={<ListChecks size={18} />}
+        title="Manage whitelist"
+        action={
+          open ? (
+            <button
+              type="button"
+              onClick={() => setOpenMint(null)}
+              className="text-sm font-semibold text-ink-400 transition-colors hover:text-white"
+            >
+              ← All
+            </button>
+          ) : (
+            <span className="text-sm font-semibold text-ink-400">
+              {launches.length} managed
+            </span>
+          )
+        }
+      />
+      <div className={cn(CARD, "p-5")}>
+        {launches.length === 0 ? (
+          <p className="text-[13px] text-ink-400">
+            Nothing to manage yet — launch a token or a collection with a grind
+            whitelist and it appears here.
+          </p>
+        ) : !open ? (
+          /* The picker: which token or collection are we managing. */
+          <div className="space-y-1">
+            {launches.map((l) => {
+              const n = (curated[l.mint] ?? []).length;
+              return (
+                <button
+                  key={l.mint}
+                  type="button"
+                  onClick={() => setOpenMint(l.mint)}
+                  className={cn(
+                    ROW_HOVER,
+                    "flex w-full items-center gap-3 px-2 py-2 text-left"
+                  )}
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13.5px] font-bold text-white">
+                      {l.name}
+                    </span>
+                    <span className="block truncate text-[11.5px] text-ink-400">
+                      ${l.symbol} · {l.kind === "collection" ? "Collection" : "Token"}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-right text-[12px] tabular-nums text-ink-400">
+                    {n} curated
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div>
+            <div className="mb-3">
+              <div className="text-[13.5px] font-bold text-white">
+                {open.name}
+              </div>
+              <div className="text-[11.5px] text-ink-400">
+                Curated picks are absolute — they take spots before the
+                leaderboard does. Order is priority.
+              </div>
+            </div>
+
+            <div className="mb-3 flex gap-2">
+              <div className="relative flex-1">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13.5px] text-ink-500">
+                  @
+                </span>
+                <input
+                  value={draft}
+                  onChange={(e) =>
+                    setDraft(e.target.value.replace(/^@+/, "").replace(/[^a-zA-Z0-9_]/g, ""))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      add();
+                    }
+                  }}
+                  placeholder="handle"
+                  aria-label="Add a curated handle"
+                  className="w-full rounded-xl border border-[#232723] bg-[#1e221e] py-2.5 pl-7 pr-3 text-[13.5px] text-white placeholder:text-ink-500 focus:border-green-400/50 focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={add}
+                className="shrink-0 rounded-xl border border-[#2b302b] bg-[#1e221e] px-3 text-[12.5px] font-bold text-white transition-colors hover:border-[#3a413a]"
+              >
+                Add
+              </button>
+            </div>
+
+            {list.length === 0 ? (
+              <p className="text-[12.5px] text-ink-400">
+                No curated picks. Every spot fills from the leaderboard.
+              </p>
+            ) : (
+              <div className="space-y-1">
+                {list.map((h, i) => (
+                  <div
+                    key={h}
+                    className={cn(ROW_HOVER, "flex items-center gap-2 px-2 py-1.5")}
+                  >
+                    <span className="w-5 shrink-0 text-[11.5px] tabular-nums text-ink-500">
+                      {i + 1}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-white">
+                      @{h}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => move(h, -1)}
+                      disabled={i === 0}
+                      aria-label={`Move @${h} up`}
+                      className="shrink-0 px-1 text-ink-400 transition-colors hover:text-white disabled:opacity-30"
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => move(h, 1)}
+                      disabled={i === list.length - 1}
+                      aria-label={`Move @${h} down`}
+                      className="shrink-0 px-1 text-ink-400 transition-colors hover:text-white disabled:opacity-30"
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => remove(h)}
+                      aria-label={`Remove @${h}`}
+                      className="shrink-0 px-1 text-ink-400 transition-colors hover:text-rose-300"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <p className="mt-3 border-t border-[#232723] pt-2.5 text-[11.5px] leading-snug text-ink-500">
+              Changes aren&rsquo;t saved — there&rsquo;s no whitelist to write
+              to yet. The grind side is unaffected either way: holders tag your
+              hashtag on X and the leaderboard is pulled every 24 hours.
+            </p>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export type ManagedLaunch = {
+  mint: string;
+  name: string;
+  symbol: string;
+  kind: "token" | "collection";
+};
+
+export function CreatorRevenueSections({
+  /** The creator's own launches, for the whitelist block. Optional because
+   *  both mount sites render this with no props today; absent, the block says
+   *  there is nothing to manage rather than inventing rows. */
+  launches = [],
+}: {
+  launches?: ManagedLaunch[];
+} = {}) {
   const rev = getCreatorRevenueDemo();
   if (!rev) return null;
   return (
@@ -494,6 +727,10 @@ export function CreatorRevenueSections() {
     // biggest answer to "everything is stretched out across the wide screen".
     <div className="mx-auto mt-6 grid max-w-[1280px] gap-3 pt-5 xl:grid-cols-2">
       <EarningsOverTime rev={rev} />
+      {/* Directly after the earnings chart, which is where the founder asked
+          for it — first in the second column at xl, immediately below the
+          chart when the grid collapses to one. */}
+      <ManageWhitelist launches={launches} />
       <Referrals rev={rev} />
       <Subscribers rev={rev} />
       <Payouts rev={rev} />
