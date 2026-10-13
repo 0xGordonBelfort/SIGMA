@@ -926,12 +926,19 @@ function creatorLegBps(chain: Chain): number {
   return chain === "ROBINHOOD" ? 70 : 50;
 }
 
-/** ⚠️ 10 BPS PER STEP, AND NEVER A FRACTION (founder 2026-10-13: "they can't
- *  be fractional — 1, 2, 3, not 1.2"). That makes five steps on Solana and
- *  seven on Robinhood, and it is COARSER than the written spec, which says
- *  whole bps. Recorded rather than reconciled: the founder's instruction is
- *  the newer one, and a 10-bps grid is a strict subset of whole bps, so
- *  nothing the slider can express is invalid under the spec. */
+/** ⚠️ 10 BPS PER STEP, BECAUSE THE CONTRACT ONLY ACCEPTS WHOLE 10-BPS STEPS.
+ *  Five steps on Solana (50 bps), seven on Robinhood (70).
+ *
+ *  This is a CHAIN constraint, not a UI preference, and that is the reason it
+ *  is encoded as the control's `step` rather than validated after the fact: a
+ *  slider that could land on 12 bps would be offering a split the chain would
+ *  refuse. Confirmed by the founder 2026-10-13 — "the slider matches what the
+ *  chain enforces".
+ *
+ *  The fee-split pivot's F3 says "whole bps", which is the looser statement of
+ *  the same rule; where the two differ the contract's grid is the binding one.
+ *  Any mix is valid so long as every step is a whole 10 bps AND the three sum
+ *  to the full leg — e.g. on EVM holders 0.2 / dev 0.3 / team 0.2 = 0.7. */
 const SPLIT_STEP_BPS = 10;
 
 function ContractStep({
@@ -965,7 +972,15 @@ function ContractStep({
               onClick={() => setPicked(c.id)}
               aria-pressed={on}
               className={cn(
-                "rounded-xl border p-2.5 text-left transition-colors",
+                // ⚠️ flex flex-col IS LOAD-BEARING, NOT TIDINESS. A <button>
+                // CENTRES its content vertically by default. The grid stretches
+                // all three cards to the tallest, and Big Red is the only one
+                // without a "Coming" badge — so its shorter content block was
+                // centred in a full-height card and its title sat 12px below
+                // the other two (measured: 23px from the card top against
+                // 11px). flex-col makes the content stack from the top, so the
+                // titles share an eye line whatever each card happens to hold.
+                "flex flex-col rounded-xl border p-2.5 text-left transition-colors",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
                 on
                   ? "border-[#2b302b] bg-[#1e221e]"
@@ -988,7 +1003,7 @@ function ContractStep({
                 {c.line}
               </p>
               {!c.built ? (
-                <span className="mt-1.5 inline-block rounded-full border border-amber-400/40 px-1.5 py-px text-[9px] font-bold uppercase tracking-wider text-amber-300">
+                <span className="mt-1.5 self-start rounded-full border border-amber-400/40 px-1.5 py-px text-[9px] font-bold uppercase tracking-wider text-amber-300">
                   Coming
                 </span>
               ) : null}
