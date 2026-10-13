@@ -148,6 +148,10 @@ export function CreateConsole({
   const [contract, setContract] = useState<ContractId | null>(null);
   const [artwork, setArtwork] = useState<"single" | "generative">("single");
   const [royaltyBps, setRoyaltyBps] = useState(0);
+  const [hashtag, setHashtag] = useState("");
+  // NFT grind whitelist — see WhitelistFields.
+  const [wlSpots, setWlSpots] = useState("");
+  const [wlCurated, setWlCurated] = useState<string[]>([]);
   const [mktPct, setMktPct] = useState(5);
   const [mktWindow, setMktWindow] = useState(2); // 7d, the default
   // Account setup — every flow. The banner is a SECOND, required slot; the
@@ -633,6 +637,49 @@ export function CreateConsole({
             handleState={handleState}
           />
 
+          {/* ── THE GRIND HASHTAG ────────────────────────────────────────
+              ONE TAG FORMAT FOR BOTH SIDES, and it replaces the ticker as the
+              thing we search X on (founder 2026-10-13).
+
+              Why not the ticker, which tokens already have: TICKERS COLLIDE ON
+              X. A cashtag pulls up charts and duplicate tickers are common, so
+              searching one returns other people's launches and a wall of
+              trading chatter. A hashtag is unique, native to the platform, and
+              carries no token connotation — which is also why the NFT side can
+              use the identical mechanism instead of needing a special case it
+              has no ticker for.
+
+              The same string drives both grinds: a token's airdrop leaderboard
+              and a collection's whitelist leaderboard. See the X-qualification
+              note on the marketing card, and the whitelist block on the NFT
+              tab. */}
+          <div className="mt-3.5">
+            <Field label="Grind hashtag" htmlFor="create-hashtag">
+              <div className="relative">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13.5px] text-[#5c635c]">
+                  #
+                </span>
+                <input
+                  id="create-hashtag"
+                  value={hashtag}
+                  // X hashtag rules: letters, digits and underscores only. A
+                  // leading # is stripped rather than rejected — people type it.
+                  onChange={(e) =>
+                    setHashtag(
+                      e.target.value.replace(/^#+/, "").replace(/[^A-Za-z0-9_]/g, "")
+                    )
+                  }
+                  placeholder={symbol.trim() || "PEPE"}
+                  className={cn(INPUT, "pl-7")}
+                />
+              </div>
+              <p className="mt-1 text-[11px] leading-snug text-[#6f776f]">
+                What people tag on X to grind. Unique to you — unlike a ticker,
+                which collides with other launches and pulls up charts.
+              </p>
+            </Field>
+          </div>
+
           <div className="mt-3.5">
             <Field label="Description" htmlFor="create-desc">
               <textarea
@@ -664,6 +711,13 @@ export function CreateConsole({
                 royaltyBps={royaltyBps}
                 setRoyaltyBps={setRoyaltyBps}
               />
+              <WhitelistFields
+                spots={wlSpots}
+                setSpots={setWlSpots}
+                curated={wlCurated}
+                setCurated={setWlCurated}
+                hashtag={hashtag.trim()}
+              />
               <NftNotYet />
             </>
           ) : null}
@@ -688,7 +742,7 @@ export function CreateConsole({
                 setPct={setMktPct}
                 windowIdx={mktWindow}
                 setWindowIdx={setMktWindow}
-                ticker={symbol.trim()}
+                ticker={hashtag.trim()}
               />
             </>
           ) : null}
@@ -703,7 +757,7 @@ export function CreateConsole({
                 setPct={setMktPct}
                 windowIdx={mktWindow}
                 setWindowIdx={setMktWindow}
-                ticker={symbol.trim()}
+                ticker={hashtag.trim()}
               />
             </>
           ) : null}
@@ -1154,6 +1208,151 @@ function NftFields({
         </p>
       </div>
     </>
+  );
+}
+
+/** THE GRIND WHITELIST — HYBRID BY DESIGN (founder 2026-10-13).
+ *
+ *  The creator sets ONE number at creation: the total spot count. The list is
+ *  then filled from two directions:
+ *    • CURATED — handles the creator adds by hand. These are absolute: a
+ *      manual pick overrides the leaderboard entirely, so a creator can favour
+ *      anyone they want regardless of how little they grinded.
+ *    • GRIND — whatever spots remain, filled top-down from the X leaderboard.
+ *  Any mix is legal, including the ends: all curated, all grind, or half each.
+ *  Twenty thousand people grind, a thousand spots exist, the top thousand get
+ *  in.
+ *
+ *  ⚠️ THE LEADERBOARD IS THE SAME ONE THE TOKEN SIDE USES, ranked off the same
+ *  hashtag by the same 24-hour X pull. That is the point of moving from
+ *  tickers to hashtags: one mechanism, one tag format, and the NFT side needs
+ *  no special case for having no ticker.
+ *
+ *  ⚠️ NOTHING BEHIND THIS EXISTS YET. No whitelist model, no spot allocation,
+ *  no leaderboard, and no X pull — see the X-qualification note on the
+ *  marketing card for the verified state of that pipeline. These inputs are
+ *  the creation-time shape so the next pass has a target; they are not
+ *  submitted anywhere. */
+function WhitelistFields({
+  spots,
+  setSpots,
+  curated,
+  setCurated,
+  hashtag,
+}: {
+  spots: string;
+  setSpots: (v: string) => void;
+  curated: string[];
+  setCurated: (v: string[]) => void;
+  hashtag: string;
+}) {
+  const [draft, setDraft] = useState("");
+  const total = Number(spots || 0);
+  const grindSpots = Math.max(0, total - curated.length);
+
+  function addHandle() {
+    const h = draft.trim().replace(/^@+/, "").toLowerCase();
+    if (!h || curated.includes(h)) return;
+    setCurated([...curated, h]);
+    setDraft("");
+  }
+
+  return (
+    <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <FieldLabel>Grind whitelist</FieldLabel>
+        <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+          Coming
+        </span>
+      </div>
+
+      <div className="grid gap-3.5 sm:grid-cols-2">
+        <Field label="Total spots" htmlFor="create-wl-spots">
+          <input
+            id="create-wl-spots"
+            value={spots}
+            onChange={(e) => setSpots(e.target.value.replace(/[^0-9]/g, ""))}
+            inputMode="numeric"
+            placeholder="1000"
+            className={cn(INPUT, "tabular-nums")}
+          />
+        </Field>
+        <Field label="Add a curated handle" htmlFor="create-wl-add">
+          <div className="flex gap-2">
+            <div className="relative flex-1">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13.5px] text-[#5c635c]">
+                @
+              </span>
+              <input
+                id="create-wl-add"
+                value={draft}
+                onChange={(e) =>
+                  setDraft(e.target.value.replace(/^@+/, "").replace(/[^a-zA-Z0-9_]/g, ""))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addHandle();
+                  }
+                }}
+                placeholder="handle"
+                className={cn(INPUT, "pl-7")}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={addHandle}
+              className="shrink-0 rounded-xl border border-[#2b302b] bg-[#1e221e] px-3 text-[12.5px] font-bold text-white hover:border-[#3a413a]"
+            >
+              Add
+            </button>
+          </div>
+        </Field>
+      </div>
+
+      {curated.length > 0 ? (
+        <div className="mt-2.5 flex flex-wrap gap-1.5">
+          {curated.map((h) => (
+            <button
+              key={h}
+              type="button"
+              onClick={() => setCurated(curated.filter((x) => x !== h))}
+              aria-label={`Remove @${h}`}
+              className="inline-flex items-center gap-1 rounded-full border border-[#2b302b] bg-[#1e221e] px-2 py-0.5 text-[11.5px] font-semibold text-[#c7cec7] hover:text-white"
+            >
+              @{h}
+              <span aria-hidden className="text-[#6f776f]">
+                ×
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {/* The split, worked out rather than described — a creator setting a
+          thousand spots and adding twelve friends should see 988, not have to
+          subtract. */}
+      {total > 0 ? (
+        <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-2 border-t border-[#232723] pt-2.5">
+          <span className="text-[12px] text-[#c7cec7]">
+            {curated.length} curated · {grindSpots} from the leaderboard
+          </span>
+          <span className="text-[12px] font-bold tabular-nums text-white">
+            {total} spots
+          </span>
+        </div>
+      ) : null}
+
+      <p className="mt-2 text-[11px] leading-snug text-[#6f776f]">
+        Handles you add are in regardless of how they rank — manual picks
+        override the leaderboard. Whatever is left fills top-down from everyone
+        who tagged{" "}
+        <span className="font-bold text-[#c7cec7]">
+          {hashtag ? `#${hashtag}` : "your hashtag"}
+        </span>{" "}
+        on X. Any mix works, including all of one and none of the other.
+      </p>
+    </div>
   );
 }
 
@@ -1751,8 +1950,9 @@ function MarketingBoltOn({
   setPct: (v: number) => void;
   windowIdx: number;
   setWindowIdx: (v: number) => void;
-  /** The launch's own ticker — what holders must tag on X for their posts to
-   *  count. Shown so the creator can see the two are the same string. */
+  /** The launch's grind HASHTAG — what holders must tag on X for their posts
+   *  to count. Not the ticker: tickers collide on X and pull up charts. Shown
+   *  so the creator can see it is the same string they picked above. */
   ticker: string;
 }) {
   const tokens = pct * TOKENS_PER_PERCENT;
@@ -1887,9 +2087,9 @@ function MarketingBoltOn({
               holder has to authorise Sigma to pull their X activity from the
               button on their profile, then tag{" "}
               <span className="font-bold text-[#c7cec7]">
-                {ticker ? `$${ticker}` : "your ticker"}
+                {ticker ? `#${ticker}` : "your hashtag"}
               </span>{" "}
-              in their posts — the ticker you choose above is what we search
+              in their posts — the hashtag you choose above is what we search
               on. The feed is pulled every 24 hours and distilled into the
               leaderboard on the communities page, and that leaderboard is what
               each wallet&rsquo;s share of the allocation is drawn from.

@@ -69,6 +69,39 @@ function parsePageTab(v: string | null): PageTab {
   return v === "frats" || v === "syndicates" ? "frats" : "communities";
 }
 
+/* ⚠️ PLANNED, NOT BUILT — THE GRIND LEADERBOARD LIVES HERE (founder
+   2026-10-13). Written down now so the next pass has the shape rather than
+   re-deriving it, and placed on GATE_FILTERS because this is the control it
+   sits beside.
+
+   WHAT EXISTS TODAY: these three filters cover communities whose token is
+   ALREADY LIVE — token-gated, open, or both.
+
+   WHAT IS COMING: a section (or a fourth filter) for launches that are NOT
+   live yet but are being actively grinded for. Same card graphics, same
+   breakdown, same layout — the difference is the thing being ranked, not the
+   furniture. Under it, TWO SUB-TABS: tokens and NFTs.
+
+   WHERE THE RANKING COMES FROM — and this is the part that does not exist:
+     • The creator picks a GRIND HASHTAG at creation (see
+       components/create/CreateConsole.tsx). It replaces the ticker for X
+       tracking because tickers collide on X and pull up charts; a hashtag is
+       unique and carries no token connotation, which also lets the NFT side
+       use the identical mechanism despite having no ticker.
+     • A holder qualifies ONLY after authorising Sigma to read their X
+       activity from the button on their profile page, and only posts tagging
+       that hashtag count.
+     • The X API is polled EVERY 24 HOURS and distilled into the leaderboard.
+     • The leaderboard then feeds two different things: a token's AIRDROP
+       ALLOCATION share, and a collection's WHITELIST spots (hybrid — curated
+       handles the creator added outrank it, the remainder fills top-down).
+
+   ⚠️ NONE OF THE PIPELINE IS IN THIS TREE. Verified 2026-10-13: no X OAuth
+   anywhere (Privy is configured `loginMethods: ["email"]`), no authorisation
+   button on the profile page, no poller, no leaderboard model. Do not wire a
+   tab to data that does not exist — build the pull first, or render an honest
+   empty state that names what is missing, which is this file's own grammar
+   elsewhere. */
 const GATE_FILTERS: { key: GateFilter; label: string }[] = [
   { key: "all", label: "All" },
   { key: "gated", label: "Token-gated" },
