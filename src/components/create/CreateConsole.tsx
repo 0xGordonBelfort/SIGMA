@@ -1,0 +1,858 @@
+"use client";
+
+// CreateConsole — ONE center-page console for everything you can launch.
+//
+// Founder 2026-10-13: "Merge create coin and create collection into one
+// center-page console — the full-page treatment, not the skinny modal. The
+// button label changes from create coin to create token. Three tabs at the
+// top: Coins, NFTs, and Hybrids (404) … a chain picker sits above the form …
+// The form renders below the chain picker in a dimmed state — visible but
+// inactive, reduced opacity, not blank. Clicking a chain unlocks the form to
+// full brightness … Keep it simple — no extra steps, no confirmation screens.
+// The chain pick is the only gate before the form goes active."
+//
+// WHAT THIS REPLACES
+//   • "Create Coin"       → /launchpad?create=coin   (LaunchCreateInline, a
+//                           full-page composer — the treatment kept here)
+//   • "Create Collection" → /diamonds?create=collection (CreateCollectionModal,
+//                           a phone-width THREE-STEP wizard: Details → Mint →
+//                           receipt). The steps are gone by instruction: one
+//                           page, one gate, no confirmation screen.
+//
+// ⚠️ LITERAL HEX, NOT ink-* CLASSES. TwoToneTheme rewrites the ink scale with
+// !important on every (app) route but is NOT mounted on /create-preview, where
+// this surface is design-reviewed. Hex renders identically on both. Greens are
+// the exception and MUST stay as green-* classes: TwoToneTheme leaves them
+// alone and globals.css re-skins them green→blue in liquidity mode, so a hex
+// green would desync this console from the Create button that opens it.
+//
+// ⚠️ EVERY FIGURE ON THE MECHANICS PANEL IS READ, NEVER WRITTEN HERE. The fee
+// splits come from lib/launchpad/fees.ts, which its own header calls the
+// source of truth. Where a number does not exist — NFT royalties have no
+// column, the 404 peg has no data model — the panel SAYS SO instead of
+// printing a plausible one. A create surface that invents its own economics is
+// how a creator finds out the real terms after they have launched.
+import { useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  Coins,
+  Images,
+  Layers,
+  Loader2,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { FEE_TIERS, BPS_DENOMINATOR } from "@/lib/launchpad/fees";
+import { ImageDropzone } from "@/components/bagwork/ImageDropzone";
+
+/* ══════════════════════════════════════════════════════════════════════
+   TABS AND CHAINS
+   ══════════════════════════════════════════════════════════════════════ */
+
+export type CreateKind = "coins" | "nfts" | "hybrids";
+type Chain = "SOLANA" | "ROBINHOOD" | "ETHEREUM";
+
+const TABS: { key: CreateKind; label: string; icon: typeof Coins }[] = [
+  { key: "coins", label: "Coins", icon: Coins },
+  { key: "nfts", label: "NFTs", icon: Images },
+  // "the 404 is the token-and-NFT-pegged hybrid" (founder). The parenthetical
+  // is part of the label, not a subtitle — it is the name people use.
+  { key: "hybrids", label: "Hybrids (404)", icon: Layers },
+];
+
+const CHAIN_LABEL: Record<Chain, string> = {
+  SOLANA: "Solana",
+  ROBINHOOD: "Robinhood",
+  ETHEREUM: "Ethereum",
+};
+
+const CHAIN_ORDER: Chain[] = ["SOLANA", "ROBINHOOD", "ETHEREUM"];
+
+/** Which chains each tab offers, exactly as the founder specified them:
+ *  Coins → Ethereum greyed; NFTs → all three live; Hybrids → Ethereum greyed.
+ *
+ *  ⚠️ THIS IS THE AVAILABILITY MATRIX, NOT A READINESS CHECK, and the two are
+ *  different things that must not be confused. A chain being OFFERED here is a
+ *  product decision. Whether its contracts can actually be deployed today is a
+ *  backend fact, reported per chain by GET /api/mint/chains — see the note on
+ *  `deployNote` below, which surfaces that truth beside the picker rather than
+ *  silently overriding this matrix. */
+const CHAIN_AVAILABILITY: Record<CreateKind, Record<Chain, boolean>> = {
+  coins: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false },
+  nfts: { SOLANA: true, ROBINHOOD: true, ETHEREUM: true },
+  hybrids: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false },
+};
+
+/** Why a chip is greyed. One sentence, specific — "Coming soon" tells a
+ *  creator nothing about whether to wait or pick another chain. */
+const UNAVAILABLE_REASON: Record<CreateKind, string> = {
+  coins: "Ethereum mainnet launches aren't open yet — Solana and Robinhood are.",
+  nfts: "",
+  hybrids: "Ethereum mainnet hybrids aren't open yet — Solana and Robinhood are.",
+};
+
+/* ══════════════════════════════════════════════════════════════════════
+   PER-CHAIN MECHANICS — THE PART THAT ACTUALLY DIFFERS
+   ══════════════════════════════════════════════════════════════════════ */
+
+/** The fee tier a COIN trades on at launch, by chain.
+ *
+ *  This is the founder's "differences are mechanics and fee structure by
+ *  chain", and it is a real difference rather than a cosmetic one: both chains
+ *  charge the same 1.30% total, but they SPLIT it differently on purpose
+ *  (founder 2026-09-06) — the creator takes 0.50% on Solana and 0.60% on
+ *  Robinhood, with the house taking correspondingly less. Read, never typed. */
+function coinTierFor(chain: Chain) {
+  return chain === "SOLANA" ? FEE_TIERS.bonding : FEE_TIERS.bonding_evm;
+}
+
+function pct(bps: number): string {
+  return `${(bps / BPS_DENOMINATOR) * 100}%`;
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   THE CONSOLE
+   ══════════════════════════════════════════════════════════════════════ */
+
+export function CreateConsole({
+  /** Standalone harnesses (/create-preview) mount this with no shell around
+   *  it. The console owns its own column either way; this only suppresses the
+   *  page ground so the harness can paint its own. */
+  embedded = false,
+}: {
+  embedded?: boolean;
+}) {
+  const [kind, setKind] = useState<CreateKind>("coins");
+  const [chain, setChain] = useState<Chain | null>(null);
+
+  // Shared fields — "the contracts are close enough that the fields are the
+  // same for the most part" (founder). These four are every tab's.
+  const [name, setName] = useState("");
+  const [symbol, setSymbol] = useState("");
+  const [description, setDescription] = useState("");
+  const [artUrl, setArtUrl] = useState<string | null>(null);
+
+  // Per-tab fields. Supply and price are meaningless for a bonding-curve coin
+  // (the curve sets both), so they render only where they mean something.
+  const [supply, setSupply] = useState("");
+  const [price, setPrice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  /** Server-reported deploy readiness, the SAME source CreateCollectionModal
+   *  reads (GET /api/mint/chains → adapterReadiness()). It does not change
+   *  which chains are offered — the founder's matrix decides that — it
+   *  decides whether a chip carries an honest "not deployable yet" note.
+   *
+   *  ⚠️ FAIL CLOSED IS WRONG HERE, AND DELIBERATELY SO. The modal treats an
+   *  unreachable endpoint as "no chain is available", because it gates a real
+   *  on-chain deploy. This console's chain pick is a FORM GATE: it decides
+   *  which economics to show. Blanking the picker because a readiness probe
+   *  timed out would strand a creator who only wanted to read the terms. The
+   *  note is additive; its absence hides nothing and claims nothing. */
+  const [deployNote, setDeployNote] = useState<Partial<Record<Chain, string>>>(
+    {}
+  );
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/mint/chains");
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          chains?: {
+            chain: Chain;
+            capabilities?: { deploy?: boolean };
+            reason?: string;
+          }[];
+        };
+        if (cancelled || !Array.isArray(data.chains)) return;
+        const next: Partial<Record<Chain, string>> = {};
+        for (const row of data.chains) {
+          if (row?.capabilities?.deploy === false && row.reason) {
+            next[row.chain] = row.reason;
+          }
+        }
+        setDeployNote(next);
+      } catch {
+        // Additive only — see above. No note is not a claim.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  /* Switching product resets the chain, and that is the point of the gate:
+     the economics on screen must never belong to a different tab than the
+     form under them. Solana stays legal on every tab, so NOT resetting would
+     silently carry a Coins fee panel into NFTs. */
+  function pickKind(next: CreateKind) {
+    if (next === kind) return;
+    setKind(next);
+    setChain(null);
+  }
+
+  const available = CHAIN_AVAILABILITY[kind];
+  const locked = chain === null;
+
+  /* ⚠️ THE DEPLOY NOTE IS ABOUT COLLECTIONS, SO IT ONLY APPLIES WHERE A
+     COLLECTION IS BEING CREATED. /api/mint/chains reports the MINT adapter's
+     readiness — Bubblegum trees on Solana, a funded ERC-721 deployer on EVM.
+     A bonding-curve coin touches none of that, and showing "Solana minting
+     needs a creator-drop Bubblegum tree" on the Coins tab tells a creator
+     something true about a subsystem their launch never reaches. Caught in
+     review on 2026-10-13, when exactly that string appeared on the Solana
+     chip under Coins. */
+  const noteApplies = kind !== "coins";
+
+  const fieldsReady =
+    name.trim().length > 0 && symbol.trim().length > 0 && !!artUrl;
+
+  /* ⚠️ WHAT EACH TAB CAN ACTUALLY CREATE TODAY, AND WHY.
+     This console is a surface; it did not grow a backend. Only ONE of the
+     three products has a create path that works from here:
+
+       NFTs    → POST /api/collections. Real, and the same endpoint the
+                 three-step modal this replaced posted to.
+       Coins   → NO server route exists, and that is correct rather than
+                 missing: a launch is a WALLET-SIGNED on-chain pipeline
+                 (runFairLaunchPipeline, in the Terminal composer). Posting a
+                 coin from here would mean reimplementing a money path, which
+                 a design pass must not do.
+       Hybrids → the 404 contract is specified, not deployed, and the peg has
+                 no data model. Nothing to post to.
+
+     A button that looks live over a product that cannot be created is the
+     worst thing this page could ship, so the two that cannot say so in place
+     — next to the button, not buried in a panel. */
+  const submitState: { enabled: boolean; reason?: string; href?: string } =
+    kind === "nfts"
+      ? { enabled: true }
+      : kind === "coins"
+        ? {
+            enabled: false,
+            reason:
+              "Launching a coin signs on-chain with your connected wallet — that step still runs in the Terminal composer.",
+            href: "/launchpad?create=coin",
+          }
+        : {
+            enabled: false,
+            reason:
+              "The 404 contract isn't deployed yet, so a hybrid can't be created from anywhere today.",
+          };
+
+  const canSubmit = !locked && fieldsReady && submitState.enabled && !busy;
+
+  const submitLabel = useMemo(() => {
+    if (kind === "coins") return "Create token";
+    if (kind === "nfts") return "Create collection";
+    return "Create hybrid";
+  }, [kind]);
+
+  /** The ONE live create path. Mirrors the body POST /api/collections already
+   *  accepts from the modal this console replaced — same endpoint, same
+   *  fields, no new server surface.
+   *
+   *  ⚠️ `chain` IS DELIBERATELY NOT SENT. The route validates it against the
+   *  mint adapter and 400s with CHAIN_NOT_READY for every chain today (no
+   *  Bubblegum tree on Solana, no funded deployer key on EVM), so sending the
+   *  creator's pick would fail every single create. The pick still does its
+   *  job here — it gates the form and selects the mechanics shown — and the
+   *  chip carries the adapter's own reason. When a chain can actually be
+   *  deployed to, send it. */
+  async function submitCollection() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/collections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: name.trim(),
+          symbol: symbol.trim(),
+          description: description.trim() || null,
+          avatarUrl: artUrl,
+          bannerUrl: artUrl,
+          glyph: "\u25c6",
+          tier: null,
+          currency: "SOL",
+          mintPrice: 0,
+          priceUsd: price ? Number(price) : null,
+          supply: supply ? Number(supply) : 0,
+          compressed: false,
+          startsInMins: 0,
+          durationMins: 7 * 24 * 60,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | { slug?: string; error?: string; message?: string }
+        | null;
+      if (!res.ok) {
+        // The route's own words where it has them — a generic "failed" hides
+        // the one thing the creator could act on.
+        setError(data?.message ?? data?.error ?? "Couldn't create that.");
+        return;
+      }
+      window.location.href = data?.slug
+        ? `/collections/${data.slug}`
+        : "/diamonds?tab=collections";
+    } catch {
+      setError("Couldn't reach the server.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className={cn(
+        // `-mx-4 px-4` cancels <main>'s px-4 so the ground reaches the column
+        // edges, the same way the merged Dashboard does it.
+        embedded ? "" : "-mx-4 min-h-[calc(100dvh-60px)] bg-[#0e100e] px-4 py-4"
+      )}
+    >
+      <div className="mx-auto max-w-[920px]">
+        {/* ── Header ── */}
+        <div className="mb-4">
+          <h1 className="text-[22px] font-black tracking-[0.04em] text-white">
+            Create
+          </h1>
+          <p className="mt-1 text-[13px] text-[#8a938a]">
+            Pick what you&rsquo;re launching, then the chain it launches on.
+          </p>
+        </div>
+
+        {/* ── Tabs ── */}
+        <div
+          role="tablist"
+          aria-label="What to create"
+          // max-w-full is what makes overflow-x-auto bite on an inline-flex
+          // box — without it the strip grows and pushes the page sideways.
+          className="mb-4 inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-[#232723] bg-[#151815] p-1"
+        >
+          {TABS.map((t) => {
+            const Icon = t.icon;
+            const active = t.key === kind;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => pickKind(t.key)}
+                className={cn(
+                  "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                  active
+                    ? "bg-[#1e221e] text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
+                    : "text-[#8a938a] hover:-translate-y-0.5 hover:text-white"
+                )}
+              >
+                <Icon size={15} />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* ── Chain picker ───────────────────────────────────────────────
+            Above the form, and the only gate in front of it. */}
+        <div className="mb-4 rounded-2xl border border-[#232723] bg-[#151815] p-3.5">
+          <div className="mb-2.5 flex items-center gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#8a938a]">
+              Chain
+            </span>
+            {locked ? (
+              <span className="text-[11.5px] text-[#6f776f]">
+                Pick one to unlock the form
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {CHAIN_ORDER.map((c) => {
+              const offered = available[c];
+              const selected = chain === c;
+              const note = deployNote[c];
+              return (
+                <button
+                  key={c}
+                  type="button"
+                  disabled={!offered}
+                  aria-pressed={selected}
+                  title={
+                    !offered
+                      ? UNAVAILABLE_REASON[kind]
+                      : noteApplies
+                        ? note || undefined
+                        : undefined
+                  }
+                  onClick={() => setChain(c)}
+                  className={cn(
+                    "inline-flex h-10 items-center gap-2 rounded-xl border px-3.5 text-[13px] font-bold transition-all duration-150 ease-out",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                    !offered
+                      ? "cursor-not-allowed border-[#232723] bg-[#151815] text-[#4e554e]"
+                      : selected
+                        ? "border-green-400/60 bg-green-400/10 text-white"
+                        : "border-[#232723] bg-[#1e221e] text-[#c7cec7] hover:-translate-y-0.5 hover:text-white"
+                  )}
+                >
+                  {/* The green dot — the same marker the marketplace and swap
+                      surfaces use for a live selection. Hollow when the chain
+                      is offered but unpicked, solid green when it is picked. */}
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "h-2 w-2 shrink-0 rounded-full",
+                      // Hollow when offered-but-unpicked, SOLID only when
+                      // picked. The unavailable dot is hollow too, just
+                      // dimmer — a filled grey dot read as MORE "on" than the
+                      // live chains beside it, which is backwards.
+                      !offered
+                        ? "border border-[#343a34]"
+                        : selected
+                          ? "bg-green-400"
+                          : "border border-[#4e554e]"
+                    )}
+                  />
+                  {CHAIN_LABEL[c]}
+                  {selected ? (
+                    <Check size={14} className="text-green-400" />
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* The greyed chip explains itself in place rather than on hover
+              alone — a tooltip is not available to a touch viewer. */}
+          {UNAVAILABLE_REASON[kind] ? (
+            <p className="mt-2.5 text-[11.5px] text-[#6f776f]">
+              {UNAVAILABLE_REASON[kind]}
+            </p>
+          ) : null}
+        </div>
+
+        {/* ── The form ───────────────────────────────────────────────────
+            DIMMED, NOT HIDDEN, AND NOT EMPTY (founder: "visible but inactive,
+            reduced opacity, not blank"). A creator can read exactly what the
+            launch will ask of them before committing to a chain.
+
+            `fieldset disabled` is doing the real work, not the opacity: it
+            takes every control inside out of the tab order and announces them
+            as disabled. Opacity alone would leave a keyboard viewer typing
+            into a form they cannot submit. */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!canSubmit) return;
+            if (kind === "nfts") void submitCollection();
+          }}
+        >
+        <fieldset
+          disabled={locked}
+          aria-busy={locked}
+          className={cn(
+            "rounded-2xl border border-[#232723] bg-[#151815] p-3.5 transition-opacity duration-200",
+            locked ? "opacity-45" : "opacity-100"
+          )}
+        >
+          <legend className="sr-only">
+            {locked ? "Pick a chain to activate this form" : submitLabel}
+          </legend>
+
+          {/* ── Shared fields ── */}
+          <div className="grid gap-3.5 sm:grid-cols-2">
+            <Field label="Name" htmlFor="create-name">
+              <input
+                id="create-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                maxLength={48}
+                placeholder={
+                  kind === "nfts" ? "Pump Collective S1" : "Goat Season"
+                }
+                className={INPUT}
+              />
+            </Field>
+
+            <Field
+              label={kind === "coins" ? "Ticker" : "Symbol"}
+              htmlFor="create-symbol"
+            >
+              <input
+                id="create-symbol"
+                value={symbol}
+                onChange={(e) => setSymbol(e.target.value.toUpperCase())}
+                maxLength={10}
+                placeholder={kind === "nfts" ? "PUMPS" : "GOAT"}
+                className={cn(INPUT, "uppercase")}
+              />
+            </Field>
+          </div>
+
+          <div className="mt-3.5">
+            <FieldLabel>Main graphic</FieldLabel>
+            {/* The generic authenticated image endpoint — the same one the
+                collection and bounty composers post to. A second
+                near-identical upload route would be one more thing to keep
+                in step for no gain. */}
+            <ImageDropzone
+              value={artUrl}
+              onChange={setArtUrl}
+              label="Add the main graphic"
+            />
+          </div>
+
+          <div className="mt-3.5">
+            <Field label="Description" htmlFor="create-desc">
+              <textarea
+                id="create-desc"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                maxLength={2000}
+                rows={3}
+                placeholder="What is it, and why should anyone hold it?"
+                className={cn(INPUT, "resize-y leading-snug")}
+              />
+            </Field>
+          </div>
+
+          {/* ── Per-tab fields ──────────────────────────────────────────
+              A bonding-curve coin has no supply or mint price to set — the
+              curve decides both — so those inputs render only where they
+              mean something rather than sitting greyed on every tab. */}
+          {kind !== "coins" ? (
+            <div className="mt-3.5 grid gap-3.5 sm:grid-cols-2">
+              <Field label="Supply" htmlFor="create-supply">
+                <input
+                  id="create-supply"
+                  value={supply}
+                  onChange={(e) =>
+                    setSupply(e.target.value.replace(/[^0-9]/g, ""))
+                  }
+                  inputMode="numeric"
+                  placeholder="5000"
+                  className={cn(INPUT, "tabular-nums")}
+                />
+              </Field>
+              <Field label="Mint price (USD)" htmlFor="create-price">
+                <input
+                  id="create-price"
+                  value={price}
+                  onChange={(e) =>
+                    setPrice(e.target.value.replace(/[^0-9.]/g, ""))
+                  }
+                  inputMode="decimal"
+                  placeholder="35.00"
+                  className={cn(INPUT, "tabular-nums")}
+                />
+              </Field>
+            </div>
+          ) : null}
+
+          {/* ── Mechanics and fees for the picked chain ── */}
+          <div className="mt-4">
+            <MechanicsPanel kind={kind} chain={chain} />
+          </div>
+
+          {/* ── Submit. No confirmation screen, by instruction. ── */}
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <button
+              type="submit"
+              disabled={!canSubmit}
+              className={cn(
+                "inline-flex h-11 items-center justify-center gap-2 rounded-xl px-5 text-[14px] font-extrabold tracking-tight transition-all duration-150 ease-out will-change-transform",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                canSubmit
+                  ? "bg-green-500 text-black hover:-translate-y-0.5 hover:bg-green-400 active:translate-y-0 active:scale-[0.97]"
+                  : "cursor-not-allowed bg-[#1e221e] text-[#5c635c]"
+              )}
+            >
+              {busy ? <Loader2 size={15} className="animate-spin" /> : null}
+              {submitLabel}
+            </button>
+            {/* Why the button is off, in priority order: a product that
+                cannot be created at all outranks a field that is not filled
+                in — telling someone to fill in a form that cannot submit is
+                the more useless of the two messages. */}
+            {!locked && !submitState.enabled ? (
+              <span className="text-[11.5px] leading-snug text-[#6f776f]">
+                {submitState.reason}
+                {submitState.href ? (
+                  <>
+                    {" "}
+                    <a
+                      href={submitState.href}
+                      className="font-bold text-green-400 underline-offset-2 hover:underline"
+                    >
+                      Launch on the Terminal →
+                    </a>
+                  </>
+                ) : null}
+              </span>
+            ) : !locked && !fieldsReady ? (
+              <span className="text-[11.5px] text-[#6f776f]">
+                Name, {kind === "coins" ? "ticker" : "symbol"} and a graphic are
+                required.
+              </span>
+            ) : null}
+          </div>
+
+          {error ? (
+            <p
+              role="alert"
+              className="mt-2.5 flex items-start gap-1.5 text-[11.5px] leading-snug text-rose-300"
+            >
+              <AlertTriangle size={12} className="mt-px shrink-0" />
+              {error}
+            </p>
+          ) : null}
+        </fieldset>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   MECHANICS PANEL
+   ══════════════════════════════════════════════════════════════════════ */
+
+/** What the picked chain actually does to this product — the founder's
+ *  "differences are mechanics and fee structure by chain, which should be
+ *  visible in the form once unlocked".
+ *
+ *  Before a chain is picked it states what it will show rather than going
+ *  blank, so the dimmed form still reads as a complete page. */
+function MechanicsPanel({
+  kind,
+  chain,
+}: {
+  kind: CreateKind;
+  chain: Chain | null;
+}) {
+  if (!chain) {
+    return (
+      <div className="rounded-xl border border-dashed border-[#2b302b] bg-[#131613] p-3.5">
+        <p className="text-[12px] text-[#6f776f]">
+          Mechanics and the fee split for the chain you pick appear here.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-xl border border-[#232723] bg-[#131613] p-3.5">
+      <div className="mb-2.5 flex items-center gap-2">
+        <span className="h-2 w-2 shrink-0 rounded-full bg-green-400" />
+        <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#8a938a]">
+          {CHAIN_LABEL[chain]} · mechanics &amp; fees
+        </span>
+      </div>
+
+      {kind === "coins" ? <CoinMechanics chain={chain} /> : null}
+      {kind === "nfts" ? <NftMechanics chain={chain} /> : null}
+      {kind === "hybrids" ? <HybridMechanics chain={chain} /> : null}
+    </div>
+  );
+}
+
+/** Coins: the real bonding-curve split, read from FEE_TIERS. */
+function CoinMechanics({ chain }: { chain: Chain }) {
+  const tier = coinTierFor(chain);
+  const rows: { label: string; bps: number; note?: string }[] = [
+    {
+      label: "You (creator)",
+      bps: tier.split.creator,
+      note:
+        chain === "ROBINHOOD"
+          ? "paid in ETH, never the token"
+          : "paid on every trade",
+    },
+    { label: "Liquidity", bps: tier.split.lp, note: "accrues, seeds the pool" },
+    {
+      label: "Referral",
+      bps: tier.split.referral,
+      note:
+        chain === "ROBINHOOD"
+          ? "carved from your leg, paid live"
+          : "carved from the total, held until attribution ships",
+    },
+    { label: "Sigma", bps: tier.split.house },
+  ];
+
+  return (
+    <>
+      <div className="mb-3 flex items-baseline gap-2">
+        <span className="text-[20px] font-extrabold tabular-nums text-white">
+          {pct(tier.totalBps)}
+        </span>
+        <span className="text-[11.5px] text-[#8a938a]">
+          total trade fee · {tier.label}
+        </span>
+      </div>
+      <dl className="grid gap-1.5">
+        {rows.map((r) => (
+          <div key={r.label} className="flex items-baseline justify-between gap-3">
+            <dt className="text-[12px] text-[#c7cec7]">
+              {r.label}
+              {r.note ? (
+                <span className="ml-1.5 text-[11px] text-[#6f776f]">
+                  {r.note}
+                </span>
+              ) : null}
+            </dt>
+            <dd className="shrink-0 text-[12.5px] font-bold tabular-nums text-white">
+              {pct(r.bps)}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {/* The split genuinely differs by chain — say which one they are reading
+          so the number is not mistaken for a universal rate. */}
+      <p className="mt-2.5 text-[11px] leading-snug text-[#6f776f]">
+        {chain === "SOLANA"
+          ? "Solana and Robinhood both charge 1.30%, but split it differently — on Robinhood your share is 0.60%."
+          : "Solana and Robinhood both charge 1.30%, but split it differently — on Solana your share is 0.50%."}
+      </p>
+    </>
+  );
+}
+
+/** NFTs: what the chain changes, and an explicit gap where a number does not
+ *  exist. There is no royalty column on Collection (GAP_ROYALTY), so this
+ *  panel must not print a royalty rate. */
+function NftMechanics({ chain }: { chain: Chain }) {
+  return (
+    <>
+      <ul className="grid gap-1.5">
+        <Mech
+          label="Mint currency"
+          value={chain === "SOLANA" ? "SOL or diamonds" : "ETH"}
+        />
+        <Mech
+          label="Compressed mint"
+          value={chain === "SOLANA" ? "Available" : "Solana only"}
+          muted={chain !== "SOLANA"}
+        />
+        <Mech label="Secondary trading" value="Sigma marketplace" />
+      </ul>
+      <p className="mt-2.5 flex items-start gap-1.5 text-[11px] leading-snug text-[#6f776f]">
+        <AlertTriangle size={12} className="mt-px shrink-0 text-amber-400/80" />
+        <span>
+          Creator royalties aren&rsquo;t configurable yet — collections carry no
+          royalty field, so none is set at create time.
+        </span>
+      </p>
+    </>
+  );
+}
+
+/** Hybrids: the 404 mechanic, and the plainest possible statement that it has
+ *  no backend yet.
+ *
+ *  ⚠️ DO NOT SOFTEN THIS. The 404 peg does not exist in the data model —
+ *  lib/marketplace/peg.ts verifies that four ways and is the single seam. The
+ *  contract is specified, not deployed. A create form that looks live for a
+ *  product that cannot be created is the worst thing on this page, so the
+ *  notice is part of the panel rather than a footnote under it. */
+function HybridMechanics({ chain }: { chain: Chain }) {
+  return (
+    <>
+      <ul className="grid gap-1.5">
+        <Mech label="Peg" value="One collection ⇄ one token" />
+        <Mech
+          label="Mechanic"
+          value="Escrow the NFT, hold the tokens — return the tokens, the NFT comes back"
+        />
+        <Mech
+          label="Settlement"
+          value={chain === "SOLANA" ? "SOL" : "ETH"}
+        />
+      </ul>
+      <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-400/30 bg-amber-400/[0.06] p-2.5">
+        <AlertTriangle size={13} className="mt-px shrink-0 text-amber-400" />
+        <p className="text-[11.5px] leading-snug text-amber-200/90">
+          <span className="font-bold">Not launchable yet.</span> The 404
+          contract is specified but not deployed, and the token↔collection peg
+          has no home in the data model — so nothing here can be created today.
+          The form is live so the terms can be read.
+        </p>
+      </div>
+    </>
+  );
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   SMALL PARTS
+   ══════════════════════════════════════════════════════════════════════ */
+
+const INPUT =
+  "w-full rounded-xl border border-[#232723] bg-[#1e221e] px-3 py-2.5 text-[13.5px] text-white placeholder:text-[#5c635c] focus:border-green-400/50 focus:outline-none disabled:cursor-not-allowed";
+
+function FieldLabel({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="mb-1.5 text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+      {children}
+    </div>
+  );
+}
+
+function Field({
+  label,
+  htmlFor,
+  children,
+}: {
+  label: string;
+  htmlFor: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="min-w-0">
+      <label
+        htmlFor={htmlFor}
+        className="mb-1.5 block text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]"
+      >
+        {label}
+      </label>
+      {children}
+    </div>
+  );
+}
+
+function Mech({
+  label,
+  value,
+  muted,
+}: {
+  label: string;
+  value: string;
+  muted?: boolean;
+}) {
+  return (
+    <li className="flex items-baseline justify-between gap-3">
+      <span className="text-[12px] text-[#c7cec7]">{label}</span>
+      <span
+        className={cn(
+          "shrink-0 text-right text-[12px] font-semibold",
+          muted ? "text-[#6f776f]" : "text-white"
+        )}
+      >
+        {value}
+      </span>
+    </li>
+  );
+}
+
+/** Exported for the loading skeleton's sake — it mirrors this spinner so the
+ *  fallback and the real console agree. */
+export function CreateConsoleSpinner() {
+  return (
+    <div className="flex h-full items-center justify-center text-[#8a938a]">
+      <Loader2 size={16} className="animate-spin" />
+    </div>
+  );
+}

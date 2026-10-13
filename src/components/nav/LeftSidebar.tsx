@@ -107,7 +107,6 @@ import {
   Coins,
   Flame,
   TrendingUp,
-  Layers,
   Megaphone,
   Wallet,
   Gem,
@@ -1117,12 +1116,22 @@ function NavIconTile({ children }: { children: React.ReactNode }) {
   );
 }
 
+/* ⚠️ "Create Coin" AND "Create Collection" ARE ONE ROW NOW (founder
+   2026-10-13): "Merge create coin and create collection into one center-page
+   console … The button label changes from create coin to create token."
+   Both used to be separate entries pointing at surfaces that lived in
+   different places and looked nothing alike — /launchpad?create=coin took the
+   full width, /diamonds?create=collection opened a phone-width three-step
+   modal. They are now the Coins and NFTs tabs of /create, which also carries
+   Hybrids (404).
+
+   The other three rows are untouched: a pre-sale, a thesis market and a
+   callout are not token launches and do not belong in that console. */
 const CREATE_OPTIONS = [
-  { key: "coin", label: "Create Coin", icon: Coins },
+  { key: "token", label: "Create Token", icon: Coins },
   { key: "presale", label: "Create Pre-sale", icon: Flame },
   { key: "prediction", label: "Create Thesis Market", icon: TrendingUp },
   { key: "callout", label: "Create Callout", icon: Megaphone },
-  { key: "collection", label: "Create Collection", icon: Layers },
 ] as const;
 
 function CreateMenu() {
@@ -1204,9 +1213,13 @@ function CreateMenu() {
                     // Terminal — route them to their own home so there is one
                     // mount of the modal rather than two. Every other kind is
                     // a launchpad composer.
+                    // Tokens (coins + NFTs + hybrids) go to the merged
+                    // console on its own route. The remaining three are
+                    // still Terminal composers, opened by the launchpad's
+                    // ?create=<kind> deep link exactly as before.
                     router.push(
-                      opt.key === "collection"
-                        ? "/diamonds?create=collection"
+                      opt.key === "token"
+                        ? "/create"
                         : `/launchpad?create=${opt.key}`
                     );
                   }}
