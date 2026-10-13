@@ -147,6 +147,7 @@ export function CreateConsole({
   const [marketingOn, setMarketingOn] = useState(false);
   const [contract, setContract] = useState<ContractId | null>(null);
   const [artwork, setArtwork] = useState<"single" | "generative">("single");
+  const [royaltyBps, setRoyaltyBps] = useState(0);
   const [mktPct, setMktPct] = useState(5);
   const [mktWindow, setMktWindow] = useState(2); // 7d, the default
   // Account setup — every flow. The banner is a SECOND, required slot; the
@@ -154,6 +155,11 @@ export function CreateConsole({
   const [bannerUrl, setBannerUrl] = useState<string | null>(null);
   const [handle, setHandle] = useState("");
   const [bio, setBio] = useState("");
+  const [socials, setSocials] = useState<Socials>({
+    x: "",
+    website: "",
+    tiktok: "",
+  });
   const [handleState, setHandleState] = useState<HandleState>({
     kind: "idle",
     message: "3–20 characters, letters, numbers and underscores.",
@@ -622,6 +628,8 @@ export function CreateConsole({
             setHandle={setHandle}
             bio={bio}
             setBio={setBio}
+            socials={socials}
+            setSocials={setSocials}
             handleState={handleState}
           />
 
@@ -653,6 +661,8 @@ export function CreateConsole({
                 setPrice={setPrice}
                 artwork={artwork}
                 setArtwork={setArtwork}
+                royaltyBps={royaltyBps}
+                setRoyaltyBps={setRoyaltyBps}
               />
               <NftNotYet />
             </>
@@ -678,6 +688,7 @@ export function CreateConsole({
                 setPct={setMktPct}
                 windowIdx={mktWindow}
                 setWindowIdx={setMktWindow}
+                ticker={symbol.trim()}
               />
             </>
           ) : null}
@@ -692,6 +703,7 @@ export function CreateConsole({
                 setPct={setMktPct}
                 windowIdx={mktWindow}
                 setWindowIdx={setMktWindow}
+                ticker={symbol.trim()}
               />
             </>
           ) : null}
@@ -706,6 +718,7 @@ export function CreateConsole({
             <MechanicsPanel
               kind={kind}
               chain={chain}
+              royaltyBps={royaltyBps}
               launchInfo={
                 chain === "SOLANA"
                   ? launchChains.find((c) => c.chain === "solana") ?? null
@@ -789,10 +802,12 @@ function MechanicsPanel({
   kind,
   chain,
   launchInfo,
+  royaltyBps,
 }: {
   kind: CreateKind;
   chain: Chain | null;
   launchInfo: LaunchChainInfo | null;
+  royaltyBps: number;
 }) {
   if (!chain) {
     return (
@@ -814,7 +829,9 @@ function MechanicsPanel({
       </div>
 
       {kind === "coins" ? <CoinMechanics chain={chain} info={launchInfo} /> : null}
-      {kind === "nfts" ? <NftMechanics chain={chain} /> : null}
+      {kind === "nfts" ? (
+        <NftMechanics chain={chain} royaltyBps={royaltyBps} />
+      ) : null}
       {kind === "hybrids" ? <HybridMechanics chain={chain} info={launchInfo} /> : null}
     </div>
   );
@@ -913,7 +930,13 @@ function CoinMechanics({
 const NFT_MARKET_FEE_LABEL = "1.00%";
 const NFT_ROYALTY_MAX_LABEL = "5%";
 
-function NftMechanics({ chain }: { chain: Chain }) {
+function NftMechanics({
+  chain,
+  royaltyBps,
+}: {
+  chain: Chain;
+  royaltyBps: number;
+}) {
   return (
     <>
       <div className="mb-3 flex items-baseline gap-2">
@@ -926,9 +949,15 @@ function NftMechanics({ chain }: { chain: Chain }) {
       </div>
 
       <ul className="grid gap-1.5">
+        {/* What the creator actually set, not a ceiling they cannot act on. */}
         <Mech
           label="Creator royalty"
-          value={`Up to ${NFT_ROYALTY_MAX_LABEL}`}
+          value={
+            royaltyBps > 0
+              ? `${(royaltyBps / 100).toFixed(2)}%`
+              : `None set — up to ${NFT_ROYALTY_MAX_LABEL}`
+          }
+          muted={royaltyBps === 0}
         />
         <Mech label="Mint currency" value="SOL" />
         <Mech
@@ -990,6 +1019,8 @@ function NftFields({
   setPrice,
   artwork,
   setArtwork,
+  royaltyBps,
+  setRoyaltyBps,
 }: {
   supply: string;
   setSupply: (v: string) => void;
@@ -997,6 +1028,8 @@ function NftFields({
   setPrice: (v: string) => void;
   artwork: "single" | "generative";
   setArtwork: (v: "single" | "generative") => void;
+  royaltyBps: number;
+  setRoyaltyBps: (v: number) => void;
 }) {
   return (
     <>
@@ -1024,6 +1057,52 @@ function NftFields({
             className={cn(INPUT, "tabular-nums")}
           />
         </Field>
+      </div>
+
+      {/* ── Royalty ──────────────────────────────────────────────────
+          WHOLE BPS, CAPPED AT 500 (5%). The creator picks their rate here
+          rather than reading a static "up to 5%" label they cannot act on
+          (founder 2026-10-13).
+
+          ⚠️ 500 IS THE SAME BOUND THE 404 SPEC SETS — `royaltyBps` immutable
+          at creation, `0 <= royaltyBps <= 500`. Recorded because Bagwork's
+          comparable bound is 300 (MAX_TAX_BPS) and the spec explicitly asks
+          that nobody "harmonise" the two.
+
+          ⚠️ NOT PERSISTED YET, and the note sits ON the control rather than
+          in a panel because this is the moment the creator decides. GAP_ROYALTY
+          prescribes exactly what is missing: "Collection.royaltyBps Int plus
+          the recipient". One column and the value this collects becomes real;
+          until then the create call does not send it, because the route would
+          drop an unknown field silently and that is worse than saying so. */}
+      <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
+        <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
+          <FieldLabel>Creator royalty</FieldLabel>
+          <span className="text-[12.5px] font-bold tabular-nums text-white">
+            {(royaltyBps / 100).toFixed(2)}%
+            <span className="ml-1.5 text-[11px] font-bold text-[#6f776f]">
+              {royaltyBps} bps
+            </span>
+          </span>
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={500}
+          step={1}
+          value={royaltyBps}
+          onChange={(e) => setRoyaltyBps(Number(e.target.value))}
+          aria-label="Creator royalty, basis points"
+          className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
+        />
+        <p className="mt-1.5 text-[11px] leading-snug text-[#6f776f]">
+          Charged on secondary sales, capped at 5%. Set once at creation.
+          <span className="text-amber-200/70">
+            {" "}
+            Collections have no royalty column yet, so this isn&rsquo;t saved
+            with the drop — it needs one field before it binds.
+          </span>
+        </p>
       </div>
 
       {/* ── Artwork ── */}
@@ -1091,9 +1170,7 @@ function NftNotYet() {
       <p className="-mt-0.5 text-[11.5px] leading-snug text-[#6f776f]">
         A collection has one mint window and a fixed supply today, so open
         editions, allowlists, presales and Dutch auctions aren&rsquo;t settable
-        — nor is a hidden-art reveal. Creator royalties have no field to store
-        them in, which is why the panel states the rate rather than offering a
-        control for it.
+        — nor is a hidden-art reveal.
       </p>
     </div>
   );
@@ -1128,6 +1205,8 @@ function AccountSetup({
   setHandle,
   bio,
   setBio,
+  socials,
+  setSocials,
   handleState,
 }: {
   artUrl: string | null;
@@ -1138,6 +1217,8 @@ function AccountSetup({
   setHandle: (v: string) => void;
   bio: string;
   setBio: (v: string) => void;
+  socials: Socials;
+  setSocials: (v: Socials) => void;
   handleState: HandleState;
 }) {
   return (
@@ -1219,9 +1300,75 @@ function AccountSetup({
           />
         </Field>
       </div>
+
+      {/* ── Socials ──────────────────────────────────────────────────
+          ⚠️ NO TELEGRAM, AND ITS ABSENCE IS THE DECISION. `TokenLaunch` HAS
+          a `telegramUrl` column and the Terminal composer offers the field
+          (placeholder "t.me/yourproject"), so this reads as an omission unless
+          it is written down: Sigma runs its own backend chats, so pointing
+          creators at Telegram sends their community off the platform
+          (founder 2026-10-13). Do not "restore" it from the other composer.
+
+          X maps to `twitterUrl` and the site to `websiteUrl` — both real
+          columns on TokenLaunch. TikTok has NO column anywhere in the schema,
+          so it is collected but has nowhere to land yet; the socials row only
+          holds three links and the third is Telegram's. */}
+      <div className="mt-3.5 border-t border-[#232723] pt-3">
+        <FieldLabel>Socials</FieldLabel>
+        <div className="grid gap-3.5 sm:grid-cols-3">
+          <Field label="X" htmlFor="create-x">
+            <div className="relative">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13.5px] text-[#5c635c]">
+                @
+              </span>
+              <input
+                id="create-x"
+                value={socials.x}
+                onChange={(e) =>
+                  setSocials({ ...socials, x: e.target.value.replace(/^@+/, "") })
+                }
+                placeholder="yourproject"
+                className={cn(INPUT, "pl-7")}
+              />
+            </div>
+          </Field>
+          <Field label="Website" htmlFor="create-site">
+            <input
+              id="create-site"
+              value={socials.website}
+              onChange={(e) =>
+                setSocials({ ...socials, website: e.target.value })
+              }
+              placeholder="yourproject.fun"
+              className={INPUT}
+            />
+          </Field>
+          <Field label="TikTok" htmlFor="create-tiktok">
+            <div className="relative">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13.5px] text-[#5c635c]">
+                @
+              </span>
+              <input
+                id="create-tiktok"
+                value={socials.tiktok}
+                onChange={(e) =>
+                  setSocials({
+                    ...socials,
+                    tiktok: e.target.value.replace(/^@+/, ""),
+                  })
+                }
+                placeholder="yourproject"
+                className={cn(INPUT, "pl-7")}
+              />
+            </div>
+          </Field>
+        </div>
+      </div>
     </div>
   );
 }
+
+type Socials = { x: string; website: string; tiktok: string };
 
 type HandleState = {
   kind: "idle" | "checking" | "ok" | "bad";
@@ -1596,6 +1743,7 @@ function MarketingBoltOn({
   setPct,
   windowIdx,
   setWindowIdx,
+  ticker,
 }: {
   on: boolean;
   setOn: (v: boolean) => void;
@@ -1603,6 +1751,9 @@ function MarketingBoltOn({
   setPct: (v: number) => void;
   windowIdx: number;
   setWindowIdx: (v: number) => void;
+  /** The launch's own ticker — what holders must tag on X for their posts to
+   *  count. Shown so the creator can see the two are the same string. */
+  ticker: string;
 }) {
   const tokens = pct * TOKENS_PER_PERCENT;
   const wallets = pct * WALLETS_PER_PERCENT;
@@ -1712,7 +1863,40 @@ function MarketingBoltOn({
             </p>
           </div>
 
-          <p className="mt-2 text-[11px] leading-snug text-[#6f776f]">
+          {/* ── HOW ANYONE QUALIFIES, AND IT IS X ONLY ──────────────────
+              The grind happens on X and on Sigma, but the DATA comes from one
+              place: X. A holder qualifies only if they have authorised Sigma
+              to read their X activity from the button on their profile page,
+              and only posts tagging THIS launch's ticker count. The API is
+              polled every 24 hours, distilled, and that is what the
+              leaderboard — and therefore each wallet's share — is built from.
+
+              ⚠️ NONE OF THAT PIPELINE EXISTS IN THIS TREE YET. There is no X
+              OAuth anywhere (Privy is configured `loginMethods: ["email"]`),
+              no authorisation button on the profile page, no poller and no
+              leaderboard. It is described here because a creator choosing an
+              allocation needs to know what their holders will have to do to
+              earn it — and it sits under the Coming marker with the rest of
+              the mechanic rather than implying any of it is live. */}
+          <div className="mt-3 border-t border-[#232723] pt-2.5">
+            <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+              How holders qualify
+            </div>
+            <p className="mt-1 text-[11px] leading-snug text-[#6f776f]">
+              The grind runs on X and on Sigma, and the scoring reads X only. A
+              holder has to authorise Sigma to pull their X activity from the
+              button on their profile, then tag{" "}
+              <span className="font-bold text-[#c7cec7]">
+                {ticker ? `$${ticker}` : "your ticker"}
+              </span>{" "}
+              in their posts — the ticker you choose above is what we search
+              on. The feed is pulled every 24 hours and distilled into the
+              leaderboard on the communities page, and that leaderboard is what
+              each wallet&rsquo;s share of the allocation is drawn from.
+            </p>
+          </div>
+
+          <p className="mt-2.5 border-t border-[#232723] pt-2.5 text-[11px] leading-snug text-[#6f776f]">
             Selling more than 20% of your airdrop allocation in any 24-hour
             window triggers a 33% tax on the excess, paid back to you through
             your launch-time split. Holders see this when the allocation lands,
