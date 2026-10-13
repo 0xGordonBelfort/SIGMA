@@ -105,7 +105,6 @@ import {
   // wears the real MaxOrb now (founder 2026-10-09). Do not re-add it.
   Plus,
   Coins,
-  Flame,
   TrendingUp,
   Megaphone,
   Wallet,
@@ -1126,11 +1125,12 @@ function NavIconTile({ children }: { children: React.ReactNode }) {
    modal. They are now the Coins and NFTs tabs of /create, which also carries
    Hybrids (404).
 
-   The other three rows are untouched: a pre-sale, a thesis market and a
-   callout are not token launches and do not belong in that console. */
+   Pre-sale JOINED them on 2026-10-13 as the console's fourth tab, so this
+   list is two rows: "Create Coin" opens the console (Coins / NFTs / Hybrid
+   "404" / Pre-sale are tabs inside it) and the rest are Terminal composers.
+   A thesis market and a callout stay separate — neither is a token launch. */
 const CREATE_OPTIONS = [
   { key: "token", label: "Create Coin", icon: Coins },
-  { key: "presale", label: "Create Pre-sale", icon: Flame },
   { key: "prediction", label: "Create Thesis Market", icon: TrendingUp },
   { key: "callout", label: "Create Callout", icon: Megaphone },
 ] as const;

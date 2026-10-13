@@ -36,6 +36,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Coins,
+  Flame,
   Images,
   Layers,
   Loader2,
@@ -48,11 +49,16 @@ import { ImageDropzone } from "@/components/bagwork/ImageDropzone";
    TABS AND CHAINS
    ══════════════════════════════════════════════════════════════════════ */
 
-export type CreateKind = "coins" | "nfts" | "hybrids";
+export type CreateKind = "coins" | "presale" | "nfts" | "hybrids";
 type Chain = "SOLANA" | "ROBINHOOD" | "ETHEREUM";
 
 const TABS: { key: CreateKind; label: string; icon: typeof Coins }[] = [
   { key: "coins", label: "Coins", icon: Coins },
+  // A pre-sale is the SAME composer in PUMP_MAX mode, not a separate product
+  // — "presale is a kind, not a separate surface" (CreateSurfacesPreview). It
+  // gets its own tab here because the creator is choosing a launch SHAPE, and
+  // the two shapes price and graduate differently.
+  { key: "presale", label: "Pre-sale", icon: Flame },
   { key: "nfts", label: "NFTs", icon: Images },
   // SINGULAR, AND THE 404 IS QUOTED (founder 2026-10-13). It is the name of
   // one thing — the token-and-NFT-pegged hybrid — not a category of several.
@@ -78,6 +84,8 @@ const CHAIN_ORDER: Chain[] = ["SOLANA", "ROBINHOOD", "ETHEREUM"];
  *  silently overriding this matrix. */
 const CHAIN_AVAILABILITY: Record<CreateKind, Record<Chain, boolean>> = {
   coins: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false },
+  // Same composer, same chains as a fair launch.
+  presale: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false },
   nfts: { SOLANA: true, ROBINHOOD: true, ETHEREUM: true },
   hybrids: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false },
 };
@@ -86,6 +94,7 @@ const CHAIN_AVAILABILITY: Record<CreateKind, Record<Chain, boolean>> = {
  *  creator nothing about whether to wait or pick another chain. */
 const UNAVAILABLE_REASON: Record<CreateKind, string> = {
   coins: "Ethereum mainnet launches aren't open yet — Solana and Robinhood are.",
+  presale: "Ethereum mainnet launches aren't open yet — Solana and Robinhood are.",
   nfts: "",
   hybrids: "Ethereum mainnet hybrids aren't open yet — Solana and Robinhood are.",
 };
@@ -152,6 +161,9 @@ export function CreateConsole({
   // NFT grind whitelist — see WhitelistFields.
   const [wlSpots, setWlSpots] = useState("");
   const [wlCurated, setWlCurated] = useState<string[]>([]);
+  // Pre-sale only — see PresaleFields.
+  const [psDeadline, setPsDeadline] = useState(7);
+  const [psAck, setPsAck] = useState(false);
   const [mktPct, setMktPct] = useState(5);
   const [mktWindow, setMktWindow] = useState(2); // 7d, the default
   // Account setup — every flow. The banner is a SECOND, required slot; the
@@ -351,12 +363,15 @@ export function CreateConsole({
   const submitState: { enabled: boolean; reason?: string; href?: string } =
     kind === "nfts"
       ? { enabled: true }
-      : kind === "coins"
+      : kind === "coins" || kind === "presale"
         ? {
             enabled: false,
             reason:
-              "Launching a coin signs on-chain with your connected wallet — that step still runs in the Terminal composer.",
-            href: "/launchpad?create=coin",
+              "Launching signs on-chain with your connected wallet — that step still runs in the Terminal composer.",
+            href:
+              kind === "presale"
+                ? "/launchpad?create=presale"
+                : "/launchpad?create=coin",
           }
         : {
             enabled: false,
@@ -368,6 +383,7 @@ export function CreateConsole({
 
   const submitLabel = useMemo(() => {
     if (kind === "coins") return "Create token";
+    if (kind === "presale") return "Create pre-sale";
     if (kind === "nfts") return "Create collection";
     return "Create hybrid";
   }, [kind]);
@@ -718,6 +734,7 @@ export function CreateConsole({
                 setCurated={setWlCurated}
                 hashtag={hashtag.trim()}
               />
+              <GrindScoring hashtag={hashtag.trim()} />
               <NftNotYet />
             </>
           ) : null}
@@ -726,9 +743,10 @@ export function CreateConsole({
               After it the creator picks one of three contracts, and Gold's
               split sliders are the only thing that then depends on the chain
               (the leg they sum to is 50 bps on Solana, 70 on Robinhood). */}
-          {kind === "coins" && chain && chain !== "ETHEREUM" ? (
+          {(kind === "coins" || kind === "presale") && chain && chain !== "ETHEREUM" ? (
             <>
               <ContractStep
+                kind={kind}
                 chain={chain}
                 picked={contract}
                 setPicked={setContract}
@@ -744,6 +762,30 @@ export function CreateConsole({
                 setWindowIdx={setMktWindow}
                 ticker={hashtag.trim()}
               />
+              {marketingOn ? <GrindScoring hashtag={hashtag.trim()} /> : null}
+            </>
+          ) : null}
+
+          {kind === "presale" ? (
+            <>
+              <PresaleFields
+                deadlineDays={psDeadline}
+                setDeadlineDays={setPsDeadline}
+                ack={psAck}
+                setAck={setPsAck}
+              />
+              {/* The SAME hybrid whitelist the NFT tab uses — pre-sale spots
+                  grind exactly like collection spots (founder 2026-10-13).
+                  Unconditional now: it used to hang off the legacy
+                  whitelist-only bonding-curve toggle, which is retired. */}
+              <WhitelistFields
+                spots={wlSpots}
+                setSpots={setWlSpots}
+                curated={wlCurated}
+                setCurated={setWlCurated}
+                hashtag={hashtag.trim()}
+              />
+              <GrindScoring hashtag={hashtag.trim()} />
             </>
           ) : null}
 
@@ -759,6 +801,7 @@ export function CreateConsole({
                 setWindowIdx={setMktWindow}
                 ticker={hashtag.trim()}
               />
+              {marketingOn ? <GrindScoring hashtag={hashtag.trim()} /> : null}
             </>
           ) : null}
 
@@ -882,7 +925,9 @@ function MechanicsPanel({
         </span>
       </div>
 
-      {kind === "coins" ? <CoinMechanics chain={chain} info={launchInfo} /> : null}
+      {kind === "coins" || kind === "presale" ? (
+        <CoinMechanics chain={chain} info={launchInfo} />
+      ) : null}
       {kind === "nfts" ? (
         <NftMechanics chain={chain} royaltyBps={royaltyBps} />
       ) : null}
@@ -1207,6 +1252,205 @@ function NftFields({
           batch job, so the art appears after it finishes.
         </p>
       </div>
+    </>
+  );
+}
+
+/** HOW A GRIND IS SCORED — one explainer, both grinds.
+ *
+ *  The leaderboard is a TIERED ENGAGEMENT system, weighted to resist gaming
+ *  (founder 2026-10-13). The exact point values are TBD; THE ORDERING IS NOT,
+ *  and it is the ordering that encodes the anti-gaming intent:
+ *
+ *    1. The post itself — the most points.
+ *    2. Comments — the strongest signal of real engagement.
+ *    3. Views.
+ *    4. Likes — least, because they are the easiest to farm.
+ *
+ *  ⚠️ DO NOT REORDER THESE TO MATCH WHATEVER THE API RETURNS MOST CHEAPLY.
+ *  The sequence is the product decision; the numbers attached to it are not
+ *  decided yet.
+ *
+ *  ⚠️ MULTI-HASHTAG POSTS SPLIT EVENLY, and that rule is the other half of the
+ *  defence: two hashtags halve the points, three divide them in thirds. Without
+ *  it the optimal strategy is one post tagging every live project, farming all
+ *  of them at once — which would make every leaderboard the same leaderboard.
+ *
+ *  The pull runs every 24 hours. Twelve is available if fresher data is ever
+ *  wanted; 24 is the default and one call a day is the budget. */
+const SCORE_TIERS: { label: string; note: string }[] = [
+  { label: "The post", note: "most points" },
+  { label: "Comments", note: "the strongest signal of real engagement" },
+  { label: "Views", note: "" },
+  { label: "Likes", note: "least — the easiest to farm" },
+];
+
+function GrindScoring({ hashtag }: { hashtag: string }) {
+  return (
+    <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <FieldLabel>How the grind is scored</FieldLabel>
+        <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+          Coming
+        </span>
+      </div>
+      <ol className="grid gap-1.5">
+        {SCORE_TIERS.map((t, i) => (
+          <li key={t.label} className="flex items-baseline gap-2">
+            <span className="w-4 shrink-0 text-[11.5px] tabular-nums text-[#6f776f]">
+              {i + 1}
+            </span>
+            <span className="text-[12px] text-[#c7cec7]">
+              {t.label}
+              {t.note ? (
+                <span className="ml-1.5 text-[11px] text-[#6f776f]">
+                  {t.note}
+                </span>
+              ) : null}
+            </span>
+          </li>
+        ))}
+      </ol>
+      <p className="mt-2 border-t border-[#232723] pt-2 text-[11px] leading-snug text-[#6f776f]">
+        A post tagging more than one project splits its points evenly — two
+        hashtags halve them, three divide them in thirds — so tagging everything
+        at once earns no more than tagging one thing well. Ranked on{" "}
+        <span className="font-bold text-[#c7cec7]">
+          {hashtag ? `#${hashtag}` : "your hashtag"}
+        </span>
+        , refreshed every 24 hours.
+      </p>
+    </div>
+  );
+}
+
+/** PRE-SALE FIELDS — the CURRENT mechanic, not the legacy one.
+ *
+ *  ⚠️ THERE ARE TWO PRESALE KINDS IN THE PROGRAM AND ONLY ONE IS CURRENT.
+ *  `state.rs` carries `PresaleFixed` and `PresaleWhitelist`, and the launchpad
+ *  spec describes both — but PRESALE_WHITELIST is "the *same bonding curve* as
+ *  FAIR_LAUNCH" with buys gated by a merkle root, and the founder retired that
+ *  shape on 2026-10-13: pre-sales do not run a curve any more. TREAT ANYTHING
+ *  BONDING-CURVE AS LEGACY. The Terminal composer's "Whitelist-Only Bonding
+ *  Curve" toggle is exactly that, which is why it is not reproduced here.
+ *
+ *  WHAT A PRE-SALE IS NOW — PRESALE_FIXED, read from the spec:
+ *    • A FLAT 1,000 SOL RAISE. `PRESALE_FIXED_TARGET_LAMPORTS` is compiled at
+ *      1_000 * 1e9; the creator does not choose it.
+ *    • NO TRADING DURING THE RAISE. Contributors deposit up to the cap, and
+ *      the program refuses sells outright ("Selling is disabled for fixed-raise
+ *      presales").
+ *    • TOKENS PRO-RATA AT GRADUATION, claimed by contributors afterwards
+ *      (`claim_presale`).
+ *    • IT GRADUATES AT THE CAP (or the deadline) AND LAUNCHES STRAIGHT INTO A
+ *      POOL: the SOL raised, minus the graduation fee, plus the LP-reserved
+ *      tokens, seed a SIGMA DEX pool — not Raydium — with the LP burned or
+ *      locked. That is the founder's "take a portion of the raise, pair it
+ *      with our liquidity pools, and launch instantly".
+ *
+ *  ⚠️ BIG RED IS NOT AVAILABLE HERE, and that is the program's rule rather
+ *  than a UI choice: `LaunchpadError` carries "Big Red is not available for
+ *  fixed-raise presales". The contract step above reflects it.
+ *
+ *  ⚠️ THE SPEC'S OWN STANDING DEPENDENCY: graduation CPIs into a Sigma DEX
+ *  program that the spec says is not in the repo. Nothing here claims the pool
+ *  opens today. */
+function PresaleFields({
+  deadlineDays,
+  setDeadlineDays,
+  ack,
+  setAck,
+}: {
+  deadlineDays: number;
+  setDeadlineDays: (v: number) => void;
+  ack: boolean;
+  setAck: (v: boolean) => void;
+}) {
+  return (
+    <>
+      <div className="mt-3.5 grid gap-2 sm:grid-cols-2">
+        <div className="rounded-xl border border-[#232723] bg-[#131613] p-3">
+          <FieldLabel>Raise</FieldLabel>
+          <div className="flex flex-wrap items-baseline gap-2">
+            <span className="text-[17px] font-extrabold tabular-nums text-white">
+              1,000 SOL
+            </span>
+            <span className="text-[11.5px] text-[#6f776f]">
+              fixed cap — not a choice
+            </span>
+          </div>
+        </div>
+        <div className="rounded-xl border border-[#232723] bg-[#131613] p-3">
+          <FieldLabel>Creation fee</FieldLabel>
+          <div className="flex flex-wrap items-baseline gap-2">
+            <span className="text-[17px] font-extrabold tabular-nums text-white">
+              3 SOL
+            </span>
+            <span className="text-[11.5px] text-[#6f776f]">non-refundable</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
+        <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
+          <FieldLabel>Deadline</FieldLabel>
+          <span className="text-[12.5px] font-bold tabular-nums text-white">
+            {deadlineDays}d
+          </span>
+        </div>
+        <input
+          type="range"
+          min={1}
+          max={30}
+          step={1}
+          value={deadlineDays}
+          onChange={(e) => setDeadlineDays(Number(e.target.value))}
+          aria-label="Days until the raise closes"
+          className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
+        />
+        <p className="mt-1.5 text-[11px] leading-snug text-[#6f776f]">
+          Closes when the cap is hit or after {deadlineDays} day
+          {deadlineDays === 1 ? "" : "s"}, whichever comes first.
+        </p>
+      </div>
+
+      {/* What actually happens at the end, in order — a contributor's money is
+          in this for days, so the mechanic is not a footnote. */}
+      <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
+        <FieldLabel>What happens at the cap</FieldLabel>
+        <ol className="grid gap-1.5">
+          {[
+            "The raise closes — no trading happened during it.",
+            "Contributors are allocated tokens pro-rata, and claim them.",
+            "The SOL raised, less the graduation fee, pairs with the reserved tokens.",
+            "That seeds a Sigma DEX pool and the token is live.",
+          ].map((line, i) => (
+            <li key={line} className="flex items-baseline gap-2">
+              <span className="w-4 shrink-0 text-[11.5px] tabular-nums text-[#6f776f]">
+                {i + 1}
+              </span>
+              <span className="text-[12px] leading-snug text-[#c7cec7]">
+                {line}
+              </span>
+            </li>
+          ))}
+        </ol>
+      </div>
+
+      {/* The existing composer puts this ack next to submit, and so does this —
+          a non-refundable fee is not a thing to discover afterwards. */}
+      <label className="mt-3.5 flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-400/30 bg-amber-400/[0.06] p-2.5">
+        <input
+          type="checkbox"
+          checked={ack}
+          onChange={(e) => setAck(e.target.checked)}
+          className="mt-0.5 h-4 w-4 shrink-0 accent-green-400"
+        />
+        <span className="text-[11.5px] leading-snug text-amber-200/90">
+          I understand the 3 SOL creation fee is non-refundable, whether or not
+          the raise reaches its 1,000 SOL cap.
+        </span>
+      </label>
     </>
   );
 }
@@ -1689,13 +1933,27 @@ function creatorLegBps(chain: Chain): number {
  *  to the full leg — e.g. on EVM holders 0.2 / dev 0.3 / team 0.2 = 0.7. */
 const SPLIT_STEP_BPS = 10;
 
+/** Contracts a given launch shape can actually carry.
+ *
+ *  ⚠️ BIG RED IS REFUSED ON A FIXED-RAISE PRE-SALE BY THE PROGRAM, not by this
+ *  UI: `LaunchpadError` carries "Big Red is not available for fixed-raise
+ *  presales". Offering it here would hand the creator a choice the chain
+ *  rejects at submit. */
+function contractsFor(kind: CreateKind) {
+  return kind === "presale"
+    ? CONTRACTS.filter((c) => c.id !== "bigred")
+    : CONTRACTS;
+}
+
 function ContractStep({
+  kind,
   chain,
   picked,
   setPicked,
   split,
   setSplit,
 }: {
+  kind: CreateKind;
   chain: Chain;
   picked: ContractId | null;
   setPicked: (v: ContractId) => void;
@@ -1711,7 +1969,7 @@ function ContractStep({
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
       <FieldLabel>Contract</FieldLabel>
       <div className="grid gap-2 sm:grid-cols-3">
-        {CONTRACTS.map((c) => {
+        {contractsFor(kind).map((c) => {
           const on = picked === c.id;
           return (
             <button

@@ -65,12 +65,14 @@ export default function DashboardPreviewPage() {
           with no launches it correctly renders its empty state, which shows
           nothing of the picker or the curated list. */}
       <CreatorRevenueSections
-        launches={getDashboardDemo().launches.map((l) => ({
-          mint: l.mint,
-          name: l.name,
-          symbol: l.ticker,
-          kind: "token" as const,
-        }))}
+        launches={getDashboardDemo()
+          .launches.filter((l) => l.kind === "PUMP_MAX")
+          .map((l) => ({
+            mint: l.mint,
+            name: l.name,
+            symbol: l.ticker,
+            kind: "presale" as const,
+          }))}
       />
     </div>
   );

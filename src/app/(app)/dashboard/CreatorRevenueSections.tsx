@@ -517,10 +517,15 @@ function Payouts({ rev }: { rev: CreatorRevenueVM }) {
  *  layer and must move out from behind a demo-only parent, or creators in
  *  production will never see it. */
 function ManageWhitelist({ launches }: { launches: ManagedLaunch[] }) {
+  /* Two kinds of whitelist grind the same way and are managed the same way, so
+     they share one panel and a toggle rather than two near-identical blocks
+     (founder 2026-10-13). The toggle filters; it changes nothing else. */
+  const [scope, setScope] = useState<"collection" | "presale">("presale");
   const [openMint, setOpenMint] = useState<string | null>(null);
   const [curated, setCurated] = useState<Record<string, string[]>>({});
   const [draft, setDraft] = useState("");
 
+  const inScope = launches.filter((l) => l.kind === scope);
   const open = launches.find((l) => l.mint === openMint) ?? null;
   const list = openMint ? curated[openMint] ?? [] : [];
 
@@ -562,21 +567,50 @@ function ManageWhitelist({ launches }: { launches: ManagedLaunch[] }) {
             </button>
           ) : (
             <span className="text-sm font-semibold text-ink-400">
-              {launches.length} managed
+              {inScope.length} managed
             </span>
           )
         }
       />
       <div className={cn(CARD, "p-5")}>
-        {launches.length === 0 ? (
+        {/* Scope toggle — hidden while a list is open, because the list
+            belongs to one launch and switching scope under it would be a
+            silent context change. */}
+        {!open ? (
+          <div className="mb-3 inline-flex items-center gap-1 rounded-xl border border-[#232723] bg-[#1e221e] p-1">
+            {(
+              [
+                ["presale", "Pre-sales"],
+                ["collection", "NFTs"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setScope(k)}
+                aria-pressed={scope === k}
+                className={cn(
+                  "h-8 rounded-lg px-3 text-[12.5px] font-bold transition-colors",
+                  scope === k
+                    ? "bg-[#151815] text-white"
+                    : "text-ink-400 hover:text-white"
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {inScope.length === 0 ? (
           <p className="text-[13px] text-ink-400">
-            Nothing to manage yet — launch a token or a collection with a grind
-            whitelist and it appears here.
+            {scope === "presale"
+              ? "No pre-sales with a grind whitelist yet."
+              : "No collections with a grind whitelist yet."}
           </p>
         ) : !open ? (
           /* The picker: which token or collection are we managing. */
           <div className="space-y-1">
-            {launches.map((l) => {
+            {inScope.map((l) => {
               const n = (curated[l.mint] ?? []).length;
               return (
                 <button
@@ -593,7 +627,7 @@ function ManageWhitelist({ launches }: { launches: ManagedLaunch[] }) {
                       {l.name}
                     </span>
                     <span className="block truncate text-[11.5px] text-ink-400">
-                      ${l.symbol} · {l.kind === "collection" ? "Collection" : "Token"}
+                      ${l.symbol} · {l.kind === "collection" ? "Collection" : "Pre-sale"}
                     </span>
                   </span>
                   <span className="shrink-0 text-right text-[12px] tabular-nums text-ink-400">
@@ -709,7 +743,9 @@ export type ManagedLaunch = {
   mint: string;
   name: string;
   symbol: string;
-  kind: "token" | "collection";
+  /** Which grind this list belongs to. Only these two have whitelists — a
+   *  fair-launch coin has no spots to allocate. */
+  kind: "presale" | "collection";
 };
 
 export function CreatorRevenueSections({

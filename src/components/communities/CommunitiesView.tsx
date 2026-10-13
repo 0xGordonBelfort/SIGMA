@@ -96,6 +96,20 @@ function parsePageTab(v: string | null): PageTab {
        ALLOCATION share, and a collection's WHITELIST spots (hybrid — curated
        handles the creator added outrank it, the remainder fills top-down).
 
+   HOW THE RANKING IS SCORED — tiered, and weighted to resist gaming. Point
+   values are TBD; THE ORDERING IS DECIDED and encodes the intent:
+     1. the post itself (most), 2. comments (the strongest signal of real
+     engagement), 3. views, 4. likes (least — easiest to farm).
+   Do not reorder these to match whatever the API returns most cheaply.
+   A post carrying MORE THAN ONE project hashtag SPLITS ITS POINTS EVENLY —
+   two halve, three divide in thirds. Without that rule the optimal play is one
+   post tagging every live project, which would make every leaderboard the
+   same leaderboard.
+
+   THE CARD CARRIES A HOVER BUBBLE reading "updates every 24 hours". One API
+   call a day is the budget; 12 hours is available if fresher data is ever
+   wanted, and 24 is the default.
+
    ⚠️ NONE OF THE PIPELINE IS IN THIS TREE. Verified 2026-10-13: no X OAuth
    anywhere (Privy is configured `loginMethods: ["email"]`), no authorisation
    button on the profile page, no poller, no leaderboard model. Do not wire a

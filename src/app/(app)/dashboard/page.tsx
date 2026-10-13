@@ -47,17 +47,22 @@ export default async function DashboardPage() {
           the flag off and the component renders nothing), because none of the
           four has a read layer — see CreatorRevenueSections. */}
       {/* The whitelist block needs the creator's own launches — this is the
-          only mount site that has them. `kind` is "token" for all of them
-          today because collections are not in CreatorLaunchVM; when a
-          collection's whitelist is managed here too, widen the loader rather
-          than guessing a kind from the shape. */}
+          only mount site that has them. COLLECTIONS ARE MISSING: they are not
+          in CreatorLaunchVM at all, so the block's NFTs tab is empty until the
+          loader also reads the creator's Collection rows. Widen the loader
+          rather than guessing a kind from the shape. */}
       <CreatorRevenueSections
-        launches={data.launches.map((l) => ({
-          mint: l.mint,
-          name: l.name,
-          symbol: l.ticker,
-          kind: "token" as const,
-        }))}
+        launches={data.launches
+          // Only a PRE-SALE has whitelist spots to manage — a fair launch has
+          // none. Filtered on `kind` rather than `phase` because kind is fixed
+          // at creation and phase moves as the launch progresses.
+          .filter((l) => l.kind === "PUMP_MAX")
+          .map((l) => ({
+            mint: l.mint,
+            name: l.name,
+            symbol: l.ticker,
+            kind: "presale" as const,
+          }))}
       />
       {founder ? <FounderToolsSection /> : null}
     </>
