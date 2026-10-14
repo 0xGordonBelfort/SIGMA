@@ -54,8 +54,27 @@ So "Basic tier" resolves to one of two states, and we need to know which:
 both, because it never depends on reaching back through X's archive — see §7.
 What it changes is cost and repair capability.
 
-**→ DECISION 1: which account state is Sigma in?** Check console.x.com. If
-neither — i.e. no X developer account yet — the answer is (b) by default.
+**→ DECISION 1 — RESOLVED 2026-10-14: state (b), pay-per-use.**
+console.x.com, signed in as **@OxGambino**, shows the pre-onboarding screen —
+"Create a developer account to start building with the X API" with a *Start
+Building* CTA and the pay-per-use blurb ("Pay only for the API requests you
+actually make and resources you consume"). **No developer account exists yet**,
+so there is no legacy Basic subscription to inherit and the account will be
+created on pay-per-use terms.
+
+Consequences, both favourable:
+- **Full-archive search is available** (it requires "Self-serve or Enterprise",
+  and pay-per-use is self-serve). §7's retroactive backfill does not need it,
+  but it becomes the repair tool for the >7-day outage in §5.2 that would
+  otherwise be unrecoverable.
+- Cost is metered per read rather than capped by tier, which makes the read
+  budget in §8 the live constraint.
+
+⚠️ Two things this does **not** settle. First, whether **@OxGambino** is the
+account Sigma should build on — if another X account holds a legacy developer
+subscription, that changes the answer. Second, the developer account still has
+to be **created**, and that is a founder action: it accepts developer terms and
+attaches billing, so it was deliberately not clicked.
 
 ### 1.1 What the search endpoints actually give us
 
@@ -126,11 +145,59 @@ Three ways out, in order of recommendation:
   Honours the letter of the ordering while the *effective* per-unit ordering is
   inverted. Works, but the next person to read `SCORE_TIERS` will "fix" it.
 
-**Recommendation: (A).** It is the only option that keeps the stated ordering
-literally true per unit *and* behaviourally true in aggregate.
+**→ DECISION 2 — LOCKED 2026-10-14 by the founder: (A), log-compress the
+volume tiers.** It is the only option that keeps the stated ordering literally
+true per unit *and* behaviourally true in aggregate. The weights stay config,
+not constants in the client — see §9.3.
 
-**→ DECISION 2: pick A, B or C, then set the four weights.** The weights stay
-config, not constants in the client — see §9.3.
+### 2.1 The locked formula
+
+```
+f(x) = log₁₀(1 + x)
+
+post_score = w_post
+           + w_reply · f(replyCount)
+           + w_view  · f(impressionCount)
+           + w_like  · f(likeCount)
+```
+
+**All three engagement tiers compress, not just views.** "Volume tiers" is read
+as every count that scales without bound; the post base is a fixed award and
+stays linear. Leaving replies uncompressed was considered and rejected: replies
+are the *cheapest* engagement to manufacture between cooperating accounts
+(§9.2), so linear replies trade a views-farming problem for a reply-farming
+one. Compression keeps comments ranked first without making them farmable at
+linear return. **→ Flag if you want replies linear instead;** it is a one-line
+change and the only sub-choice inside (A).
+
+### 2.2 Candidate weights, with the arithmetic checked
+
+Starting point, to be tuned against real data once the pull runs:
+
+`w_post = 50`, `w_reply = 30`, `w_view = 5`, `w_like = 1`
+
+The per-unit ordering holds (50 > 30 > 5 > 1). Three posts, scored:
+
+| | Healthy post | Bought impressions | Reply farm |
+|---|---|---|---|
+| replies / views / likes | 12 / 48,000 / 540 | 0 / 500,000 / 50 | 200 / 500 / 10 |
+| post | 50.0 | 50.0 | 50.0 |
+| replies | 33.4 | 0.0 | 69.1 |
+| views | 23.4 | 28.5 | 13.5 |
+| likes | 2.7 | 1.7 | 1.0 |
+| **total** | **109.5** | **80.2** | **133.6** |
+
+Reading the middle column: **ten times the views of the healthy post and it
+still scores lower.** That is the inversion fixed — compare it against the
+table above, where views were 99.7% of the score.
+
+The reply farm still wins, which is correct and expected: 200 genuine-looking
+replies cost far more to manufacture than 500,000 bought impressions, and
+§9.2's per-post reply cap is the lever if it becomes a real pattern rather than
+a theoretical one.
+
+Share of the healthy post's score: post 45.7%, replies 30.5%, views 21.4%,
+likes 2.5% — a distribution where every tier matters and none dominates.
 
 ---
 
@@ -532,6 +599,13 @@ So the ceiling is roughly **25,000 new tagged posts/day across all live
 hashtags** — a real number worth knowing before this is promoted as a growth
 mechanic, because the mechanic's success is what pushes it there.
 
+> **⚠️ STANDING CONSTRAINT (founder, 2026-10-14): do not promote the grind as a
+> growth mechanic until we know where we sit relative to this ceiling.** The
+> figure is directional — see Decision 5 — and the measurement that settles it
+> is the first month of real pull volume. Marketing the mechanic before then
+> risks driving tagged-post volume through a cap we have not confirmed, and
+> §5.2 makes the resulting gap unrecoverable rather than merely expensive.
+
 **→ DECISION 5: confirm the rate and cap at console.x.com.** I could not reach
 an authoritative rate card (`docs.x.com/x-api/pricing` 404s and the console is
 behind auth), so the table above is directional only. Do not budget from it.
@@ -604,15 +678,21 @@ their own reaper for posts that disappear from search.
 
 | # | Decision | Recommendation |
 |---|---|---|
-| 1 | Legacy Basic, or pay-per-use? (§1) | Check console.x.com; (b) if no account yet |
-| 2 | Magnitude fix + the four weights (§2) | (A) log-compress views and likes |
+| 1 | ~~Legacy Basic, or pay-per-use?~~ (§1) | ✅ **RESOLVED** — pay-per-use; no dev account exists yet |
+| 2 | ~~Magnitude fix~~ + the four weights (§2) | ✅ **LOCKED** — (A) log-compress; weights in §2.2 are provisional |
 | 3 | Is a hard unlink ever allowed? (§3.5) | Admin-only, audited, never self-service |
 | 4 | Freeze horizon K (§6.4) | 3 days |
 | 5 | Confirm read rate and monthly cap (§8) | console.x.com before budgeting |
 | 6 | Minimum X account standard? (§9.2) | Account age + follower floor |
 
-Decisions 1, 2 and 5 gate implementation. 3, 4 and 6 can ship with the
-recommended defaults and be tuned.
+Decisions 1 and 2 are closed. **Decision 5 is now the only one gating
+implementation** — and it is gated in turn on creating the developer account,
+which is a founder action (§1). 3, 4 and 6 ship with the recommended defaults
+and get tuned.
+
+Two follow-ons opened by Decision 1's resolution:
+- **1a.** Confirm @OxGambino is the account Sigma builds on.
+- **1b.** Create the developer account — accepts terms, attaches billing.
 
 ---
 

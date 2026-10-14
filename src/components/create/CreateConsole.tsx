@@ -1284,9 +1284,14 @@ function NftFields({
  *  INVERTS ITSELF: impressions outrun replies by two to three orders of
  *  magnitude, so any weights honouring "views above likes" make the score
  *  ~99% views and reduce comments — the signal this ordering exists to
- *  privilege — to a rounding error. The spec's fix is to log-compress the
- *  volume tiers. The ordering here is still correct and still PER UNIT; it
- *  is the magnitudes that need handling.
+ *  privilege — to a rounding error. The ordering here is still correct and
+ *  still PER UNIT; it is the magnitudes that need handling.
+ *
+ *  FIX LOCKED 2026-10-14: log-compress the volume tiers, f(x) = log₁₀(1+x),
+ *  applied to replies, views AND likes; the post base stays a fixed linear
+ *  award. Provisional weights 50 / 30 / 5 / 1 — see §2.1 and §2.2, which
+ *  carry the worked arithmetic. They live server-side as config, never as
+ *  constants here: this list stays labels and ordering only.
  *
  *  The full pipeline behind this card — X OAuth as a LINK not a sign-in,
  *  per-hashtag polling, the retroactive backfill, the read budget — is
