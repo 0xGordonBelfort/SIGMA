@@ -1,6 +1,10 @@
 # X Authorization Surface — end-to-end spec
 
-Status: **spec only.** Nothing in this document is built. No migration is
+Status: **built, unmigrated, and blocked on credits.** §§2-6 are implemented
+(see the file list in §10); the database objects in §4 are written as unapplied
+SQL; every live pull currently returns 402.
+
+Original status: spec only. Nothing in this document was built. No migration is
 applied, no model exists, no route exists. Written 2026-10-14 against the four
 answers the founder locked that day.
 
@@ -70,11 +74,42 @@ Consequences, both favourable:
 - Cost is metered per read rather than capped by tier, which makes the read
   budget in §8 the live constraint.
 
-⚠️ Two things this does **not** settle. First, whether **@OxGambino** is the
-account Sigma should build on — if another X account holds a legacy developer
-subscription, that changes the answer. Second, the developer account still has
-to be **created**, and that is a founder action: it accepts developer terms and
-attaches billing, so it was deliberately not clicked.
+### 1.0a Probed live, 2026-10-14 — a project already exists, with no credits
+
+The console screen turned out to be only half the story. Probing
+`X_BEARER_TOKEN` directly settled the rest:
+
+| Probe | Result | What it proves |
+|---|---|---|
+| malformed bearer → `/2/tweets/search/recent` | **401** | control: a bad token is rejected as unauthenticated |
+| our bearer → `/2/tweets/search/recent` | **402** `credits depleted` | **the token authenticates** — account and project resolve |
+| our bearer → `/2/tweets/search/all` | **402** `credits depleted` | billing is checked *before* access level, so archive access is still unconfirmed |
+| our bearer → `/2/usage/tweets` | **200** | **this endpoint is free** |
+
+`/2/usage/tweets` returned:
+
+```json
+{"cap_reset_day":19,"project_cap":"3000000",
+ "project_id":"2110467852218073459","project_usage":"0"}
+```
+
+Three consequences:
+
+1. **A developer project already exists** (`2110467852218073459`) and the
+   token works, which contradicts the console's pre-onboarding screen — so
+   that screen belongs to a different X account than the one owning this
+   token, or is a promo shown regardless. **Worth resolving before billing is
+   attached to the wrong account.**
+2. **⛔ CREDITS ARE AT ZERO.** Every search returns 402. **Nothing can be
+   pulled until credits are purchased at console.x.com.** This is the live
+   blocker — not a hypothetical branch.
+3. **The 3,000,000/month cap is now VERIFIED**, not a third-party figure. See
+   §8, where it turns the ~25k posts/day ceiling from an estimate into
+   arithmetic.
+
+⚠️ Still unsettled: whether **@OxGambino** is the account Sigma should build
+on, and purchasing credits — a founder action that attaches billing, so the
+*Start Building* CTA was deliberately not clicked.
 
 ### 1.1 What the search endpoints actually give us
 
@@ -185,7 +220,7 @@ The per-unit ordering holds (50 > 30 > 5 > 1). Three posts, scored:
 | replies | 33.4 | 0.0 | 69.1 |
 | views | 23.4 | 28.5 | 13.5 |
 | likes | 2.7 | 1.7 | 1.0 |
-| **total** | **109.5** | **80.2** | **133.6** |
+| **total** | **109.6** | **80.2** | **133.6** |
 
 Reading the middle column: **ten times the views of the healthy post and it
 still scores lower.** That is the inversion fixed — compare it against the
@@ -196,7 +231,7 @@ replies cost far more to manufacture than 500,000 bought impressions, and
 §9.2's per-post reply cap is the lever if it becomes a real pattern rather than
 a theoretical one.
 
-Share of the healthy post's score: post 45.7%, replies 30.5%, views 21.4%,
+Share of the healthy post's score: post 45.6%, replies 30.5%, views 21.4%,
 likes 2.5% — a distribution where every tier matters and none dominates.
 
 ---
@@ -585,9 +620,10 @@ never approach it.
 Reads per day ≈ `new_posts_per_day × (1 + K)` with the §6.4 freeze horizon,
 summed across active tags. At K = 3 that is ~4× the daily new-post rate.
 
-Unverified but consistently reported third-party figure: **~$0.005 per post
-read, capped at 3,000,000 reads/month** before Enterprise. Taking it at face
-value:
+**The cap is verified: 3,000,000 reads/month**, cycle resetting on day 19 of
+each month (`/2/usage/tweets`, 2026-10-14 — see §1.0a). Only the per-read
+*price* remains third-party and unverified: **~$0.005 per post read**. Taking
+that price at face value, with the verified cap:
 
 | New posts/day, all tags | Reads/day @ K=3 | Reads/month | Cost/month |
 |---|---|---|---|
@@ -610,11 +646,17 @@ mechanic, because the mechanic's success is what pushes it there.
 an authoritative rate card (`docs.x.com/x-api/pricing` 404s and the console is
 behind auth), so the table above is directional only. Do not budget from it.
 
-Required before the pull can run: a **read-budget guard**. The cron tracks
-reads spent in the current billing month and degrades rather than overspends —
-drop to 48h cadence, then to the largest tags only. A pipeline that silently
-stops is worse than one that visibly slows, because §5.2 makes a >7-day gap
-unrecoverable.
+**The read-budget guard reads the budget from X, not from a local counter.**
+`/2/usage/tweets` is free and returns `project_usage` against `project_cap`,
+which is the number X actually bills against. Local accounting was the original
+plan and is strictly worse: it drifts the moment a retry, a parallel job, or a
+manual backfill spends reads the counter never saw, and it drifts silently.
+
+Implemented in `/api/grind/cron/pull`: the run projects month-end spend from
+usage-so-far over days-elapsed-in-cycle, warns at 80% of cap, and returns
+**503 `BUDGET_EXHAUSTED`** rather than 200 when nothing remains. A pipeline
+that silently stops is worse than one that visibly slows, because §5.2 makes a
+>7-day gap unrecoverable rather than merely expensive.
 
 ---
 
@@ -682,13 +724,20 @@ their own reaper for posts that disappear from search.
 | 2 | ~~Magnitude fix~~ + the four weights (§2) | ✅ **LOCKED** — (A) log-compress; weights in §2.2 are provisional |
 | 3 | Is a hard unlink ever allowed? (§3.5) | Admin-only, audited, never self-service |
 | 4 | Freeze horizon K (§6.4) | 3 days |
-| 5 | Confirm read rate and monthly cap (§8) | console.x.com before budgeting |
+| 5 | ~~Monthly cap~~ ✅ **VERIFIED 3,000,000/mo**; per-read *price* still unverified (§8) | price: console.x.com |
+| 7 | ⛔ **NEW — credits are at zero; every search 402s** (§1.0a) | purchase credits; blocks all pulling |
+| 8 | ⛔ **NEW — is the project on the right X account?** (§1.0a) | resolve before attaching billing |
 | 6 | Minimum X account standard? (§9.2) | Account age + follower floor |
 
-Decisions 1 and 2 are closed. **Decision 5 is now the only one gating
-implementation** — and it is gated in turn on creating the developer account,
-which is a founder action (§1). 3, 4 and 6 ship with the recommended defaults
-and get tuned.
+Decisions 1 and 2 are closed, and Decision 5's cap is verified. **The live
+blocker is now 7: credits are at zero, so every search returns 402 and nothing
+pulls.** 3, 4 and 6 ship with the recommended defaults and get tuned.
+
+Built and green as of 2026-10-14 (nothing applied to the database):
+`src/lib/grind/scoring.ts`, `src/lib/grind/xSearch.ts`,
+`src/app/api/grind/cron/pull/route.ts`, `prisma/sql/2026-10-14-grind.sql`
+(**unapplied**), `scripts/verify-grind-scoring.ts` (23/23, wired into
+`verify:all`), and the cron registered in `vercel.json` at `0 3 * * *`.
 
 Two follow-ons opened by Decision 1's resolution:
 - **1a.** Confirm @OxGambino is the account Sigma builds on.

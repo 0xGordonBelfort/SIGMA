@@ -63,6 +63,10 @@
     {
       "path": "/api/launchpad/evm/cron/sync",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/grind/cron/pull",
+      "schedule": "0 3 * * *"
     }
   ]
 }
