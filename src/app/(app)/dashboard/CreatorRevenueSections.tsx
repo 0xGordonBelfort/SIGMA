@@ -365,19 +365,10 @@ function Referrals({ rev }: { rev: CreatorRevenueVM }) {
 function Subscribers({ rev }: { rev: CreatorRevenueVM }) {
   const s = rev.subscribers;
   return (
-    /* ⚠️ xl:col-start-1 IS LOAD-BEARING — IT KEEPS PAYOUTS ON THIS CARD'S EYE
-       LINE. The band had four cards in two clean rows (Earnings|Referrals,
-       Subscribers|Payouts). Manage whitelist made five, and five do not fit a
-       2x2: under normal flow it took column 2 of row 2 and pushed Payouts onto
-       a row of its own, which is the broken eye line the founder reported.
-
-       Forcing this card to start a new row puts the whitelist block alone on
-       row 2 — directly below the earnings chart, which is where it has to be —
-       and restores Subscribers|Payouts as a pair on row 3. The empty cell
-       beside the block is the deliberate cost of having both.
-
-       Approved by the founder 2026-10-13 as the one edit outside that block. */
-    <section className="xl:col-start-1">
+    /* `xl:col-start-1` lived here while the band was a grid, to force this
+       card onto a fresh row. The band is two independent columns now, so
+       column position is structural and the class would be inert. */
+    <section>
       <Header
         icon={<Users size={18} />}
         title="Subscribers"
@@ -931,24 +922,45 @@ export function CreatorRevenueSections({
   const rev = getCreatorRevenueDemo();
   if (!rev) return null;
   return (
-    // Two-up instead of four full-width bands you scroll past — the single
-    // biggest answer to "everything is stretched out across the wide screen".
-    <div className="mx-auto mt-6 grid max-w-[1280px] gap-3 pt-5 xl:grid-cols-2">
-      <EarningsOverTime rev={rev} />
-      <Referrals rev={rev} />
-      {/* ⚠️ ONE CELL WIDE, AND THIRD — THAT PAIR OF FACTS IS THE PLACEMENT.
-          Third in source order puts it at row 2 column 1 under normal grid
-          flow, which is directly below the earnings chart; one cell wide
-          makes it exactly the chart's width.
+    /* Two-up instead of four full-width bands you scroll past — the single
+       biggest answer to "everything is stretched out across the wide screen".
 
-          Two earlier attempts and why they were wrong: mounted SECOND it took
-          the cell to the RIGHT of the chart and re-paired everything behind
-          it. Spanning BOTH columns put it below the chart but broke the
-          band's two-up rhythm, so the cue cards under it lost their eye line.
-          Neither the span nor the position can change alone. */}
-      <ManageWhitelist launches={launches} />
-      <Subscribers rev={rev} />
-      <Payouts rev={rev} />
+       ⚠️ TWO INDEPENDENT COLUMNS, NOT A GRID, AND THE REASON IS MEASURED.
+       This was `xl:grid-cols-2`, and a grid ROW is as tall as its tallest
+       item: Referral performance is 1160px against the earnings chart's 423,
+       so row 1 was 1160 tall, the chart stretched to fill it, and anything in
+       row 2 could not begin until that whole row ended. That left ~737px of
+       dead space under the chart — the gap the founder reported, and one no
+       change inside the whitelist block could reach, because CSS grid has no
+       masonry.
+
+       Each column now stacks on its own, so a short card is followed
+       immediately by the next one. `items-start` keeps each column at its
+       natural height rather than stretching both to the taller.
+
+       ⚠️ KNOWN AND ACCEPTED: below xl the single-column reading order becomes
+       Earnings → Manage whitelist → Subscribers → Referrals → Payouts, where
+       it used to interleave the two columns. That is inherent to splitting the
+       flow, and the founder accepted the equivalent trade (Payouts moving up)
+       when approving this.
+
+       ⚠️ NOT PURSUED, DELIBERATELY: the Subscribers cue cards still do not sit
+       on the referral cards' eye line — those sit at the BOTTOM of a 1160px
+       section and these near the TOP of their own. Aligning them would mean
+       forcing both columns to equal heights, which is a bigger edit than this
+       pass warrants. Parked by the founder 2026-10-13. */
+    <div className="mx-auto mt-6 flex max-w-[1280px] flex-col gap-3 pt-5 xl:flex-row xl:items-start">
+      <div className="flex min-w-0 flex-1 flex-col gap-3">
+        <EarningsOverTime rev={rev} />
+        {/* Directly below the chart, at the chart's width — which is what the
+            column flow now guarantees without any placement class. */}
+        <ManageWhitelist launches={launches} />
+        <Subscribers rev={rev} />
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-3">
+        <Referrals rev={rev} />
+        <Payouts rev={rev} />
+      </div>
     </div>
   );
 }
