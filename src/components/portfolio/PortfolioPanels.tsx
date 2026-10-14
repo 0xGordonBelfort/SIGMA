@@ -36,7 +36,6 @@ import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/fo
 import type {
   PortfolioData,
   TokenHoldingVM,
-  TokenPhase,
   LpPositionVM,
   ActivityVM,
   ActivityKind,
@@ -66,26 +65,6 @@ function TokenAvatar({
   return <TokenArt ticker={ticker} logoUrl={logoUrl} size={size} />;
 }
 
-const PHASE_META: Record<TokenPhase, { label: string; rgb: string }> = {
-  presale: { label: "presale", rgb: "167,139,250" },
-  live: { label: "live", rgb: "251,191,36" },
-  graduated: { label: "graduated", rgb: "74,222,128" },
-};
-
-function PhaseBadge({ phase }: { phase: TokenPhase }) {
-  const m = PHASE_META[phase];
-  return (
-    <span
-      className="rounded-md px-1.5 py-px text-[10px] font-bold"
-      style={{
-        color: `rgb(${m.rgb})`,
-        border: `1px solid rgba(${m.rgb},0.3)`,
-      }}
-    >
-      {m.label}
-    </span>
-  );
-}
 
 /** "Demo" chip for sections backed by the fallback rather than real positions. */
 function DemoChip() {
@@ -153,9 +132,27 @@ export function TokenRow({
         size={60}
       />
       <div className="min-w-0 flex-1">
+        {/* ⚠️ NO "LIVE" PILL HERE, AND DO NOT PUT THE PHASE ONE BACK.
+            This rendered <PhaseBadge phase={holding.phase} />, and
+            TokenPhase is "presale" | "live" | "graduated" — the TOKEN'S
+            LAUNCH PHASE. So a token that was merely trading showed a `live`
+            chip beside its ticker, which reads as "this creator is live
+            streaming". Two unrelated meanings on one word, and the holdings
+            list is the worst place for it: the whole row is about a position,
+            not a broadcast.
+
+            WHEN A REAL LIVE PILL BELONGS HERE it is `LiveBadge`
+            (components/ui/LiveBadge.tsx) — Sigma's one LIVE indicator, used
+            by the live strip, stream cards and stream rooms. Not a bespoke
+            span: that is how this drifted in the first place.
+
+            ⚠️ IT CANNOT BE WIRED YET. TokenHoldingVM carries no streaming
+            field at all — mint, ticker, name, logoUrl, colorRgb,
+            balanceLabel, phase, prices and P&L, and nothing about whether the
+            creator is broadcasting. Showing LiveBadge would need that fact on
+            the view model first; until then the honest row shows no pill. */}
         <div className="flex items-center gap-1.5 text-[13px] font-bold text-white">
           <span className="truncate">${holding.ticker}</span>
-          <PhaseBadge phase={holding.phase} />
         </div>
         <div className="truncate text-[12px] tabular-nums text-ink-400">{holding.balanceLabel}</div>
       </div>
