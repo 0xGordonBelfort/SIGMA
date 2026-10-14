@@ -188,7 +188,7 @@ export function ReferralsScreen({
             <button
               type="button"
               onClick={copy}
-              className="h-10 px-4 rounded-full bg-green-500 hover:bg-green-400 text-black text-sm font-extrabold inline-flex items-center gap-1.5 transition"
+              className="h-10 px-4 rounded-xl bg-green-500 hover:bg-green-400 text-black text-sm font-extrabold inline-flex items-center gap-1.5 transition"
             >
               {copied ? <Check size={14} /> : <Copy size={14} />}
               {copied ? "Copied" : "Copy"}
