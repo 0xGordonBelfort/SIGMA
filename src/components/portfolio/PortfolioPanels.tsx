@@ -265,7 +265,9 @@ function PnlCell({
   valueClass?: string;
 }) {
   return (
-    <div className="bg-ink-800 p-4">
+    /* Literal hex for CARD's stated reason — ink-800 renders #242429 on the
+       preview routes, a cool zinc beside the warm bubbles. */
+    <div className="bg-[#151815] p-4">
       <div className="text-[11px] text-ink-500">{label}</div>
       <div
         className={cn(
@@ -684,7 +686,9 @@ export function TokensPanel({ data }: { data: PortfolioData }) {
 
 function GreenDiamondCard({ greenDiamonds }: { greenDiamonds: number }) {
   return (
-    <div className="flex flex-col rounded-2xl border border-green-400/25 bg-ink-800 p-4">
+    /* Same fill as the net-worth and rewards bubbles; the green hairline is
+       what marks this one out, not a lighter plate. */
+    <div className="flex flex-col rounded-2xl border border-green-400/25 bg-[#151815] p-4">
       <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">
         Green Diamonds
       </div>

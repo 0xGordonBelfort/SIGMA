@@ -63,7 +63,16 @@ export function DashboardModeSwitch({
       // itself. Measured on /dashboard-preview at a 684px viewport: a 960px
       // strip, 300px of horizontal page overflow. Constrain the width and the
       // overflow rule finally has something to overflow.
-      className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-850 p-1"
+      // ⚠️ LITERAL HEX, NOT ink-* — THE SAME REASON PortfolioPanels' CARD
+      // gives: TwoToneTheme repaints the ink scale on (app) routes, but the
+      // -preview routes do NOT mount it, so `bg-ink-850` renders #18181b and
+      // `bg-ink-700` renders #34343c on exactly the pages this design is
+      // reviewed on — cool zinc beside the warm charcoal bubbles. #151815 is
+      // the net-worth and rewards bubbles' own fill, matched exactly rather
+      // than approximated (founder 2026-10-13); #1e221e is the raised tone
+      // TwoToneTheme itself produces for ink-700, so the active pill still
+      // reads as lifted.
+      className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-[#232723] bg-[#151815] p-1"
     >
       {MODES.map((m) => {
         const active = m.key === value;
@@ -81,8 +90,8 @@ export function DashboardModeSwitch({
             className={cn(
               "inline-flex h-9 shrink-0 items-center gap-2 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
               active
-                ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
-                : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+                ? "bg-[#1e221e] text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
+                : "text-ink-400 hover:bg-[#1e221e] hover:text-white"
             )}
           >
             <Icon size={15} />
@@ -91,7 +100,7 @@ export function DashboardModeSwitch({
               <span
                 className={cn(
                   "rounded-full px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums",
-                  active ? "bg-green-400/15 text-green-300" : "bg-ink-800 text-ink-400"
+                  active ? "bg-green-400/15 text-green-300" : "bg-[#1e221e] text-ink-400"
                 )}
               >
                 {badge}
