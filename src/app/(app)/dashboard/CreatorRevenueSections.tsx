@@ -365,7 +365,19 @@ function Referrals({ rev }: { rev: CreatorRevenueVM }) {
 function Subscribers({ rev }: { rev: CreatorRevenueVM }) {
   const s = rev.subscribers;
   return (
-    <section>
+    /* ⚠️ xl:col-start-1 IS LOAD-BEARING — IT KEEPS PAYOUTS ON THIS CARD'S EYE
+       LINE. The band had four cards in two clean rows (Earnings|Referrals,
+       Subscribers|Payouts). Manage whitelist made five, and five do not fit a
+       2x2: under normal flow it took column 2 of row 2 and pushed Payouts onto
+       a row of its own, which is the broken eye line the founder reported.
+
+       Forcing this card to start a new row puts the whitelist block alone on
+       row 2 — directly below the earnings chart, which is where it has to be —
+       and restores Subscribers|Payouts as a pair on row 3. The empty cell
+       beside the block is the deliberate cost of having both.
+
+       Approved by the founder 2026-10-13 as the one edit outside that block. */
+    <section className="xl:col-start-1">
       <Header
         icon={<Users size={18} />}
         title="Subscribers"
