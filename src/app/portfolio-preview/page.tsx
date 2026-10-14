@@ -48,9 +48,68 @@ export default function PortfolioPreviewPage() {
             referralUrl="https://sigma.fun/signup?ref=PREVIEW"
             programAccess
             badgeMonthlyUsd={37.8}
-            badgeRows={[]}
+            badgeRows={[
+              {
+                key: "demo-matrix",
+                username: "kirawave",
+                displayName: "Kira",
+                avatarUrl: null,
+                tier: "MATRIX",
+                status: "ACTIVE",
+                monthlyUsd: 7.02,
+              },
+              {
+                key: "demo-gold",
+                username: "leofounder",
+                displayName: "Leo",
+                avatarUrl: null,
+                tier: "GOLD",
+                status: "ACTIVE",
+                orgName: "Leo Labs",
+                seats: 6,
+                monthlyUsd: 30.6,
+              },
+            ]}
             pendingCents={10278}
             paidCents={71076}
+            /* ⚠️ PREVIEW ONLY, AND DELIBERATELY NOT ON /portfolio.
+               The Token Trading (DEX) card read "Couldn't load — refresh to
+               retry" here because its data comes from
+               /api/wallet/referrals-summary, which needs a session this
+               sessionless route does not have. That is the card working
+               correctly, not a bug.
+
+               `demoToken` makes it render so the design can be reviewed. It
+               is passed HERE and nowhere else: the real Rewards tab on
+               /portfolio shows a creator their own earnings, and seeding
+               fabricated referral money into that surface is not a design
+               decision, it is a false statement about what they are owed. */
+            demoToken={{
+              totals: {
+                referredCount: 12,
+                launchVolumeSol: 412.8,
+                dexVolumeSol: 1864.2,
+                dexEarningsSol: 1.864,
+              },
+              referred: [
+                {
+                  username: "kirawave",
+                  displayName: "Kira",
+                  avatarUrl: null,
+                  joinedAt: "2026-06-02T00:00:00.000Z",
+                  launchVolumeSol: 180.4,
+                  dexVolumeSol: 902.1,
+                },
+                {
+                  username: "tobimakes",
+                  displayName: "Tobi",
+                  avatarUrl: null,
+                  joinedAt: "2026-07-14T00:00:00.000Z",
+                  launchVolumeSol: 142.0,
+                  dexVolumeSol: 661.9,
+                },
+              ],
+            }}
           />
         }
         data={data}

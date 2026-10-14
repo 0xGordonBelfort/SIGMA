@@ -71,7 +71,12 @@ export function DashboardTabs({
       // itself. Measured on /dashboard-preview at a 684px viewport: a 960px
       // strip, 300px of horizontal page overflow. Constrain the width and the
       // overflow rule finally has something to overflow.
-      className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-850 p-1"
+      // ⚠️ LITERAL HEX, NOT ink-*. TwoToneTheme repaints the ink scale on
+      // (app) routes but the -preview routes do not mount it, so these render
+      // cool zinc on exactly the pages the design is reviewed on. #151815 is
+      // the net-worth / rewards bubble fill, matched not approximated;
+      // #1e221e is the raised tone TwoToneTheme produces for ink-700.
+      className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-[#232723] bg-[#151815] p-1"
     >
       {TABS.map((t) => {
         const active = t.key === value;
@@ -85,8 +90,8 @@ export function DashboardTabs({
             className={cn(
               "inline-flex h-9 shrink-0 items-center gap-2 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
               active
-                ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
-                : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+                ? "bg-[#1e221e] text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
+                : "text-ink-400 hover:bg-[#1e221e] hover:text-white"
             )}
           >
             {t.dot ? (

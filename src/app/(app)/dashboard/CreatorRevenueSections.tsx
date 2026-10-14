@@ -124,7 +124,9 @@ function Stat({
   valueClass?: string;
 }) {
   return (
-    <div className="rounded-2xl bg-ink-900/60 p-3.5">
+    /* Literal hex, same reason as CARD above: ink-900/60 renders a cool
+       translucent grey on the preview routes. */
+    <div className="rounded-2xl bg-[#151815] p-3.5">
       <div className="truncate text-[11px] text-ink-500">{label}</div>
       <div
         className={cn(
