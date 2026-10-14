@@ -624,7 +624,28 @@ function ManageWhitelist({ launches }: { launches: ManagedLaunch[] }) {
           )
         }
       />
-      <div className={cn(CARD, "p-5")}>
+      {/* ⚠️ THE MIN-HEIGHT IS AN ALIGNMENT, AND IT IS MEASURED, NOT GUESSED.
+          The founder wants the Subscribers cue cards (Active subscribers /
+          Gross MRR / Net MRR / Annualised) to share a baseline with the
+          referral cards opposite them (Referred volume / Under the $15M cap /
+          Volume earnings). Measured on /portfolio-preview in Creator mode at
+          1680px: the subs cards sat at y=1894 and the referral cards at
+          y=2136 — 242px apart. This block absorbs that 242 so the row below it
+          starts lower, which is the founder's "the block extends downward to
+          fill the space that opens up".
+
+          xl: only. Below the two-column breakpoint there is nothing opposite
+          to align with, and the extra height would be dead space.
+
+          ⚠️ IT IS CONTENT-DEPENDENT AND WILL DRIFT. The referral cards sit at
+          the BOTTOM of the Referral performance section, so their y is a
+          function of how many referred users that list renders — ten on the
+          demo fixture. A different count moves them and this number stops
+          being right. There is no CSS that aligns two independently-flowing
+          columns' inner rows, so a measured constant is the only way to do
+          this at all; it is recorded as a constant with its inputs rather
+          than passed off as structural. */}
+      <div className={cn(CARD, "p-5 xl:min-h-[449px]")}>
         {/* Scope toggle — hidden while a list is open, because the list
             belongs to one launch and switching scope under it would be a
             silent context change. */}
