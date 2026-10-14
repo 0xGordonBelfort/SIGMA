@@ -41,6 +41,7 @@ import { ForYouPreviewClient } from "./ForYouPreviewClient";
 import { MarketplacePreviewClient } from "./MarketplacePreviewClient";
 import { CollectionPreviewClient } from "./CollectionPreviewClient";
 import { NftDetailPreviewClient } from "./NftDetailPreviewClient";
+import { CreateConsole } from "@/components/create/CreateConsole";
 
 const VIEWS = [
   { key: "communities", label: "Communities" },
@@ -50,6 +51,10 @@ const VIEWS = [
   { key: "marketplace", label: "Marketplace" },
   { key: "collection", label: "Collection" },
   { key: "nft", label: "NFT" },
+  // The merged creation console — Coins / Pre-sale / NFTs / Hybrid "404".
+  // It also stands alone at /create-console-preview; this entry is so it is
+  // reachable from the one switcher rather than only by typing the URL.
+  { key: "create", label: "Create" },
 ] as const;
 
 export type PreviewView = (typeof VIEWS)[number]["key"];
@@ -750,6 +755,15 @@ export function PreviewShell({
         <CollectionPreviewClient key="collection" />
       ) : view === "nft" ? (
         <NftDetailPreviewClient key="nft" />
+      ) : view === "create" ? (
+        /* NO SHELL AROUND IT. Every other view here mounts AppShell because
+           it is reviewing a page inside the app chrome; the console is a
+           middle-column surface and brings its own column, so wrapping it
+           would nest two. `embedded` suppresses only its page ground — the
+           switcher paints this one. */
+        <div key="create" className="min-h-dvh bg-[#0e100e] px-4 py-6">
+          <CreateConsole embedded />
+        </div>
       ) : (
         <CommunitiesPreview key="communities" communities={communities} />
       )}
