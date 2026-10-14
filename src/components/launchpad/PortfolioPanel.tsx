@@ -48,7 +48,6 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
-  Gift,
   Repeat,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -454,22 +453,16 @@ export function PortfolioPanel({
           that used to sit above it is spacing-neutral — no wrapper, no
           class adjustment. Do not "tidy" that margin. */}
 
-      {/* Referrals CTA — pinned at the bottom of the dropdown; NAVIGATES
-          to the dedicated /referrals screen (recurring badge earnings,
-          token referrals, claim). The in-panel tab survives behind the
-          small "quick view" link below as a compact summary. Matches
-          the left-nav "+ Create" button's proportions + brand treatment
-          (full width, h-11, rounded-xl, solid green, black extrabold
-          label, green glow + hover lift). */}
-      <Link
-        href="/referrals"
-        aria-label="Referrals"
-        onClick={onNavigate}
-        className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black font-extrabold text-[15px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px shadow-[0_10px_28px_-12px_rgba(74,222,128,0.7)]"
-      >
-        <Gift size={18} strokeWidth={2.75} />
-        <span>Referrals</span>
-      </Link>
+      {/* ⚠️ THE REFERRALS CTA IS GONE (founder 2026-10-13). Referrals moved
+          into the dashboard as its own REWARDS TAB — /portfolio, third tab
+          beside Holdings and Creator — so a button here would be a second
+          door to a screen that now has a home in the nav.
+
+          NOTHING ELSE IN THIS PANEL CHANGED, and that was the instruction:
+          the wallet balance, deposit, withdraw, buy crypto, history and the
+          referral address with its clipboard all stay exactly as they were.
+          The referral ADDRESS is not the referrals BUTTON — do not take it
+          with this. */}
 
       {/* Account actions — only rendered when the caller supplies them
           (the left-nav footer wallet dropdown). Divided off from the

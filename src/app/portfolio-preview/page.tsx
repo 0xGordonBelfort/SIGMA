@@ -23,6 +23,7 @@ import { notFound } from "next/navigation";
 import { getPortfolioDemo } from "@/lib/portfolio/demo";
 import { getDashboardDemo } from "@/lib/dashboard/demo";
 import { PortfolioView } from "@/components/portfolio/PortfolioView";
+import { ReferralsScreen } from "@/components/referrals/ReferralsScreen";
 import { CreatorRevenueSections } from "@/app/(app)/dashboard/CreatorRevenueSections";
 
 export const dynamic = "force-dynamic";
@@ -37,7 +38,21 @@ export default function PortfolioPreviewPage() {
   const data = { ...getPortfolioDemo(), greenDiamonds: 12_480 };
   return (
     <div className="min-h-screen bg-[#0e100e] px-6 py-8 font-sans text-white antialiased">
+      {/* The Rewards tab needs a server-rendered slot on the real page; here
+          it gets shape-only props so the tab can be reviewed sessionless.
+          The token half still fetches /api/wallet/referrals-summary, exactly
+          as it does in production. */}
       <PortfolioView
+        rewards={
+          <ReferralsScreen
+            referralUrl="https://sigma.fun/signup?ref=PREVIEW"
+            programAccess
+            badgeMonthlyUsd={37.8}
+            badgeRows={[]}
+            pendingCents={10278}
+            paidCents={71076}
+          />
+        }
         data={data}
         creator={getDashboardDemo()}
         creatorRevenue={<CreatorRevenueSections />}

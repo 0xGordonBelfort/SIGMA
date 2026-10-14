@@ -29,6 +29,8 @@ import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
 import { getPortfolioDemo } from "@/lib/portfolio/demo";
 import { loadCreatorHub } from "@/lib/dashboard/loadCreatorHub";
+import { loadReferralsScreen } from "@/lib/referrals/loadReferralsScreen";
+import { ReferralsScreen } from "@/components/referrals/ReferralsScreen";
 import { PortfolioView } from "@/components/portfolio/PortfolioView";
 import { FounderToolsSection } from "@/app/(app)/dashboard/FounderToolsSection";
 import { CreatorRevenueSections } from "@/app/(app)/dashboard/CreatorRevenueSections";
@@ -59,6 +61,9 @@ export default async function PortfolioPage() {
   // rows. If it ever shows up in traces, the fix is to defer it behind the
   // Creator mode rather than to drop it.
   const creator = await loadCreatorHub(user.id);
+  // The Rewards tab's body. Same loader /referrals uses, so the two surfaces
+  // cannot disagree about what has been earned.
+  const referrals = await loadReferralsScreen(user);
 
   // ⚠️ FOUNDER TOOLS CROSS THE BOUNDARY AS A SLOT, NOT A BOOLEAN. PortfolioView
   // is a CLIENT component. Passing `founder={true/false}` and branching inside
@@ -75,6 +80,7 @@ export default async function PortfolioPage() {
       creator={creator}
       // DEMO_MODE-only by construction: getCreatorRevenueDemo() returns null
       // with the flag off and the component renders nothing.
+      rewards={<ReferralsScreen {...referrals} />}
       creatorRevenue={
         /* The whitelist block needs the creator's own launches, and this
            surface already has them in `creator`. Without this it renders its

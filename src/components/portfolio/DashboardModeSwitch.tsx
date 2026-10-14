@@ -29,16 +29,19 @@
 // and no `aria-controls` anywhere in this repo to tie them together. The house
 // precedent is LaunchpadPageLayout, which keeps ONE tablist whose children swap
 // behind a mode and hangs the mode's own controls OUTSIDE it as siblings. This
-// follows that: a labelled group of two toggle buttons, each carrying
+// follows that: a labelled group of toggle buttons, each carrying
 // `aria-pressed`, and exactly one tablist on the page at any time.
-import { LayoutDashboard, Wallet } from "lucide-react";
+import { Gift, LayoutDashboard, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export type DashboardMode = "holdings" | "creator";
+export type DashboardMode = "holdings" | "creator" | "rewards";
 
 const MODES: { key: DashboardMode; label: string; icon: typeof Wallet }[] = [
   { key: "holdings", label: "Holdings", icon: Wallet },
   { key: "creator", label: "Creator", icon: LayoutDashboard },
+  // The referrals screen, moved in as a tab (founder 2026-10-13): pending
+  // rewards and the breakdown by badge, subscription, token, trading and DEX.
+  { key: "rewards", label: "Rewards", icon: Gift },
 ];
 
 export function DashboardModeSwitch({

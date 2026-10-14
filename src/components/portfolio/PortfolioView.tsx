@@ -70,6 +70,7 @@ export function PortfolioView({
   data,
   creator,
   creatorRevenue,
+  rewards,
   founderTools,
 }: {
   data: PortfolioData;
@@ -85,6 +86,10 @@ export function PortfolioView({
   /** Server-rendered <CreatorRevenueSections />. DEMO_MODE-only by
    *  construction — renders nothing with the flag off. */
   creatorRevenue?: React.ReactNode;
+  /** The Rewards tab's body — the referrals screen, rendered server-side by
+   *  the host so its badge attribution runs where the Prisma lives. Same slot
+   *  pattern as `creatorRevenue`. */
+  rewards?: React.ReactNode;
   /** Server-rendered <FounderToolsSection />, or null for a non-founder.
    *
    *  ⚠️ A SLOT, NOT A BOOLEAN, AND THAT IS THE POINT. This component is
@@ -705,6 +710,19 @@ export function PortfolioView({
       {tab === "liquidity" && <LiquidityPanel data={viewData} />}
       {tab === "activity" && <ActivityPanel data={viewData} />}
         </>
+      ) : mode === "rewards" ? (
+        /* ── REWARDS ── the referrals screen, moved in whole (founder
+           2026-10-13): pending rewards plus the breakdown by badge,
+           subscription, token, trading and DEX.
+
+           A SLOT, like creatorRevenue, and for the same reason: its badge
+           attribution is Prisma that has to run on the server, so the host
+           page renders it and hands it down. `contents` keeps this wrapper
+           out of layout — it is a boundary, not a box.
+
+           Duplication with the wallet bubble's own referral figures is
+           accepted so the tab stands alone (founder's call). */
+        <div className="contents">{rewards}</div>
       ) : (
         <>
           {/* ── CREATOR ── the hub that used to be the whole of /dashboard.
