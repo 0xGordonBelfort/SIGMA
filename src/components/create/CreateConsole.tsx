@@ -1277,7 +1277,21 @@ function NftFields({
  *  of them at once — which would make every leaderboard the same leaderboard.
  *
  *  The pull runs every 24 hours. Twelve is available if fresher data is ever
- *  wanted; 24 is the default and one call a day is the budget. */
+ *  wanted; 24 is the default and one call a day is the budget.
+ *
+ *  ⚠️ BEFORE YOU PUT NUMBERS ON THIS ORDERING, READ §2 OF
+ *  X_AUTHORIZATION_SPEC.md. Applied as raw per-unit weights the ordering
+ *  INVERTS ITSELF: impressions outrun replies by two to three orders of
+ *  magnitude, so any weights honouring "views above likes" make the score
+ *  ~99% views and reduce comments — the signal this ordering exists to
+ *  privilege — to a rounding error. The spec's fix is to log-compress the
+ *  volume tiers. The ordering here is still correct and still PER UNIT; it
+ *  is the magnitudes that need handling.
+ *
+ *  The full pipeline behind this card — X OAuth as a LINK not a sign-in,
+ *  per-hashtag polling, the retroactive backfill, the read budget — is
+ *  specced end to end in X_AUTHORIZATION_SPEC.md (2026-10-14). Still
+ *  unbuilt; the spec carries six open decisions, three of which gate it. */
 const SCORE_TIERS: { label: string; note: string }[] = [
   { label: "The post", note: "most points" },
   { label: "Comments", note: "the strongest signal of real engagement" },

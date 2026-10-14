@@ -517,6 +517,12 @@ function Payouts({ rev }: { rev: CreatorRevenueVM }) {
  *  authorisation button on the profile page. Edits live for the session so the
  *  shape can be reviewed and nothing is claimed to be saved.
  *
+ *  The pipeline that would back it is specced in X_AUTHORIZATION_SPEC.md
+ *  (2026-10-14): `GrindScore` ordered by score desc, filling whatever spots
+ *  `total − curated.length` leaves. X OAuth goes through SUPABASE
+ *  (`linkIdentity`, not `signInWithOAuth` — these users already have
+ *  accounts), never Privy.
+ *
  *  ⚠️ AND IT INHERITS THIS BAND'S DEMO GATE. CreatorRevenueSections returns
  *  null when getCreatorRevenueDemo() does, so with NEXT_PUBLIC_DEMO_MODE off
  *  this block does not render at all. That is right while it is a shape and
