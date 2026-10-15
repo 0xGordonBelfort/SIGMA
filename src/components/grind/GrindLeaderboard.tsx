@@ -105,13 +105,15 @@ export function GrindLeaderboard({
                     </span>
                   ) : null}
                 </div>
+                {/* ⚠️ NO ÷N HERE, DELIBERATELY (founder 2026-10-15). The
+                    even split is real and still applied in scoring — but this
+                    board is scoped to ONE token's grind, so annotating a
+                    handle with the divisor reads as a penalty levelled at
+                    that person rather than as context about a post they made
+                    elsewhere. The mechanic belongs in the fine print on the
+                    community cue card, not stamped on a row. */}
                 <div className="truncate text-[11px] text-[#6f776f]">
                   @{r.handle}
-                  {r.tagsPerPost > 1 ? (
-                    // Kept, though it is not strictly identity: without it a
-                    // split-tagger's rank looks simply wrong. One phrase.
-                    <span className="text-[#fbbf24]"> · ÷{r.tagsPerPost}</span>
-                  ) : null}
                 </div>
               </div>
 
