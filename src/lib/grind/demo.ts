@@ -24,6 +24,7 @@ import { mulberry32, seedFrom } from "@/lib/communities/demo";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import type { GrindBoardRow, GrindProjectVM } from "./types";
 import type { ArtMotif } from "@/lib/communities/demo";
+import type { CommunityCardVM } from "@/lib/communities/discovery";
 import { tokensFor, walletsRequiredFor } from "./marketing";
 import { aggregate, breakdown, type PostMetrics } from "./scoring";
 
@@ -273,20 +274,60 @@ const PROJECTS: {
   },
 ];
 
-export const PREVIEW_GRIND_PROJECTS: GrindProjectVM[] = PROJECTS.map((p) => ({
-  id: p.id,
-  name: p.name,
-  ticker: p.ticker,
-  hashtag: p.hashtag,
-  motif: p.motif,
-  hue: p.hue,
-  imageUrl: null,
-  allocationPct: p.pct,
-  tokens: tokensFor(p.pct),
-  walletsRequired: walletsRequiredFor(p.pct),
-  walletsQualified: p.qualified,
-  windowHours: p.windowHours,
-  hoursLeft: p.hoursLeft,
-  grinders: p.qualified + 40 + p.pct * 7,
-  board: buildBoard(p.id, p.boardSize),
-}));
+/* Each project renders as a REAL CommunityCardVM — the same shape
+   /communities feeds CommunityGridCard — so the two grids are the same
+   component, not lookalikes (founder 2026-10-15).
+
+   ⚠️ marketCapUsd IS null ON PURPOSE. These tokens are not live, so there is
+   no market cap, and formatUsdCompact(null) renders the em dash this codebase
+   requires for an unknown figure — never a 0, never an invented number. If a
+   pre-launch token should instead show a presale-derived valuation, that is a
+   data decision and the VM already has the slot for it.
+
+   Creators come from PERSONAS, like every other demo cohort. */
+const CREATORS = ["shippingdaily", "kirawave", "leofounder", "junodelta"];
+
+export const PREVIEW_GRIND_PROJECTS: GrindProjectVM[] = PROJECTS.map((p, i) => {
+  const persona = PERSONAS.find((x) => x.username === CREATORS[i % CREATORS.length]);
+  const card: CommunityCardVM = {
+    mint: `prelaunch-${p.id}`,
+    name: p.name,
+    ticker: p.ticker,
+    imageUrl: null,
+    // Pre-launch: nobody holds it yet, so the community is the grind cohort.
+    memberCount: p.qualified + 40 + p.pct * 7,
+    holderCount: 0,
+    marketCapUsd: null,
+    change24hPct: 0,
+    ageDays: Math.max(0, Math.round((p.windowHours - p.hoursLeft) / 24)),
+    gated: false,
+    creator: {
+      handle: persona?.username ?? "sigma",
+      avatarUrl: persona?.avatarUrl ?? null,
+      isReal: false,
+    },
+    live: false,
+    badges: (persona?.badges ?? []) as UserBadge[],
+    hearts: 18 + p.pct * 3,
+    diamonds: 4 + p.pct,
+    motif: p.motif,
+    hue: p.hue,
+    rank: null,
+  };
+
+  return {
+    id: p.id,
+    name: p.name,
+    ticker: p.ticker,
+    hashtag: p.hashtag,
+    card,
+    allocationPct: p.pct,
+    tokens: tokensFor(p.pct),
+    walletsRequired: walletsRequiredFor(p.pct),
+    walletsQualified: p.qualified,
+    windowHours: p.windowHours,
+    hoursLeft: p.hoursLeft,
+    grinders: card.memberCount,
+    board: buildBoard(p.id, p.boardSize),
+  };
+});

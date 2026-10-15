@@ -9,7 +9,7 @@
 // unlikely. See X_AUTHORIZATION_SPEC.md §7.
 
 import type { UserBadge } from "@/components/org/BadgeIcon";
-import type { ArtMotif } from "@/lib/communities/demo";
+import type { CommunityCardVM } from "@/lib/communities/discovery";
 
 export type GrindBoardRow = {
   rank: number;
@@ -42,9 +42,12 @@ export type GrindProjectVM = {
   ticker: string;
   /** The grind hashtag — what holders tag on X. Not the ticker. */
   hashtag: string;
-  motif: ArtMotif;
-  hue: number;
-  imageUrl: string | null;
+  /** The IDENTICAL community token card this project renders as (founder
+   *  2026-10-15). Not a lookalike: PreLaunchTab hands this straight to
+   *  CommunityGridCard, so the Pre-launch grid and the Communities grid are
+   *  the same component with the same data shape. The only addition is the
+   *  green magnifier. */
+  card: CommunityCardVM;
   /** Whole percent, 1-20. */
   allocationPct: number;
   /** pct x 10,000,000 — EXTRA supply on top of the billion. */

@@ -38,7 +38,7 @@ import {
   loadLocalFrats,
 } from "@/lib/frats/store";
 import { CommunityArt } from "./CommunityArt";
-import { PreLaunchTab } from "@/components/grind/PreLaunchTab";
+import { PreLaunchTab, GrindPeek } from "@/components/grind/PreLaunchTab";
 import type { GrindProjectVM } from "@/lib/grind/types";
 import { CommunitySpark } from "./CommunitySpark";
 import { CommunityMenu } from "./CommunityMenu";
@@ -627,6 +627,45 @@ export function CommunitiesView({
           <PreLaunchTab
             projects={grindProjects ?? []}
             preview={!!grindProjects}
+            /* The card is THIS component's own CommunityGridCard, fed a real
+               CommunityCardVM — not a lookalike rebuilt inside the tab.
+               Selection rides the card's existing onNavigate seam, the same
+               one peekGatedChart uses to preventDefault() instead of
+               navigating, so nothing about the card changes. */
+            renderCard={(proj, isSelected, onSelect) => (
+              <div
+                key={proj.id}
+                /* ⚠️ relative + hover/focus z-lift, and it is LOAD-BEARING.
+                   CommunityGridCard carries `will-change-transform`, which
+                   creates a STACKING CONTEXT on every card — so GrindPeek's
+                   bubble, however high its own z-index, is trapped inside its
+                   own card's context and every card later in DOM order paints
+                   over it. Confirmed in the browser: elementFromPoint at the
+                   bubble's footer returned the NEXT card's <canvas>. Raising
+                   the wrapper lifts the whole card above its later siblings.
+                   focus-within covers keyboard and tap, which have no hover. */
+                className={cn(
+                  "relative z-0 rounded-2xl transition-shadow hover:z-30 focus-within:z-30",
+                  isSelected &&
+                    "ring-2 ring-green-400/70 ring-offset-4 ring-offset-ink-950"
+                )}
+              >
+                <CommunityGridCard
+                  c={proj.card}
+                  onNavigate={(_c, e) => {
+                    e.preventDefault();
+                    onSelect();
+                  }}
+                  hearts={heartsOf(proj.card.mint, proj.card.hearts)}
+                  diamonds={diamondsOf(proj.card.mint, proj.card.diamonds)}
+                  hearted={isHearted(proj.card.mint)}
+                  onHeart={onHeart}
+                  onToast={showToast}
+                  onDemoProfile={onDemoProfile}
+                  peek={<GrindPeek p={proj} />}
+                />
+              </div>
+            )}
           />
         ) : (
           <>
@@ -912,7 +951,14 @@ function CommunityGridCard({
   onToast,
   onDemoProfile,
   onNavigate,
+  peek,
 }: {
+  /** The ONE optional addition, for the Pre-launch tab (founder
+   *  2026-10-15): a small affordance seated in the title row beside the ⋮.
+   *  Absent everywhere else, so the Communities grid is untouched — and
+   *  because it is a slot rather than a fork, the Pre-launch grid cannot
+   *  drift away from this card the way a copy would. */
+  peek?: ReactNode;
   c: CommunityCardVM;
   /** Intercepts community-bound clicks — the gated "peek chart in dock"
    *  path preventDefault()s instead of navigating (founder 2026-08-18). */
@@ -987,6 +1033,7 @@ function CommunityGridCard({
         >
           {c.name}
         </Link>
+        {peek}
         <CommunityMenu community={c} onToast={onToast} />
       </div>
 
