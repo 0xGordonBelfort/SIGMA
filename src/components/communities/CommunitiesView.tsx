@@ -632,7 +632,7 @@ export function CommunitiesView({
                Selection rides the card's existing onNavigate seam, the same
                one peekGatedChart uses to preventDefault() instead of
                navigating, so nothing about the card changes. */
-            renderCard={(proj, isSelected, onSelect) => (
+            renderCard={(proj, _isSelected, onSelect) => (
               <div
                 key={proj.id}
                 /* ⚠️ relative + hover/focus z-lift, and it is LOAD-BEARING.
@@ -644,11 +644,15 @@ export function CommunitiesView({
                    bubble's footer returned the NEXT card's <canvas>. Raising
                    the wrapper lifts the whole card above its later siblings.
                    focus-within covers keyboard and tap, which have no hover. */
-                className={cn(
-                  "relative z-0 rounded-2xl transition-shadow hover:z-30 focus-within:z-30",
-                  isSelected &&
-                    "ring-2 ring-green-400/70 ring-offset-4 ring-offset-ink-950"
-                )}
+                /* NO GREEN BORDER (founder 2026-10-15) — the magnifier
+                   alone signals the card. The z-lift stays and is
+                   load-bearing: CommunityGridCard carries
+                   `will-change-transform`, which makes every card its own
+                   stacking context, so without raising the wrapper the peek
+                   bubble is painted over by every card later in DOM order.
+                   Confirmed in the browser: elementFromPoint at the bubble's
+                   footer returned the NEXT card's <canvas>. */
+                className="relative z-0 rounded-2xl hover:z-30 focus-within:z-30"
               >
                 <CommunityGridCard
                   c={proj.card}
@@ -662,16 +666,9 @@ export function CommunitiesView({
                   onHeart={onHeart}
                   onToast={showToast}
                   onDemoProfile={onDemoProfile}
+                  peek={<GrindPeek p={proj} />}
+                  hideMarket
                 />
-                {/* THE SINGLE DIFFERENCE, AND IT IS AN OVERLAY (founder
-                    2026-10-15). It is a SIBLING of the card, absolutely
-                    placed over the art's top-right — the same seat the gate
-                    lock takes on a gated community, free here because a
-                    pre-launch token is never gated or live. CommunityGridCard
-                    itself is untouched: no extra prop, no slot, no fork, so
-                    the Communities grid renders byte-identical markup and the
-                    two grids cannot drift apart. */}
-                <GrindPeek p={proj} />
               </div>
             )}
           />
@@ -959,7 +956,17 @@ function CommunityGridCard({
   onToast,
   onDemoProfile,
   onNavigate,
+  peek,
+  hideMarket = false,
 }: {
+  /** Affordance seated in the title row IMMEDIATELY LEFT OF THE ⋮ (founder
+   *  2026-10-15). Pre-launch only; absent everywhere else. */
+  peek?: ReactNode;
+  /** Drop the MC / 24h-change row. A pre-launch token has no market, so the
+   *  row can only ever show "— MC" and a green "+0.0%" — a figure that reads
+   *  as a real flat day rather than as absence. Omitting it is more honest
+   *  than em-dashing it (founder 2026-10-15). */
+  hideMarket?: boolean;
   c: CommunityCardVM;
   /** Intercepts community-bound clicks — the gated "peek chart in dock"
    *  path preventDefault()s instead of navigating (founder 2026-08-18). */
@@ -1034,6 +1041,7 @@ function CommunityGridCard({
         >
           {c.name}
         </Link>
+        {peek}
         <CommunityMenu community={c} onToast={onToast} />
       </div>
 
@@ -1044,7 +1052,9 @@ function CommunityGridCard({
       </div>
 
       {/* MC line — 17px/800 + small label; the 24h Δ sits right-aligned on
-          this same eyeline (the cue card seats its bond LCD here). */}
+          this same eyeline (the cue card seats its bond LCD here).
+          Omitted entirely when the token has no market — see hideMarket. */}
+      {hideMarket ? null : (
       <div className="mt-[7px] flex items-center justify-between gap-2 px-0.5">
         <div className="min-w-0 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
           {formatUsdCompact(c.marketCapUsd)}
@@ -1062,6 +1072,7 @@ function CommunityGridCard({
           {c.change24hPct.toFixed(1)}%
         </span>
       </div>
+      )}
 
       {/* creator row — the REAL cue CreatorRow (badges ride the creator,
           BadgeRow size 12); member count sits FAR RIGHT in the cue card's

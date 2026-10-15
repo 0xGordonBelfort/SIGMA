@@ -294,7 +294,11 @@ export const PREVIEW_GRIND_PROJECTS: GrindProjectVM[] = PROJECTS.map((p, i) => {
     name: p.name,
     ticker: p.ticker,
     imageUrl: null,
-    // Pre-launch: nobody holds it yet, so the community is the grind cohort.
+    /* ⚠️ THIS SLOT IS THE GRINDER COUNT ON A PRE-LAUNCH CARD (founder
+       2026-10-15). The card renders memberCount beside the Users glyph, above
+       the diamonds — and a token that is not live has no members, so what the
+       number means here is "people currently grinding for this airdrop".
+       Same glyph, same seat, honest value. */
     memberCount: p.qualified + 40 + p.pct * 7,
     holderCount: 0,
     marketCapUsd: null,
