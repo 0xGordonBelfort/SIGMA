@@ -662,8 +662,16 @@ export function CommunitiesView({
                   onHeart={onHeart}
                   onToast={showToast}
                   onDemoProfile={onDemoProfile}
-                  peek={<GrindPeek p={proj} />}
                 />
+                {/* THE SINGLE DIFFERENCE, AND IT IS AN OVERLAY (founder
+                    2026-10-15). It is a SIBLING of the card, absolutely
+                    placed over the art's top-right — the same seat the gate
+                    lock takes on a gated community, free here because a
+                    pre-launch token is never gated or live. CommunityGridCard
+                    itself is untouched: no extra prop, no slot, no fork, so
+                    the Communities grid renders byte-identical markup and the
+                    two grids cannot drift apart. */}
+                <GrindPeek p={proj} />
               </div>
             )}
           />
@@ -951,14 +959,7 @@ function CommunityGridCard({
   onToast,
   onDemoProfile,
   onNavigate,
-  peek,
 }: {
-  /** The ONE optional addition, for the Pre-launch tab (founder
-   *  2026-10-15): a small affordance seated in the title row beside the ⋮.
-   *  Absent everywhere else, so the Communities grid is untouched — and
-   *  because it is a slot rather than a fork, the Pre-launch grid cannot
-   *  drift away from this card the way a copy would. */
-  peek?: ReactNode;
   c: CommunityCardVM;
   /** Intercepts community-bound clicks — the gated "peek chart in dock"
    *  path preventDefault()s instead of navigating (founder 2026-08-18). */
@@ -1033,7 +1034,6 @@ function CommunityGridCard({
         >
           {c.name}
         </Link>
-        {peek}
         <CommunityMenu community={c} onToast={onToast} />
       </div>
 

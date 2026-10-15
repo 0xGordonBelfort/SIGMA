@@ -113,7 +113,12 @@ export function GrindPeek({ p }: { p: GrindProjectVM }) {
       : { bar: "#fbbf24", text: "text-[#fbbf24]" };
 
   return (
-    <span className="relative inline-flex shrink-0">
+    // AN OVERLAY, not something handed to the card. Absolutely placed over
+    // the art's top-right — the seat the gate lock takes on a gated
+    // community, free here because a pre-launch token is never gated or live.
+    // The card beneath is untouched, which is the whole point: the two grids
+    // render the same component with the same markup.
+    <span className="absolute right-2 top-2 z-10 inline-flex">
       <button
         type="button"
         onMouseEnter={() => setOpen(true)}
@@ -129,14 +134,19 @@ export function GrindPeek({ p }: { p: GrindProjectVM }) {
         }}
         aria-expanded={open}
         aria-label={`${p.name} — pre-launch grind details`}
+        /* The gate lock's chip grammar verbatim — 28px, dark translucent,
+           inset ring, backdrop blur — so it reads as one of the card's own
+           art seals rather than a control bolted on top. Green because that
+           is the colour the founder asked for and the one this app uses for
+           "you can act on this". */
         className={cn(
-          "grid h-6 w-6 place-items-center rounded-lg transition-colors",
+          "grid h-7 w-7 place-items-center rounded-lg bg-black/65 ring-1 ring-inset backdrop-blur-md transition-colors",
           open
-            ? "bg-green-400/20 text-green-300"
-            : "text-green-400/80 hover:bg-green-400/10 hover:text-green-300"
+            ? "text-green-300 ring-green-300/40 shadow-[0_0_10px_-2px_rgba(74,222,128,0.5)]"
+            : "text-green-400 ring-green-400/25 hover:text-green-300 hover:ring-green-300/40"
         )}
       >
-        <Search size={13} strokeWidth={2.75} />
+        <Search size={14} strokeWidth={2.5} />
       </button>
 
       {/* The bubble. Right-anchored so it cannot push the card's own layout
@@ -145,7 +155,7 @@ export function GrindPeek({ p }: { p: GrindProjectVM }) {
         role="tooltip"
         aria-hidden={!open}
         className={cn(
-          "absolute right-0 top-7 z-30 w-[260px] rounded-xl border border-[#232723] bg-[#151815] p-3 text-left shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)] transition-opacity duration-150",
+          "absolute right-0 top-9 z-30 w-[260px] rounded-xl border border-[#232723] bg-[#151815] p-3 text-left shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)] transition-opacity duration-150",
           open ? "opacity-100" : "pointer-events-none opacity-0"
         )}
       >
