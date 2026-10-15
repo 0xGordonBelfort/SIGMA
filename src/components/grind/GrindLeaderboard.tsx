@@ -1,0 +1,173 @@
+"use client";
+
+// Grind leaderboard — the public ranking for one hashtag (spec §7).
+//
+// ⚠️ PRESENTATIONAL ONLY. It fetches nothing and knows nothing about demo
+// mode: callers pass rows. The /preview route passes PREVIEW_GRIND_BOARD; the
+// real surface will pass whatever GrindScore holds, which is NOTHING until
+// credits are purchased (spec §1.0a). That split is the point — a leaderboard
+// that invents grinders would be claiming people earned allocation they did
+// not.
+//
+// ⚠️ LITERAL HEX, NOT ink-* TOKENS. TwoToneTheme rewrites the ink scale with
+// !important on every (app) route and is NEVER mounted on a -preview route,
+// so ink-800 renders warm charcoal on the real page and cool zinc on the page
+// used to review this design. Literal hex renders identically on both.
+
+import { Avatar } from "@/components/ui/Avatar";
+import { BadgeIcon } from "@/components/org/BadgeIcon";
+import { GRIND_WEIGHTS } from "@/lib/grind/scoring";
+import type { GrindBoardRow } from "@/lib/grind/types";
+
+/** Tier colours. Replies read green because they are the signal the whole
+ *  weighting exists to privilege (spec §2) — if a row is mostly green, the
+ *  model is working; mostly amber and it is being gamed with reach.
+ *
+ *  ⚠️ POSTS MUST BE CLEARLY VISIBLE, not a dark neutral. The four segments sum
+ *  to 100% of the score, so any segment that blends into the track reads as
+ *  EMPTY BAR rather than as itself — and the post base is 39-64% of a typical
+ *  row, which made the first palette say "mostly comments and views" about a
+ *  score that was mostly post base. A chart that misreports the term under
+ *  discussion is worse than no chart. */
+const TIERS = [
+  { key: "post", label: "Posts", colour: "#8a9a8a", weight: GRIND_WEIGHTS.post },
+  { key: "replies", label: "Comments", colour: "#4ade80", weight: GRIND_WEIGHTS.reply },
+  { key: "views", label: "Views", colour: "#fbbf24", weight: GRIND_WEIGHTS.view },
+  { key: "likes", label: "Likes", colour: "#4b534b", weight: GRIND_WEIGHTS.like },
+] as const;
+
+export function GrindLeaderboard({
+  tag,
+  rows,
+  preview = false,
+}: {
+  tag: string;
+  rows: GrindBoardRow[];
+  /** Marks the board as sample data. Never set this on a real surface. */
+  preview?: boolean;
+}) {
+  const top = rows[0]?.score ?? 0;
+
+  return (
+    <div className="rounded-2xl border border-[#232723] bg-[#151815] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
+            Grind leaderboard
+          </div>
+          <div className="mt-0.5 text-[15px] font-extrabold text-[#e8ece8]">
+            #{tag}
+          </div>
+        </div>
+        {preview ? (
+          <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+            Preview — sample data
+          </span>
+        ) : null}
+      </div>
+
+      {rows.length === 0 ? (
+        <p className="mt-3 border-t border-[#232723] pt-3 text-[12px] text-[#6f776f]">
+          No grind activity yet. Posts tagging #{tag} on X are counted every 24
+          hours.
+        </p>
+      ) : (
+        <ol className="mt-3 grid gap-1.5 border-t border-[#232723] pt-3">
+          {rows.map((r) => (
+            <li
+              key={r.handle}
+              className="grid grid-cols-[1.5rem_auto_1fr_auto] items-center gap-2.5 rounded-xl px-1.5 py-1.5 hover:bg-[#1b1f1b]"
+            >
+              <span className="text-[12px] font-bold tabular-nums text-[#6f776f]">
+                {r.rank}
+              </span>
+              <Avatar src={r.avatarUrl} alt={r.displayName} size={34} />
+
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-[13px] font-bold text-[#e8ece8]">
+                    {r.displayName}
+                  </span>
+                  {r.badges.map((b, i) => (
+                    <BadgeIcon key={i} badge={b} size={12} />
+                  ))}
+                  {!r.linked ? (
+                    // §7: a real grinder with no Sigma account. The single
+                    // best conversion surface the mechanic has — their score
+                    // is already banked and waiting for them.
+                    <span className="shrink-0 rounded-full border border-[#2f8f4f]/50 px-1.5 py-px text-[8.5px] font-bold uppercase tracking-wider text-[#4ade80]">
+                      Unclaimed
+                    </span>
+                  ) : null}
+                </div>
+                <div className="truncate text-[11px] text-[#6f776f]">
+                  @{r.handle} · {r.postCount} post
+                  {r.postCount === 1 ? "" : "s"}
+                  {r.tagsPerPost > 1 ? (
+                    <span className="text-[#fbbf24]">
+                      {" "}
+                      · {r.tagsPerPost} tags/post, ÷{r.tagsPerPost}
+                    </span>
+                  ) : null}
+                </div>
+
+                {/* How this score distributes across the four tiers. The
+                    argument in spec §2 is entirely about this bar. */}
+                <div className="mt-1 flex h-1.5 w-full max-w-[280px] overflow-hidden rounded-full bg-[#0e100e]">
+                  {TIERS.map((t) => {
+                    const v = r.parts[t.key];
+                    const pct = r.score > 0 ? (v / r.score) * 100 : 0;
+                    return pct > 0.4 ? (
+                      <span
+                        key={t.key}
+                        title={`${t.label}: ${v.toFixed(1)} (${pct.toFixed(0)}%)`}
+                        style={{ width: `${pct}%`, background: t.colour }}
+                      />
+                    ) : null;
+                  })}
+                </div>
+              </div>
+
+              <div className="text-right">
+                <div className="text-[14px] font-extrabold tabular-nums text-[#e8ece8]">
+                  {r.score.toLocaleString(undefined, {
+                    maximumFractionDigits: 0,
+                  })}
+                </div>
+                <div className="text-[10px] tabular-nums text-[#6f776f]">
+                  {top > 0 ? `${((r.score / top) * 100).toFixed(0)}%` : "—"}
+                </div>
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+
+      {rows.length > 0 ? (
+        <div className="mt-3 border-t border-[#232723] pt-2.5">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {TIERS.map((t) => (
+              <span
+                key={t.key}
+                className="inline-flex items-center gap-1.5 text-[10.5px] text-[#6f776f]"
+              >
+                <span
+                  className="h-2 w-2 rounded-[2px]"
+                  style={{ background: t.colour }}
+                />
+                {t.label}
+                <span className="tabular-nums text-[#4b534b]">×{t.weight}</span>
+              </span>
+            ))}
+          </div>
+          <p className="mt-2 text-[11px] leading-snug text-[#6f776f]">
+            Weights are per unit, and the volume tiers are log-compressed — so
+            a post with ten times the views of another earns a little more, not
+            ten times more. A post tagging more than one project splits its
+            points evenly. Refreshed every 24 hours.
+          </p>
+        </div>
+      ) : null}
+    </div>
+  );
+}

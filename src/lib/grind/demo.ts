@@ -1,0 +1,191 @@
+// Grind leaderboard — PREVIEW-ONLY demo data.
+//
+// ⚠️ NEVER IMPORT THIS FROM A REAL PAGE. Same contract as
+// lib/syndicates/demo.ts's PREVIEW_SYNDICATES: the /preview route passes it
+// in as a prop, and the real surface renders whatever the database holds —
+// which is nothing until credits are purchased (spec §1.0a). A leaderboard
+// that invents grinders would be claiming people earned allocation they did
+// not.
+//
+// People are NEVER invented here. The cast comes from lib/mock-content.ts's
+// PERSONAS, per the demoMessages coherence rule — new demo people get added
+// THERE, not in a demo module.
+//
+// ⚠️ SCORES ARE COMPUTED BY THE REAL SCORER, not hand-written. Every number
+// below goes through aggregate()/breakdown() from ./scoring, so the preview
+// shows what the pipeline would actually produce. That is the point: spec §2
+// argues about how log-compressed weights distribute at real magnitudes, and
+// this is the surface where that argument is checked by eye. Hand-written
+// numbers would make it decorative — and would let the weights drift from
+// what the board appears to justify.
+
+import { PERSONAS } from "@/lib/mock-content";
+import { mulberry32, seedFrom } from "@/lib/communities/demo";
+import type { UserBadge } from "@/components/org/BadgeIcon";
+import type { GrindBoardRow } from "./types";
+import { aggregate, breakdown, type PostMetrics } from "./scoring";
+
+/** The hashtag the preview board is ranked on. */
+export const PREVIEW_GRIND_TAG = "sigma";
+
+/** Each profile is a deliberate probe of the scoring model (spec §2).
+ *
+ *  Between them they answer the question the weights exist to answer: does
+ *  genuine engagement out-rank bought reach, and does volume out-rank a
+ *  single spike? Read the rendered board top to bottom and you can see it. */
+type Profile = {
+  handle: string;
+  posts: number;
+  /** Sigma-registered tags per post — >1 exercises the even split (§6.3). */
+  tags: number;
+  replies: [number, number];
+  views: [number, number];
+  likes: [number, number];
+  /** false → a real grinder with no Sigma account yet (§7's claim prompt). */
+  linked: boolean;
+  note: string;
+};
+
+const PROFILES: Profile[] = [
+  {
+    handle: "shippingdaily",
+    posts: 14, tags: 1,
+    replies: [8, 25], views: [20_000, 80_000], likes: [300, 900],
+    linked: true,
+    note: "Volume grinder — steady genuine engagement, every day.",
+  },
+  {
+    handle: "junodelta",
+    posts: 6, tags: 1,
+    replies: [40, 120], views: [5_000, 15_000], likes: [120, 400],
+    linked: true,
+    note: "Reply magnet — fewer posts, real conversation on each.",
+  },
+  {
+    handle: "ashbuilds",
+    posts: 8, tags: 1,
+    replies: [12, 30], views: [9_000, 26_000], likes: [180, 520],
+    linked: true,
+    note: "Steady mid-table.",
+  },
+  {
+    handle: "ariascout",
+    posts: 5, tags: 1,
+    replies: [10, 28], views: [7_000, 21_000], likes: [140, 430],
+    linked: false,
+    note: "Grinding, but has never linked an X account — score accrues anyway.",
+  },
+  {
+    handle: "leofounder",
+    posts: 10, tags: 3,
+    replies: [15, 35], views: [12_000, 40_000], likes: [220, 640],
+    linked: true,
+    note: "Tags three projects per post — every post worth a third.",
+  },
+  {
+    handle: "kirawave",
+    posts: 1, tags: 1,
+    replies: [9, 9], views: [1_240_000, 1_240_000], likes: [11_800, 11_800],
+    linked: true,
+    note: "One viral post, 1.2M views — and it does not top the board.",
+  },
+  {
+    handle: "ronanmint",
+    posts: 9, tags: 1,
+    replies: [0, 2], views: [800, 2_000], likes: [2_000, 5_000],
+    linked: true,
+    note: "Like farmer — thousands of likes, almost no conversation.",
+  },
+  {
+    handle: "tobimakes",
+    posts: 2, tags: 1,
+    replies: [4, 11], views: [2_400, 6_100], likes: [60, 190],
+    linked: true,
+    note: "Long tail — turned up twice.",
+  },
+];
+
+function span(rnd: () => number, [lo, hi]: [number, number]): number {
+  return lo === hi ? lo : Math.round(lo + rnd() * (hi - lo));
+}
+
+/** Deterministic per-handle post stream — stable across reloads, so the board
+ *  does not reshuffle between two screenshots of the same design review. */
+function postsFor(p: Profile): PostMetrics[] {
+  const rnd = mulberry32(seedFrom(`grind:${p.handle}`));
+  return Array.from({ length: p.posts }, () => ({
+    replyCount: span(rnd, p.replies),
+    impressionCount: span(rnd, p.views),
+    likeCount: span(rnd, p.likes),
+  }));
+}
+
+function buildBoard(): GrindBoardRow[] {
+  const streams = PROFILES.map((p) => ({ p, posts: postsFor(p) }));
+
+  // The REAL scorer decides the ranking. Nothing here orders by hand.
+  const ranked = aggregate(
+    streams.flatMap(({ p, posts }) =>
+      posts.map((metrics) => ({
+        xAuthorId: p.handle,
+        sigmaTagCount: p.tags,
+        metrics,
+      }))
+    )
+  );
+
+  return ranked.map((r, i) => {
+    const { p, posts } = streams.find((s) => s.p.handle === r.xAuthorId)!;
+    const persona = PERSONAS.find((x) => x.username === p.handle);
+
+    const parts = posts.reduce(
+      (acc, m) => {
+        const b = breakdown(m, p.tags);
+        return {
+          post: acc.post + b.post,
+          replies: acc.replies + b.replies,
+          views: acc.views + b.views,
+          likes: acc.likes + b.likes,
+        };
+      },
+      { post: 0, replies: 0, views: 0, likes: 0 }
+    );
+
+    const raw = posts.reduce(
+      (acc, m) => ({
+        replies: acc.replies + m.replyCount,
+        views: acc.views + m.impressionCount,
+        likes: acc.likes + m.likeCount,
+      }),
+      { replies: 0, views: 0, likes: 0 }
+    );
+
+    return {
+      rank: i + 1,
+      handle: p.handle,
+      displayName: persona?.displayName ?? p.handle,
+      avatarUrl: persona?.avatarUrl ?? "",
+      badges: (persona?.badges ?? []) as UserBadge[],
+      linked: p.linked,
+      note: p.note,
+      score: r.score,
+      postCount: r.postCount,
+      tagsPerPost: p.tags,
+      parts: {
+        post: round2(parts.post),
+        replies: round2(parts.replies),
+        views: round2(parts.views),
+        likes: round2(parts.likes),
+      },
+      raw,
+    };
+  });
+}
+
+function round2(n: number) {
+  return Math.round(n * 100) / 100;
+}
+
+export const PREVIEW_GRIND_BOARD: GrindBoardRow[] = buildBoard();
+
+export type { GrindBoardRow };

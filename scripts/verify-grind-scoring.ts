@@ -17,6 +17,7 @@ import {
   scorePost,
   aggregate,
   resolveTags,
+  breakdown,
 } from "../src/lib/grind/scoring";
 
 let passed = 0;
@@ -85,6 +86,21 @@ console.log("\n── 4. the worked totals in spec §2.2 still hold ──");
 ok("healthy post ≈ 109.6", near(sHealthy, 109.6), sHealthy.toFixed(2));
 ok("bought impressions ≈ 80.2", near(sBought, 80.2), sBought.toFixed(2));
 ok("reply farm ≈ 133.6", near(sFarm, 133.6), sFarm.toFixed(2));
+
+console.log("\n── 4a. the breakdown sums to the score (it drives the preview board) ──");
+for (const [label, m] of [["healthy", HEALTHY], ["bought", BOUGHT], ["farm", FARM]] as const) {
+  const b = breakdown(m, 1);
+  const sum = b.post + b.replies + b.views + b.likes;
+  ok(`${label}: parts sum to scorePost`, near(sum, scorePost(m, 1), 1e-5),
+    `${sum.toFixed(4)} vs ${scorePost(m, 1).toFixed(4)}`);
+}
+{
+  const b = breakdown(HEALTHY, 2);
+  ok("breakdown honours the even split",
+    near(b.post + b.replies + b.views + b.likes, sHealthy / 2, 1e-5));
+  ok("a zero divisor breaks down to all zeroes, not NaN",
+    Object.values(breakdown(HEALTHY, 0)).every((v) => v === 0));
+}
 
 console.log("\n── 5. the even split (spec §6.3) ──");
 ok("two tags halve", near(scorePost(HEALTHY, 2), sHealthy / 2, 1e-6));

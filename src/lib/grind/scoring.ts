@@ -87,6 +87,33 @@ export function scorePost(m: PostMetrics, sigmaTagCount: number): number {
   return round6(raw / sigmaTagCount);
 }
 
+/** The four tiers' separate contributions to one post's score.
+ *
+ *  Exists so a surface can SHOW the distribution rather than assert it — the
+ *  whole argument in spec §2 is about how the weights distribute at real
+ *  magnitudes, and a number nobody can see is a number nobody checks. The
+ *  preview leaderboard renders this directly, which makes it the instrument
+ *  for tuning GRIND_WEIGHTS against real data later.
+ *
+ *  INVARIANT: the four parts sum to scorePost() for the same inputs. The gate
+ *  asserts it, because a breakdown that disagrees with the score is worse than
+ *  no breakdown — it would quietly justify the wrong weights. */
+export function breakdown(
+  m: PostMetrics,
+  sigmaTagCount: number
+): { post: number; replies: number; views: number; likes: number } {
+  if (!Number.isFinite(sigmaTagCount) || sigmaTagCount < 1) {
+    return { post: 0, replies: 0, views: 0, likes: 0 };
+  }
+  const split = 1 / sigmaTagCount;
+  return {
+    post: round6(GRIND_WEIGHTS.post * split),
+    replies: round6(GRIND_WEIGHTS.reply * compress(m.replyCount) * split),
+    views: round6(GRIND_WEIGHTS.view * compress(m.impressionCount) * split),
+    likes: round6(GRIND_WEIGHTS.like * compress(m.likeCount) * split),
+  };
+}
+
 export type ScoredAuthor = {
   xAuthorId: string;
   score: number;

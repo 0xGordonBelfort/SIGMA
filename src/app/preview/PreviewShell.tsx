@@ -42,6 +42,10 @@ import { MarketplacePreviewClient } from "./MarketplacePreviewClient";
 import { CollectionPreviewClient } from "./CollectionPreviewClient";
 import { NftDetailPreviewClient } from "./NftDetailPreviewClient";
 import { CreateConsole } from "@/components/create/CreateConsole";
+import { GrindLeaderboard } from "@/components/grind/GrindLeaderboard";
+// PREVIEW-ONLY demo data. Never import this from a real page — the real
+// leaderboard stays empty until credits are purchased (spec §1.0a).
+import { PREVIEW_GRIND_BOARD, PREVIEW_GRIND_TAG } from "@/lib/grind/demo";
 
 const VIEWS = [
   { key: "communities", label: "Communities" },
@@ -55,6 +59,9 @@ const VIEWS = [
   // It also stands alone at /create-console-preview; this entry is so it is
   // reachable from the one switcher rather than only by typing the URL.
   { key: "create", label: "Create" },
+  // The grind leaderboard, on sample data. The real surface renders whatever
+  // GrindScore holds, which is nothing until credits land.
+  { key: "grind", label: "Grind" },
 ] as const;
 
 export type PreviewView = (typeof VIEWS)[number]["key"];
@@ -763,6 +770,50 @@ export function PreviewShell({
            switcher paints this one. */
         <div key="create" className="min-h-dvh bg-[#0e100e] px-4 py-6">
           <CreateConsole embedded />
+        </div>) : view === "grind" ? (
+        /* SAMPLE DATA, AND SAID SO ON THE CARD. Every score here is computed
+           by the real scorer in lib/grind/scoring — aggregate() ranks it and
+           breakdown() drives the distribution bar — so what this shows is
+           what the pipeline would produce, not a mockup of it. That is what
+           makes it usable for judging whether 50/30/5/1 distributes the way
+           spec §2 argues it does. */
+        /* pt-24 clears BOTH fixed overlays, not just the switcher: the view
+           switcher sits at top-2 and the dock-mode toggle at top-[52px], so
+           the first ~88px of the viewport is spoken for. py-6 put the card
+           header underneath them.
+
+           A PLAIN BLOCK COMMENT, not {/* … *​/}: a ternary branch takes ONE
+           expression, and a JSX comment container next to the element makes
+           two siblings — which is a parse error, not a lint warning. */
+        <div key="grind" className="min-h-dvh bg-[#0e100e] px-4 pt-24 pb-6">
+          <div className="mx-auto w-full max-w-[560px]">
+            <GrindLeaderboard
+              tag={PREVIEW_GRIND_TAG}
+              rows={PREVIEW_GRIND_BOARD}
+              preview
+            />
+            <div className="mt-3 rounded-2xl border border-[#232723] bg-[#151815] p-4">
+              <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
+                What each row is probing
+              </div>
+              <ul className="mt-2 grid gap-1.5">
+                {PREVIEW_GRIND_BOARD.map((r) => (
+                  <li key={r.handle} className="text-[11.5px] leading-snug text-[#6f776f]">
+                    <span className="font-bold text-[#c7cec7]">@{r.handle}</span>{" "}
+                    — {r.note}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="mt-3 rounded-2xl border border-[#232723] bg-[#151815] p-4">
+              <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
+                The empty state the real page shows today
+              </div>
+              <div className="mt-2">
+                <GrindLeaderboard tag="yourticker" rows={[]} />
+              </div>
+            </div>
+          </div>
         </div>
       ) : (
         <CommunitiesPreview key="communities" communities={communities} />
