@@ -1,8 +1,10 @@
 # X Authorization Surface — end-to-end spec
 
-Status: **built, unmigrated, and blocked on credits.** §§2-6 are implemented
-(see the file list in §10); the database objects in §4 are written as unapplied
-SQL; every live pull currently returns 402.
+Status: **built, MIGRATED, and blocked only on credits.** §§2-6 are
+implemented (file list in §10) and the §4 tables are **applied** as of
+2026-10-14. The cron now passes its migration probe and stops at the budget
+guard: every live pull returns 402, so it answers 503 `BUDGET_EXHAUSTED`.
+Purchasing credits is the single remaining step before the leaderboard fills.
 
 Original status: spec only. Nothing in this document was built. No migration is
 applied, no model exists, no route exists. Written 2026-10-14 against the four
@@ -323,8 +325,20 @@ live user tokens.
 
 ## 4. Data model
 
-Four new models. Nothing here is migrated — `prisma db push` is permanently
-retired on this database, so this ships as hand-applied SQL.
+Four new models. **Applied 2026-10-14** via
+`prisma db execute --file prisma/sql/2026-10-14-grind.sql` over `DIRECT_URL`
+(port 5432, session mode — never the 6543 transaction pooler, which breaks
+prepared statements and is the wrong connection for DDL). `prisma db push`
+stays permanently retired on this database.
+
+Verified after applying:
+- 4 tables, the `GrindKind` enum (`PRESALE | COLLECTION | MARKETING`),
+  `XAccountLink_userId_fkey`, and **15 indexes** all present
+- **idempotent** — re-running the file is a clean no-op, as its header claims
+- **both 1:1 constraints bite**, proved inside a rolled-back transaction: a
+  second Sigma account cannot claim a bound X account (the anti-sybil
+  direction), and a second X account cannot bind to one Sigma account. Zero
+  rows left behind.
 
 ### 4.1 `XAccountLink` — the binding
 
@@ -725,7 +739,7 @@ their own reaper for posts that disappear from search.
 | 3 | Is a hard unlink ever allowed? (§3.5) | Admin-only, audited, never self-service |
 | 4 | Freeze horizon K (§6.4) | 3 days |
 | 5 | ~~Monthly cap~~ ✅ **VERIFIED 3,000,000/mo**; per-read *price* still unverified (§8) | price: console.x.com |
-| 7 | ⛔ **NEW — credits are at zero; every search 402s** (§1.0a) | purchase credits; blocks all pulling |
+| 7 | ⛔ **THE ONLY BLOCKER — credits are at zero; every search 402s** (§1.0a) | purchase credits on the Sigma project |
 | 8 | ⛔ **NEW — is the project on the right X account?** (§1.0a) | resolve before attaching billing |
 | 6 | Minimum X account standard? (§9.2) | Account age + follower floor |
 
@@ -736,8 +750,22 @@ pulls.** 3, 4 and 6 ship with the recommended defaults and get tuned.
 Built and green as of 2026-10-14 (nothing applied to the database):
 `src/lib/grind/scoring.ts`, `src/lib/grind/xSearch.ts`,
 `src/app/api/grind/cron/pull/route.ts`, `prisma/sql/2026-10-14-grind.sql`
-(**unapplied**), `scripts/verify-grind-scoring.ts` (23/23, wired into
+(**applied**), `scripts/verify-grind-scoring.ts` (23/23, wired into
 `verify:all`), and the cron registered in `vercel.json` at `0 3 * * *`.
+
+Live state, measured 2026-10-14:
+
+```
+migration probe      : PASSES (no longer NOT_MIGRATED)
+budget cap           : 3,000,000 reads/month (verified from X)
+budget used          : 0  (day 27 of cycle, resets on the 19th)
+ceiling flag (>80%)  : clear
+daily post ceiling   : 25,000 new tagged posts/day at K=3
+live search          : 402 -> cron returns 503 BUDGET_EXHAUSTED (never 200)
+```
+
+The daily ceiling is now arithmetic off the verified cap rather than an
+estimate, and it lands on exactly the 25k figure §8 projected.
 
 Two follow-ons opened by Decision 1's resolution:
 - **1a.** Confirm @OxGambino is the account Sigma builds on.
