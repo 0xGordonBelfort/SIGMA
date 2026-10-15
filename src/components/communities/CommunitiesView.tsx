@@ -38,7 +38,7 @@ import {
   loadLocalFrats,
 } from "@/lib/frats/store";
 import { CommunityArt } from "./CommunityArt";
-import { GrindingTab } from "@/components/grind/GrindingTab";
+import { PreLaunchTab } from "@/components/grind/PreLaunchTab";
 import type { GrindProjectVM } from "@/lib/grind/types";
 import { CommunitySpark } from "./CommunitySpark";
 import { CommunityMenu } from "./CommunityMenu";
@@ -64,12 +64,15 @@ import type { HeartTapRects } from "./CommunityReactions";
 
 type GateFilter = "all" | "gated" | "open";
 type Sort = "trending" | "members" | "holders" | "mcap" | "new";
-type PageTab = "communities" | "frats" | "grinding";
+type PageTab = "communities" | "frats" | "prelaunch";
 
 function parsePageTab(v: string | null): PageTab {
   // Legacy deep links from the Syndicates era land on the unified tab.
   if (v === "frats" || v === "syndicates") return "frats";
-  if (v === "grinding") return "grinding";
+  // "grinding" was this tab's name for a day (founder renamed it to
+  // Pre-launch 2026-10-15). Kept as an alias on the same grammar as
+  // syndicates->frats above: a shared link should not 404 into Communities.
+  if (v === "prelaunch" || v === "grinding") return "prelaunch";
   return "communities";
 }
 
@@ -82,7 +85,7 @@ function parsePageTab(v: string | null): PageTab {
    WHAT EXISTS TODAY: these three filters cover communities whose token is
    ALREADY LIVE — token-gated, open, or both.
 
-   WHAT SHIPPED 2026-10-15: the GRINDING TAB — launches that are NOT live yet
+   WHAT SHIPPED 2026-10-15: the PRE-LAUNCH TAB — launches that are NOT live yet
    but are being actively grinded for. Same card graphics, same layout; the
    difference is the thing being ranked, not the furniture. Cue cards left,
    the selected project's leaderboard right.
@@ -172,7 +175,7 @@ export function CommunitiesView({
    *  cohort via demoSyndicates()); the dev-only /preview route passes the
    *  fixture directly. */
   syndicates?: SyndicateVM[];
-  /** Pre-launch grinds for the Grinding tab — SAME CONTRACT AGAIN. Absent on
+  /** Pre-launch grinds for the Pre-launch tab — SAME CONTRACT AGAIN. Absent on
    *  the real route, where the tab renders its honest empty state because
    *  GrindScore holds nothing until X API credits are purchased
    *  (X_AUTHORIZATION_SPEC.md §1.0a). The dev-only /preview route passes the
@@ -561,23 +564,24 @@ export function CommunitiesView({
               <Swords size={14} strokeWidth={2.5} />
               Frats
             </button>
-            {/* Grinding — pre-launch tokens running the marketing allocation.
+            {/* Pre-launch — tokens running the marketing allocation before
+                they go live.
                 The amber family rather than Frats' green: this tab is about a
                 deadline and a threshold that can be missed, not a cohort. */}
             <button
               type="button"
               role="tab"
-              aria-selected={tab === "grinding"}
-              onClick={() => setTab("grinding")}
+              aria-selected={tab === "prelaunch"}
+              onClick={() => setTab("prelaunch")}
               className={cn(
                 "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
-                tab === "grinding"
+                tab === "prelaunch"
                   ? "bg-amber-400/15 text-amber-300 ring-1 ring-inset ring-amber-400/40"
                   : "text-ink-400 hover:bg-ink-800/40 hover:text-amber-300"
               )}
             >
               <Hash size={14} strokeWidth={2.5} />
-              Grinding
+              Pre-launch
             </button>
           </div>
           <span className="flex-1" />
@@ -615,12 +619,12 @@ export function CommunitiesView({
               onCreate={() => setCreateOpen(true)}
             />
           </div>
-        ) : tab === "grinding" ? (
-          /* ── Grinding — pre-launch tokens running the marketing
-                allocation. Cue cards left, the selected project's
+        ) : tab === "prelaunch" ? (
+          /* ── Pre-launch — tokens running the marketing
+                allocation before they go live. Cue cards left, the selected project's
                 leaderboard right. Empty on the real route until credits
                 land; see the grindProjects prop. ── */
-          <GrindingTab
+          <PreLaunchTab
             projects={grindProjects ?? []}
             preview={!!grindProjects}
           />
