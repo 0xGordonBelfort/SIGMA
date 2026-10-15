@@ -16,6 +16,7 @@
 
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeIcon } from "@/components/org/BadgeIcon";
+import { PodiumRank } from "@/components/ui/PodiumRank";
 import { GRIND_WEIGHTS } from "@/lib/grind/scoring";
 import type { GrindBoardRow } from "@/lib/grind/types";
 
@@ -72,15 +73,19 @@ export function GrindLeaderboard({
           hours.
         </p>
       ) : (
-        <ol className="mt-3 grid gap-1.5 border-t border-[#232723] pt-3">
+        /* THE ROW IS IDENTITY, RANK, SCORE (founder 2026-10-15). The per-row
+           tier-distribution bar that used to live here is gone — it belonged
+           to the argument about how the weights distribute, not to the job of
+           reading a ranking. That argument now lives entirely in the legend
+           below, where the per-unit weights are stated once instead of being
+           re-drawn on every row. */
+        <ol className="mt-3 grid gap-0.5 border-t border-[#232723] pt-2">
           {rows.map((r) => (
             <li
               key={r.handle}
-              className="grid grid-cols-[1.5rem_auto_1fr_auto] items-center gap-2.5 rounded-xl px-1.5 py-1.5 hover:bg-[#1b1f1b]"
+              className="grid grid-cols-[2.5rem_auto_1fr_auto] items-center gap-2.5 rounded-xl px-1 py-1.5 hover:bg-[#1b1f1b]"
             >
-              <span className="text-[12px] font-bold tabular-nums text-[#6f776f]">
-                {r.rank}
-              </span>
+              <PodiumRank rank={r.rank} />
               <Avatar src={r.avatarUrl} alt={r.displayName} size={34} />
 
               <div className="min-w-0">
@@ -101,42 +106,17 @@ export function GrindLeaderboard({
                   ) : null}
                 </div>
                 <div className="truncate text-[11px] text-[#6f776f]">
-                  @{r.handle} · {r.postCount} post
-                  {r.postCount === 1 ? "" : "s"}
+                  @{r.handle}
                   {r.tagsPerPost > 1 ? (
-                    <span className="text-[#fbbf24]">
-                      {" "}
-                      · {r.tagsPerPost} tags/post, ÷{r.tagsPerPost}
-                    </span>
+                    // Kept, though it is not strictly identity: without it a
+                    // split-tagger's rank looks simply wrong. One phrase.
+                    <span className="text-[#fbbf24]"> · ÷{r.tagsPerPost}</span>
                   ) : null}
-                </div>
-
-                {/* How this score distributes across the four tiers. The
-                    argument in spec §2 is entirely about this bar. */}
-                <div className="mt-1 flex h-1.5 w-full max-w-[280px] overflow-hidden rounded-full bg-[#0e100e]">
-                  {TIERS.map((t) => {
-                    const v = r.parts[t.key];
-                    const pct = r.score > 0 ? (v / r.score) * 100 : 0;
-                    return pct > 0.4 ? (
-                      <span
-                        key={t.key}
-                        title={`${t.label}: ${v.toFixed(1)} (${pct.toFixed(0)}%)`}
-                        style={{ width: `${pct}%`, background: t.colour }}
-                      />
-                    ) : null;
-                  })}
                 </div>
               </div>
 
-              <div className="text-right">
-                <div className="text-[14px] font-extrabold tabular-nums text-[#e8ece8]">
-                  {r.score.toLocaleString(undefined, {
-                    maximumFractionDigits: 0,
-                  })}
-                </div>
-                <div className="text-[10px] tabular-nums text-[#6f776f]">
-                  {top > 0 ? `${((r.score / top) * 100).toFixed(0)}%` : "—"}
-                </div>
+              <div className="text-[15px] font-extrabold tabular-nums text-[#e8ece8]">
+                {r.score.toLocaleString(undefined, { maximumFractionDigits: 0 })}
               </div>
             </li>
           ))}
@@ -161,10 +141,10 @@ export function GrindLeaderboard({
             ))}
           </div>
           <p className="mt-2 text-[11px] leading-snug text-[#6f776f]">
-            Weights are per unit, and the volume tiers are log-compressed — so
-            a post with ten times the views of another earns a little more, not
-            ten times more. A post tagging more than one project splits its
-            points evenly. Refreshed every 24 hours.
+            Per-unit weights, with the volume tiers log-compressed — ten times
+            the views earns a little more, not ten times more. A post tagging
+            more than one project splits its points evenly. Refreshed every 24
+            hours.
           </p>
         </div>
       ) : null}
