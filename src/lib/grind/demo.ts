@@ -22,7 +22,9 @@
 import { PERSONAS } from "@/lib/mock-content";
 import { mulberry32, seedFrom } from "@/lib/communities/demo";
 import type { UserBadge } from "@/components/org/BadgeIcon";
-import type { GrindBoardRow } from "./types";
+import type { GrindBoardRow, GrindProjectVM } from "./types";
+import type { ArtMotif } from "@/lib/communities/demo";
+import { tokensFor, walletsRequiredFor } from "./marketing";
 import { aggregate, breakdown, type PostMetrics } from "./scoring";
 
 /** The hashtag the preview board is ranked on. */
@@ -111,8 +113,11 @@ function span(rnd: () => number, [lo, hi]: [number, number]): number {
 
 /** Deterministic per-handle post stream — stable across reloads, so the board
  *  does not reshuffle between two screenshots of the same design review. */
-function postsFor(p: Profile): PostMetrics[] {
-  const rnd = mulberry32(seedFrom(`grind:${p.handle}`));
+function postsFor(p: Profile, salt = ""): PostMetrics[] {
+  // The salt is PREFIXED, not appended: seedFrom is FNV-1a, which clusters
+  // hard on shared PREFIXES — a suffix salt would leave every project's
+  // streams nearly identical.
+  const rnd = mulberry32(seedFrom(`${salt}:grind:${p.handle}`));
   return Array.from({ length: p.posts }, () => ({
     replyCount: span(rnd, p.replies),
     impressionCount: span(rnd, p.views),
@@ -120,8 +125,8 @@ function postsFor(p: Profile): PostMetrics[] {
   }));
 }
 
-function buildBoard(): GrindBoardRow[] {
-  const streams = PROFILES.map((p) => ({ p, posts: postsFor(p) }));
+function buildBoard(salt = "", take = PROFILES.length): GrindBoardRow[] {
+  const streams = PROFILES.slice(0, take).map((p) => ({ p, posts: postsFor(p, salt) }));
 
   // The REAL scorer decides the ranking. Nothing here orders by hand.
   const ranked = aggregate(
@@ -189,3 +194,99 @@ function round2(n: number) {
 export const PREVIEW_GRIND_BOARD: GrindBoardRow[] = buildBoard();
 
 export type { GrindBoardRow };
+
+
+/* ══════════════════════════════════════════════════════════════════════
+   PRE-LAUNCH PROJECTS — the Grinding tab on /communities.
+   Same preview-only contract as the board above.
+   ══════════════════════════════════════════════════════════════════════ */
+
+const PROJECTS: {
+  id: string;
+  name: string;
+  ticker: string;
+  hashtag: string;
+  motif: ArtMotif;
+  hue: number;
+  pct: number;
+  windowHours: number;
+  hoursLeft: number;
+  qualified: number;
+  boardSize: number;
+}[] = [
+  {
+    id: "orbital",
+    name: "Orbital",
+    ticker: "ORB",
+    hashtag: "orbital",
+    motif: "rings",
+    hue: 196,
+    pct: 8,
+    windowHours: 168,
+    hoursLeft: 41,
+    // 40 required, 31 qualified — close, and the card has to show that.
+    qualified: 31,
+    boardSize: 8,
+  },
+  {
+    id: "verdant",
+    name: "Verdant",
+    ticker: "VRD",
+    hashtag: "verdant",
+    motif: "wave",
+    hue: 128,
+    pct: 20,
+    windowHours: 504,
+    hoursLeft: 388,
+    // 100 required, 12 qualified — a long way off, with time to go.
+    qualified: 12,
+    boardSize: 6,
+  },
+  {
+    id: "lumen",
+    name: "Lumen",
+    ticker: "LMN",
+    hashtag: "lumen",
+    motif: "gems",
+    hue: 44,
+    pct: 3,
+    windowHours: 72,
+    hoursLeft: 6,
+    // 15 required, 17 qualified — ALREADY MET, and six hours left.
+    qualified: 17,
+    boardSize: 5,
+  },
+  {
+    id: "tessera",
+    name: "Tessera",
+    ticker: "TSR",
+    hashtag: "tessera",
+    motif: "grid",
+    hue: 286,
+    pct: 5,
+    windowHours: 24,
+    hoursLeft: 3,
+    // 25 required, 9 qualified, three hours left — this one is going to BURN,
+    // and the card should make that legible before it happens.
+    qualified: 9,
+    boardSize: 4,
+  },
+];
+
+export const PREVIEW_GRIND_PROJECTS: GrindProjectVM[] = PROJECTS.map((p) => ({
+  id: p.id,
+  name: p.name,
+  ticker: p.ticker,
+  hashtag: p.hashtag,
+  motif: p.motif,
+  hue: p.hue,
+  imageUrl: null,
+  allocationPct: p.pct,
+  tokens: tokensFor(p.pct),
+  walletsRequired: walletsRequiredFor(p.pct),
+  walletsQualified: p.qualified,
+  windowHours: p.windowHours,
+  hoursLeft: p.hoursLeft,
+  grinders: p.qualified + 40 + p.pct * 7,
+  board: buildBoard(p.id, p.boardSize),
+}));

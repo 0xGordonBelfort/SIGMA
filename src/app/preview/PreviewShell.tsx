@@ -45,7 +45,11 @@ import { CreateConsole } from "@/components/create/CreateConsole";
 import { GrindLeaderboard } from "@/components/grind/GrindLeaderboard";
 // PREVIEW-ONLY demo data. Never import this from a real page — the real
 // leaderboard stays empty until credits are purchased (spec §1.0a).
-import { PREVIEW_GRIND_BOARD, PREVIEW_GRIND_TAG } from "@/lib/grind/demo";
+import {
+  PREVIEW_GRIND_BOARD,
+  PREVIEW_GRIND_PROJECTS,
+  PREVIEW_GRIND_TAG,
+} from "@/lib/grind/demo";
 
 const VIEWS = [
   { key: "communities", label: "Communities" },
@@ -227,6 +231,7 @@ function CommunitiesPreview({
           <ShellTopBar />
           <CommunitiesView
             communities={communities}
+            grindProjects={PREVIEW_GRIND_PROJECTS}
             railColumns={PREVIEW_COLUMNS}
             syndicates={PREVIEW_SYNDICATES}
           />

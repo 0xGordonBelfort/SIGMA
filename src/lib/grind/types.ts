@@ -9,6 +9,7 @@
 // unlikely. See X_AUTHORIZATION_SPEC.md §7.
 
 import type { UserBadge } from "@/components/org/BadgeIcon";
+import type { ArtMotif } from "@/lib/communities/demo";
 
 export type GrindBoardRow = {
   rank: number;
@@ -27,4 +28,32 @@ export type GrindBoardRow = {
   parts: { post: number; replies: number; views: number; likes: number };
   /** Raw totals, so a surface can show what the compression acted on. */
   raw: { replies: number; views: number; likes: number };
+};
+
+/** A pre-launch token running the marketing allocation — what the Grinding
+ *  tab on /communities lists. Not live yet; grindable now.
+ *
+ *  The THRESHOLD and the fine print belong on this card, never on the
+ *  leaderboard beside it (founder 2026-10-15): the board ranks people, the
+ *  card states the deal. */
+export type GrindProjectVM = {
+  id: string;
+  name: string;
+  ticker: string;
+  /** The grind hashtag — what holders tag on X. Not the ticker. */
+  hashtag: string;
+  motif: ArtMotif;
+  hue: number;
+  imageUrl: string | null;
+  /** Whole percent, 1-20. */
+  allocationPct: number;
+  /** pct x 10,000,000 — EXTRA supply on top of the billion. */
+  tokens: number;
+  /** pct x 5 qualifying wallets. Miss it and the allocation BURNS. */
+  walletsRequired: number;
+  walletsQualified: number;
+  windowHours: number;
+  hoursLeft: number;
+  grinders: number;
+  board: GrindBoardRow[];
 };

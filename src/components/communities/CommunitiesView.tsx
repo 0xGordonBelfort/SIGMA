@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Lock, Plus, Search, Swords, Users } from "lucide-react";
+import { Hash, Lock, Plus, Search, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
@@ -38,6 +38,8 @@ import {
   loadLocalFrats,
 } from "@/lib/frats/store";
 import { CommunityArt } from "./CommunityArt";
+import { GrindingTab } from "@/components/grind/GrindingTab";
+import type { GrindProjectVM } from "@/lib/grind/types";
 import { CommunitySpark } from "./CommunitySpark";
 import { CommunityMenu } from "./CommunityMenu";
 import type { HeartTapRects } from "./CommunityReactions";
@@ -62,14 +64,17 @@ import type { HeartTapRects } from "./CommunityReactions";
 
 type GateFilter = "all" | "gated" | "open";
 type Sort = "trending" | "members" | "holders" | "mcap" | "new";
-type PageTab = "communities" | "frats";
+type PageTab = "communities" | "frats" | "grinding";
 
 function parsePageTab(v: string | null): PageTab {
   // Legacy deep links from the Syndicates era land on the unified tab.
-  return v === "frats" || v === "syndicates" ? "frats" : "communities";
+  if (v === "frats" || v === "syndicates") return "frats";
+  if (v === "grinding") return "grinding";
+  return "communities";
 }
 
-/* ⚠️ PLANNED, NOT BUILT — THE GRIND LEADERBOARD LIVES HERE (founder
+/* THE GRIND LEADERBOARD LIVES HERE — NOW BUILT, see the status note at
+   the end of this block (founder
    2026-10-13). Written down now so the next pass has the shape rather than
    re-deriving it, and placed on GATE_FILTERS because this is the control it
    sits beside.
@@ -77,10 +82,16 @@ function parsePageTab(v: string | null): PageTab {
    WHAT EXISTS TODAY: these three filters cover communities whose token is
    ALREADY LIVE — token-gated, open, or both.
 
-   WHAT IS COMING: a section (or a fourth filter) for launches that are NOT
-   live yet but are being actively grinded for. Same card graphics, same
-   breakdown, same layout — the difference is the thing being ranked, not the
-   furniture. Under it, TWO SUB-TABS: tokens and NFTs.
+   WHAT SHIPPED 2026-10-15: the GRINDING TAB — launches that are NOT live yet
+   but are being actively grinded for. Same card graphics, same layout; the
+   difference is the thing being ranked, not the furniture. Cue cards left,
+   the selected project's leaderboard right.
+     • THE CARD STATES THE DEAL, THE BOARD RANKS PEOPLE. Threshold, window,
+       allocation and the burn condition live on the cue card and never on the
+       leaderboard (founder 2026-10-15).
+     • STILL TO COME: the NFT sub-tab. The original plan was two sub-tabs,
+       tokens and NFTs; only tokens were asked for, and collections are absent
+       from CreatorLaunchVM anyway, so there is nothing to list yet.
 
    WHERE THE RANKING COMES FROM — and this is the part that does not exist:
      • The creator picks a GRIND HASHTAG at creation (see
@@ -110,12 +121,21 @@ function parsePageTab(v: string | null): PageTab {
    call a day is the budget; 12 hours is available if fresher data is ever
    wanted, and 24 is the default.
 
-   ⚠️ NONE OF THE PIPELINE IS IN THIS TREE. Verified 2026-10-13: no X OAuth
-   anywhere (Privy is configured `loginMethods: ["email"]`), no authorisation
-   button on the profile page, no poller, no leaderboard model. Do not wire a
-   tab to data that does not exist — build the pull first, or render an honest
-   empty state that names what is missing, which is this file's own grammar
-   elsewhere. */
+   STATUS, 2026-10-15 — the pipeline now EXISTS but holds nothing:
+     • BUILT: lib/grind/scoring (log-compressed weights 50/30/5/1),
+       lib/grind/xSearch, /api/grind/cron/pull at 03:00 UTC, and the four
+       tables, applied. Spec: X_AUTHORIZATION_SPEC.md.
+     • ⛔ BLOCKED: X API credits are at zero, so every search returns 402 and
+       GrindScore is empty. The cron answers 503 BUDGET_EXHAUSTED rather than
+       a false 200.
+     • STILL MISSING: X OAuth. There is no authorisation button on the profile
+       page and Privy stays `loginMethods: ["email"]` — the binding goes
+       through SUPABASE linkIdentity (spec §3.2), and it is not built.
+
+   ⚠️ SO THE REAL ROUTE RENDERS AN EMPTY GRINDING TAB, AND THAT IS CORRECT.
+   The `grindProjects` prop is absent here and passed only by /preview. Do not
+   wire demo data into the real page to make it look populated: a leaderboard
+   that invents grinders claims people earned allocation they did not. */
 const GATE_FILTERS: { key: GateFilter; label: string }[] = [
   { key: "all", label: "All" },
   { key: "gated", label: "Token-gated" },
@@ -138,6 +158,7 @@ export function CommunitiesView({
   communities,
   railColumns,
   syndicates,
+  grindProjects,
 }: {
   communities: CommunityCardVM[];
   /** Optional host-supplied board columns for the trending carousel below.
@@ -151,6 +172,13 @@ export function CommunitiesView({
    *  cohort via demoSyndicates()); the dev-only /preview route passes the
    *  fixture directly. */
   syndicates?: SyndicateVM[];
+  /** Pre-launch grinds for the Grinding tab — SAME CONTRACT AGAIN. Absent on
+   *  the real route, where the tab renders its honest empty state because
+   *  GrindScore holds nothing until X API credits are purchased
+   *  (X_AUTHORIZATION_SPEC.md §1.0a). The dev-only /preview route passes the
+   *  fixture. Never wire this to demo data on the real page: a leaderboard
+   *  that invents grinders claims people earned allocation they did not. */
+  grindProjects?: GrindProjectVM[];
 }) {
   // ── Search / filter / sort, MIRRORED IN THE URL ──────────────────────
   // These three were plain useState with nothing behind them, so leaving
@@ -533,6 +561,24 @@ export function CommunitiesView({
               <Swords size={14} strokeWidth={2.5} />
               Frats
             </button>
+            {/* Grinding — pre-launch tokens running the marketing allocation.
+                The amber family rather than Frats' green: this tab is about a
+                deadline and a threshold that can be missed, not a cohort. */}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "grinding"}
+              onClick={() => setTab("grinding")}
+              className={cn(
+                "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                tab === "grinding"
+                  ? "bg-amber-400/15 text-amber-300 ring-1 ring-inset ring-amber-400/40"
+                  : "text-ink-400 hover:bg-ink-800/40 hover:text-amber-300"
+              )}
+            >
+              <Hash size={14} strokeWidth={2.5} />
+              Grinding
+            </button>
           </div>
           <span className="flex-1" />
           <button
@@ -569,6 +615,15 @@ export function CommunitiesView({
               onCreate={() => setCreateOpen(true)}
             />
           </div>
+        ) : tab === "grinding" ? (
+          /* ── Grinding — pre-launch tokens running the marketing
+                allocation. Cue cards left, the selected project's
+                leaderboard right. Empty on the real route until credits
+                land; see the grindProjects prop. ── */
+          <GrindingTab
+            projects={grindProjects ?? []}
+            preview={!!grindProjects}
+          />
         ) : (
           <>
         {/* Founder 2026-08-18: ONLY the carousel is full bleed — everything
