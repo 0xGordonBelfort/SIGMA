@@ -67,7 +67,12 @@ const RECORDING = process.argv.includes("--record");
  *  (docs/fee-split-pivot-2026-10-11.md, step 0) touches exactly those paths.
  *  When the founder redeploys, move this and PROGRAMDATA together, then
  *  --record. */
-const DEPLOYED_COMMIT = "f6a5597af7eefc7abe038c62dca511cd48470444";
+/** Moved again 2026-10-16: the fee-split build was deployed to devnet in the
+ *  order gold → launchpad → DEX (each .so verified byte-for-byte against a
+ *  chain dump before the record was written), from a tree whose programs/ is
+ *  identical to this commit's — the merge of main that follows it touched no
+ *  program. PROGRAMDATA moved with it (the two extends above). */
+const DEPLOYED_COMMIT = "f294aa37617fcad2ad6362cfc025efbfa9ce1aa2";
 
 /** Devnet programdata lengths — the account's Data Length, which is what
  *  `solana program extend` raises. The programdata ACCOUNT is 45 bytes larger
@@ -84,7 +89,9 @@ const DEPLOYED_COMMIT = "f6a5597af7eefc7abe038c62dca511cd48470444";
 const PROGRAMDATA: Record<string, number> = {
   // Raised on devnet 2026-10-04 via `solana program extend` (+250_000) so the
   // Bagwork port fits; the old 1_100_784 would now fail a build that is fine.
-  sigma_launchpad: 1_350_784,
+  // Raised on devnet 2026-10-16 via `solana program extend … 262144` for the
+  // fee-split build (its .so is 1_413_952 B), up from 1_350_784.
+  sigma_launchpad: 1_612_928,
   sigma_dex: 759_344,
   // Raised 2026-10-06 via `solana program extend … 131072`, up from 363_144 —
   // which was its .so size exactly. 363_504 B live leaves 130_712 B headroom.
@@ -95,7 +102,10 @@ const PROGRAMDATA: Record<string, number> = {
   // to the byte — so the first composite-hook build will not fit until the
   // founder runs `solana program extend 9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz <bytes>`
   // from the deploy wallet; raise this figure when that happens, never before.
-  sigma_gold: 303_496,
+  // Raised on devnet 2026-10-16 via `solana program extend … 131072` for the
+  // composite hook (its .so is 341_624 B), up from 303_496 — the figure that
+  // was its .so size exactly.
+  sigma_gold: 434_568,
   // Deployed 2026-10-04 at exactly its then .so; the local build is already
   // 824 B larger (SnapshotNotMonotonic 6020 was appended after the deploy), so
   // this row is RED until an extend — a true statement about a build that could
@@ -124,7 +134,14 @@ const PROGRAMS = ["sigma_launchpad", "sigma_dex", "sigma_gold"];
 /** Deployed and capacity-checked but outside wire parity: everything in
  *  PROGRAMDATA that PROGRAMS does not cover. DERIVED, so a program added to the
  *  capacity table can never be silently left unchecked by both lists. */
-const CAPACITY_ONLY = Object.keys(PROGRAMDATA).filter((n) => !PROGRAMS.includes(n));
+/** Deployed on devnet and RETIRED by the fee-split pivot (2026-10-11, P10):
+ *  the launchpad refuses their create paths (MarketingRetiredUseSplit) and
+ *  nothing will ever upgrade them again, so a local build of either crate
+ *  that no longer fits its programdata is not a deploy risk — there is no
+ *  deploy. Their PROGRAMDATA rows stay as the record of what is on chain;
+ *  the capacity check skips them. Un-retiring one means removing it here. */
+const RETIRED = ["sigma_marketing", "sigma_paperhands"];
+const CAPACITY_ONLY = Object.keys(PROGRAMDATA).filter((n) => !PROGRAMS.includes(n) && !RETIRED.includes(n));
 
 /** Spec §0.6's toolchain line, so `npm run` works from a shell that has not
  *  exported it. Prepended, never substituted: a user's own anchor wins. */

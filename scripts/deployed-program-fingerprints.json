@@ -1,49 +1,48 @@
 {
-  "recordedAt": "2026-10-07T20:12:11.105Z",
-  "deployedCommit": "f6a5597af7eefc7abe038c62dca511cd48470444",
+  "recordedAt": "2026-10-16T19:33:37.730Z",
+  "deployedCommit": "f294aa37617fcad2ad6362cfc025efbfa9ce1aa2",
   "programs": {
     "sigma_launchpad": {
       "so": {
-        "bytes": 1188232,
-        "sha256": "db8d01887bc369593fad8608b945cf3c8f693e029531cb324d2ef2236564c9e9"
+        "bytes": 1413952,
+        "sha256": "b9ebab20b881aaa319fe8299035d47d972ca02da9c14e8fd3a7022776eae80a6"
       },
       "idl": {
-        "bytes": 210488,
-        "sha256": "b7fd8c45cb1bbde3889b45510347862a1c6a39893b718d4d4f469803ed5b074d"
+        "bytes": 266344,
+        "sha256": "b6b6064b305bae2a7a3d93227637c9695b3ea1c4df9d039d82292b8c67cba6f1"
       },
       "baselineIdl": {
-        "bytes": 210488,
-        "sha256": "b7fd8c45cb1bbde3889b45510347862a1c6a39893b718d4d4f469803ed5b074d"
+        "bytes": 266344,
+        "sha256": "b6b6064b305bae2a7a3d93227637c9695b3ea1c4df9d039d82292b8c67cba6f1"
       }
     },
     "sigma_dex": {
       "so": {
-        "bytes": 561072,
-        "sha256": "7a3980f5d006b026067493aa1a9db0470bb66b4c68a3d28980b416eddafa866a"
+        "bytes": 574776,
+        "sha256": "afeddd067ae35d033f6b2232c2b086a35439f627bab30ce6837f7dac122ca9d7"
       },
       "idl": {
-        "bytes": 60253,
-        "sha256": "993fbe510fcc5f442eb1aa2653b64a6b40f65ffebeb12892ad0dfaee066d62ba"
+        "bytes": 64658,
+        "sha256": "1747e6ffef3380f941102967958dce380368268319432acc24c5ba14f073fe4a"
       },
       "baselineIdl": {
-        "bytes": 60253,
-        "sha256": "993fbe510fcc5f442eb1aa2653b64a6b40f65ffebeb12892ad0dfaee066d62ba"
+        "bytes": 64658,
+        "sha256": "1747e6ffef3380f941102967958dce380368268319432acc24c5ba14f073fe4a"
       }
     },
     "sigma_gold": {
       "so": {
-        "bytes": 303496,
-        "sha256": "696a1ec8c1c85a8d7b219329d0ba75dd261e36fe6145363abd6d6b43cdee24a8"
+        "bytes": 341624,
+        "sha256": "3c4a4a5a031f59ec2875a8fe42013be8ebca8b08ab40d4315cd13a0de465d681"
       },
       "idl": {
-        "bytes": 27836,
-        "sha256": "bccc845316396403234d89400ffb1db8ad932cc32aa7db03635445040163f43d"
+        "bytes": 40794,
+        "sha256": "db660b951f2298226a206da0d91c56d6e3672b4514771005b09b7d84f47681f8"
       },
       "baselineIdl": {
-        "bytes": 27836,
-        "sha256": "bccc845316396403234d89400ffb1db8ad932cc32aa7db03635445040163f43d"
+        "bytes": 40794,
+        "sha256": "db660b951f2298226a206da0d91c56d6e3672b4514771005b09b7d84f47681f8"
       }
     }
-  },
-  "note": "2026-10-11: deployedCommit moved 8d86e23b -> f6a5597a (the 10-07 launchpad deploy; the DEX source is unchanged since its 10-05 deploy) and sigma_gold added, by hand and deliberately: the launchpad/DEX .so and IDL hashes are the deployed bytes recorded 2026-10-07 and were NOT re-recorded (the local builds carry the undeployed Cashback appends; \u00a7C is red on them by design until the fee-split build lands and the founder redeploys); only the baselineIdl rows changed, computed from the f6a5597a baseline build. sigma_gold's .so is the local build, which \u00a7D checks against the chain."
+  }
 }
