@@ -92,14 +92,25 @@ const DEV_PREVIEW_SESSION =
   process.env.NODE_ENV === "development" &&
   process.env.SIGMA_DEV_PREVIEW_SESSION === "1";
 
+/** Which account the dev preview signs in as. Defaults to the founder
+ *  account; override with SIGMA_DEV_PREVIEW_USER to review as someone else
+ *  (e.g. a non-creator, to see what a plain viewer gets). */
+const DEV_PREVIEW_HANDLE = process.env.SIGMA_DEV_PREVIEW_USER || "max";
+
 export const getCurrentUser = cache(async () => {
   if (DEV_PREVIEW_SESSION) {
-    const devUser = await prisma.user.findFirst({
-      where: { isSystemAI: false },
-      orderBy: { createdAt: "asc" },
+    // ⚠️ BY HANDLE, NOT "the oldest row". The first cut ordered by createdAt
+    // and resolved @maxgainsai — an abandoned first signup on an iCloud
+    // address, auto-provisioned from its email local-part by the lazy
+    // branch further down this function, and created 31 MINUTES before the
+    // real @max. It had no avatar, banner, bio, wallet or posts, so the
+    // preview was being reviewed as a blank account. A positional heuristic
+    // picking an identity was the bug; naming it is the fix.
+    const devUser = await prisma.user.findUnique({
+      where: { username: DEV_PREVIEW_HANDLE },
     });
-    // No row (an empty local DB) → fall through to the real path rather than
-    // inventing a user, so the failure stays honest.
+    // Unknown handle or an empty local DB → fall through to the real path
+    // rather than inventing a user, so the failure stays honest.
     if (devUser) return devUser;
   }
 
